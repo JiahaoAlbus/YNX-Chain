@@ -9,10 +9,16 @@ const jsqr=require('jsqr');
 // executable with its own debug flags, not the user's installed launcher.
 const bundle=process.argv[2]==='--bundle'?fs.realpathSync(process.argv[3]):null;
 const resources=bundle&&path.join(bundle,'Contents/Resources');
-let deviceLabVersion;
+let deviceLabVersion,priorBuildNumber;
 const packagedLab=process.argv.includes('--packaged-device-lab');
 if(packagedLab)assert.ok(resources&&process.argv.includes('--sealed-observation')&&
   !process.argv.includes('--upgrade-from')&&process.env.YNX_QA_REQUIRE_NATIVE==='1'&&process.env.YNX_QA_REQUIRE_MANIFEST==='1');
+// Opt-in only. Run once on the verified new Device Lab, never on its
+// predecessor, the account-QA launcher or an existing user's profile.
+const verifyLayout=process.argv.includes('--verify-yank-layout');
+if(verifyLayout)assert.ok(packagedLab&&process.argv.indexOf('--verify-yank-layout')===process.argv.lastIndexOf('--verify-yank-layout'),
+  'Use --verify-yank-layout once with a sealed Device Lab bundle.');
+let layoutChecked=false;
 const intakeRun=process.argv.includes('--verify-intake');
 const reviewExport=process.argv.includes('--review-export');
 if(reviewExport)assert.ok(intakeRun&&bundle);
@@ -54,7 +60,18 @@ async function verifyPriorLab(config){
   const {verifyInstalledDevNative}=await import('./install-dev-native-component.mjs');
   const {auditBase,clientNodePath}=await import('./auth-service/client-record/compiled-release-1219/graph.mjs');
   const c=path.join(devicePrior,'Contents'),r=path.join(c,'Resources');
-  const expected={
+  const build19={
+    "MacOS/YNX Wallet Device Lab": "c0396d18668da5883314b446f0e38a16e3f48368134c7e036e5a6499c24577d8",
+    "Info.plist": "30fd8a26e874eeeb270aa01ff3e9ecb6ac7f2b40338cb122344ced749a372b08",
+    "_CodeSignature/CodeResources": "7fa30ab9882b38db88009fd260184441cef58aa5ecd7ec9446457495f6ae7b62",
+    "Resources/app/main.mjs": "c268a1a92fed7534fbdaa820c94c05818a4db7667e381dd9a601b692b7d5cb5e",
+    "Resources/app/package.json": "8c9062683177ba0404003a8f71bd82218b512d9bd5060d3d0cacb31df2d83555",
+    "Resources/apps/wallet-desktop/src/main.mjs": "fa8827c5b9da3069e2c75df2fc5adbe333c7a6bb34c17713047e73fa33c6c8e8"
+  };
+  // Match one complete installed revision. Every resource, including the
+  // entire locally sealed resource list, is bound to that same revision.
+  priorBuildNumber=require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(c,'Info.plist'))).digest('hex')===build19['Info.plist']?19:16;
+  const expected=priorBuildNumber===19?build19:{
     'MacOS/YNX Wallet Device Lab':'5cd9e44d661e842cd579387452cfb825824ed942cdcc843bfcef9ab8dd4ba587',
     'Info.plist':'0863e73ff719512919ad41431fd794a01fc63f516619f686403e21d7640378a0',
     '_CodeSignature/CodeResources':'f60097af0e764ea422b15b5d6f49a5659177de6548a07cca94b38267cba5c69b',
@@ -71,7 +88,7 @@ async function verifyPriorLab(config){
   assert.equal(fs.readFileSync(path.join(r,'device-lab.observation'),'utf8'),config);
   assert.equal(verifyInstalledDevNative(path.join(r,'apps/wallet-desktop/native')).admitted,false);
   assert.equal(auditBase(r,path.join(r,clientNodePath)).approvalEnabled,false);
-  console.log('Verified installed build 16 code seal, SDK, observation and native bytes');
+  console.log('Verified installed build',priorBuildNumber,'code seal, SDK, observation and native bytes');
 }
 const previousIndex=process.argv.indexOf('--upgrade-from');
 const previous=previousIndex===-1?null:fs.realpathSync(process.argv[previousIndex+1]);
@@ -104,6 +121,140 @@ const profiles=homes.map(home=>{
 const passwords=profiles.map(()=>randomBytes(26).toString('hex')+'Aa9!');
 const bind=process.argv.indexOf('--bind-pq');
 let words=[],address,lab,publicProposal,receiver,quorum,step='startup';
+async function verifyYankLayout(app,page,expectedAddress){
+  // All actions below use the actual isolated app, its normal controls and
+  // permitted window sizes. No injected styles, balances, locale or credentials.
+  step='Yank narrow window and language';
+  const main=await app.browserWindow(page);
+  const requireFocus=async()=>{
+    assert.ok(await main.evaluate(w=>!w.isDestroyed()&&w.isFocused()&&w.isVisible()));
+    assert.ok(await page.evaluate(()=>document.hasFocus()&&document.visibilityState==='visible'&&
+      document.body.dataset.localAccountQa==='true'&&document.body.dataset.localLedger==='true'&&
+      document.body.dataset.walletStage==='workspace'&&document.body.dataset.walletLocked==='false'&&
+      !document.getElementById('lock-wallet').disabled));
+  };
+  const view=async name=>{
+    await requireFocus();
+    await page.locator('.nav-item[data-view="'+name+'"]').click();
+    await page.locator('[data-panel="'+name+'"]:visible').first().waitFor();
+  };
+  const keyboard=async(selector,key)=>{
+    await requireFocus();
+    assert.ok(await page.locator(selector).evaluate(n=>document.activeElement===n&&n.matches(':enabled')));
+    await page.keyboard.press(key);
+  };
+  const locale=page.locator('#wallet-language');
+  const chooseLanguage=async value=>{
+    await view('settings');
+    await page.locator('#open-appearance').click();
+    await locale.waitFor({state:'visible'});
+    assert.ok(await locale.evaluate((select,v)=>Array.from(select.options).some(o=>o.value===v&&!o.disabled&&!o.hidden),value),
+      'The selected build must offer this language in Settings.');
+    await locale.selectOption(value);
+    await page.waitForFunction(v=>document.documentElement.lang===v&&document.documentElement.dir===(v==='ar'?'rtl':'ltr')&&
+      document.getElementById('wallet-language').value===v,value);
+    await page.locator('#close-appearance').click();
+    await page.waitForFunction(()=>!document.getElementById('appearance-sheet').open&&document.activeElement===document.getElementById('open-appearance'));
+    await view('overview');
+  };
+  const checkWidth=async selector=>{
+    const fits=await page.locator(selector).evaluate(n=>{
+      const r=n.getBoundingClientRect(),sheet=n.closest('dialog'),box=sheet?.getBoundingClientRect();
+      return r.width>0&&r.height>0&&r.left>=-1&&r.right<=document.documentElement.clientWidth+1&&
+        n.scrollWidth<=n.clientWidth+1&&(!box||r.left>=box.left-1&&r.right<=box.right+1&&sheet.scrollWidth<=sheet.clientWidth+1);
+    });
+    assert.ok(fits,'Horizontal clipping at '+selector);
+  };
+  const assertKeyboardRing=async selector=>{
+    const visible=await page.locator(selector).evaluate(n=>{
+      const r=n.getBoundingClientRect(),s=getComputedStyle(n);
+      const extent=Math.max(0,parseFloat(s.outlineOffset)+parseFloat(s.outlineWidth));
+      return n===document.activeElement&&n.matches(':focus-visible')&&s.outlineStyle!=='none'&&parseFloat(s.outlineWidth)>0&&
+        r.left>=extent&&r.top>=extent&&r.right+extent<=document.documentElement.clientWidth+1&&r.bottom+extent<=innerHeight+1;
+    });
+    assert.ok(visible,'Keyboard focus outline missing or clipped at '+selector);
+  };
+  try{
+    await requireFocus();
+    const saved=await main.evaluate(w=>({bounds:w.getBounds(),minimum:w.getMinimumSize(),resizable:w.isResizable()}));
+    const [width,height]=saved.minimum;
+    assert.ok(saved.resizable&&width>0&&width<=760&&height>0&&height<=560);
+    const previousLocale=await locale.inputValue();
+    await main.evaluate((w,size)=>w.setSize(size[0],size[1],false),saved.minimum);
+    try{
+      await page.waitForFunction(([w,h])=>innerWidth<=w&&innerHeight<=h&&innerWidth>0&&innerHeight>0,saved.minimum);
+      assert.deepEqual(await main.evaluate(w=>w.getSize()),saved.minimum);
+      await chooseLanguage('ar');
+      step='Yank RTL toolbar and keyboard navigation';
+      await requireFocus();
+      assert.ok(await page.evaluate(address=>{
+        const account=document.getElementById('toolbar-account'),icon=account.nextElementSibling;
+        const b=account.getBoundingClientRect(),i=icon.getBoundingClientRect();
+        const name=document.getElementById('selected-account-address');
+        return getComputedStyle(document.body).direction==='rtl'&&getComputedStyle(name).direction==='ltr'&&
+          name.textContent===address&&account.textContent===address.slice(0,8)+'…'+address.slice(-6)&&
+          i.left>=b.left&&i.right<=b.left+parseFloat(getComputedStyle(account).paddingLeft)+1&&
+          document.documentElement.scrollWidth<=innerWidth+1&&
+          ['balance-value','asset-balance'].every(id=>document.getElementById(id).textContent==='—');
+      },expectedAddress),'The selected account, icon or unavailable balance changed in RTL.');
+      for(const id of ['toolbar-account','lock-wallet','selected-account-address','refresh-balance','open-receive','open-send','open-native-pay'])await checkWidth('#'+id);
+      await page.locator('#toolbar-account').focus();
+      await keyboard('#toolbar-account','Tab');
+      await assertKeyboardRing('#lock-wallet');
+      await keyboard('#lock-wallet','Shift+Tab');
+      await assertKeyboardRing('#toolbar-account');
+      await keyboard('#toolbar-account','Enter');
+      await page.locator('.nav-item[data-view="accounts"][aria-current="page"]').waitFor();
+      await view('overview');
+      step='Yank narrow RTL receiving code';
+      await page.locator('#open-receive').focus();
+      await keyboard('#open-receive','Enter');
+      await page.locator('#receive-sheet[data-receive-state="ready"][data-receive-format="ynx"] #receive-qr').waitFor();
+      await requireFocus();
+      const qr=page.locator('#receive-qr');
+      await qr.scrollIntoViewIfNeeded();
+      assert.ok(await page.locator('#receive-address').evaluate((n,address)=>
+        n.readOnly&&n.value===address&&getComputedStyle(n).direction==='ltr'&&n.scrollHeight<=n.clientHeight+1,expectedAddress));
+      for(const id of ['receive-sheet','receive-qr','receive-address','copy-address','copy-receiving-link','check-receive-balance'])await checkWidth('#'+id);
+      const image=await qr.evaluate(canvas=>{
+        const r=canvas.getBoundingClientRect(),box=canvas.closest('dialog').getBoundingClientRect();
+        if(r.width<200||Math.abs(r.width-r.height)>1||r.top<box.top-1||r.bottom>box.bottom+1)return null;
+        const {width,height}=canvas;
+        return {width,height,data:Array.from(canvas.getContext('2d').getImageData(0,0,width,height).data)};
+      });
+      assert.ok(image&&jsqr(Uint8ClampedArray.from(image.data),image.width,image.height)?.data===
+        'ynx:'+expectedAddress+'?chainId=ynx_6423-1&asset=YNXT','Unexpected or clipped receiving QR.');
+      await page.locator('#check-receive-balance').click({trial:true});
+      await page.locator('[data-close="receive-sheet"]').focus();
+      await keyboard('[data-close="receive-sheet"]','Escape');
+      await page.waitForFunction(()=>!document.getElementById('receive-sheet').open&&document.activeElement===document.getElementById('open-receive'));
+      step='Yank narrow RTL amount fit';
+      await keyboard('#open-receive','Tab');
+      await assertKeyboardRing('#open-send');
+      await keyboard('#open-send','Enter');
+      await page.locator('#send-sheet[open]').waitFor();
+      await requireFocus();
+      assert.ok(await page.locator('#transfer-to').evaluate(n=>n.value===''));
+      const amount=page.locator('#transfer-amount'),maximum='9223372036854775806';
+      assert.ok(await amount.evaluate(n=>n.value===''&&n.inputMode==='numeric'));
+      await amount.fill(maximum);
+      await checkWidth('#transfer-amount');
+      assert.ok(await amount.evaluate((n,value)=>n.value===value&&getComputedStyle(n).direction==='ltr'&&
+        !document.getElementById('transfer-result').textContent&&!document.getElementById('transfer-review').open,maximum));
+      await amount.fill('');
+      await keyboard('#transfer-amount','Escape');
+      await page.waitForFunction(()=>!document.getElementById('send-sheet').open&&document.activeElement===document.getElementById('open-send'));
+      await chooseLanguage(previousLocale);
+      await requireFocus();
+      assert.ok(await page.locator('#selected-account-address').evaluate((n,address)=>n.textContent===address,expectedAddress));
+    }finally{
+      if(!await main.evaluate(w=>w.isDestroyed()))await main.evaluate((w,bounds)=>w.setBounds(bounds,false),saved.bounds);
+    }
+    assert.deepEqual(await main.evaluate(w=>w.getBounds()),saved.bounds);
+    console.log('Installed Yank layout verified',deviceLabVersion,width,height,'Arabic RTL, toolbar keyboard focus, receive QR, 19-digit amount; no submission');
+  }finally{await main.dispose();}
+}
+
 async function exercise(mode){
   const index=['restore','reopened'].includes(mode)?1:0;
   const home=homes[index];
@@ -208,8 +359,8 @@ async function exercise(mode){
       // Bootstrap checks productName before import. The actual main sets the shared
       // menu name in configureWalletRuntimeBranding. Profile and executable must
       // still be those of Device Lab after rendering and on every cold start.
-      assert.deepEqual(direct,{packaged:true,name:'YNX Wallet',version:priorLab?'0.6.11-testnet.16':deviceLabVersion,external:false});
-      assert.match(await page.title(),/YNX Wallet/);
+      assert.deepEqual(direct,{packaged:true,name:priorLab?'YNX Wallet':'Yank',version:priorLab?'0.6.11-testnet.'+priorBuildNumber:deviceLabVersion,external:false});
+      assert.match(await page.title(),priorLab?/YNX Wallet/:/Yank/);
       console.log(mode,'installed Electron main, standalone metadata and original lab profile verified');
     }
     for(const [actual,expected] of [[observed.profile,profiles[index]],[observed.home,home],[observed.appPath,packagedLab?path.join(appRoot,'app'):cwd],[observed.engine,executablePath]]){
@@ -225,7 +376,29 @@ async function exercise(mode){
     if (lab) assert.equal(await page.evaluate(async()=> (await window.ynxWallet.balance()).ok),false);
     else assert.equal(await page.evaluate(async()=> (await window.ynxWallet.balance()).error.code),'LOCAL_ACCOUNT_QA');
     const newAccount=async button=>{
-        await click(button);await click('#mnemonic-create button');await visible('#mnemonic-next');
+        if(button==='#create-account'&&packagedLab){
+          // Opening the dialog does not prepare a seed. Only resume before
+          // the first request, after observing focus lock on an empty vault.
+          // Never retry the generation, backup or account mutation.
+          assert.ok(await page.evaluate(()=>typeof window.ynxWallet.prepareMnemonicAccount==='function'));
+          await waitForWalletFocus();
+          await click(button);
+          await waitForWalletFocus();
+          const status=await page.evaluate(()=>window.ynxWallet.securityStatus());
+          if(status.locked){
+            assert.equal(status.lockReason,'focus-lost');
+            assert.equal(status.authenticating,false);
+            const empty=await page.evaluate(()=>window.ynxWallet.accountStatus());
+            assert.ok(empty.ok&&empty.value?.initialized===false&&!empty.value.account);
+            await visible('#desktop-start-ynx');
+            await click('#desktop-start-ynx');await password(false);
+            await page.waitForFunction(()=>!document.querySelector('#lock-wallet').disabled);
+            await waitForWalletFocus();
+            await click(button);
+            console.log('Onboarding resumed through the lock screen before the first phrase request');
+          }
+        }else await click(button);
+        await click('#mnemonic-create button');await visible('#mnemonic-next');
         const phrase=await page.locator('#mnemonic-words li').allTextContents();
         assert.equal(phrase.length,12);
         await click('#mnemonic-next');
@@ -315,6 +488,16 @@ async function exercise(mode){
         console.log('Gateway offline and reconnect: unavailable, then refreshed');
       }
     }else await page.waitForFunction(()=>['balance-value','asset-balance'].every(id=>document.getElementById(id).textContent==='—')&&/unavailable|不可用|无法|暂时|失败/.test(document.getElementById('balance-status').textContent));
+    const checkReceiveBalance=lab?.sealed&&!priorLab&&mode==='cold'&&!originalQR&&process.env.YNX_QA_RECEIVE_CHECK==='1';
+    if(checkReceiveBalance){
+      step='age the actual installed balance without manual refresh';
+      await page.waitForFunction(()=>{
+        const status=document.getElementById('balance-status').textContent;
+        return /已过期|Last check expired/.test(status)&&!/nonce|未收录|Account absent|YNXT/.test(status);
+      },null,{timeout:40000});
+      assert.ok(await page.locator('#balance-value').textContent()==='—');
+      console.log('Read expired in the installed view. No old amount, nonce or absence claim.');
+    }
     await click('#open-receive');await visible('#receive-qr');
     const account=await page.locator('#receive-address').inputValue();
     assert.match(account,/^ynx1[a-z0-9]+$/);
@@ -324,7 +507,15 @@ async function exercise(mode){
     assert.ok(qr?.data==='ynx:'+account+'?chainId=ynx_6423-1&asset=YNXT');
     latestQR=img.png;
     if(!originalQR)originalQR=latestQR;
-    await closeAfterRead();
+    if(checkReceiveBalance){
+      step='explicit balance refresh from a verified receiving QR';
+      await visible('#check-receive-balance');
+      await click('#check-receive-balance');
+      await page.locator('#receive-sheet').waitFor({state:'hidden'});
+      await checkIsolated();
+      assert.equal((await page.evaluate(()=>window.ynxWallet.accountStatus())).value.ynxAccount,account);
+      console.log('Receive to Home: re-read selected address, no credit or authorization inferred');
+    }else await closeAfterRead();
     return account;
     };
     const focusedBackup=pairRun&&bind===-1;
@@ -350,6 +541,11 @@ async function exercise(mode){
       await click('.nav-item[data-view="overview"]');
       assert.equal(await page.locator('.local-remove').count(),0);
       console.log(checkOnly?'No previously removed site returned after restart':'Isolated stored site: cancel preserved, confirm removed, disk and UI agree');
+    }
+    if(verifyLayout&&mode==='cold'&&!priorLab&&(!intakeRun||checkOnly)){
+      assert.ok(packagedLab&&lab?.sealed&&runningBundle===bundle&&first===address&&!layoutChecked);
+      await verifyYankLayout(app,page,first);
+      layoutChecked=true;
     }
     async function selectedProposal(expected,original){
       step=mode+' dual key preparation';
@@ -701,6 +897,10 @@ async function exercise(mode){
   if(packagedLab) {
     const {verifyBundle,version}=await import('./auth-service/client-record/app-entry-1219/entry.mjs');
     deviceLabVersion=version;
+    if(verifyLayout){
+      const current=/^0\.6\.11-testnet\.([1-9]\d{0,5})$/.exec(version);
+      assert.ok(current&&Number(current[1])>=22,'Layout check requires the new Yank Device Lab build 22 or later.');
+    }
     const {auditBase,clientNodePath}=await import('./auth-service/client-record/compiled-release-1219/graph.mjs');
     const {loopbackProfile}=await import('./build-local-account-qa.mjs');
     assert.equal(verifyBundle(bundle).admitted,false);
@@ -751,8 +951,9 @@ async function exercise(mode){
     if(intakeRun){
       assert.ok(pairRun&&(previous||packagedLab)&&originalApplication);
       checkOnly=true;
-      try{await exercise('cold');if(devicePrior)console.log(`16 to ${deviceLabVersion} upgrade:`+' original account, key binding, single identical inbox receipt and removed permission retained');}finally{checkOnly=false;}
+      try{await exercise('cold');if(devicePrior)console.log(`${priorBuildNumber} to ${deviceLabVersion} upgrade:`+' original account, key binding, single identical inbox receipt and removed permission retained');}finally{checkOnly=false;}
     }
+    if(verifyLayout)assert.ok(layoutChecked,'The current installed bundle did not run the layout check.');
     await exercise('restore');
     if(pairRun)await exercise('reopened');
   }finally{await lab?.stop();}

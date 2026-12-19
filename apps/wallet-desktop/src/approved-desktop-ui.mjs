@@ -49,6 +49,8 @@ export function createApprovedDesktopUI({document:doc,api,navigate,unlock,openIm
  }
  const missing=[];if(typeof api.exportPQBackup!=='function')missing.push(t('encrypted PQ backup','PQ 加密备份'));if(typeof api.restoreRegisteredPQ!=='function')missing.push(t('registered-key recovery','已登记密钥恢复'));if(missing.length){const unavailable=doc.createElement('p');unavailable.className='desktop-warning';unavailable.setAttribute('role','status');unavailable.textContent=t('Unavailable in this build: ','当前版本不可用：')+missing.join(' · ');byId('desktop-pq-tools-slot').before?.(unavailable);}
  function translate(){
+  doc.querySelector('.sidebar nav')?.setAttribute('aria-label',t('Yank navigation','Yank 导航'));
+  byId('toolbar-account')?.setAttribute('title',t('Manage accounts and backups','管理账户与备份'));
   for(const node of doc.querySelectorAll('[data-desktop-en]')){
    // The QA renderer describes its read-only transfer preview separately.
    if(node.id==='native-amount-hint'&&doc.body.dataset.localAccountQa==='true')continue;
@@ -68,12 +70,15 @@ export function createApprovedDesktopUI({document:doc,api,navigate,unlock,openIm
   else if(titles[name])byId('page-title').textContent=t(...titles[name]);
   const parent={agents:'connections',permissions:'connections',resolver:'settings'}[name];
   for(const entry of doc.querySelectorAll('nav [data-view]')){
-   entry.classList.toggle('active',entry.dataset.view===(parent??name));
+   const selected=entry.dataset.view===(parent??name);
+   entry.classList.toggle('active',selected);
+   if(selected)entry.setAttribute('aria-current','page');
+   else entry.removeAttribute('aria-current');
   }
  }
  function enterWorkspace(){entered=true;byId('desktop-welcome').hidden=true;byId('desktop-lock-screen').hidden=true;doc.body.dataset.walletStage='workspace';}
  function route(name){enterWorkspace();navigate(name);}
- function openPQ(id){route('security');const details=byId('desktop-pq-tools');details.open=true;byId(id)?.scrollIntoView?.({block:'start',behavior:'smooth'});}
+ function openPQ(id){route('security');const details=byId('desktop-pq-tools');details.open=true;byId(id)?.scrollIntoView?.({block:'start',behavior:doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches?'auto':'smooth'});}
  byId('desktop-start-ynx').addEventListener('click',()=>{route('accounts');if(scope?.locked)unlock();});
  byId('desktop-import-family').addEventListener('click',()=>{route('accounts');if(scope?.locked)unlock();else openImport();});
  byId('desktop-restore-ynx').addEventListener('click',()=>openPQ('pq-registered-restore'));
@@ -105,9 +110,9 @@ export function createApprovedDesktopUI({document:doc,api,navigate,unlock,openIm
   if(!entered&&!next.initialized){welcome.hidden=false;lock.hidden=true;doc.body.dataset.walletStage='welcome';}
   else if(!entered&&next.locked&&next.initialized){welcome.hidden=true;lock.hidden=false;doc.body.dataset.walletStage='locked';}
   else{welcome.hidden=true;lock.hidden=true;doc.body.dataset.walletStage='workspace';}
-  byId('desktop-welcome-status').textContent=next.available?t('Create a local account or restore one from a backup.','在这台设备上创建账户，或从备份恢复。'):t('Local account status unavailable. Existing data is retained; reopen Wallet before continuing.','本地账户状态尚不可用；原数据保留，请重新打开钱包后继续。');
+  byId('desktop-welcome-status').textContent=next.available?t('Create an account on this device or restore one from a backup.','在这台设备上创建账户，或从备份恢复。'):t('Local account status unavailable. Your data is retained. Reopen Yank to continue.','本地账户状态尚不可用；原数据保留，请重新打开钱包后继续。');
   for(const id of ['desktop-start-ynx','desktop-import-family','desktop-restore-ynx'])byId(id).disabled=!next.available||next.authenticating;
-  byId('desktop-lock-account').textContent=next.native??next.canonical??'—';byId('desktop-lock-status').textContent=t('Unlock with your local wallet password.','使用本地钱包密码解锁。');byId('desktop-unlock').disabled=next.authenticating||key?.unlockAvailable!==true;
+  byId('desktop-lock-account').textContent=next.native??next.canonical??'—';byId('desktop-lock-status').textContent=t('Unlock with your local Yank password.','使用本机的 Yank 密码解锁。');byId('desktop-unlock').disabled=next.authenticating||key?.unlockAvailable!==true;
   byId('desktop-read-pq-policy').disabled=policyBusy||next.locked||!next.canonical||typeof api.pqAccountAuthorization!=='function';
   updatePending(pending);
  }

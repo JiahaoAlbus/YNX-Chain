@@ -10,6 +10,28 @@ const kinds = {
 const matches = (value,pattern) => typeof value==='string' && pattern.test(value);
 const optional = (value,pattern) => value == null || matches(value,pattern);
 
+const paymentReferences={
+  invoiceId:['Invoice','账单编号'],
+  refundId:['Refund ID','退款编号'],
+  merchant:['Merchant','商户地址'],
+  intentId:['Invoice intent','账单意向'],
+  operationId:['Operation ID','原操作编号'],
+  nativeHash:['Native hash','原生哈希'],
+  hash:['ABCI transport hash','ABCI 传输哈希'],
+  settlementNativeHash:['Original payment native hash','原付款原生哈希']
+};
+const referenceKeys=Object.keys(paymentReferences);
+function matchingPayments(rows,needle) {
+  // Rank the complete original references before paging. Keep every related
+  // refund and partial hit in its original order, without changing the rows.
+  const exact=[],partial=[];
+  for(const row of rows){
+    if(referenceKeys.some(key=>row[key]===needle))exact.push(row);
+    else if(referenceKeys.some(key=>row[key]?.includes(needle)))partial.push(row);
+  }
+  return exact.concat(partial);
+}
+
 function paymentKey(row) {
   if (!row || typeof row.kind!=='string' || !Object.hasOwn(kinds,row.kind) ||
       !matches(row.operationId,/^[A-Za-z0-9_-]{1,128}$/) || !matches(row.hash,hashId) ||
@@ -53,20 +75,23 @@ export function mountLocalWalletRecordsUI({document:doc,window:win,api,getContex
     summary.append(make('span',row.status==='unknown'
       ? t('Result unknown · do not repeat','结果未知 · 请勿重复操作')
       : t('Signature saved · submission not confirmed','已保存签名 · 未确认提交')));
+    const needle=search.value.trim();
+    if(needle){
+      const fields=referenceKeys.filter(key=>row[key]===needle).map(key=>t(...paymentReferences[key]));
+      summary.append(make('span',fields.length
+        ? t('Exact match · ','完全匹配 · ')+fields.join(' · ')
+        : t('Partial match','部分匹配')));
+    }
     const facts=doc.createElement('dl');
     const fact=(name,value)=>{
       if(value==null)return;
       const data=make('dd',value);data.dir='ltr';
       facts.append(make('dt',name),data);
     };
-    fact(t('Invoice','账单编号'),row.invoiceId);
+    fact(t(...paymentReferences.invoiceId),row.invoiceId);
     fact(t('Original amount (YNXT atoms)','原操作金额（YNXT 原子量）'),row.amount);
-    fact(t('Merchant','商户地址'),row.merchant);
-    fact(t('Invoice intent','账单意向'),row.intentId);
-    fact(t('Operation ID','原操作编号'),row.operationId);
-    fact(t('Native hash','原生哈希'),row.nativeHash);
-    fact(t('ABCI transport hash','ABCI 传输哈希'),row.hash);
-    fact(t('Original payment native hash','原付款原生哈希'),row.settlementNativeHash);
+    for(const key of ['merchant','intentId','operationId','nativeHash','hash','settlementNativeHash'])
+      fact(t(...paymentReferences[key]),row[key]);
     if(row.submissionPacketSaved||row.queryPacketSaved){
       const saved=[];
       if(row.submissionPacketSaved)saved.push(t('Submission response saved locally','本机已保存提交响应'));
@@ -137,8 +162,7 @@ export function mountLocalWalletRecordsUI({document:doc,window:win,api,getContex
     function showPage(reset,limit=20){
       if(!current(generation)){clear();return;}
       const needle=searchable?search.value.trim():'';
-      const matches=needle?rows.filter(row=>[row.hash,row.nativeHash,row.settlementNativeHash,row.refundId,
-        row.invoiceId,row.intentId,row.operationId,row.merchant].some(id=>id?.includes(needle))):rows;
+      const matches=needle?matchingPayments(rows,needle):rows;
       if(reset){list.replaceChildren();shown=0;visibleKeys.clear();}
       const end=Math.min(matches.length,shown+limit);
       const ticket=generation;

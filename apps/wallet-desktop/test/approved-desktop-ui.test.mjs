@@ -124,3 +124,76 @@ test('resolver page title uses normal locale enrollment and language changes pre
  for(const [language,label]of [['zh-Hans','地址格式转换'],['zh-Hant','地址格式轉換'],['en','Address Resolver']]){locale.select(language);assert.equal(title.textContent,label);assert.equal(input.value,'ynx1-PUBLIC-original-input');assert.equal(target.textContent,'PUBLIC retained target');}
  assert.equal(queries,0);
 });
+
+test('Yank keeps a single current rail destination for nested routes without approving or reading',()=>{
+ const f=fixture(),nav=f.document.querySelector('nav');
+ const links=nav.children.map(row=>row.children[0]);
+ const original=f.document.querySelectorAll.bind(f.document);
+ f.document.querySelectorAll=s=>s==='nav [data-view]'?links:original(s);
+ for(const [route,expected] of [['accounts','accounts'],['permissions','connections'],['resolver','settings'],['history','history'],['overview','overview']]){
+  f.ui.viewChanged(route);
+  assert.deepEqual(links.filter(link=>link.getAttribute('aria-current')==='page').map(link=>link.dataset.view),[expected]);
+  assert.deepEqual(links.filter(link=>link.className.split(' ').includes('active')).map(link=>link.dataset.view),[expected]);
+ }
+ assert.deepEqual(f.calls,[]);
+});
+
+test('device QA keeps local status and payment history distinct from live payments on relabel and lock',()=>{
+ const f=fixture({localAccountQA:true}),doc=f.document;
+ doc.body.dataset.localAccountQa='true';doc.body.dataset.localLedger='true';
+ doc.documentElement.lang='zh-Hans';f.ui.render(account,key);f.ui.updateNetwork({available:true,chainId:'0x1917'});
+ assert.equal(f.id('desktop-network-chip').dataset.networkState,'local');
+ assert.match(f.id('desktop-network-chip').textContent,/本地测试/);
+ assert.equal(f.id('selected-account-address').textContent,native);
+ f.ui.showHistoryRecord({account:canonical,amount:'7',successful:true,to:canonical,hash:'test',actualFee:'1',blockNumber:'4'});
+ assert.ok(f.id('desktop-history-detail').children.length>0);
+ f.ui.render(account,{...key,locked:true,revision:2});
+ assert.equal(doc.body.dataset.walletStage,'locked');
+ assert.equal(f.id('desktop-history-detail').children.length,0);
+ assert.deepEqual(f.calls,[]);
+});
+
+const layout=fs.readFileSync(new URL('../src/desktop-approved-layout.css',import.meta.url),'utf8').replace(/\/\*[\s\S]*?\*\//g,'');
+test('Yank 21 keeps the account icon on the padded side and the full address readable in RTL',()=>{
+ const f=fixture({localAccountQA:true}),root=f.document.documentElement;
+ root.lang='ar';root.dir='rtl';f.ui.render(account,key);
+ const accountButton=f.id('toolbar-account'),container=accountButton.parentElement;
+ assert.equal(container.children[1].tagName,'SVG');
+ assert.equal(accountButton.getAttribute('dir'),'ltr');
+ assert.equal(container.getAttribute('dir'),accountButton.getAttribute('dir'));
+ assert.equal(f.id('selected-account-address').textContent,native);
+ assert.match(layout,/#selected-account-address\s*\{[^}]*max-width:\s*100%[^}]*overflow-wrap:\s*anywhere/);
+ assert.deepEqual(f.calls,[]);
+});
+test('Yank 21 isolates signed amounts without reversing the currency or clipping the activity link focus ring',()=>{
+ const values=['.desktop-overview-activity-row>strong','.desktop-history-item>strong','.desktop-history-amount'];
+ for(const selector of values) {
+  const candidates=[...layout.matchAll(/([^{}]+)\{([^{}]+)\}/g)].filter(([,list])=>list.split(',').map(part=>part.trim()).includes(selector));
+  assert.ok(candidates.some(([,,rule])=>/direction:\s*ltr/.test(rule)&&/unicode-bidi:\s*isolate/.test(rule)&&/overflow-wrap:\s*anywhere/.test(rule)),selector);
+ }
+ assert.match(layout,/\.desktop-approved \.balance\s*\{[^}]*direction:\s*ltr/);
+ const link=layout.match(/\.desktop-overview-recent>\.text-button\s*\{([^}]*)\}/)?.[1];
+ const shift=Number(link.match(/margin-inline-start:\s*-(\d+)px/)?.[1]);
+ const gutter=Number(layout.match(/@media\(max-width:740px\)\s*\{\s*:root\s*\{\s*--ynx-gutter:(\d+)px/)?.[1]);
+ const ring=layout.match(/:focus-visible\s*\{\s*outline:(\d+)px[^;]*;\s*outline-offset:(\d+)px/);
+ assert.ok(shift+Number(ring[1])+Number(ring[2])<=gutter,'Keep the full focus outline inside either narrow edge');
+});
+test('Yank 21 shields the refresh label from the engraved lines in every button state',()=>{
+ const fills=[...layout.matchAll(/#refresh-balance(?::hover:enabled|:disabled)?\s*\{[^}]*?background:([^;}]+)/g)].map(m=>m[1].trim());
+ assert.equal(fills.length,3);
+ for(const fill of fills) assert.match(fill,/^#[\da-f]{6}$/i);
+});
+test('Yank 21 follows the current reduced motion setting when scrolling to a panel',async()=>{
+ const seen=[];
+ for(const reduce of [false,true]) {
+  const document=mounted(),api={},state={locked:true,revision:0};
+  document.defaultView={matchMedia:query=>({matches:reduce&&query==='(prefers-reduced-motion: reduce)'})};
+  createRegisteredPQRestoreUI({document,api,getKeyState:()=>state}).render();
+  const ui=createApprovedDesktopUI({document,api,navigate:route=>assert.equal(route,'security')});
+  ui.render({initialized:false,passwordConfigured:false},state);
+  document.getElementById('pq-registered-restore').scrollIntoView=opts=>seen.push(opts.behavior);
+  await document.getElementById('desktop-restore-ynx').click();
+ }
+ assert.deepEqual(seen,['smooth','auto']);
+ assert.match(layout,/@media\(prefers-reduced-motion:reduce\)[\s\S]*animation:none!important;\s*transition:none!important;\s*scroll-behavior:auto!important/);
+});

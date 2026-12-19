@@ -18,12 +18,17 @@ export function mountDesktopReceiveDesign({canvas,onRetry,onCompatibility,onNati
  const warning=node('p','receive-network-warning',copy(doc,'Receive only assets on YNX Testnet. Check the network before sending.','仅接收 YNX 测试网资产；发送前请核对网络。'));
  const address=doc.getElementById('receive-address'),link=doc.getElementById('copy-receiving-link'),copyAddress=doc.getElementById('copy-address');
  const actions=node('div','receive-actions');if(copyAddress&&link){link.before(actions);actions.append(copyAddress,link);copyAddress.classList.add('primary');link.classList.remove('primary');link.textContent=copy(doc,'Copy receiving link','复制收款链接');actions.before(warning);}
+ const balance=doc.getElementById('check-receive-balance');
  const details=doc.getElementById('receive-compatibility'),compat=node('button','receive-compatibility-select',copy(doc,'Use EVM compatibility format','使用 EVM 兼容格式'));
  compat.type='button';compat.addEventListener('click',onCompatibility);details?.append(compat);
  const native=node('button','receive-retry',copy(doc,'Return to YNX address (default)','返回 YNX 原生地址（默认）'));native.type='button';native.hidden=true;native.addEventListener('click',onNative);actions.after(native);
  const badge=node('p','receive-compatibility-label',copy(doc,'EVM compatibility · explicitly selected','EVM 兼容模式 · 用户手动开启'));badge.hidden=true;network.before(badge);
  function localize(){
   const state=panel.dataset.receiveState,format=panel.dataset.receiveFormat;
+  if(balance){
+   balance.hidden=doc.body?.dataset?.localLedger!=='true'||state!=='ready'||format!=='ynx';
+   balance.textContent=copy(doc,'Check balance on Home','回首页核对余额');
+  }
   progress.setAttribute('aria-label',copy(doc,'Loading receiving address','正在获取收款地址'));
   retry.textContent=copy(doc,'Reload receiving address','重新加载地址');
   warning.textContent=copy(doc,'Receive only assets on YNX Testnet. Check the network before sending.','仅接收 YNX 测试网资产；发送前请核对网络。');

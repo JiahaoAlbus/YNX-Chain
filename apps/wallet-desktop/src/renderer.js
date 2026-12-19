@@ -1270,6 +1270,7 @@ document.querySelector("#refresh-pending-transactions").addEventListener("click"
   return refreshTransactions();
 });
 function clearAssetBalance() {
+  discardObservation();
   ++balanceRevision;
   lastBalanceCheckedAt = null;
   document.querySelector("#balance-value").textContent = "—";
@@ -1281,12 +1282,61 @@ function retainAssetBalanceForRefresh(){
   ++balanceRevision;
   copyUI(document.querySelector("#balance-status"),"Update pending · Last updated {time}",{time:new Date(lastBalanceCheckedAt).toLocaleTimeString()});
 }
+// Read-only observations have their own lifetime. The timestamp is taken
+// before IPC, so time spent waiting for the vault or a network counts too.
+const LOCAL_OBSERVATION_MS=30_000;
+let visibleObservation=null;
+function discardObservation(){
+  if(visibleObservation)clearTimeout(visibleObservation.timer);
+  visibleObservation=null;
+}
+function observationClock(){
+  return {wall:Date.now(),elapsed:globalThis.performance?.now?.()??Date.now()};
+}
+function expireObservation(view=visibleObservation){
+  if(!view||view!==visibleObservation)return;
+  const status=document.querySelector("#balance-status");
+  if(view.account!==activeAccount||view.revision!==balanceRevision||
+     keyState.locked||keyState.authenticating||keyState.revision!==view.keyRevision){
+    discardObservation();
+    status.textContent='';
+    return;
+  }
+  const now=observationClock();
+  const wall=now.wall-view.start.wall,elapsed=now.elapsed-view.start.elapsed;
+  const remaining=LOCAL_OBSERVATION_MS-Math.max(wall,elapsed);
+  if(wall<0||elapsed<0||!(remaining>0)){
+    discardObservation();
+    status.textContent=document.documentElement.lang.startsWith('zh')?
+      '上次查询已过期。请刷新以核对最新余额。':'Last check expired. Refresh to check the balance again.';
+    return;
+  }
+  clearTimeout(view.timer);
+  view.timer=setTimeout(()=>expireObservation(view),Math.ceil(remaining));
+  view.timer?.unref?.();
+}
+// A suspended renderer may not run its timers until after resume.
+window.addEventListener?.('focus',()=>expireObservation());
+document.addEventListener?.('visibilitychange',()=>expireObservation());
 let balanceFlight = null, lastBalanceCheckedAt = null;
 const balanceFlights = new Map(), balanceUnderlying = new Set();
 const BALANCE_WAIT_MS = 75000, BALANCE_MAX_UNDERLYING = 2;
 // For the explicit isolated test profile, disclose a public address only for
 // the selected account. Other accounts and later unlocks start unqueried.
 let localReadRevision=-1;
+function checkReceivingAddressBalance(){
+  const sheet=document.querySelector('#receive-sheet');
+  const address=document.querySelector('#receive-address').value;
+  if(!sheet.open||sheet.dataset.receiveState!=='ready'||sheet.dataset.receiveFormat!=='ynx'||
+     window.ynxWallet?.localAccountQA!==true||window.ynxWallet.localLedger!==true||
+     !activeAccount||!address||accountState?.account!==activeAccount||accountState.ynxAccount!==address||
+     keyState.locked||keyState.authenticating||keyState.account!==activeAccount)return;
+  // Exactly the same opt-in and queue as the overview. A lookup never
+  // attributes a receipt to a sender or changes a pending operation.
+  sheet.close();
+  document.querySelector('#refresh-balance').focus();
+  return requestBalanceFromHome();
+}
 function requestBalanceFromHome(){
   if(window.ynxWallet?.localAccountQA===true&&window.ynxWallet.localLedger&&!keyState.locked&&!keyState.authenticating&&activeAccount){
     localReadRevision=balanceRevision;
@@ -1321,6 +1371,9 @@ async function refreshAssets() {
     copyUI(document.querySelector("#balance-status"),lastBalanceCheckedAt?"Balance checks are still waiting for earlier requests. Showing the last observed balance from {time}.":"Balance checks are still waiting for earlier requests to finish. Try refreshing after they complete.",lastBalanceCheckedAt?{time:new Date(lastBalanceCheckedAt).toLocaleString()}:{});
     return;
   }
+  const observed=window.ynxWallet?.localAccountQA===true&&window.ynxWallet.localLedger===true
+    ? {account,revision,keyRevision:keyState.revision,start:observationClock(),timer:null} : null;
+  discardObservation();
   if (!lastBalanceCheckedAt) copyUI(document.querySelector("#balance-status"),"Checking YNX Testnet…");
   // Normalize a synchronous bridge throw into a rejected promise before
   // assigning the flight. Otherwise finally can clear the slot before the
@@ -1343,17 +1396,21 @@ async function refreshAssets() {
     const value=result.value;
     if (value?.kind === 'isolated-ledger') {
       const row = value.observation;
-      if (value.account !== account || row?.owner !== account || value.transferEnabled !== false ||
+      if (!observed || value.account !== account || row?.owner !== account || value.transferEnabled !== false ||
           row.accountAuthorized !== false || row.independentFinality !== false || row.sourceAdmission !== false) throw Error('Invalid observation');
       // Never project lab data into the available amount or a send/max value.
       lastBalanceCheckedAt = null;
       document.querySelector("#balance-value").textContent = "—";
       document.querySelector("#asset-balance").textContent = "—";
+      visibleObservation=observed;
+      expireObservation(observed);
+      if(visibleObservation!==observed)return;
       const zh=document.documentElement.lang.startsWith('zh');
       const amount = row.accountAbsent ? (zh?'该高度未收录此账户，余额未知':'Account absent at this height. Balance unknown') : row.balance+' YNXT · nonce '+row.nonce;
-      document.querySelector("#balance-status").textContent = (zh?'本机测试链 · 只读':'Local test only · Read only')+' · '+amount+(zh?' · 区块 ':' · Block ')+row.stateHeight+' · '+new Date().toLocaleTimeString();
+      document.querySelector("#balance-status").textContent = (zh?'本机测试链 · 只读':'Local test only · Read only')+' · '+amount+(zh?' · 区块 ':' · Block ')+row.stateHeight+' · '+new Date(observed.start.wall).toLocaleTimeString();
       return;
     }
+    if(observed)throw new Error("Expected a read-only observation");
     if(value?.account!==account||typeof value.formatted!=="string"||value.formatted.length>80||!/^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,18})?$/.test(value.formatted)||typeof value.transferEnabled!=="boolean"||!["wei","whole-YNXT"].includes(value.unit)||value.unit==="whole-YNXT"&&(value.transferEnabled||value.formatted.includes("."))||typeof value.checkedAt!=="string"||!Number.isFinite(Date.parse(value.checkedAt))||![new Date(value.checkedAt).toISOString(),new Date(value.checkedAt).toISOString().replace(/\.000Z$/,"Z")].includes(value.checkedAt))throw new Error("Invalid balance projection");
     document.querySelector("#balance-value").textContent = value.formatted;
     document.querySelector("#asset-balance").textContent = `${value.formatted} YNXT`;
@@ -1375,6 +1432,7 @@ async function refreshAssets() {
 }
 setInterval(() => { if (!balanceFlight && activeAccount && window.ynxWallet?.localAccountQA!==true) void refreshAssets(); }, 3000);
 document.querySelector("#refresh-balance").addEventListener("click", requestBalanceFromHome);
+document.querySelector("#check-receive-balance").addEventListener("click", checkReceivingAddressBalance);
 document.querySelector("#copy-receiving-link").addEventListener("click",()=>void receiveShareUI.copyLink());
 document.querySelector("#copy-address").addEventListener("click",()=>void receiveShareUI.copyAddress());
 document.querySelector("#import-kind").addEventListener("change", event => {
@@ -1639,7 +1697,7 @@ function renderKeyDetail() {
   if(lockReason){lockReason.hidden=!state.locked||!Number.isSafeInteger(state.lockedAt);if(!lockReason.hidden)copyUI(lockReason,"Wallet locked: {reason} · {time}",{reason:state.lockReason,time:new Date(state.lockedAt).toLocaleTimeString()});else lockReason.textContent="";}
   const send = document.querySelector("#open-send");
   copyUI(send,state.authenticating ? "Unlocking…" : state.locked ? "Unlock to send" : "Send YNXT");
-  if(window.ynxWallet?.localAccountQA===true&&!state.locked&&!state.authenticating)send.textContent=document.documentElement.lang.startsWith('zh')?'转账草稿':'Transfer draft';
+  if(window.ynxWallet?.localAccountQA===true&&!state.locked&&!state.authenticating)send.textContent=document.documentElement.lang.startsWith('zh')?'核对转账':'Check transfer';
   send.disabled = !accountState?.initialized || state.authenticating || state.locked && !state.unlockAvailable;
   copyUI(detail,!accountState ? "Checking local Wallet protection…" : !accountState.passwordConfigured ? accountState.initialized ? "Existing accounts use OS protection. Set a local password to explicitly migrate all accounts." : "Set a local password to encrypt your Wallet before creating or importing accounts." : accountState.recoveryRequired ? "This account needs its offline backup. Public accounts remain visible; their previous keys are not silently replaced." : state.locked ? "Your local password encrypts this Wallet. Leaving the app, locking the screen or switching accounts cancels pending key operations." : "Review each request before approving. Wallet locks after two minutes or when it loses focus.");
 }

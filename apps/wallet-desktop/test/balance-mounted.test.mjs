@@ -41,12 +41,127 @@ test('sealed Wallet observation is opted into for each account, never a spendabl
   assert.match(h.get('#balance-status').textContent,/Account absent/);
   assert.doesNotMatch(h.get('#balance-status').textContent,/YNXT/);
 });
-function harness(){
+function labClock(){
+  let wall=1_700_000_000_000,mono=2000;
+  const listeners={},timers=new Set();
+  const h=harness(ctx=>{
+    ctx.window.ynxWallet.localAccountQA=ctx.window.ynxWallet.localLedger=true;
+    ctx.document.documentElement={lang:"zh-Hans"};
+    ctx.keyState={account,revision:3,locked:false,authenticating:false};
+    ctx.window.addEventListener=ctx.document.addEventListener=(name,listener)=>{listeners[name]=listener};
+    ctx.Date=class extends Date{static now(){return wall}};
+    ctx.performance={now:()=>mono};
+    ctx.setTimeout=(fn,delay)=>{const t={fn,due:mono+delay};timers.add(t);return t};
+    ctx.clearTimeout=t=>timers.delete(t);
+  });
+  const c=h.context;
+  function advance(by,wallBy=by){
+    mono+=by;wall+=wallBy;
+    for(const t of [...timers])if(mono>=t.due){timers.delete(t);t.fn()}
+  }
+  const response={ok:true,value:{kind:'isolated-ledger',account,transferEnabled:false,observation:{
+    owner:account,stateHeight:'58',balance:'127',nonce:'8',accountAbsent:false,accountAuthorized:false,
+    independentFinality:false,sourceAdmission:false}}};
+  const read=async(value=response,latency=0)=>{
+    const task=c.requestBalanceFromHome();
+    advance(latency);
+    h.requests.at(-1).resolve(value);
+    await task;
+  };
+  return {...h,c,read,advance,response,listeners,timers,status:()=>h.get('#balance-status').textContent};
+}
+test("local observation ages from request start, with no automatic requery or credit claim",async()=>{
+  const l=labClock();
+  await l.read(undefined,9000);
+  assert.match(l.status(),/127 YNXT/);
+  l.advance(20999);
+  assert.match(l.status(),/127 YNXT/);
+  l.advance(1);
+  assert.doesNotMatch(l.status(),/127|nonce/);
+  assert.match(l.status(),/已过期.*刷新/);
+  assert.equal(l.requests.length,1);
+  assert.equal(l.timers.size,0);
+  await l.read({...l.response,value:{...l.response.value,observation:{...l.response.value.observation,
+     accountAbsent:true,balance:null,nonce:null}}});
+  assert.match(l.status(),/未收录/);
+  l.advance(30000);
+  assert.match(l.status(),/已过期/);
+  assert.doesNotMatch(l.status(),/未收录|0 YNXT/);
+});
+test("sleep, backward wall clock and a late local response never refresh stale account data",async()=>{
+  const l=labClock();
+  await l.read();
+  l.advance(15,3600_000);
+  l.listeners.focus?.();
+  assert.match(l.status(),/已过期/);
+  await l.read();
+  l.advance(100,-30);
+  l.listeners.visibilitychange?.();
+  assert.doesNotMatch(l.status(),/127 YNXT/);
+  await l.read(undefined,31000);
+  assert.match(l.status(),/已过期/);
+  assert.doesNotMatch(l.status(),/127 YNXT|nonce/);
+  assert.equal(l.requests.length,3);
+});
+test("clearing, switching or a failed retry retires exactly the preceding observation",async()=>{
+  const l=labClock();
+  await l.read();
+  const old=[...l.timers][0];
+  assert.ok(old);
+  l.advance(100);
+  await l.read({ok:false});
+  const error=l.status();
+  assert.doesNotMatch(error,/127|nonce|0 YNXT|已过期/);
+  old.fn();
+  assert.equal(l.status(),error);
+  await l.read();
+  const previous=[...l.timers][0];
+  l.c.clearAssetBalance();l.c.activeAccount=other;l.c.keyState.account=other;
+  previous.fn();
+  assert.equal(l.status(),'');
+  assert.equal(l.timers.size,0);
+  l.listeners.focus?.();
+  assert.equal(l.requests.length,3);
+});
+test("receive checks only the open, ready, selected native address and uses the existing read-only path",async()=>{
+  const l=labClock(),c=l.c,sheet=l.get('#receive-sheet');
+  const address="ynx1"+"a".repeat(38);
+  let focused=0;
+  l.get('#refresh-balance').focus=()=>focused++;
+  Object.assign(sheet,{open:true,dataset:{receiveState:'loading',receiveFormat:'ynx'}});
+  c.accountState={account,ynxAccount:address};
+  const mismatch=()=>{c.checkReceivingAddressBalance();assert.equal(l.requests.length,0);assert.equal(focused,0)};
+  mismatch();
+  sheet.dataset.receiveState="ready";
+  mismatch();
+  l.get('#receive-address').value=address;
+  sheet.dataset.receiveFormat="evm";mismatch();sheet.dataset.receiveFormat="ynx";
+  c.keyState.locked=true;mismatch();c.keyState.locked=false;
+  c.keyState.authenticating=true;mismatch();c.keyState.authenticating=false;
+  c.keyState.account=other;mismatch();c.keyState.account=account;
+  c.activeAccount=other;mismatch();c.activeAccount=account;
+  c.window.ynxWallet.localLedger=false;mismatch();c.window.ynxWallet.localLedger=true;
+  const same=c.checkReceivingAddressBalance();
+  assert.equal(sheet.open,false);
+  assert.equal(focused,1);
+  assert.equal(l.requests.length,1);
+  c.checkReceivingAddressBalance();
+  l.requests[0].resolve(l.response);await same;
+  assert.match(l.status(),/127 YNXT/);assert.doesNotMatch(l.status(),/到账|已确认/);
+  assert.equal(l.requests.length,1);
+});
+test("local-only profile refuses a different balance response class",async()=>{
+  const l=labClock();await l.read(good(account));
+  assert.doesNotMatch(l.status(),/25 YNXT/);
+  for(const key of ['#balance-value','#asset-balance'])assert.equal(l.get(key).textContent,'—');
+});
+function harness(setup){
   const ids=new Set([...html.matchAll(/id="([^"]+)"/g)].map(m=>m[1])),nodes=new Map(),requests=[];
   const get=selector=>{assert.ok(ids.has(selector.slice(1)),selector);if(!nodes.has(selector))nodes.set(selector,{textContent:["#balance-value","#asset-balance"].includes(selector)?"—":"",value:"",hidden:false,disabled:false,open:false,close(){this.open=false},replaceChildren(){},addEventListener(){}});return nodes.get(selector)};
   const context={document:{querySelector:get},window:{ynxWallet:{balance:()=>new Promise((resolve,reject)=>requests.push({resolve,reject}))}},setInterval(){},setTimeout,clearTimeout,activeAccount:account,accountViewRevision:0,balanceRevision:0,accountState:{account,initialized:true},keyState:{locked:true},
     multichainUI:{render(){}},cctpUI:{invalidate(){},render(){}},originalRecoveryUI:null,desktopUI:{render(){}},aiTaskReviewObserver:{invalidate(){}},transferReviewSummaryUI:null,nativePayProductUI:null,desktopHistoryUI:null,deviceRegistrationUI:null,ideIdentityUI:null,projectControlUI:null,presentApproval(){},renderDeviceCreationStatus(){},refreshDeviceCreationStatus:async()=>{},reconcileAccountView(){},renderPermissionError,errorText:result=>result.error.message,invoiceUI:{clear(){}},invoiceQR:{invalidate(){}},contractUI:{clear(){}},receiveShareUI:{invalidate(){}},receiveCodeUI:{clear(){},refresh(){}},transactionHistoryUI:{clear(){},refresh(){}},invalidateWalletConnectSessions(){},invalidatePaymentInput(){},passwordUI:{render(){}},renderKeyDetail(){},refreshTransactions(){},clearTransactionResolution(){},setView(){},nativeAccountLabel:value=>value,
     accountTitle:get("#account-title"),accountDetail:get("#account-detail"),accountShort:get("#account-short"),signingShort:get("#signing-short"),createAccount:get("#create-account"),addAccount:get("#add-account"),accountList:get("#account-list"),transferReview:null};
+  setup?.(context);
   const start=source.indexOf("function clearAssetBalance("),refreshStart=source.indexOf("async function refreshAssets()"),end=source.indexOf('document.querySelector("#refresh-balance")',refreshStart);
   const renderStart=source.indexOf("function renderAccount(payload)"),renderEnd=source.indexOf('createAccount.addEventListener("click"',renderStart);
   assert.ok(refreshStart>=0&&end>refreshStart&&renderStart>=0&&renderEnd>renderStart);

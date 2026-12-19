@@ -201,3 +201,18 @@ test('live language changes preserve ready account and update receive controls',
  assert.equal(find(f.root,'receive-code-placeholder').children[1].textContent,'Earlier receiving request may still be running.');
  assert.equal(f.doc.getElementById('receive-address').value,'');assert.equal(f.doc.getElementById('copy-address').disabled,true);assert.equal(requests,0);
 });
+
+test('balance shortcut only appears for a ready native address on the local ledger, and clear removes the old address immediately',()=>{
+ const f=panel(),button=f.doc.createElement('button');button.id='check-receive-balance';button.hidden=true;f.root.append(button);
+ let calls=0;const unexpected=()=>calls++;
+ const presentation=mountDesktopReceiveDesign({canvas:f.canvas,onRetry:unexpected,onCompatibility:unexpected,onNative:unexpected});
+ presentation.format('ynx');presentation.state('ready',account);assert.equal(button.hidden,true);
+ f.doc.body.dataset.localLedger='true';
+ for(const state of ['loading','waiting','unavailable']){
+  presentation.state('ready',account);assert.equal(button.hidden,false);assert.equal(button.textContent,'回首页核对余额');
+  presentation.state(state);assert.equal(button.hidden,true);assert.equal(f.doc.getElementById('receive-address').value,'');
+  assert.equal(f.doc.getElementById('copy-address').disabled,true);
+ }
+ presentation.format('evm');presentation.state('ready',canonical);assert.equal(button.hidden,true);
+ assert.equal(calls,0);
+});

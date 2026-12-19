@@ -18,15 +18,33 @@ test("Desktop brand uses the exact original YNX graphic, preserving its wide asp
   }
 });
 
-test("Sidebar and every business or custody dialog retain the original YNX logo and Wallet name", async () => {
+test("Sidebar and every business or custody dialog retain the original YNX logo and Yank name", async () => {
   const html = await readFile(new URL("../src/index.html", import.meta.url), "utf8");
   const sidebar = html.match(/<[^>]+class="brand"[^>]*>[\s\S]*?<\/div>/)?.[0];
   assert.ok(sidebar);
   assert.match(sidebar, /src="ynx-logo\.png"/);
-  assert.match(sidebar, /Wallet/);
+  assert.match(sidebar, /<span>Yank<\/span>/);
   const dialogs = [...html.matchAll(/<dialog\b[^>]*>([\s\S]*?)<\/dialog>/g)];
   assert.ok(dialogs.length >= 10);
   for (const [whole, content] of dialogs) {
-    assert.match(content, /^<div class="dialog-brand"><img src="ynx-logo\.png" width="798" height="420" alt="Original YNX logo"><span>YNX Wallet<\/span><\/div>/, whole.slice(0, 90));
+    assert.match(content, /^<div class="dialog-brand"><img src="ynx-logo\.png" width="798" height="420" alt="Original YNX logo"><span>Yank<\/span><\/div>/, whole.slice(0, 90));
   }
+});
+
+test('Yank display strings keep the old lookup keys, protocol, raw details and merchant name intact',async()=>{
+  const {WALLET_COPY,renderWalletCopy}=await import('../src/wallet-locale.mjs');
+  for(const [language,copy] of Object.entries(WALLET_COPY)){
+    assert.ok(copy['Unlock Wallet'],language);
+    assert.ok(copy['Create Wallet with recovery phrase'],language);
+    for(const label of Object.values(copy))assert.doesNotMatch(label,/\b(?:YNX )?Wallet\b/,language);
+  }
+  assert.equal(WALLET_COPY['zh-Hans']['Lock Wallet'],'锁定 Yank');
+  assert.equal(WALLET_COPY.en['Unlock Wallet'],'Unlock Yank');
+  const node={textContent:''};
+  renderWalletCopy(node,'{name} · {hash}',{name:'YNX Wallet for WalletConnect',hash:'0xWallet'});
+  assert.equal(node.textContent,'YNX Wallet for WalletConnect · 0xWallet');
+  const html=await readFile(new URL('../src/index.html',import.meta.url),'utf8');
+  assert.match(html,/<title>Yank<\/title>/);
+  assert.match(html,/WalletConnect QR image/);
+  assert.doesNotMatch(html.replace(/data-wallet-copy="[^"]*"/g,''),/\b(?:YNX )?Wallet\b/);
 });

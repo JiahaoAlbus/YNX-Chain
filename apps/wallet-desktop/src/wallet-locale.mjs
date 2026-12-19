@@ -72,10 +72,39 @@ ar:'تحديث',
 id:'Segarkan'
 };
 keys.push('Refresh');for(const locale of WALLET_LOCALES)rows[locale]+='|'+refreshRows[locale];
+// Only brand the static catalog. Keys, protocol names (WalletConnect), user
+// input and parameters such as a merchant named “Wallet” stay byte-for-byte.
+const scannerHint=Object.freeze({
+  en:'Scan with a wallet that supports YNX Testnet.',
+  'zh-Hans':'请使用支持 YNX 测试网的钱包扫码。','zh-Hant':'請使用支援 YNX 測試網的錢包掃描。',
+  ja:'YNX Testnet 対応のウォレットでスキャンしてください。',ko:'YNX Testnet을 지원하는 지갑으로 스캔하세요.',
+  es:'Escanea con una billetera compatible con YNX Testnet.',fr:'Scannez avec un portefeuille compatible avec YNX Testnet.',
+  de:'Mit einer Geldbörse scannen, die YNX Testnet unterstützt.',pt:'Leia com uma carteira compatível com a YNX Testnet.',
+  ru:'Отсканируйте с помощью кошелька с поддержкой YNX Testnet.',ar:'امسح باستخدام محفظة تدعم YNX Testnet.',
+  id:'Pindai dengan dompet yang mendukung YNX Testnet.'
+});
+const accountCreation=Object.freeze({
+  en:['Create account','Create an account with a recovery phrase'],es:['Crear cuenta','Crear una cuenta con una frase de recuperación'],
+  fr:['Créer un compte','Créer un compte avec une phrase de récupération'],de:['Konto erstellen','Konto mit Wiederherstellungsphrase erstellen'],
+  pt:['Criar conta','Criar uma conta com uma frase de recuperação'],id:['Buat akun','Buat akun dengan frasa pemulihan']
+});
+function productLabel(locale,key,text){
+  if(key==='Scan with a Wallet that supports YNX Testnet.')return scannerHint[locale];
+  if(key==='Create Wallet')return accountCreation[locale]?.[0]??text;
+  if(key==='Create Wallet with recovery phrase')return accountCreation[locale]?.[1]??text;
+  if(locale==='en'){
+    text=text.replaceAll('this Wallet','this Yank profile').replaceAll('your Wallet','your Yank profile')
+      .replaceAll('encrypted Wallet','encrypted Yank profile').replaceAll('saved Wallet and','saved Yank profile and')
+      .replaceAll('backup or saved Wallet','backup or saved Yank profile');
+  }
+  return text.replace(/\b(?:YNX )?Wallet\b/g,'Yank');
+}
 export const WALLET_COPY = Object.freeze(Object.fromEntries(WALLET_LOCALES.map(locale=>{
   const values=rows[locale].split("|");
   if(values.length!==keys.length||values.some(value=>!value))throw Error(`Incomplete Wallet copy: ${locale}`);
-  return [locale,Object.freeze({...Object.fromEntries(keys.map((key,index)=>[key,values[index]])),...TRANSFER_COPY[locale],...TRANSFER_ERROR_COPY[locale],...POLICY_FAILURE_COPY[locale],[NATIVE_AMOUNT_DRAFT_KEY]:NATIVE_AMOUNT_DRAFT_COPY[locale],[NATIVE_AMOUNT_RANGE_KEY]:NATIVE_AMOUNT_RANGE_COPY[locale],[POLICY_UNAVAILABLE_KEY]:POLICY_UNAVAILABLE_COPY[locale],...RECIPIENT_COPY[locale],...RECOVERY_COPY[locale],...PASSWORD_COPY[locale],...ACCOUNT_LABEL_COPY[locale],...ACCOUNT_STATE_COPY[locale],...RECEIVE_COPY[locale],...BACKUP_COPY[locale],...FLOW_NOTICE_COPY[locale],...TRANSACTION_COPY[locale],...RECEIPT_COPY[locale],...HISTORY_COPY[locale],...TRANSACTION_NOTICE_COPY[locale],...PAY_COPY[locale],...INVOICE_REFERENCE_COPY[locale],...PAY_NOTICE_COPY[locale],...PERMISSION_COPY[locale],...BALANCE_COPY[locale],...SESSION_COPY[locale],...CAMERA_COPY[locale],...CONTRACT_COPY[locale],...DIAGNOSTIC_COPY[locale],...MNEMONIC_COPY[locale],...FAMILY_COPY[locale],...BUILD_INFO_COPY[locale]})];
+  const catalog={...Object.fromEntries(keys.map((key,index)=>[key,values[index]])),...TRANSFER_COPY[locale],...TRANSFER_ERROR_COPY[locale],...POLICY_FAILURE_COPY[locale],[NATIVE_AMOUNT_DRAFT_KEY]:NATIVE_AMOUNT_DRAFT_COPY[locale],[NATIVE_AMOUNT_RANGE_KEY]:NATIVE_AMOUNT_RANGE_COPY[locale],[POLICY_UNAVAILABLE_KEY]:POLICY_UNAVAILABLE_COPY[locale],...RECIPIENT_COPY[locale],...RECOVERY_COPY[locale],...PASSWORD_COPY[locale],...ACCOUNT_LABEL_COPY[locale],...ACCOUNT_STATE_COPY[locale],...RECEIVE_COPY[locale],...BACKUP_COPY[locale],...FLOW_NOTICE_COPY[locale],...TRANSACTION_COPY[locale],...RECEIPT_COPY[locale],...HISTORY_COPY[locale],...TRANSACTION_NOTICE_COPY[locale],...PAY_COPY[locale],...INVOICE_REFERENCE_COPY[locale],...PAY_NOTICE_COPY[locale],...PERMISSION_COPY[locale],...BALANCE_COPY[locale],...SESSION_COPY[locale],...CAMERA_COPY[locale],...CONTRACT_COPY[locale],...DIAGNOSTIC_COPY[locale],...MNEMONIC_COPY[locale],...FAMILY_COPY[locale],...BUILD_INFO_COPY[locale]};
+  for(const key of Object.keys(catalog))catalog[key]=productLabel(locale,key,catalog[key]);
+  return [locale,Object.freeze(catalog)];
 })));
 export function systemWalletLocale(languages=[]) {
   for(const tag of languages){if(typeof tag!=="string")continue;const value=tag.toLowerCase();if(value.startsWith("zh"))return /(?:hant|tw|hk|mo)/.test(value)?"zh-Hant":"zh-Hans";const locale=WALLET_LOCALES.find(item=>value===item.toLowerCase()||value.startsWith(item.toLowerCase()+"-"));if(locale)return locale}

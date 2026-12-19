@@ -159,7 +159,7 @@ const configuredRpcUrl = process.env.YNX_WALLET_RPC_URL;
 const rpcUrl = configuredRpcUrl || CANONICAL_RPC_URL;
 const evidencePath = process.env.YNX_WALLET_EVIDENCE_PATH;
 let mainWindow;
-let walletWindowTitle=app.isPackaged?"YNX Wallet":"YNX Wallet · 测试构建 / QA · 源码未验证";
+let walletWindowTitle=app.isPackaged?"Yank":"Yank · 测试构建 / QA · 源码未验证";
 let authorizationController;
 let walletClient=null,walletManagement=null,localInbox=null,unclaimedWalletReturn=null;
 let protocolReady = false;
@@ -1533,7 +1533,7 @@ if (singleInstanceLock) app.whenReady().then(async () => {
     projectId: pairConfig?.projectId,
     storagePath: path.join(app.getPath("userData"), "walletconnect", "sdk-store"),
     configurationError: pairConfigurationError,
-    metadata: { name: "YNX Wallet", description: "YNX Testnet self-custody Wallet", url: "https://wallet.ynxweb4.com", icons: ["https://www.ynxweb4.com/ynx-icon-512.png"], redirect: { native: "ynxwallet://wc" } }
+    metadata: { name: "Yank", description: "YNX Testnet self-custody Wallet", url: "https://wallet.ynxweb4.com", icons: ["https://www.ynxweb4.com/ynx-icon-512.png"], redirect: { native: "ynxwallet://wc" } }
   });
   const operatorItem=app.isPackaged&&!localAccountQA&&process.platform==='darwin'
     ?publisherItem({keyAccess,vault:passwordVault,userData,dialog,getWindow:()=>mainWindow}):null;

@@ -10,8 +10,8 @@ for(const packaged of [true,false])test(`runtime brand uses original icon and ac
   const Menu={buildFromTemplate:value=>value,setApplicationMenu:value=>calls.menu=value},nativeImage={createFromPath:value=>{calls.path=value;return icon}};
   let fingerprintCalls=0;
   const branding=configureWalletRuntimeBranding({app,Menu,nativeImage,directory:"/tmp/locale-source/apps/wallet-desktop/src",sourceFingerprint:()=>{fingerprintCalls++;return "ab".repeat(32)}});
-  assert.equal(calls.name,"YNX Wallet");assert.equal(calls.icon,icon);assert.match(calls.path,/src\/icon.png$/);assert.equal(calls.menu[0].label,"YNX Wallet");assert.equal(calls.about.applicationVersion,"0.6.8");
-  assert.equal(branding.title,packaged?"YNX Wallet":"YNX Wallet · 测试构建 / QA · abababababab");assert.equal(calls.about.copyright.includes("Not an official release"),!packaged);assert.equal(fingerprintCalls,packaged?0:1);if(!packaged){assert.match(calls.about.copyright,/Source: locale-source/);assert.match(calls.about.copyright,/Owned app source SHA256: (ab){32}/);assert.match(calls.about.applicationName,/测试构建/)}
+  assert.equal(calls.name,"Yank");assert.equal(calls.icon,icon);assert.match(calls.path,/src\/icon.png$/);assert.equal(calls.menu[0].label,"Yank");assert.equal(calls.about.applicationVersion,"0.6.8");
+  assert.equal(branding.title,packaged?"Yank":"Yank · 测试构建 / QA · abababababab");assert.equal(calls.about.copyright.includes("Not an official release"),!packaged);assert.equal(fingerprintCalls,packaged?0:1);if(!packaged){assert.match(calls.about.copyright,/Source: locale-source/);assert.match(calls.about.copyright,/Owned app source SHA256: (ab){32}/);assert.match(calls.about.applicationName,/测试构建/)}
 });
 
 test("QA source fingerprint identifies actual public app bytes, not folder names or custody files",()=>{
@@ -45,6 +45,6 @@ test("activation, authorization completion and page-title changes retain the com
   const main=readFileSync(new URL("../src/main.mjs",import.meta.url),"utf8");
   assert.match(main,/walletWindowTitle=branding\.title/);
   assert.equal((main.match(/mainWindow\.setTitle\(walletWindowTitle\)/g)??[]).length,2);
-  assert.doesNotMatch(main,/mainWindow\.setTitle\("YNX Wallet"/);
+  assert.doesNotMatch(main,/mainWindow\.setTitle\("Yank"/);
   assert.match(main,/page-title-updated[\s\S]*?window\.setTitle\(branding\.title\)/);
 });

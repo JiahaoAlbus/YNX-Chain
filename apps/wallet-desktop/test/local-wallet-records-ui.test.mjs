@@ -245,3 +245,57 @@ test('QA cannot adopt an old payment page from a replaced store even for the sam
  wait.resolve([payment]);
  await assert.rejects(pending,/STALE_PAYMENT_STORE/);
 });
+
+test('payment lookup finds the exact unknown refund before a full page of similar local references',async()=>{
+ const hash=n=>'0x'+n.toString(16).padStart(64,'0');
+ const original={...payment,merchant:account,kind:'invoice_refund',refundId:'refund-1',operationId:'Op_1',
+   amount:'30',hash:hash(1000),nativeHash:hash(2000),settlementNativeHash:hash(3000),queryPacketSaved:true};
+ const similar=Array.from({length:20},(_,i)=>({...original,refundId:'refund-'+(100+i),operationId:'Op_'+(100+i),
+   hash:hash(100+i),nativeHash:hash(200+i),amount:'1'}));
+ const f=fixture({payments:()=>[...similar,original]});
+ await f.get('open-payment-records').emit('click');
+ const list=f.get('local-payments-list'),input=f.get('local-payments-search'),more=f.get('local-payments-more');
+ assert.equal(list.children.length,20);
+ assert.ok(!text(list).includes(original.hash));
+ input.value=original.refundId;input.emit('input');
+ assert.ok(text(list.children[0]).includes(original.hash),'An exact original refund must not be hidden behind partial hits');
+ assert.match(text(list.children[0].children[0]),/Exact match · Refund ID/);
+ assert.match(text(list.children[0]),/Result unknown · do not repeat/);
+ assert.match(text(list.children[1].children[0]),/Partial match/);
+ assert.equal(more.hidden,false);more.emit('click');
+ assert.equal(list.children.length,21);
+ for(const [i,row] of similar.entries())assert.ok(text(list.children[i+1]).includes(row.hash));
+ input.value='  '+original.operationId+'  ';input.emit('input');
+ assert.match(text(list.children[0].children[0]),/Exact match · Operation ID/);
+ list.children[0].open=true;
+ await f.get('local-payments-refresh').emit('click');
+ assert.equal(list.children[0].open,true);assert.ok(text(list.children[0]).includes(original.nativeHash));
+ input.value=original.operationId.toLowerCase();input.emit('input');assert.equal(list.children.length,0);
+ assert.deepEqual(f.calls,[['local-payment-records'],['local-payment-records']]);
+});
+
+test('payment lookup distinguishes a referenced payment hash from its unknown refunds without inferring net receipts',async()=>{
+ const settlementNativeHash='0x'+'b'.repeat(64);
+ const first={...payment,merchant:account,kind:'invoice_refund',refundId:'part-1',operationId:'op_a',
+   amount:'30',nativeHash:'0x'+'a'.repeat(64),settlementNativeHash,submissionPacketSaved:true};
+ const secondPart={...first,refundId:'part-2',operationId:'op_b',amount:'10',hash:'0x'+'d'.repeat(64),nativeHash:'0x'+'e'.repeat(64)};
+ const f=fixture({payments:()=>[first,secondPart]});
+ f.doc.documentElement.lang='zh-Hans';
+ await f.get('open-payment-records').emit('click');
+ const list=f.get('local-payments-list'),input=f.get('local-payments-search');
+ input.value=settlementNativeHash;input.emit('input');
+ assert.equal(list.children.length,2);
+ for(const item of list.children){
+   assert.match(text(item.children[0]),/完全匹配 · 原付款原生哈希/);
+   assert.match(text(item.children[0]),/结果未知 · 请勿重复操作/);
+   assert.doesNotMatch(text(item),/已到账|净支付|累计退款/);
+ }
+ input.value=secondPart.nativeHash;input.emit('input');
+ assert.equal(list.children.length,1);
+ assert.match(text(list.children[0].children[0]),/完全匹配 · 原生哈希/);
+ assert.ok(text(list).includes(secondPart.hash));
+ input.value='';input.emit('input');
+ assert.doesNotMatch(text(list),/部分匹配|完全匹配/);
+ assert.deepEqual(f.calls,[['local-payment-records']]);
+ f.win.emit('blur');assert.equal(list.children.length,0);assert.equal(input.value,'');
+});

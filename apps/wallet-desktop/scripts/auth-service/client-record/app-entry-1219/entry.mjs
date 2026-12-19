@@ -5,12 +5,13 @@ import {execFileSync} from 'node:child_process';
 import {realpathSync,lstatSync,mkdirSync,readdirSync,readFileSync,readlinkSync,writeFileSync} from 'node:fs';
 import {dirname,join,resolve} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
+import {displayName,iconFile,verifyIcon} from './icon.mjs';
 import {assertNativeOnlyPackageProfile,isNativeOnlyExcludedRuntime} from '../../../release-provenance.mjs';
 
 // Use the same reviewed version as the guard that actually runs at startup.
 // Never import staged JavaScript to discover a version or infer one from the app.
 const guardName='src/packaged-device-lab.mjs';
-const expectedGuard='14d4b3d0b707a8c7f51c97e0c650e7b78c388a2dbd3bec34c1b74d445fcd11bb';
+const expectedGuard='0ab53f33756e0d2f889588f79950b210086fd1fb78a0d1865932d14b71f35bd7';
 const guard=readFileSync(new URL('../../../../src/packaged-device-lab.mjs',import.meta.url));
 if(createHash('sha256').update(guard).digest('hex')!==expectedGuard)throw Error('DEVICE_LAB_GUARD_SOURCE');
 const match=/^export const deviceLabVersion='((\d+\.\d+\.\d+)-testnet\.([1-9]\d{0,5}))';$/m.exec(guard.toString('utf8'));
@@ -109,11 +110,13 @@ export function verifyBundle(appRoot){
  const actual=JSON.parse(execFileSync('/usr/bin/plutil',['-convert','json','-o','-','--','-'],{
   input:plist,cwd:'/',env:{PATH:'/usr/bin:/bin',LC_ALL:'C',HOME:'/var/empty'},timeout:5000}));
  check(actual.CFBundleIdentifier===id&&actual.CFBundleExecutable===productName&&actual.CFBundleName===productName&&
+  actual.CFBundleDisplayName===displayName&&actual.CFBundleIconFile===iconFile&&
   actual.CFBundleShortVersionString===shortVersion&&actual.CFBundleVersion===buildNumber&&
   actual.CFBundlePackageType==='APPL'&&!actual.LSUIElement&&!actual.LSBackgroundOnly,'DEVICE_LAB_IDENTITY');
  const report=verifyEntry(resources);
+ const iconSHA256=verifyIcon(file(join(resources,iconFile)),file(join(resources,'apps/wallet-desktop/src/icon.png')));
  check(file(path).equals(plist)&&file(exe).equals(proc),'DEVICE_LAB_BUNDLE_CHANGED');
- return {...report,id,plistSHA256:sha(plist),executableSHA256:sha(proc)};
+ return {...report,id,iconSHA256,plistSHA256:sha(plist),executableSHA256:sha(proc)};
 }
 if(import.meta.main)try{
  const [verb,path]=process.argv.slice(2),commands={create:createEntry,verify:verifyEntry,bundle:verifyBundle};

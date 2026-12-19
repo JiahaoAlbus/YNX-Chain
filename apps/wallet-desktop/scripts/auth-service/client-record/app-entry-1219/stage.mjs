@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {lstatSync,realpathSync,renameSync,readFileSync,writeFileSync,readdirSync} from 'node:fs';
 import {isDeepStrictEqual} from 'node:util';
 import {createEntry,verifyBundle,productName,id,shortVersion,buildNumber} from './entry.mjs';
+import {displayName,iconFile,packIcon} from './icon.mjs';
 import {copyVerifier,auditBase,clientNodePath} from '../compiled-release-1219/graph.mjs';
 import {adhocOnly,sealLocalCopy,verifyLocalSeal} from '../../../qa-mac/local-seal.mjs';
 import {verifyInstalledDevNative} from '../../../install-dev-native-component.mjs';
@@ -24,7 +25,7 @@ function plistFromFile(source,path){
  const obj=JSON.parse(run('plutil',['-convert','json','-o','-',source]));
  check(obj.CFBundleIdentifier==='com.github.Electron'&&obj.CFBundleShortVersionString==='42.10.0'&&
        obj.CFBundleExecutable==='Electron'&&!obj.CFBundleURLTypes,'PLIST_BASE');
- Object.assign(obj,{CFBundleName:productName,CFBundleDisplayName:productName,CFBundleIdentifier:id,
+ Object.assign(obj,{CFBundleName:productName,CFBundleDisplayName:displayName,CFBundleIconFile:iconFile,CFBundleIdentifier:id,
   CFBundleExecutable:productName,CFBundleShortVersionString:shortVersion,CFBundleVersion:buildNumber,
   NSCameraUsageDescription:'仅在你选择扫码时读取 YNX 收款码。Scan a YNX receive code only when you choose Scan.'});
  for(const k of ['NSAudioCaptureUsageDescription','NSBluetoothAlwaysUsageDescription',
@@ -36,7 +37,7 @@ function inside(folder){
    lstatSync(folder).uid===process.getuid()&&!(lstatSync(folder).mode&0o022),'OWNED_FOLDER');
 }
 export function buildDeviceLab(destination,staged,observation,node){
- const original=join(staged,'engine/Electron.app'),bundle=join(destination,productName+'.app');
+ const original=join(staged,'engine/Electron.app'),bundle=join(destination,displayName+'.app');
  check(staged===join(destination,'YNX Wallet Account QA.app/Contents/Resources')&&
    process.getuid()>0&&process.getuid()===process.geteuid()&&
    !destination.startsWith('/Applications/')&&!destination.startsWith('/Library/')&&
@@ -58,6 +59,8 @@ export function buildDeviceLab(destination,staged,observation,node){
  const q=join(c,'Info.plist'),orig=join(staged,'engine/original.plist');
  move(q,orig);
  plistFromFile(orig,q);
+ move(join(r,'electron.icns'),join(staged,'engine/electron.icns'));
+ const iconSHA256=packIcon(join(r,'apps/wallet-desktop/src/icon.png'),join(staged,'engine'),join(r,iconFile));
  const graph=copyVerifier(r,node);
  writeFileSync(join(r,'device-lab.observation'),observation,{flag:'wx',mode:0o444});
  writeFileSync(join(r,'device-lab.sha256'),sha(observation),{flag:'wx',mode:0o444});
@@ -72,6 +75,7 @@ export function buildDeviceLab(destination,staged,observation,node){
  verifyLocalSeal(bundle);
  verifyLocalSeal(join(r,clientNodePath),false);
  const after=verifyBundle(bundle);
+ check(after.iconSHA256===iconSHA256,'ICON_DRIFT');
  for(const k of Object.keys(before))check(isDeepStrictEqual(before[k],after[k]),'ENTRY_DRIFT');
  check(isDeepStrictEqual(graph,auditBase(r,join(r,clientNodePath)))&&
    readFileSync(join(r,'device-lab.observation'),'utf8')===observation,'RESOURCE_DRIFT');

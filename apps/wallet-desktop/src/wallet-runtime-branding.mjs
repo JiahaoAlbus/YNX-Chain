@@ -20,13 +20,13 @@ export function configureWalletRuntimeBranding({app,Menu,nativeImage,directory,o
   let fingerprint;
   if(qa)try{const value=sourceFingerprint(directory);if(/^[0-9a-f]{64}$/.test(value))fingerprint=value}catch{}
   const qaLabel="测试构建 / QA",sourceLabel=fingerprint?fingerprint.slice(0,12):"源码未验证";
-  app.setName("YNX Wallet");
-  app.setAboutPanelOptions({applicationName:qa?`YNX Wallet · ${qaLabel}`:"YNX Wallet",applicationVersion:app.getVersion(),iconPath:path.join(directory,"icon.png"),copyright:qa?`Local QA · Not an official release\nSource: ${source}\nOwned app source SHA256: ${fingerprint??"NOT_VERIFIED"}\nNot a dependency or release attestation`:"YNX Chain"});
+  app.setName("Yank");
+  app.setAboutPanelOptions({applicationName:qa?`Yank · ${qaLabel}`:"Yank",applicationVersion:app.getVersion(),iconPath:path.join(directory,"icon.png"),copyright:qa?`Local QA · Not an official release\nSource: ${source}\nOwned app source SHA256: ${fingerprint??"NOT_VERIFIED"}\nNot a dependency or release attestation`:"YNX Chain"});
   app.dock?.setIcon(icon);
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    {label:"YNX Wallet",submenu:[{role:"about",label:"About YNX Wallet"},{type:"separator"},{role:"hide"},{role:"hideOthers"},{role:"unhide"},{type:"separator"},{role:"quit",label:"Quit YNX Wallet"}]},
+    {label:"Yank",submenu:[{role:"about",label:"About Yank"},{type:"separator"},{role:"hide"},{role:"hideOthers"},{role:"unhide"},{type:"separator"},{role:"quit",label:"Quit Yank"}]},
     ...(app.isPackaged&&operatorItem?[operatorItem]:[]),
     {role:"editMenu"},{role:"viewMenu"},{role:"windowMenu"}
   ]));
-  return Object.freeze({title:qa?`YNX Wallet · ${qaLabel} · ${sourceLabel}`:"YNX Wallet",icon});
+  return Object.freeze({title:qa?`Yank · ${qaLabel} · ${sourceLabel}`:"Yank",icon});
 }
