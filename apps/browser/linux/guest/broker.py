@@ -19,7 +19,22 @@ sys.path.insert(0, str(BASE))
 from guest import host_link
 from guest.chain import Coupling
 from guest.proxy import Relay, PORTS, verify_https
-from guest.route import BIND, MODES, activated_socket, network_path, peer, cookie, uptime
+from guest.route import BIND, MODES, activated_socket, network_path, peer, cookie, uptime, tor_bootstrap_hint
+
+
+def session_options(mode, transport, base=BASE):
+    if transport != "nym":
+        return ("--bootstrap-timeout", "420", "--reuse-public-directory")
+    # An explicit distribution option, only for standalone Nym. No runtime
+    # environment override, alternate origin, format retry or route fallback.
+    options = ("--session-seconds", "3600")
+    marker = base / "nym-described-binary"
+    if mode == "nym" and (marker.exists() or marker.is_symlink()):
+        if (marker.is_symlink() or not marker.is_file() or marker.stat().st_size != 8
+                or marker.read_bytes() != b"bincode\n"):
+            raise RuntimeError("invalid_described_format")
+        options += ("--directory-format", "bincode")
+    return options
 
 
 def receive_listener(control, mode, address=BIND):
@@ -188,6 +203,7 @@ class Broker:
         self.progress = 0
         self.directory_hint = self.rollover_at = None
         self.phase = ""
+        self.tor_bootstrap = None
         self.reason = ""
         self.relay = Relay(mode, self.ready, self.identity, bridge_target)
         self.session_base = 0
@@ -201,6 +217,7 @@ class Broker:
         self.network = None
         self.watch_host = mode != "standard" and host_link.required()
         self.host_key = None
+        self.host_detail = None
         self.last_link = 0.0
         self.nonce = 0
         self.proof = None
@@ -265,6 +282,10 @@ class Broker:
                 packet["directory"] = self.directory_hint
             if self.state == "blocked" and self.reason == "directory_rollover" and self.rollover_at:
                 packet["next_epoch"] = self.rollover_at
+        if self.transport == "tor" and self.state == "bootstrapping" and self.tor_bootstrap:
+            packet["tor_bootstrap"] = self.tor_bootstrap
+        if self.reason == "host_link_lost" and self.host_detail:
+            packet["host_detail"] = self.host_detail
         blob = json.dumps(packet).encode("ascii")
         try:
             if self.channel.send(blob, socket.MSG_NOSIGNAL) != len(blob):
@@ -291,8 +312,15 @@ class Broker:
             self.relay.stop()
             if self.coupling:
                 self.coupling.revoke()
+            detail = {}
+            if reason == "host_link_lost":
+                # Already revoked above. Diagnostics cannot hold a route open.
+                with suppress(OSError, ValueError):
+                    self.host_detail = host_link.failure_reason()
+                if self.host_detail:
+                    detail["host_detail"] = self.host_detail
             log("stop", mode=self.mode, reason=reason,
-                connections=self.relay.total, rejected=self.relay.rejected)
+                connections=self.relay.total, rejected=self.relay.rejected, **detail)
 
     def begin(self, ticket=None):
         if (self.unsafe or self.closing.is_set()
@@ -315,8 +343,10 @@ class Broker:
         self.nonce += 1
         self.session_base = self.relay.total
         self.progress, self.reason, self.phase = 0, "", ""
+        self.tor_bootstrap = None
         self.directory_hint = self.rollover_at = None
         self.last_transport = 0.0
+        self.host_detail = None
         self.host_key = host_link.snapshot() if self.watch_host else None
         self.last_link = 0.0
         self.mark("starting")
@@ -494,6 +524,8 @@ class Broker:
                     return
                 if state in ("starting", "bootstrapping") and self.state not in ("ready", "checking"):
                     phase = msg.get("phase")
+                    if self.transport == "tor":
+                        self.tor_bootstrap = tor_bootstrap_hint(msg.get("tor_bootstrap"))
                     if phase != "directory" or msg.get("reason") == "directory_publication_pending":
                         self.directory_hint = None
                     allowed_phases = (("initializing", "bridge", "relay", "handshake", "directory",
@@ -551,8 +583,7 @@ class Broker:
                 self.stop("transport_unavailable")
                 return
             root = "/run/ynx-" + self.mode
-            options = (("--session-seconds", "3600") if self.transport == "nym"
-                       else ("--bootstrap-timeout", "420", "--reuse-public-directory"))
+            options = session_options(self.mode, self.transport)
             role = {"chain": ("--via-nym",), "uplink": ("--chain-upstream",)}.get(self.mode, ())
             if self.mode == "nym" and self.reply_isolated:
                 role += ("--new-reply-session",)

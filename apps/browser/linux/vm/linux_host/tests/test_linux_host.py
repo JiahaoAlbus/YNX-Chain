@@ -254,6 +254,9 @@ class FilesystemTests(unittest.TestCase):
             common.digest(hard)
         directory = self.root / 'public'
         directory.mkdir(mode=0o755)
+        # A restrictive packaging umask can otherwise silently create 0700.
+        directory.chmod(0o755)
+        self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o755)
         with self.assertRaises(ValueError):
             common.private_dir(directory)
         self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o755)
@@ -495,12 +498,31 @@ class CommandTests(unittest.TestCase):
         self.assertIn('serial=YNXPROFILES1', text)
         self.assertIn('org.ynx.browser.link', text)
         self.assertIn('netdev=usernet,addr=0x04', text)
+        self.assertIn('virtio-net-pci,netdev=usernet,addr=0x04,romfile=', argv)
         self.assertIn('window-close=off', text)
         self.assertIn('readonly=on,file=/code', text)
         for forbidden in ('hostfwd=', '-virtfs', '-fsdev', '-spice', '-vnc', '-gdb', '-enable-kvm', 'accel=kvm:tcg'):
             self.assertNotIn(forbidden, text)
         self.assertEqual(argv[argv.index('-accel') + 1], 'kvm')
         self.assertNotIn('file=/base', text)
+
+    def test_launch_failure_is_a_cli_error_but_does_not_poison_status(self):
+        with tempfile.TemporaryDirectory(dir=TEST_ROOT) as directory:
+            record = {'session': directory, 'exitCode': 1}
+            problem = b'failed to find romfile "efi-virtio.rom"\n\x1b[1mUNTRUSTED'
+            (Path(directory) / 'qemu-stderr.log').write_bytes(problem)
+            err, out = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                with self.assertRaises(SystemExit) as failure:
+                    launcher.report('run', record)
+                self.assertEqual(failure.exception.code, 1)
+                self.assertEqual(json.loads(out.getvalue()), record)
+                self.assertIn('ipxe-qemu', err.getvalue())
+                self.assertNotIn('UNTRUSTED', err.getvalue())
+                launcher.report('status', {'lastSession': record})
+                launcher.report('run', {'session': directory, 'exitCode': 0})
+                with self.assertRaises(SystemExit):
+                    launcher.report('run', {'session': directory, 'exitCode': -9})
 
     def test_drive_paths_escape_commas_not_shell(self):
         argv = launcher.command('/qemu', 'kvm', 'host', '/code,1', '/vars', '/overlay', '/profile', '/pulse', '/control')

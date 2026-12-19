@@ -10,6 +10,9 @@ Linux 版与同版本 Mac 启动器共用相同的 Debian 系统镜像与空资�
 
 需要普通 Linux 桌面账户、Python 3.10+ 标准库、已由可信来源安装的官方 QEMU 8.2+：
 `qemu-system-aarch64`（GTK 图形显示及用户网络支持）、`qemu-img`、ARM64 UEFI 固件。
+Debian 13 对应 `qemu-system-arm qemu-system-gui qemu-utils qemu-efi-aarch64`。
+使用旧版 81.16.1.1 时还需要 `ipxe-qemu` 提供的 `efi-virtio.rom`。
+新版仅从本地磁盘引导，虚拟网卡无需 PXE 固件。启动失败时保留会话日志并返回非零退出码。
 工具不会下载、安装依赖、请求 sudo、修改 /dev/kvm 权限或改系统保护。
 ARM64 推荐已向当前用户开放的 /dev/kvm。x86_64 仅可显式 `--allow-tcg` 软件模拟 ARM64，可能非常缓慢。
 请在运行前保留至少镜像大小加 3 GiB 空间、至少约 3 GiB 可用内存；共享主机勿挤占其他任务。

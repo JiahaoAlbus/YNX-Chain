@@ -1,5 +1,6 @@
 """SOCKS5 in the VM. Standard resolves here. Privacy modes forward the hostname."""
 import asyncio
+import errno
 import ipaddress
 import socket
 import ssl
@@ -14,34 +15,65 @@ _REJECT = b"\x05\x02\x00\x01" + bytes(6)
 _OK = b"\x05\x00\x00\x01" + bytes(6)
 
 
+class SocksFailure(OSError):
+    """A fixed, non-identifying failure; None means no CONNECT reply is due."""
+    def __init__(self, rep, category):
+        super().__init__(category)
+        self.rep = rep
+        self.category = category
+
+
+def direct_failure(error):
+    # These are destination connect errors, never errors reaching our proxy.
+    # DNS and local deadlines have no unambiguous RFC 1928 REP of their own.
+    if isinstance(error, socket.gaierror):
+        return SocksFailure(1, "dns_failed")
+    if isinstance(error, TimeoutError):
+        return SocksFailure(1, "deadline")
+    rep = {errno.ENETUNREACH: 3, errno.EHOSTUNREACH: 4,
+           errno.ECONNREFUSED: 5}.get(error.errno, 1)
+    return SocksFailure(rep, "destination_connect")
+
+
 async def target(reader, writer, mode):
     # SOCKS5 CONNECT only. No BIND, UDP ASSOCIATE or local DNS for privacy modes.
     version, n = await reader.readexactly(2)
     if version != 5 or not n or 0 not in await reader.readexactly(n):
         writer.write(b"\x05\xff")
-        raise ValueError("expected SOCKS5")
+        raise SocksFailure(None, "client_negotiation")
     writer.write(b"\x05\x00")
     await writer.drain()
     head = await reader.readexactly(4)
-    if head[:3] != b"\x05\x01\x00":
-        raise ValueError("expected CONNECT")
+    if head[0] != 5 or head[2] != 0:
+        raise SocksFailure(1, "client_protocol")
+    if head[1] != 1:
+        raise SocksFailure(7, "unsupported_command")
     if head[3] == 3:
         n, = await reader.readexactly(1)
         raw = (await reader.readexactly(n)).decode("ascii")
     elif mode == "standard" and head[3] in (1, 4):
         raw = str(ipaddress.ip_address(await reader.readexactly(4 if head[3] == 1 else 16)))
+    elif head[3] in (1, 4):
+        raise SocksFailure(2, "local_policy")
     else:
-        raise ValueError("expected remote name")
+        raise SocksFailure(8, "unsupported_address")
+    try:
+        ip = ipaddress.ip_address(raw)
+    except ValueError:
+        pass
+    else:
+        if mode != "standard" or not ip.is_global or ip.is_multicast:
+            raise SocksFailure(2, "local_policy")
     name = normalize_host(raw)
     if name.endswith(".onion") and mode not in ("tor", "chain"):
-        raise ValueError("onion requires Tor")
+        raise SocksFailure(2, "local_policy")
     if mode != "standard":
         try:
             ipaddress.ip_address(name)
         except ValueError:
             pass
         else:
-            raise ValueError("IP addresses are not allowed here")
+            raise SocksFailure(2, "local_policy")
     port = int.from_bytes(await reader.readexactly(2), "big")
     if not port:
         raise ValueError("empty port")
@@ -76,7 +108,10 @@ async def standard(name, port):
     # Reject non-global destinations after resolution, then connect numerically.
     if normalize_host(name).endswith(".onion"):
         raise ValueError("unexpected onion name")
-    endpoints = await resolve_public(name, port)
+    try:
+        endpoints = await resolve_public(name, port)
+    except OSError as error:
+        raise direct_failure(error) from None
     candidates = []
     for family, _, _, _, address in endpoints:
         ip = ipaddress.ip_address(address[0])
@@ -84,7 +119,7 @@ async def standard(name, port):
                 and (family, address[0]) not in candidates):
             candidates.append((family, address[0]))
     if not candidates:
-        raise OSError("no global endpoint")
+        raise SocksFailure(2, "local_policy")
     # Keep browser latency bounded on IPv4-only uplinks.
     async def attempt(family, host):
         return await asyncio.open_connection(host, port, family=family, flags=socket.AI_NUMERICHOST)
@@ -95,6 +130,7 @@ async def standard(name, port):
         order.append(candidates.pop(j))
     jobs = []
     chosen = None
+    failures = []
     try:
         # A fast network-unreachable response must not charge every new
         # resource a full fallback delay. Stagger only pending connections.
@@ -110,9 +146,13 @@ async def standard(name, port):
                 try:
                     chosen = item.result()
                     return chosen
-                except OSError:
-                    pass
-        raise OSError("connection failed")
+                except OSError as error:
+                    failures.append(direct_failure(error))
+        # Mixed address-family failures cannot honestly identify one peer cause.
+        replies = {failure.rep for failure in failures}
+        if len(replies) == 1:
+            raise failures[0]
+        raise SocksFailure(1, "destination_connect")
     finally:
         for job in jobs:
             job.cancel()
@@ -126,25 +166,37 @@ async def backend(mode, name, port, current):
         raise OSError("transport lost")
     name = normalize_host(name)
     if mode not in ("tor", "chain") and name.endswith(".onion"):
-        raise ValueError("onion requires Tor")
+        raise SocksFailure(2, "local_policy")
     # Do not resolve, rewrite or reuse a remote destination at this layer.
     raw = name.encode("ascii")
     if not 1 <= len(raw) <= 253 or not 1 <= port <= 65535:
         raise ValueError("invalid destination")
-    rd, wr = await asyncio.open_connection("127.0.0.1", PORTS[mode],
-                                          family=socket.AF_INET, flags=socket.AI_NUMERICHOST)
+    try:
+        rd, wr = await asyncio.open_connection("127.0.0.1", PORTS[mode],
+                                              family=socket.AF_INET, flags=socket.AI_NUMERICHOST)
+    except OSError as error:
+        category = "deadline" if isinstance(error, TimeoutError) else "backend_unavailable"
+        raise SocksFailure(1, category) from None
     try:
         if not current():
             raise OSError("listener changed")
         wr.write(b"\x05\x01\x00")
         await wr.drain()
-        if await rd.readexactly(2) != b"\x05\x00" or not current():
-            raise OSError("backend does not support SOCKS5")
+        if await rd.readexactly(2) != b"\x05\x00":
+            raise SocksFailure(1, "backend_protocol")
+        if not current():
+            raise OSError("route changed")
         wr.write(b"\x05\x01\x00\x03" + bytes([len(raw)]) + raw + port.to_bytes(2, "big"))
         await wr.drain()
         response = await rd.readexactly(4)
-        if response[:3] != b"\x05\x00\x00":
-            raise OSError("backend CONNECT failed")
+        if response[0] != 5 or response[2] != 0 or response[3] not in (1, 3, 4):
+            raise SocksFailure(1, "backend_protocol")
+        if response[1] != 0:
+            # A failed CONNECT has no stream to relay. Do not wait for a
+            # bound-address tail before reporting a peer's standard REP.
+            rep = response[1] if 1 <= response[1] <= 8 else 1
+            category = "backend_reply" if 1 <= response[1] <= 8 else "backend_protocol"
+            raise SocksFailure(rep, category)
         if response[3] == 3:
             n, = await rd.readexactly(1)
         elif response[3] in (1, 4):
@@ -155,7 +207,12 @@ async def backend(mode, name, port, current):
         if not current():
             raise OSError("route changed")
         return rd, wr
+    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+        wr.close()
+        raise SocksFailure(1, "backend_protocol") from None
     except BaseException:
+        # Includes cancellation/deadline while waiting for the peer. Never
+        # leave that connection alive or attempt an ordinary/direct fallback.
         wr.close()
         raise
 
@@ -216,7 +273,7 @@ async def transfer(reader, writer, allowed):
 
 class Relay:
     """Only the fixed Standard mode has a call site for ordinary connections."""
-    def __init__(self, mode, ready, identity, bridge_target=None):
+    def __init__(self, mode, ready, identity, bridge_target=None, *, qa_failure=None):
         if mode not in ("standard", *PORTS):
             raise ValueError("mode")
         if mode == "uplink":
@@ -225,6 +282,9 @@ class Relay:
                 raise ValueError("pinned bridge origin required")
         elif bridge_target is not None:
             raise ValueError("unexpected bridge target")
+        if qa_failure is not None and not callable(qa_failure):
+            raise ValueError("QA observer")
+        self._qa_failure = qa_failure
         self.bridge_target = bridge_target
         self.mode = mode
         self._ready = ready
@@ -263,6 +323,7 @@ class Relay:
         upstream = None
         tasks = []
         active = False
+        stage = "client"
         def allowed():
             return generation == self.generation and self._ready()
         def current():
@@ -271,9 +332,10 @@ class Relay:
             async with asyncio.timeout(12):
                 host, port = await target(rd, wr, self.mode)
             if self.mode == "uplink" and (host, port) != self.bridge_target:
-                raise ValueError("only the pinned bridge is supported")
+                raise SocksFailure(2, "local_policy")
             if not current():
                 return
+            stage = "connect"
             async with asyncio.timeout(CLIENT_TIMEOUT[self.mode]):
                 if self.mode == "standard":
                     r, upstream = await standard(host, port)
@@ -291,11 +353,24 @@ class Relay:
                      asyncio.create_task(transfer(r, wr, allowed))]
             # TLS, WebSocket and downloads can all stream until EOF or cancellation.
             await asyncio.gather(*tasks)
-        except (OSError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+        except (OSError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as error:
             if not active:
                 self.rejected += 1
-                with suppress(OSError):
-                    wr.write(_REJECT)
+                if isinstance(error, SocksFailure):
+                    rep, category = error.rep, error.category
+                elif isinstance(error, TimeoutError):
+                    rep, category = (1 if stage == "connect" else None), "deadline"
+                else:
+                    rep = 1 if stage == "connect" else None
+                    category = "connect_failed" if stage == "connect" else "client_protocol"
+                # Stale epochs close silently, not with a new peer failure.
+                if current():
+                    if self._qa_failure is not None:
+                        with suppress(Exception):
+                            self._qa_failure(stage, category, rep)
+                    if rep is not None:
+                        with suppress(OSError):
+                            wr.write(b"\x05" + bytes([rep]) + b"\x00\x01" + bytes(6))
         finally:
             if upstream is not None:
                 upstream.close()

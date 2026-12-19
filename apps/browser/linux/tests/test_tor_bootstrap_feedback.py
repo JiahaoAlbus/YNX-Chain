@@ -1,0 +1,220 @@
+"""Offline Tor control/bootstrap feedback. No Tor process, network or user profile."""
+import asyncio
+from contextlib import ExitStack
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("tor_feedback_cases", HERE / "test_tor_session.py")
+cases = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cases)
+if os.environ.get("YNX_TOR_SOURCE"):
+    spec = importlib.util.spec_from_file_location("tor_feedback_source", os.environ["YNX_TOR_SOURCE"])
+    cases.tor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cases.tor)
+tor = cases.tor
+sys.path.insert(0, os.environ.get("YNX_TOR_FEEDBACK_GUEST", str(HERE.parent)))
+from guest import broker, route
+
+
+def warning(reason="TIMEOUT", count=1, recommendation="ignore"):
+    fields = cases.observation(50, "loading_descriptors", "0")
+    fields["status/bootstrap-phase"] = (
+        f'WARN BOOTSTRAP PROGRESS=50 TAG=loading_descriptors SUMMARY="not emitted" '
+        f'WARNING="sensitive text" REASON={reason} COUNT={count} RECOMMENDATION={recommendation} '
+        'HOST="private-fingerprint" HOSTADDR="private-address"')
+    return fields
+
+
+class BootstrapFeedback(unittest.TestCase):
+    def test_same_progress_warning_is_a_real_transition(self):
+        phase = tor.Bootstrap(cases.PID, True)
+        self.assertEqual(phase.observe(cases.observation(50, "loading_descriptors", "0"), 321), "bootstrapping")
+        self.assertEqual(phase.observe(warning(), 321), "bootstrapping")
+        self.assertFalse(phase.ready)
+        self.assertEqual(phase.problem, {"problem": "timeout", "severity": "warn", "recommendation": "ignore", "count": 1})
+        self.assertIsNone(phase.observe(warning(), 321))
+        self.assertEqual(phase.observe(warning(count=2), 321), "bootstrapping")
+        self.assertEqual(phase.observe(cases.observation(50, "loading_descriptors", "0"), 321), "bootstrapping")
+        self.assertIsNone(phase.problem)
+
+    def test_problem_parser_does_not_read_keys_from_quoted_summary(self):
+        value = ('WARN BOOTSTRAP PROGRESS=50 TAG=loading_descriptors '
+                 'SUMMARY="REASON=IDENTITY COUNT=999 RECOMMENDATION=warn" '
+                 'WARNING="HOSTADDR=secret \\"quoted\\"" REASON=TIMEOUT COUNT=2 RECOMMENDATION=ignore')
+        result = tor.bootstrap_problem(value)
+        self.assertEqual(result, {"problem": "timeout", "severity": "warn", "recommendation": "ignore", "count": 2})
+        self.assertIsNone(tor.bootstrap_problem(value.replace("WARN ", "NOTICE ", 1)))
+
+    def test_unknown_malformed_and_duplicate_details_are_bounded(self):
+        for suffix in ('REASON=private COUNT=-1 RECOMMENDATION=private',
+                       'REASON=TIMEOUT REASON=IDENTITY COUNT=9999999999999',
+                       'SUMMARY="unterminated REASON=IDENTITY COUNT=9'):
+            result = tor.bootstrap_problem('WARN BOOTSTRAP PROGRESS=50 TAG=loading_descriptors ' + suffix)
+            self.assertEqual(result["problem"], "other")
+            self.assertNotIn("count", result)
+            self.assertNotIn("private", json.dumps(result))
+        for reason, fixed in tor.BOOTSTRAP_PROBLEMS.items():
+            result = tor.bootstrap_problem(f'ERR BOOTSTRAP PROGRESS=50 TAG=loading_descriptors REASON={reason}')
+            self.assertEqual((result["problem"], result["severity"]), (fixed, "error"))
+
+    def test_json_only_contains_whitelisted_warning_fields(self):
+        session = tor.Session(Path("/run/ynx-tor"), 420)
+        session.child = Mock(pid=cases.PID)
+        session.bootstrap = tor.Bootstrap(cases.PID, True)
+        session.bootstrap.observe(warning(count=10, recommendation="warn"), 321)
+        emitted = []
+        with patch.object(tor.os, "write", side_effect=lambda fd, raw: emitted.append(json.loads(raw)) or len(raw)):
+            session.notify("bootstrapping", tor_bootstrap={"phase_seconds": 13})
+            session.notify("blocked", reason="bootstrap_timeout")
+        hint = emitted[0]["tor_bootstrap"]
+        self.assertEqual(hint, {"problem": "timeout", "severity": "warn", "recommendation": "warn", "count": 10, "phase_seconds": 13})
+        self.assertNotIn("tor_bootstrap", emitted[1])
+        raw = json.dumps(emitted)
+        for private in ("sensitive", "private-fingerprint", "private-address", "not emitted"):
+            self.assertNotIn(private, raw)
+
+
+class SessionFeedback(unittest.TestCase):
+    def fixture(self, timeline):
+        session, child, launch, listener, control, events, untouched = cases.LifecycleTests.fixture(self)
+        clock = [0.0]
+        values = iter(timeline)
+        listener.side_effect = [None] + [321] * len(timeline)
+        def observe(*args):
+            now, fields = next(values)
+            clock[0] = now
+            if isinstance(fields, Exception):
+                raise fields
+            return fields
+        control.command.side_effect = observe
+        return session, child, launch, listener, control, clock
+
+    def test_long_phase_fresh_feedback_without_claiming_progress_or_ready(self):
+        fields = cases.observation(50, "loading_descriptors", "0")
+        timeline = [(1, fields), (5.99, fields), (6, fields), (11, fields),
+                    (11.1, cases.observation(75, "enough_dirinfo", "0")), (12, tor.Cancelled())]
+        session, child, launch, listener, control, clock = self.fixture(timeline)
+        session.notify = tor.Session.notify.__get__(session)
+        emitted = []
+        with patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(tor, "emit", side_effect=lambda state, pid, progress, **hint: emitted.append((state, progress, hint))):
+            self.assertEqual(session.supervise(), 0)
+        waits = [event for event in emitted if "tor_bootstrap" in event[2]]
+        self.assertEqual(waits, [("bootstrapping", 50, {"phase": "descriptors", "tor_bootstrap": {"phase_seconds": 5}}),
+                                 ("bootstrapping", 50, {"phase": "descriptors", "tor_bootstrap": {"phase_seconds": 10}})])
+        self.assertFalse(any(event[0] in ("ready", "heartbeat") for event in emitted))
+        self.assertEqual(launch.call_count, 1)
+        self.assertEqual(control.command.call_count, 6)
+        self.assertEqual(emitted[-1][0], "stopped")
+
+    def test_failed_fresh_poll_and_cancel_do_not_emit_waiting_status(self):
+        for error in (tor.Blocked("control_timeout"), tor.Cancelled()):
+            fields = cases.observation(50, "loading_descriptors", "0")
+            session, child, launch, listener, control, clock = self.fixture([(1, fields), (6, error)])
+            session.notify = tor.Session.notify.__get__(session)
+            emitted = []
+            with patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]), \
+                    patch.object(tor, "emit", side_effect=lambda state, pid, progress, **hint: emitted.append((state, hint))):
+                self.assertIn(session.supervise(), (0, 1))
+            self.assertFalse(any("tor_bootstrap" in hint for state, hint in emitted))
+            self.assertFalse(any(state in ("ready", "heartbeat") for state, hint in emitted))
+            self.assertEqual(launch.call_count, 1)
+
+    def test_listener_replacement_prevents_due_feedback(self):
+        fields = cases.observation(50, "loading_descriptors", "0")
+        session, child, launch, listener, control, clock = self.fixture([(1, fields), (6, fields)])
+        listener.side_effect = [None, 321, 322]
+        session.notify = tor.Session.notify.__get__(session)
+        emitted = []
+        with patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(tor, "emit", side_effect=lambda state, pid, progress, **hint: emitted.append((state, hint))):
+            self.assertEqual(session.supervise(), 1)
+        self.assertEqual(emitted[-1], ("blocked", {"reason": "listener_changed"}))
+        self.assertFalse(any("tor_bootstrap" in hint for state, hint in emitted))
+
+    def test_progress_100_still_requires_circuit_and_normal_post_ready_checks(self):
+        pending = cases.observation(100, "done", "0")
+        session, child, launch, listener, control, clock = self.fixture(
+            [(1, pending), (6, pending), (7, cases.observation()), (9, cases.observation()), (9.1, tor.Cancelled())])
+        session.notify = tor.Session.notify.__get__(session)
+        emitted = []
+        with patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(tor, "emit", side_effect=lambda state, pid, progress, **hint: emitted.append((clock[0], state, hint))):
+            self.assertEqual(session.supervise(), 0)
+        self.assertEqual([at for at, state, hint in emitted if state == "ready"], [7])
+        self.assertEqual([at for at, state, hint in emitted if state == "heartbeat"], [9])
+        self.assertEqual([at for at, state, hint in emitted if "tor_bootstrap" in hint], [6])
+        self.assertEqual(launch.call_count, 1)
+
+
+class BrokerFeedbackPath(unittest.IsolatedAsyncioTestCase):
+    async def test_real_watch_emit_and_user_stage_validate_the_optional_hint(self):
+        good = {"phase_seconds": 40, "severity": "warn", "problem": "timeout", "recommendation": "warn", "count": 10}
+        for supplied, expected in ((good, good), (dict(good, raw="not emitted"), None), (None, None)):
+            with patch.object(broker, "uptime", return_value=100):
+                owner = broker.Broker("tor", Mock())
+            owner.channel.send.side_effect = lambda raw, flags: len(raw)
+            stream = asyncio.StreamReader()
+            owner.supervisor = Mock(stdout=stream)
+            message = {"state": "bootstrapping", "pid": cases.PID, "phase": "descriptors", "progress": 50}
+            if supplied is not None:
+                message["tor_bootstrap"] = supplied
+            stream.feed_data((json.dumps(message) + "\n" + json.dumps({"state": "blocked", "reason": "cancelled"}) + "\n").encode())
+            with patch.object(broker, "uptime", return_value=100), patch.object(broker, "log"):
+                await owner.watch()
+            packet = json.loads(owner.channel.send.call_args_list[0].args[0])
+            self.assertEqual(packet.get("tor_bootstrap"), expected)
+            self.assertNotIn("not emitted", json.dumps(packet))
+            self.assertTrue(owner.end.is_set())
+            self.assertEqual(owner.reason, "cancelled")
+            controller = route.Controller.__new__(route.Controller)
+            controller.mode = "tor"
+            controller._connected = controller._requested_stop = False
+            controller.message = packet
+            text = controller._stage()
+            self.assertIn("Tor 中继信息", text)
+            self.assertNotIn("已连接", text)
+            self.assertEqual("40 秒" in text, expected is not None)
+
+
+class FeedbackContract(unittest.TestCase):
+    def test_bounded_hint_and_user_text_never_confer_a_route(self):
+        good = {"phase_seconds": 40, "severity": "warn", "problem": "timeout", "recommendation": "warn", "count": 10}
+        self.assertEqual(route.tor_bootstrap_hint(good), good)
+        text = route.tor_bootstrap_status(good)
+        self.assertIn("40 秒", text)
+        self.assertIn("超时", text)
+        self.assertIn("取消", text)
+        self.assertNotIn("已连接", text)
+        for bad in (dict(good, raw="private"), dict(good, phase_seconds=True), dict(good, phase_seconds=601),
+                    dict(good, problem=[]), dict(good, problem="private"), dict(good, count=-1),
+                    dict(good, count=True), {"recommendation": "warn"}, None):
+            self.assertIsNone(route.tor_bootstrap_hint(bad))
+            self.assertEqual(route.tor_bootstrap_status(bad), "")
+
+    def test_broker_forwards_only_tor_bootstrap_and_drops_at_checking(self):
+        with patch.object(broker, "uptime", return_value=100):
+            owner = broker.Broker("tor", Mock())
+        owner.channel.send.side_effect = lambda raw, flags: len(raw)
+        owner.tor_bootstrap = {"phase_seconds": 15}
+        for state, present in (("bootstrapping", True), ("checking", False), ("ready", False), ("blocked", False)):
+            owner.state = state
+            with patch.object(broker, "uptime", return_value=100):
+                owner.emit()
+            self.assertEqual("tor_bootstrap" in json.loads(owner.channel.send.call_args.args[0]), present)
+        owner.mode = owner.transport = "nym"
+        owner.state = "bootstrapping"
+        with patch.object(broker, "uptime", return_value=100):
+            owner.emit()
+        self.assertNotIn("tor_bootstrap", json.loads(owner.channel.send.call_args.args[0]))
+
+
+if __name__ == "__main__":
+    unittest.main()

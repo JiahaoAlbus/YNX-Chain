@@ -123,6 +123,33 @@ class TimeoutUITests(unittest.TestCase):
         self.assertFalse(tab.failed)
         self.assertEqual(view.stops, 0)
 
+    def test_consecutive_timeouts_offer_recovery_without_replay_or_disconnection(self):
+        browser, tab, view, _ = self.browser()
+        browser.response_timeouts = 1
+        self.tick(browser, tab, 106)
+        browser._poll()
+        self.assertIn('连续', browser.route_label.text)
+        self.assertIn('断开', browser.route_label.text)
+        self.assertTrue(browser.controller.ready())
+        self.assertTrue(browser.disconnect_button.visible)
+        self.assertEqual(view.stops, 1)
+        self.assertEqual(browser.response_timeouts, 2)
+        browser._disconnect()
+        self.assertEqual(browser.response_timeouts, 0)
+
+    def test_only_the_matching_main_response_resets_navigation_failures(self):
+        browser, tab, view, old = self.browser()
+        browser.response_timeouts = 2
+        browser._mark_private_response(tab, old, view.uri)
+        browser._mark_private_response(tab, view, 'https://unrelated.example/')
+        self.assertEqual(browser.response_timeouts, 2)
+        browser._mark_private_response(tab, view, view.uri)
+        self.assertEqual(browser.response_timeouts, 0)
+        self.tick(browser, tab, tab.private_wait.response_at + 200)
+        self.assertEqual(browser.response_timeouts, 0)
+        browser._poll()
+        self.assertNotIn('连续', browser.route_label.text)
+
     def test_tor_and_nym_have_the_approved_first_response_budgets(self):
         for route, limit in [('tor', 75), ('nym', 105), ('chain', 105)]:
             browser, tab, view, old = self.browser(route)

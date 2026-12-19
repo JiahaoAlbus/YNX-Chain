@@ -5,6 +5,7 @@ configuration on this channel. Failures invalidate a connection generation.
 """
 from __future__ import annotations
 
+from contextlib import suppress
 import os
 from pathlib import Path
 import re
@@ -16,6 +17,12 @@ import time
 STATE = Path("/run/ynx-host-link/state")
 MAX_GAP = 2.0
 STREAM = re.compile(rb"YNX1 ([1-9]\d{0,19}) ([1-9]\d{0,19}) ([1-9]\d{0,19}) ([01])")
+# Optional /run-only diagnostics. These never grant or extend a lease.
+FAULTS = frozenset({
+    "host_notifications_starting", "host_reported_unavailable", "host_notification_invalid",
+    "host_generation_changed", "host_sequence_gap", "host_clock_gap", "host_guest_gap",
+    "host_clock_mismatch", "host_notification_timeout", "host_channel_closed", "host_channel_error",
+})
 RECORD = re.compile(rb"([0-9a-f]{32}) ([1-9]\d{0,18})\n")
 
 
@@ -27,14 +34,18 @@ class LinkState:
     def __init__(self):
         self.reset()
 
-    def reset(self):
+    def reset(self, reason="host_notifications_starting"):
         self.previous = None
         self.key = None
+        self.reason = reason
 
     def ingest(self, frame, now):
         match = STREAM.fullmatch(frame)
-        if match is None or match[4] != b'1':
-            self.reset()
+        if match is None:
+            self.reset("host_notification_invalid")
+            return None
+        if match[4] != b'1':
+            self.reset("host_reported_unavailable")
             return None
         seq, generation, host_ms = (int(match[i]) for i in (1, 2, 3))
         previous = self.previous
@@ -50,14 +61,40 @@ class LinkState:
                 # grant a new connection. Require two live spaced samples.
                 if self.key is None and min(gap, increment) >= 0.12:
                     self.key = secrets.token_hex(16)
+                if self.key is not None:
+                    self.reason = None
                 return self.key
+            if oldgen != generation:
+                self.reason = "host_generation_changed"
+            elif oldseq + 1 != seq:
+                self.reason = "host_sequence_gap"
+            elif not 0 < increment <= MAX_GAP:
+                self.reason = "host_clock_gap"
+            elif not 0 <= gap <= MAX_GAP:
+                self.reason = "host_guest_gap"
+            else:
+                self.reason = "host_clock_mismatch"
         self.key = None
         return None
 
 
-def publish(path, token, now):
+def publish(path, token, now, reason=None):
+    note = path.with_name("reason")
     if token is None:
+        # Revocation comes first. A diagnostic write must never delay it or
+        # make an invalid state usable, even when this optional write fails.
         path.unlink(missing_ok=True)
+        if reason in FAULTS:
+            with suppress(OSError):
+                tmp = path.with_name(".reason-new")
+                tmp.unlink(missing_ok=True)
+                with tmp.open("xb") as stream:
+                    stream.write((reason + "\n").encode("ascii"))
+                    os.fchmod(stream.fileno(), 0o644)
+                os.replace(tmp, note)
+        else:
+            with suppress(OSError):
+                note.unlink(missing_ok=True)
         return
     tmp = path.with_name(".new")
     tmp.unlink(missing_ok=True)
@@ -65,30 +102,69 @@ def publish(path, token, now):
         stream.write(f"{token} {int(now * 1000)}\n".encode("ascii"))
         os.fchmod(stream.fileno(), 0o644)
     os.replace(tmp, path)
+    with suppress(OSError):
+        note.unlink(missing_ok=True)
 
 
-def snapshot(path=STATE, now=None):
-    """The state file is in systemd's private writer directory under /run."""
+def _read_record(path, limit):
+    """Apply the same ownership/mode checks to state and optional diagnostics."""
     try:
         root = path.parent.lstat()
         if not stat.S_ISDIR(root.st_mode) or root.st_mode & 0o022:
-            return None
+            return None, "host_state_untrusted"
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
         try:
             data = os.fstat(fd)
             if (not stat.S_ISREG(data.st_mode) or root.st_uid != data.st_uid
                     or data.st_nlink > 1 or data.st_mode & 0o022):
-                return None
-            item = RECORD.fullmatch(os.read(fd, 90))
+                return None, "host_state_untrusted"
+            return os.read(fd, limit), None
         finally:
             os.close(fd)
-        if item:
-            gap = (clock() if now is None else now) - int(item[2]) / 1000
-            if 0 <= gap < MAX_GAP:
-                return item[1]
+    except FileNotFoundError:
+        return None, "host_state_missing"
     except OSError:
-        pass
-    return None
+        return None, "host_state_unreadable"
+
+
+def snapshot_status(path=STATE, now=None):
+    raw, failure = _read_record(path, 90)
+    if failure:
+        return None, failure
+    item = RECORD.fullmatch(raw)
+    if item is None:
+        return None, "host_state_invalid"
+    try:
+        gap = (clock() if now is None else now) - int(item[2]) / 1000
+    except OSError:
+        return None, "host_state_clock"
+    if 0 <= gap < MAX_GAP:
+        return item[1], None
+    return None, "host_state_expired" if gap >= MAX_GAP else "host_state_clock"
+
+
+def snapshot(path=STATE, now=None):
+    """The state file is in systemd's private writer directory under /run."""
+    return snapshot_status(path, now)[0]
+
+
+def failure_reason(path=STATE, now=None):
+    """Best-effort explanation after revocation; never used to authorize."""
+    token, failure = snapshot_status(path, now)
+    if token is not None:
+        # The format cannot say whether this was NWPath, sleep or a queue
+        # interruption. Do not invent a more specific host-side cause.
+        return "host_state_changed"
+    if failure == "host_state_missing":
+        raw, error = _read_record(path.with_name("reason"), 64)
+        if error is None:
+            try:
+                note = raw.decode("ascii").removesuffix("\n")
+            except UnicodeError:
+                note = None
+            if note in FAULTS:
+                return note
+    return failure
 
 
 def required():
@@ -102,13 +178,14 @@ def required():
 def monitor(fd):
     state = LinkState()
     data = b""
-    publish(STATE, None, 0)
+    publish(STATE, None, 0, state.reason)
+    final_reason = "host_channel_closed"
     try:
         while True:
             readable, _, _ = select.select([fd], [], [], MAX_GAP)
             if not readable:
-                state.reset()
-                publish(STATE, None, 0)
+                state.reset("host_notification_timeout")
+                publish(STATE, None, 0, state.reason)
                 data = b""
                 continue
             buf = os.read(fd, 4096)
@@ -122,9 +199,15 @@ def monitor(fd):
                 now = clock()
                 for frame in frames:
                     token = state.ingest(frame, now)
-                publish(STATE, token, now)
+                publish(STATE, token, now, state.reason)
+    except ValueError:
+        final_reason = "host_notification_invalid"
+        raise
+    except OSError:
+        final_reason = "host_channel_error"
+        raise
     finally:
-        publish(STATE, None, 0)
+        publish(STATE, None, 0, final_reason)
 
 
 if __name__ == "__main__":

@@ -235,7 +235,9 @@ def command(qemu, accel, cpu, code, nvram, overlay, profile, pulse, qmp):
             '-device', 'virtio-rng-pci', '-device', 'virtio-gpu-pci,xres=1440,yres=900',
             '-device', 'qemu-xhci,addr=0x06', '-device', 'usb-kbd', '-device', 'usb-tablet',
             '-netdev', 'user,id=usernet,ipv4=on,ipv6=on',
-            '-device', 'virtio-net-pci,netdev=usernet,addr=0x04',
+            # Local disk boot only. The optional iPXE ROM is not part of the
+            # ARM UEFI firmware and is a separate package on Debian.
+            '-device', 'virtio-net-pci,netdev=usernet,addr=0x04,romfile=',
             '-device', 'virtio-serial-pci,id=ynxbus',
             '-chardev', 'pipe,id=hoststate,path=' + drive(pulse),
             '-device', 'virtserialport,bus=ynxbus.0,chardev=hoststate,name=org.ynx.browser.link',
@@ -363,6 +365,28 @@ def launch(root, qemu, qemu_img, code, variables, allow_tcg):
             # Preserve session overlay/logs, even after a nonzero exit. Never auto-repair user data.
 
 
+def report(action, result):
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if action != 'run' or result['exitCode'] == 0:
+        return
+    # Don't echo untrusted child output (or terminal controls) to the user.
+    # Use a bounded local sample for hints and keep the full diagnostics private.
+    code = result['exitCode']
+    cause = f'虚拟机由信号 {-code} 终止' if code < 0 else f'虚拟机异常退出，退出码 {code}'
+    path = Path(result['session']) / 'qemu-stderr.log'
+    try:
+        with path.open('rb') as stream:
+            sample = stream.read(8192)
+    except OSError:
+        sample = b''
+    if b'failed to find romfile "efi-virtio.rom"' in sample:
+        cause = '系统缺少网卡启动固件。Debian 的该文件由 ipxe-qemu 提供，请使用配套版本'
+    elif b'gtk initialization failed' in sample.lower() or b'cannot open display' in sample.lower():
+        cause = '当前会话无法打开图形界面，请在已登录的 Linux 桌面启动'
+    print(f'YNX Browser：{cause}。资料盘已保留。详细日志 {ascii(str(path))}', file=sys.stderr)
+    raise SystemExit(code if 1 <= code <= 125 else 1)
+
+
 def main():
     parser = argparse.ArgumentParser(description='YNX Browser · Linux 主机独立虚拟机')
     parser.add_argument('--root', type=Path, default=DEFAULT_ROOT)
@@ -409,7 +433,7 @@ def main():
                   'lastSession': read_json(root / 'last-session.json') if (root / 'last-session.json').exists() else None,
                   'active': read_json(root / 'active.json') if (root / 'active.json').exists() else None,
                   'readiness': 'NOT CHECKED; status never launches or probes a route'}
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    report(args.action, result)
 
 
 if __name__ == '__main__':

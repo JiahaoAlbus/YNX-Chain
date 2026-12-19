@@ -3,6 +3,7 @@ import json
 import time
 from pathlib import Path
 import socket
+import tempfile
 import sys
 from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase
@@ -13,6 +14,26 @@ from guest import broker, route
 
 
 class ReplyReconnect(IsolatedAsyncioTestCase):
+    def test_described_format_has_no_ambient_route_or_network_fallback(self):
+        with tempfile.TemporaryDirectory() as name:
+            base = Path(name)
+            marker = base / "nym-described-binary"
+            normal = ("--session-seconds", "3600")
+            self.assertEqual(broker.session_options("nym", "nym", base), normal)
+            marker.write_bytes(b"bincode\n")
+            self.assertEqual(broker.session_options("nym", "nym", base),
+                             normal + ("--directory-format", "bincode"))
+            self.assertEqual(broker.session_options("uplink", "nym", base), normal)
+            for mode in ["tor", "chain"]:
+                self.assertNotIn("--directory-format", broker.session_options(mode, "tor", base))
+            marker.write_bytes(b"unknown\n")
+            with self.assertRaises(RuntimeError):
+                broker.session_options("nym", "nym", base)
+            marker.unlink()
+            marker.symlink_to(base / "missing")
+            with self.assertRaises(RuntimeError):
+                broker.session_options("nym", "nym", base)
+
     def setUp(self):
         if not hasattr(time, "CLOCK_BOOTTIME"):
             for module in (route, broker):

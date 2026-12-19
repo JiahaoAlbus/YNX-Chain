@@ -41,7 +41,7 @@ REASON = {
     "listener_lost": "本地连接已中断",
     "listener_changed": "本地连接已变更",
     "network_changed": "网络发生变化，请重新连接",
-    "host_link_lost": "Mac 已切换网络、进入休眠或丢失连接。网络稳定后请重新连接",
+    "host_link_lost": "宿主连接状态已中断。请确认宿主网络稳定后重新连接",
     "chain_isolation": "组合线路未能建立独立连接环境",
     "chain_bridge_required": "此组合需要配套的 Tor 网桥",
     "chain_upstream": "无法确认 Tor 网桥使用的 Nym 连接",
@@ -116,6 +116,28 @@ REASON = {
     "isolation": "浏览器网络隔离未生效，已停止请求",
     "unavailable": "网络服务未就绪，请重试",
 }
+# The authenticated broker supplies only a fixed, non-identifying code.
+HOST_DETAIL = {
+    "host_notifications_starting": "尚未收到连续的宿主状态通知。请稍候再重新连接",
+    "host_reported_unavailable": "宿主报告网络暂不可用。恢复网络后请重新连接",
+    "host_generation_changed": "宿主网络状态已变化，原连接已停止。请重新连接",
+    "host_state_changed": "宿主网络状态已变化，原连接已停止。请重新连接",
+    "host_sequence_gap": "宿主状态通知不连续，连接已停止。稳定后请重新连接",
+    "host_clock_gap": "宿主状态通知的时间间隔异常，连接已停止。请重新连接",
+    "host_guest_gap": "虚拟机未及时处理宿主状态通知，连接已停止。请重新连接",
+    "host_clock_mismatch": "宿主与虚拟机的状态通知时间不一致，连接已停止。请重新连接",
+    "host_notification_timeout": "未及时收到宿主状态通知，连接已停止。请确认宿主正常运行后重新连接",
+    "host_state_expired": "宿主状态通知已过期，连接已停止。请确认宿主正常运行后重新连接",
+    "host_channel_closed": "宿主状态通知通道已关闭。请确认启动器仍在运行后重新连接",
+    "host_channel_error": "宿主状态通知通道暂不可用。请确认启动器正常运行后重新连接",
+    "host_notification_invalid": "无法核对宿主状态通知，连接已停止。请重新连接",
+    "host_state_invalid": "无法核对宿主状态记录，连接已停止。请重新连接",
+    "host_state_clock": "宿主状态记录的时间异常，连接已停止。请重新连接",
+    "host_state_missing": "当前没有可用的宿主状态通知。请确认启动器正常运行后重新连接",
+    "host_state_untrusted": "宿主状态记录无法通过安全检查。请关闭窗口并检查安装版本",
+    "host_state_unreadable": "无法读取宿主状态记录。请确认启动器正常运行后重新连接",
+}
+
 for code in ("bridge_owner", "bridge_input", "bridge_public_digest", "bridge_rejected"):
     REASON[code] = REASON["bridge_config"]
 for code in ("bridge_plugin_missing", "bridge_plugin", "bridge_supervision"):
@@ -133,6 +155,47 @@ for code in ("reply_session_changed", "reply_session_configuration",
              "reply_session_requires_completed_profile", "reply_session_requires_no_mutation",
              "reply_session_already_prepared"):
     REASON[code] = "Nym 会话资料无法核对，已停止联网。请关闭此窗口后重新打开"
+
+
+TOR_PROBLEMS = {
+    "timeout": "连接 Tor 入口超时", "refused": "Tor 入口拒绝连接",
+    "reset": "Tor 入口连接中断", "no_route": "暂时无法连接 Tor 网络",
+    "identity": "Tor 入口身份未通过核对", "io": "Tor 连接读写失败",
+    "resources": "Tor 暂时缺少运行资源", "transport_missing": "Tor 网桥组件不可用",
+    "other": "Tor 报告连接遇到问题",
+}
+
+
+def tor_bootstrap_hint(value):
+    """Display-only, bounded whitelist. Never confers a route or a lease."""
+    if not isinstance(value, dict) or not value or set(value) - {
+            "phase_seconds", "severity", "problem", "recommendation", "count"}:
+        return None
+    if "phase_seconds" in value and (type(value["phase_seconds"]) is not int
+                                      or not 0 <= value["phase_seconds"] <= 600):
+        return None
+    warning_keys = {"severity", "problem", "recommendation", "count"} & set(value)
+    if warning_keys:
+        if (value.get("severity") not in ("warn", "error")
+                or not isinstance(value.get("problem"), str) or value["problem"] not in TOR_PROBLEMS
+                or value.get("recommendation") not in ("ignore", "warn", "unknown")):
+            return None
+        if "count" in value and (type(value["count"]) is not int or not 0 <= value["count"] <= 1000000):
+            return None
+    return dict(value)
+
+
+def tor_bootstrap_status(value):
+    hint = tor_bootstrap_hint(value)
+    if hint is None:
+        return ""
+    parts = []
+    if "phase_seconds" in hint:
+        parts.append(f"本阶段已用时 {hint['phase_seconds']} 秒")
+    if "problem" in hint:
+        parts.append(TOR_PROBLEMS[hint["problem"]])
+        parts.append("可继续等待或取消连接")
+    return " · ".join(parts)
 
 
 def uptime():
@@ -433,7 +496,9 @@ class Controller:
                           "directory": "正在获取 Tor 目录", "consensus": "正在更新 Tor 网络信息",
                           "certificates": "正在验证目录签名", "descriptors": "正在获取 Tor 中继信息",
                           "circuit": "正在建立 Tor 线路"}.get(self.message.get("phase"), "正在连接 Tor")
-                return detail + (f" · {pct}%" if pct else "…")
+                status = detail + (f" · {pct}%" if pct else "…")
+                hint = tor_bootstrap_status(self.message.get("tor_bootstrap"))
+                return status + (" · " + hint if hint else "")
             if self.message.get("phase") == "directory":
                 return directory_status(self.message.get("directory"))
             return {"gateway": "正在连接 Nym 网关",
@@ -441,6 +506,11 @@ class Controller:
         if state == "checking":
             return LABEL[self.mode] + " · 正在验证 HTTPS 连接"
         reason = self.message.get("reason", "")
+        if reason == "host_link_lost":
+            detail = self.message.get("host_detail")
+            if isinstance(detail, str):
+                return HOST_DETAIL.get(detail, REASON["host_link_lost"])
+            return REASON["host_link_lost"]
         if self.mode == "nym" and reason == "directory_rollover":
             boundary = self.message.get("next_epoch")
             now = uptime()

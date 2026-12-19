@@ -820,6 +820,7 @@ class TerminalControls(unittest.TestCase):
 
     def test_publication_one_full_retry_same_budget_and_no_mutation(self):
         session = nym.Session(self.temporary(), 60)
+        session.environment = {}
         now = time.time()
         old = nym.encoded(self.pending(now))
         fresh = nym.encoded(document(now))
@@ -851,6 +852,7 @@ class TerminalControls(unittest.TestCase):
         for mutation, error, expected_calls in [(True, None, 1), (False, nym.Cancelled(), 1),
                                                 (False, nym.Blocked('bootstrap_timeout'), 1)]:
             session = nym.Session(self.temporary(), 60)
+            session.environment = {}
             session.mutation_attempted = mutation
             session.command = mock.Mock(return_value=(old, 12345))
             session.notify = mock.Mock()
@@ -860,6 +862,7 @@ class TerminalControls(unittest.TestCase):
             self.assertEqual(session.command.call_count, expected_calls)
             self.assertIsNone(session.selection)
         session = nym.Session(self.temporary(), 60)
+        session.environment = {}
         session.command = mock.Mock(side_effect=nym.Blocked('directory_connect_timeout'))
         with self.assertRaisesRegex(nym.Blocked, 'directory_connect_timeout'):
             session.directory(time.monotonic() + 10)
@@ -978,6 +981,39 @@ class DirectoryDeadlineControls(unittest.TestCase):
             session.check(0, timeout_reason='directory_total_timeout')
         self.assertIsNone(session.child.diagnostics.first_failure)
 
+
+class GatewayWritePendingControls(unittest.TestCase):
+    child_reader = ControllerControls.child_reader
+
+    def test_exact_bounded_fixed_frame_only(self):
+        line = b'YNX_GATEWAY_WRITE_PENDING elapsed_ms=5000'
+        self.assertEqual(nym.gateway_write_pending_record(line), {'event':'gateway_write_pending','elapsed_ms':5000})
+        for wrong in [line+b' secret', b' '+line, line+b'\n', line.replace(b'5000',b'4999'),
+                      line.replace(b'5000',b'05000'), line.replace(b'5000',b'4294967296'),
+                      line.replace(b'5000',b'-5000')]:
+            self.assertIsNone(nym.gateway_write_pending_record(wrong))
+
+    def test_actual_child_forwards_observation_without_grant_or_failure(self):
+        child = self.child_reader(nym.Startup(selection(), nym.digest(ADDRESS.encode())))
+        child.diagnostic_budget = 1
+        with mock.patch.object(nym.os,'write') as write, mock.patch.object(nym.time,'clock_gettime',return_value=10,create=True), mock.patch.object(nym.time,'CLOCK_BOOTTIME',7,create=True):
+            child.line(1,b'YNX_GATEWAY_WRITE_PENDING elapsed_ms=5000',True)
+            child.line(1,b'YNX_GATEWAY_WRITE_PENDING elapsed_ms=10000',True)
+        self.assertEqual(write.call_count,1)
+        self.assertEqual(json.loads(write.call_args.args[1]), {'event':'gateway_write_pending','elapsed_ms':5000,'boottime':10})
+        self.assertEqual(child.diagnostic_budget,0)
+        self.assertIsNone(child.diagnostics.reason)
+        self.assertIsNone(child.failure)
+        self.assertFalse(child.startup.ready)
+        self.assertEqual(child.data,b'')
+
+    def test_pending_cannot_override_original_first_error(self):
+        child = self.child_reader()
+        child.diagnostics.reason = 'gateway_policy_expired'
+        child.diagnostic_budget = 0
+        child.line(1,b'YNX_GATEWAY_WRITE_PENDING elapsed_ms=40000',True)
+        self.assertEqual(child.diagnostics.reason,'gateway_policy_expired')
+        self.assertEqual(nym.Session.exit_reason(child,'runtime',1),'gateway_policy_expired')
 
 class DirectoryWindowControls(unittest.TestCase):
     process_reader = TerminalControls.process_reader
@@ -1571,6 +1607,112 @@ class R16ObservationControls(unittest.TestCase):
             nym.Selection(nym.encoded(value),now=now+11)
         with self.assertRaisesRegex(nym.Blocked,'directory_stale'):
             nym.Selection(nym.encoded(value),now=now+311)
+
+
+class DirectoryRepresentationControls(unittest.TestCase):
+    temporary = ControllerControls.temporary
+
+    def test_default_is_json_and_only_exact_enum_is_accepted(self):
+        self.assertEqual(nym.Session(self.temporary(), 60).directory_format, 'json')
+        for value in [None, True, '', 'Bincode', 'yaml', 'bincode\n']:
+            with self.subTest(value=value), self.assertRaisesRegex(nym.Blocked, 'directory_representation'):
+                nym.Session(self.temporary(), 60, directory_format=value)
+
+    def test_binary_selection_still_uses_full_original_consumer(self):
+        session = nym.Session(self.temporary(), 60, directory_format='bincode')
+        original = dict(HOME='owned-local-fixture', TMPDIR='owned-temporary-fixture')
+        session.environment = original
+        value = nym.encoded(document())
+        observed = []
+        def command(arguments, until, limit, phase, **kwargs):
+            observed.append((arguments, until, limit, phase, kwargs, dict(session.environment)))
+            return value, 12345
+        session.command = command
+        result = session.directory(time.monotonic()+5)
+        self.assertIs(result, session.selection)
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(observed[0][0], ['ynx-reviewed-directory'])
+        self.assertEqual(observed[0][2], 16*1024**2)
+        self.assertEqual(observed[0][5], dict(original, YNX_DIRECTORY_OUTPUT='bincode'))
+        self.assertIs(session.environment, original)
+        self.assertNotIn('YNX_DIRECTORY_OUTPUT', original)
+        self.assertFalse(session.ready)
+        self.assertFalse(session.mutation_attempted)
+
+    def test_failed_representation_does_not_fallback_or_change_first_reason(self):
+        session = nym.Session(self.temporary(), 60, directory_format='bincode')
+        original = dict(HOME='owned-local-fixture')
+        session.environment = original
+        session.command = mock.Mock(side_effect=nym.Blocked('directory_json'))
+        with self.assertRaisesRegex(nym.Blocked, 'directory_json'):
+            session.directory(time.monotonic()+5)
+        self.assertEqual(session.command.call_count, 1)
+        self.assertIs(session.environment, original)
+        self.assertIsNone(session.selection)
+        self.assertFalse(session.mutation_attempted)
+
+    def test_binary_cannot_accept_stale_snapshot_or_bypass_cancel(self):
+        session = nym.Session(self.temporary(), 60, directory_format='bincode')
+        original = dict(HOME='owned-local-fixture')
+        session.environment = original
+        session.command = mock.Mock(return_value=(nym.encoded(document(time.time()-4000)),12345))
+        with self.assertRaisesRegex(nym.Blocked, 'directory_stale'):
+            session.directory(time.monotonic()+5)
+        self.assertEqual(session.command.call_count, 1)
+        self.assertIsNone(session.selection)
+        session.command = mock.Mock(side_effect=nym.Cancelled())
+        with self.assertRaises(nym.Cancelled):
+            session.directory(time.monotonic()+5)
+        self.assertEqual(session.command.call_count, 1)
+        self.assertIs(session.environment, original)
+
+    def test_cli_exposes_format_choice_without_starting_backend(self):
+        code = subprocess.run([sys.executable, '-I', '-B', str(SOURCE), '--help'],
+                              capture_output=True, timeout=5)
+        self.assertEqual(code.returncode, 0)
+        self.assertIn(b'--directory-format {json,bincode}',code.stdout)
+        code = subprocess.run([sys.executable, '-I', '-B', str(SOURCE), '--runtime-dir',
+                               '/run/ynx-nym', '--directory-format','yaml'],
+                              capture_output=True, timeout=5)
+        self.assertEqual(code.returncode, 2)
+        self.assertEqual(code.stdout, b'')
+
+
+class R26RetirementObservationControls(unittest.TestCase):
+    child_reader = ControllerControls.child_reader
+
+    def test_exact_aggregate_retirement_frames(self):
+        for stage, amount in [('ack_timer_already_active',0),('lane_closed',40)]:
+            line = f'YNX_RUNTIME_EVENT stage={stage} count=1 amount={amount} peer=na'.encode()
+            self.assertEqual(nym.runtime_record(line),dict(event='mixnet',stage=stage,count=1,amount=amount,peer='na'))
+            for invalid in [line+b' extra',b' '+line,line+b'\n',line.replace(b'count=1',b'count=0')]:
+                self.assertIsNone(nym.runtime_record(invalid))
+        self.assertIsNone(nym.runtime_record(b'YNX_RUNTIME_EVENT stage=ack_timer_already_active count=1 amount=1 peer=na'))
+        self.assertIsNone(nym.runtime_record(b'YNX_RUNTIME_EVENT stage=lane_closed_unknown count=1 amount=0 peer=na'))
+
+    def test_actual_child_forwards_one_without_readiness_or_reason_change(self):
+        child = self.child_reader(nym.Startup(selection(),nym.digest(ADDRESS.encode())))
+        child.diagnostic_budget = 1
+        child.diagnostics.reason = 'gateway_policy_expired'
+        with mock.patch.object(nym.os,'write') as write, mock.patch.object(nym.time,'clock_gettime',return_value=10,create=True), mock.patch.object(nym.time,'CLOCK_BOOTTIME',7,create=True):
+            child.line(1,b'YNX_RUNTIME_EVENT stage=ack_timer_already_active count=1 amount=0 peer=na',True)
+            child.line(1,b'YNX_RUNTIME_EVENT stage=lane_closed count=1 amount=40 peer=na',True)
+        self.assertEqual(write.call_count,1)
+        self.assertEqual(json.loads(write.call_args.args[1]),dict(event='mixnet',stage='ack_timer_already_active',count=1,amount=0,peer='na',boottime=10))
+        self.assertEqual(child.diagnostic_budget,0)
+        self.assertEqual(child.diagnostics.reason,'gateway_policy_expired')
+        self.assertIsNone(child.failure)
+        self.assertFalse(child.startup.ready)
+        self.assertEqual(child.data,b'')
+
+    def test_disabled_or_wrong_stream_does_not_forward_retirement(self):
+        for budget, stream in [(0,1),(1,0)]:
+            child = self.child_reader()
+            child.diagnostic_budget = budget
+            with mock.patch.object(nym.os,'write') as write:
+                child.line(stream,b'YNX_RUNTIME_EVENT stage=lane_closed count=1 amount=40 peer=na',True)
+            self.assertFalse(write.called)
+            self.assertIsNone(child.diagnostics.reason)
 
 if __name__ == '__main__':
     unittest.main()

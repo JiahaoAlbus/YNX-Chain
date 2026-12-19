@@ -60,6 +60,38 @@ class Download:
 
 
 class StoreTests(unittest.TestCase):
+    def test_standard_download_reopen_forget_preserves_bytes_and_no_url(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / '普通 下载.csv'
+            path.write_bytes(b'12345678')
+            store = ui.LocalStore(directory)
+            for i in range(ui.MAX_STANDARD_DOWNLOADS + 1):
+                store.add_download(Path(directory) / str(i), 123)
+            store.add_download(path, path.stat().st_size)
+            store.close()
+            restored = ui.LocalStore(directory)
+            records = restored.saved_downloads()
+            self.assertEqual(len(records), ui.MAX_STANDARD_DOWNLOADS)
+            self.assertEqual(records[0], {'path': str(path), 'bytes': 8})
+            restored.forget_download(records[0])
+            restored.close()
+            final = ui.LocalStore(directory)
+            self.assertNotIn(records[0], final.saved_downloads())
+            self.assertEqual(path.read_bytes(), b'12345678')
+            final.close()
+
+    def test_downloads_unknown_records_never_become_requests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = ui.LocalStore(directory)
+            records = [{'path': 'https://invalid.invalid/a', 'bytes': 50},
+                       {'path': '/etc/hosts', 'bytes': False}, {'file': 'unknown'}]
+            store.data['downloads'] = records
+            self.assertEqual(store.saved_downloads(), [])
+            with self.assertRaises(ValueError):
+                store.add_download('/tmp/c.csv', 1)
+            self.assertEqual(store.data['downloads'], records)
+            store.close()
+
     def test_restart_history_bookmark_and_safe_restore_record(self):
         with tempfile.TemporaryDirectory() as directory:
             store = ui.LocalStore(directory)
@@ -235,6 +267,22 @@ class ControlTests(unittest.TestCase):
         cover.destroy.assert_called_once()
         view.evaluate_javascript.assert_not_called()
 
+    def test_deferred_tab_scroll_ignores_closed_replaced_detached_or_retired_tab(self):
+        browser = self.browser()
+        browser.tab_strip = object()
+        browser.tab_scroll = types.SimpleNamespace(get_hadjustment=lambda: self.fail('retired range'))
+        header = types.SimpleNamespace(get_parent=lambda: None)
+        tab = ui.Tab(None, None, None, header=header)
+        self.assertFalse(browser._reveal_tab(tab))
+        browser.tabs = [object(), tab]
+        self.assertFalse(browser._reveal_tab(tab))
+        browser.tabs = [tab]
+        self.assertFalse(browser._reveal_tab(tab))
+        browser.destroying = True
+        tab.header = object()
+        self.assertFalse(browser._reveal_tab(tab))
+        self.assertIsNone(browser._switch(None, None, 0))
+
     def test_every_mode_refuses_before_ready(self):
         for private in [False, True]:
             browser = self.browser()
@@ -310,6 +358,30 @@ class ControlTests(unittest.TestCase):
                 self.assertEqual(target.exists(), not failed)
                 if target.exists():
                     self.assertEqual(target.read_bytes(), b'complete')
+
+    def test_only_successful_standard_download_persists_on_callback(self):
+        for route, cancelled in [('tor', False), ('nym', False), ('chain', False),
+                                  ('standard', False), ('standard', True)]:
+            with self.subTest(route=route, cancelled=cancelled), tempfile.TemporaryDirectory() as directory:
+                browser = self.browser()
+                browser.route = route
+                browser.private = route != 'standard'
+                browser.store = ui.LocalStore(directory)  # Even a misinjected store must stay untouched.
+                browser._available = lambda: True
+                stage_dir = Path(directory) / '.owned'
+                stage_dir.mkdir()
+                stage, target = stage_dir / 'payload.part', Path(directory) / '精确.csv'
+                stage.write_bytes(b'complete')
+                download = Download()
+                browser.downloads[download] = dict(stage=stage, target=target, label=Widget(),
+                    cancel=Widget(), cancelled=cancelled, failed=False)
+                browser._download_finished(download)
+                browser.store.close()
+                final = ui.LocalStore(directory)
+                expected = [] if browser.private or cancelled else [{'path': str(target), 'bytes': 8}]
+                self.assertEqual(final.saved_downloads(), expected)
+                self.assertEqual(target.exists(), not cancelled)
+                final.close()
 
     def test_revocation_destroys_views_and_cancels_owned_download(self):
         browser = self.browser()
@@ -849,6 +921,48 @@ class UsabilityTests(unittest.TestCase):
         self.assertIn('证书', ui.friendly_error('TLS certificate validation failed'))
         safety = '已重开保存地址。未重放未知请求或表单；请在地址栏按回车明确打开地址。'
         self.assertEqual(ui.friendly_error(safety), safety)
+
+    def test_last_download_dismissal_reclaims_the_page_without_hiding_other_rows(self):
+        self.assertEqual(ui.shortcut_action('J', control=True), 'downloads')
+        self.assertIsNone(ui.shortcut_action('j', control=True, alt=True))
+        browser = ControlTests().browser()
+        row1, row2 = Widget(), Widget()
+        rows = [row1, row2]
+        hidden, notices = [], []
+        row1.destroy = lambda: rows.remove(row1)
+        row2.destroy = lambda: rows.remove(row2)
+        browser.download_box = types.SimpleNamespace(get_children=lambda: list(rows))
+        browser.download_panel = types.SimpleNamespace(
+            get_visible=lambda: not hidden, hide=lambda: hidden.append(True))
+        browser._notice = notices.append
+        browser._show_downloads = lambda: self.fail("empty download area must stay hidden")
+        browser._dismiss_download_row(row1)
+        self.assertEqual(rows, [row2])
+        self.assertEqual(hidden, [])
+        browser._dismiss_download_row(row2)
+        self.assertTrue(hidden)
+        browser._toggle_downloads()
+        self.assertEqual(notices, ['尚无下载记录'])
+
+    def test_proxy_failure_is_not_misreported_as_an_engine_or_certificate_error(self):
+        browser = ControlTests().browser()
+        tab = ui.Tab(None, Widget(), Widget(), error_label=Widget(), retry_button=Widget(),
+                     pending_method='GET')
+        browser.tabs = [tab]
+        browser._sync = lambda: None
+        original = '私密网页加载失败：SOCKSv5 connection not allowed by ruleset'
+        browser._error(tab, original, retry=True)
+        self.assertNotIn('SOCKS', tab.error_label.text)
+        self.assertIn('代理', tab.error_label.text)
+        self.assertEqual(tab.error_label.tooltip, original)
+        self.assertTrue(tab.retry_button.sensitive)
+        self.assertNotIn('证书', ui.friendly_error('TLS handshake timed out'))
+        self.assertIn('超时', ui.friendly_error('TLS handshake timed out'))
+        self.assertNotIn('证书', ui.friendly_error('Error performing TLS handshake'))
+        self.assertIn('证书', ui.friendly_error('TLS certificate validation failed'))
+        self.assertNotIn('SOCKS', ui.friendly_error('私密网页加载失败：SOCKSv5 proxy server failure'))
+        self.assertNotIn('Connection closed', ui.friendly_error('Connection closed unexpectedly'))
+        self.assertNotIn('g-io-error', ui.friendly_error('私密网页加载失败：g-io-error-quark: other'))
 
     def test_stale_second_bookmark_dialog_delete_is_harmless(self):
         browser = ControlTests().browser()

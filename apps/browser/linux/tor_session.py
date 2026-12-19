@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -54,6 +55,7 @@ CHAIN_USER = "ynx-net-chain"
 CHAIN_UPSTREAM_PORT = 19052
 CHAIN_UPSTREAM = f"{HOST}:{CHAIN_UPSTREAM_PORT}"
 POLL_SECONDS = 0.5
+BOOTSTRAP_REPORT_SECONDS = 5.0
 HEARTBEAT_SECONDS = 2.0
 CONTROL_SECONDS = 2.0
 MAX_CONTROL_BYTES = 16384
@@ -1085,6 +1087,46 @@ def bootstrap_phase(tag: str, bridged: bool) -> str:
     return "initializing"
 
 
+BOOTSTRAP_PROBLEMS = {
+    "TIMEOUT": "timeout", "CONNECTREFUSED": "refused", "CONNECTRESET": "reset",
+    "NOROUTE": "no_route", "IDENTITY": "identity", "IOERROR": "io",
+    "RESOURCELIMIT": "resources", "PT_MISSING": "transport_missing",
+}
+
+
+def bootstrap_problem(value: str) -> dict | None:
+    """Read only stable bootstrap warning fields, never Tor's free text/hosts."""
+    severity, _, arguments = value.partition(" BOOTSTRAP ")
+    if severity not in ("WARN", "ERR"):
+        return None
+    # This is the latest STATUS_CLIENT BOOTSTRAP event returned by GETINFO,
+    # not a log parser or a request for stream/circuit identities.
+    try:
+        tokens = shlex.split(arguments, comments=False, posix=True)
+    except ValueError:
+        tokens = []
+    fields = {}
+    ambiguous = set()
+    for token in tokens:
+        key, equal, item = token.partition("=")
+        if equal and key in ("REASON", "COUNT", "RECOMMENDATION"):
+            if key in fields:
+                ambiguous.add(key)
+            fields[key] = item
+    for key in ambiguous:
+        fields.pop(key, None)
+    recommendation = fields.get("RECOMMENDATION")
+    result = {
+        "severity": "warn" if severity == "WARN" else "error",
+        "problem": BOOTSTRAP_PROBLEMS.get(fields.get("REASON"), "other"),
+        "recommendation": recommendation if recommendation in ("ignore", "warn") else "unknown",
+    }
+    count = fields.get("COUNT", "")
+    if re.fullmatch(r"[0-9]{1,7}", count) and int(count) <= 1000000:
+        result["count"] = int(count)
+    return result
+
+
 class Bootstrap:
     def __init__(self, pid: int, bridged: bool = False):
         self.pid = pid
@@ -1094,6 +1136,7 @@ class Bootstrap:
         self.ready = False
         self.progress = 0
         self.announced = False
+        self.problem = None
 
     def observe(self, fields: dict[str, str], inode: int | None) -> str | None:
         if set(fields) != set(STATUS) or fields["process/pid"] != str(self.pid):
@@ -1113,9 +1156,10 @@ class Bootstrap:
         circuit = fields["status/circuit-established"]
         if not match or int(match[1]) > 100 or circuit not in ("0", "1"):
             raise Blocked("bootstrap_protocol")
-        previous = self.progress, self.phase
+        previous = self.progress, self.phase, self.problem
         self.progress = int(match[1])
         self.phase = bootstrap_phase(match[2], self.bridged)
+        self.problem = bootstrap_problem(fields["status/bootstrap-phase"])
         complete = self.progress == 100 and match[2] == "done" and circuit == "1"
         if self.ready:
             if not complete:
@@ -1124,7 +1168,7 @@ class Bootstrap:
         if complete:
             self.ready = True
             return "ready"
-        if (self.progress, self.phase) != previous or not self.announced:
+        if (self.progress, self.phase, self.problem) != previous or not self.announced:
             self.announced = True
             return "bootstrapping"
         return None
@@ -1169,6 +1213,8 @@ class Session:
             details["viaNym"] = True
         if state in ("starting", "bootstrapping"):
             details["phase"] = self.bootstrap.phase
+        if state == "bootstrapping" and self.bootstrap.problem:
+            details["tor_bootstrap"] = dict(self.bootstrap.problem, **details.get("tor_bootstrap", {}))
         if state == "starting" and self.reuse_public_directory:
             details["directorySeeded"] = bool(self.public and self.public.seeded)
         emit(state, self.child.pid if self.child else None,
@@ -1274,6 +1320,8 @@ class Session:
         self.bridge_options = None
         next_heartbeat = None
         next_public_checkpoint = None
+        last_bootstrap_report = phase_started = time.monotonic()
+        reported_phase = self.bootstrap.phase
         try:
             while True:
                 self.check(until)
@@ -1289,10 +1337,21 @@ class Session:
                     self.chain.check(ready=self.bootstrap.ready)
                 self.check(until)
                 now = time.monotonic()
+                if self.bootstrap.phase != reported_phase:
+                    reported_phase, phase_started = self.bootstrap.phase, now
                 if transition:
-                    self.notify(transition)
+                    details = {}
+                    if transition == "bootstrapping" and self.bootstrap.problem:
+                        details["tor_bootstrap"] = {"phase_seconds": max(0, int(now - phase_started))}
+                    self.notify(transition, **details)
+                    last_bootstrap_report = now
                     if transition == "ready":
                         next_heartbeat = now + HEARTBEAT_SECONDS
+                elif not self.bootstrap.ready and now - last_bootstrap_report >= BOOTSTRAP_REPORT_SECONDS:
+                    # Waiting is not progress or a lease. Emit it only after
+                    # this poll's full ownership/listener/circuit checks.
+                    self.notify("bootstrapping", tor_bootstrap={"phase_seconds": max(0, int(now - phase_started))})
+                    last_bootstrap_report = now
                 elif self.bootstrap.ready and next_heartbeat is not None and now >= next_heartbeat:
                     # Only a fresh, fully verified observation can renew the
                     # broker lease. Never replay missed intervals after a stall.

@@ -2,12 +2,12 @@
   "baseOverlaySHA256": "382895ca68660776a0d92ad99e448c4289c8234e8075d24fb4c199cdbb6e69a3",
   "cargoLockSHA256": "29275bf9e41f6d6acad87f4737b5640e89ada39e0d7752a9211d04fec7871558",
   "clientVersion": "1.1.88",
-  "directoryRecoveryPatchSHA256": "d662ea584669fa66c8cc53842a82603814b182177a085513938f818897e161c1",
+  "directoryRecoveryPatchSHA256": "48435e0e6bc434c974ec03d622976c52bd745e9e985218165a8e29e8ae5278b1",
   "runtimeContract": "ynx-protected-numeric-v2",
-  "runtimeDiagnosticsPatchSHA256": "ff0f04f051ab8463845cc117731ac3bda6cc44b9448647552c2c62871eec6001",
+  "runtimeDiagnosticsPatchSHA256": "9c9eae83176c5547cbd6b1a02400ba6b66a19bb0906fcb17fde087392bd9bd22",
   "schema": "P05_NYM_LINUX_RUNTIME_INPUTS_V3",
   "sourceCommit": "f92749c5f45bf1fdaacb824f9796bca2d641c6f9",
   "sourceFiles": 6614,
-  "sourceTreeSHA256": "7f455a9e05f784e8138d12c8649997471c50d2bca06cf650c50c853335f6883a",
+  "sourceTreeSHA256": "f383133399aac156c7153dbb79dce0d3a1df6447fb39d3f6918b48305b7d65b4",
   "successorPatchSHA256": "bd7e793d89ad0beb0647be9de00be1e147ae462229a3a7fe9be1258502aae761"
 }

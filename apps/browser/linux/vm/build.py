@@ -4,8 +4,8 @@ import argparse, hashlib, json, os, re, shutil, subprocess, tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 NYM_BASE_RECEIPT = "5f8c250db82131833f04105d7c7215b6c61448183280e1fcbda10351ff5e3b8b"
-NYM_OBSERVATION_INPUTS = "e86ce75d595d43b17a5fed107921dec9a69c7a162c29fc018db86dee228af099"
-NYM_TEMPLATE_HASH = "ee73ffb8e5f5765fe5a4566a46145e94a5ec11d2079ed2b71630c2aa3939f65f"
+NYM_OBSERVATION_INPUTS = "ce732cf1203c6b397ffcb590bd734d175e3a6d1d4b9c387990afe16279b70bdd"
+NYM_TEMPLATE_HASH = "9a13560304c4b2cbd1f65ce83232794aaebebf54633242edd451cfd2518dd658"
 FILES = (
     "guest/broker.py", "guest/proxy.py", "guest/route.py", "guest/install-console.sh",
     "guest/provision-users.sh", "guest/desktop/kiosk.sh", "guest/desktop/sway.conf", "guest/desktop/seat.py",
@@ -87,6 +87,8 @@ def execute():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--nym-work", type=Path)
     parser.add_argument("--nym-receipt-sha256")
+    parser.add_argument("--nym-described-binary", action="store_true",
+                        help="Use the official Described binary representation for standalone Nym only")
     parser.add_argument("--ui-development", action="store_true",
                         help="only run the UI and network boundary before native clients are built")
     parser.add_argument("--with-bridges", action="store_true")
@@ -94,6 +96,8 @@ def execute():
     parser.add_argument("--experimental-chain", action="store_true",
                         help="include the isolated combined-mode trial with its separate Nym client")
     args = parser.parse_args()
+    if args.nym_described_binary and not args.nym_work:
+        parser.error("binary directory option requires a verified Nym client")
     if args.experimental_chain and (not args.nym_work or not args.https_bridge):
         parser.error("combined trial requires both verified transports")
     if not re.fullmatch(r"0\.4\.3\+linux[1-9][0-9]*[.][0-9]+", args.version):
@@ -149,6 +153,9 @@ def execute():
                                         "method": "meek_lite", "files": LYREBIRD}
         if args.nym_work:
             binary, config, manifest["nym"] = nym_input(args.nym_work, args.nym_receipt_sha256)
+            if args.nym_described_binary:
+                (base / "nym-described-binary").write_bytes(b"bincode\n")
+                manifest["standaloneNymDescribed"] = "bincode"
             copy(binary, base / "nym-socks5-client", 0o755)
             if digest(base / "nym-socks5-client") != config["runtimeSHA256"]:
                 raise ValueError("Nym executable changed while packaging")

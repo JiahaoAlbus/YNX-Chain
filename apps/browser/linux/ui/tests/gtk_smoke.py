@@ -16,7 +16,7 @@ import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('WebKit2', '4.1')
 from gi.repository import Gtk, Gdk, GLib, WebKit2
-from ui.browser import Browser, default_download_directory
+from ui.browser import Browser, LocalStore, default_download_directory
 
 
 class ControllerFixture:
@@ -54,19 +54,50 @@ class SearchFixture:
 
 def main():
     rows = []
+    failures = []
+    previous_hook = sys.excepthook
+    def record_failure(kind, value, trace):
+        failures.append(kind.__name__)
+        previous_hook(kind, value, trace)
+    sys.excepthook = record_failure
     with tempfile.TemporaryDirectory(prefix='ynx-ui-smoke-') as profile:
         os.environ['XDG_DATA_HOME'] = profile
+        sample = Path(profile) / '历史文件.csv'
+        sample.write_bytes(b'abc')
+        records = LocalStore(Path(profile) / 'ynx-browser' / 'standard')
+        records.add_download(sample, 3)
+        records.close()
         for mode in ['standard', 'tor', 'nym']:
             controller = ControllerFixture()
             browser = Browser(mode, controller, Gtk, Gdk, GLib, WebKit2, SearchFixture)
             browser.window.hide()
             assert browser.context is None
             assert all(tab.view is None for tab in browser.tabs)
+            assert not browser.download_box.get_children()
+            browser._toggle_downloads()
+            if mode == 'standard':
+                restored, = browser.download_box.get_children()
+                label, forget = restored.get_children()
+                assert sample.name in label.get_text() and '3 字节' in label.get_text()
+                browser._toggle_downloads()
+                browser._toggle_downloads()
+                assert len(browser.download_box.get_children()) == 1
+                assert forget.get_label() == '移除记录'
+                forget.clicked()
+                assert not browser.download_panel.get_visible() and sample.read_bytes() == b'abc'
+                assert not browser.store.saved_downloads()
+                browser.store.add_download(sample, 3)
+            else:
+                assert not browser.download_panel.get_visible() and not browser.download_box.get_children()
             controller.is_ready = True
             browser._poll()
             assert browser.context is not None
             assert not browser.reconnect_button.get_visible()
             assert not browser.cancel_button.get_visible()
+            # Exercise the real toolbar wiring, not a hand-built button.
+            assert browser.disconnect_button.get_parent() is browser.mode.get_parent()
+            assert browser.disconnect_button.get_visible() == (mode != 'standard')
+            assert browser.disconnect_button.get_sensitive()
             # Real GTK properties: long connection details are not a nine-character label.
             long_status = '真实状态文本控件 · 等待本模式网络响应，不表示当前网页已打开。' * 3
             controller.status = lambda: long_status
@@ -120,17 +151,34 @@ def main():
                 reserved.keyval = Gdk.keyval_from_name(key)
                 reserved.state = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK
                 assert browser._key(browser.window, reserved) is False
-            controller.is_ready = False
+            if mode == 'standard':
+                controller.is_ready = False
+            else:
+                browser.disconnect_button.clicked()
+                assert not controller.is_ready and browser.user_disconnected
+                assert browser.context is None
             browser._poll()
             assert browser.context is None and all(tab.view is None for tab in browser.tabs)
             assert browser.reconnect_button.get_visible()
+            assert not browser.disconnect_button.get_visible()
             assert not browser.cancel_button.get_visible()
             assert not browser.downloads
+            if mode != 'standard':
+                browser.reconnect_button.clicked()
+                assert not browser.user_disconnected and browser.context is None
+                controller.is_ready = True
+                browser._poll()
+                assert browser.context is not None and browser.disconnect_button.get_visible()
+                assert not browser.reconnect_button.get_visible()
+                assert all(tab.view is None for tab in browser.tabs)
             rows.append({'mode': mode, 'lateContextDenied': True, 'localHTMLLoaded': True,
                          'sameContext': True, 'webRTCDisabled': True, 'TLSFail': True,
                          'tabDraftKept': True, 'revokedAllViews': True})
             browser._close()
             browser.window.destroy()
+            for _ in range(64):
+                if not GLib.MainContext.default().iteration(False):
+                    break
         directory = default_download_directory(Path(profile))
         chooser = Gtk.FileChooserDialog(title='离线保存目录控件', action=Gtk.FileChooserAction.SAVE)
         assert chooser.set_current_folder(str(directory))
@@ -141,6 +189,8 @@ def main():
         chooser.destroy()
         files = list(Path(profile).rglob('browser.json'))
         assert len(files) == 1
+    sys.excepthook = previous_hook
+    assert not failures, f'Unhandled GTK callback exceptions: {failures}'
     print(json.dumps({'status': 'PASS', 'actualGTKWebKit': True, 'network': False,
                       'routeControllerAndSearch': 'OFFLINE_FIXTURES', 'rows': rows}, ensure_ascii=False))
 

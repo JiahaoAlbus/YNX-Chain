@@ -22,6 +22,7 @@ BLUE = '#002FA7'
 ROUTES = {'standard': '普通', 'tor': 'Tor', 'nym': 'Nym'}
 MAX_TABS = 40
 MAX_CLOSED_TABS = 20
+MAX_STANDARD_DOWNLOADS = 40
 PRIVATE_WAIT_NOTICE_SECONDS = 12
 PRIVATE_RESPONSE_SECONDS = {'tor': 75, 'nym': 105, 'chain': 105}
 PRIVATE_COMMIT_SECONDS = 45
@@ -42,6 +43,7 @@ SHORTCUTS = (
     ('Ctrl+R', '刷新 / Reload'), ('Esc', '停止加载 / Stop'),
     ('Ctrl+Tab / Ctrl+Shift+Tab', '切换标签 / Switch tab'),
     ('Ctrl+D', '收藏当前普通页 / Bookmark'),
+    ('Ctrl+J', '下载记录 / Downloads'),
     ('Ctrl+Shift+I', '连接详情 / Connection details'),
     ('Ctrl+1…8 / Ctrl+9', '选择标签 / Last tab'),
     ('Ctrl+Alt+0', '返回模式选择页 / Mode selector'),
@@ -90,16 +92,26 @@ def friendly_error(message, subject='网页'):
     lower = text.lower()
     if text.startswith('私密导航'):
         return text
-    if any(word in lower for word in ('certificate', 'tls', '证书')):
+    if any(word in lower for word in ('certificate', '证书')):
         return '网站证书验证失败，已停止连接。'
     if any(word in lower for word in ('could not resolve', 'cannot resolve', 'name not resolved', 'name_not_resolved', 'host not found')):
         return '找不到该网站，请检查网址。'
     if any(word in lower for word in ('timed out', 'timeout', '超时')):
         return '网站响应超时，可稍后重试。'
+    if 'tls' in lower or 'ssl handshake' in lower:
+        return '无法建立安全连接，已停止加载。可稍后重试。'
+    if 'socks' in lower:
+        if 'not allowed' in lower or 'denied' in lower:
+            return '代理拒绝了这次连接，请检查目标地址和端口。'
+        if 'unreachable' in lower or 'not reachable' in lower:
+            return '代理暂时无法到达目标网站，可稍后重试。'
+        if 'refused' in lower:
+            return '通过代理连接时请求被拒绝，可稍后重试。'
+        return '代理未能完成连接，可稍后重试。'
     if any(word in lower for word in ('connection refused', 'could not connect', 'connection reset')):
         return '无法连接该网站，可检查网址或稍后重试。'
     if 'connection terminated unexpectedly' in lower or 'connection closed unexpectedly' in lower:
-        return '网页连接意外中断，已停止本次加载；请检查连接后手动重试。Connection closed unexpectedly.'
+        return '网页连接意外中断，请检查连接后手动重试。'
     if 'no space left' in lower:
         return '保存位置空间不足，请选择其他位置。'
     if 'permission denied' in lower or 'read-only file system' in lower:
@@ -109,7 +121,7 @@ def friendly_error(message, subject='网页'):
     status = re.search(r'HTTP\s+([45][0-9]{2})', text, re.I)
     if status:
         return '网站返回 HTTP ' + status.group(1) + '，可稍后再试。'
-    if any('\u4e00' <= char <= '\u9fff' for char in text) and not text.startswith('网页加载失败：'):
+    if any('\u4e00' <= char <= '\u9fff' for char in text) and not text.startswith(('网页加载失败：', '私密网页加载失败：')):
         return text
     return subject + ('未能完成，请稍后重试。' if subject == '下载' else '未能打开，请检查网址或稍后重试。')
 
@@ -128,7 +140,8 @@ def shortcut_action(key, control=False, shift=False, alt=False, super_key=False)
             return 'tab-' + key
         if key == '9':
             return 'last-tab'
-        return {'l': 'address', 't': 'new', 'w': 'close', 'q': 'quit', 'r': 'reload', 'd': 'bookmark'}.get(key.lower())
+        return {'l': 'address', 't': 'new', 'w': 'close', 'q': 'quit', 'r': 'reload',
+                'd': 'bookmark', 'j': 'downloads'}.get(key.lower())
     if alt and not shift:
         return {'Left': 'back', 'Right': 'forward'}.get(key)
     if not control and not alt and not shift and key == 'Escape':
@@ -413,6 +426,53 @@ class LocalStore:
         if flush:
             self.save()
 
+    def saved_downloads(self):
+        # Descriptions only. Never follow, open, probe or download a restored path.
+        values = self.data.get('downloads', [])
+        if not isinstance(values, list):
+            return []
+        entries = []
+        for entry in values[:MAX_STANDARD_DOWNLOADS]:
+            if (isinstance(entry, dict) and set(entry) == {'path', 'bytes'}
+                    and type(entry['bytes']) is int and 0 <= entry['bytes'] < 2**63
+                    and isinstance(entry['path'], str) and entry['path'].startswith('/')
+                    and len(entry['path']) <= 4096 and '\x00' not in entry['path']):
+                try:
+                    entry['path'].encode('utf-8')
+                except UnicodeError:
+                    continue
+                entries.append(entry)
+        return entries
+
+    def add_download(self, path, size):
+        if not self.writable:
+            return None
+        path = str(path)
+        if not path.startswith('/') or len(path) > 4096 or '\x00' in path:
+            raise ValueError('下载路径无法记录')
+        path.encode('utf-8')
+        entry = {'path': path, 'bytes': size}
+        records = self.data.get('downloads', [])
+        if not isinstance(records, list) or len(records) != len(self.saved_downloads()):
+            raise ValueError('下载记录格式未知，已保留原记录')
+        self.data['downloads'] = [entry, *records[:MAX_STANDARD_DOWNLOADS - 1]]
+        try:
+            self.save(wait=False)
+        except (OSError, ValueError):
+            self.data['downloads'] = records
+            raise
+        return entry
+
+    def forget_download(self, entry):
+        if self.writable and any(item is entry for item in self.saved_downloads()):
+            before = self.data['downloads']
+            self.data['downloads'] = [item for item in before if item is not entry]
+            try:
+                self.save(wait=False)
+            except (OSError, ValueError):
+                self.data['downloads'] = before
+                raise
+
     def close(self):
         with self._writes:
             self._closed = True
@@ -486,6 +546,7 @@ class Browser:
         self.revoking = False
         self.user_disconnected = False
         self.disconnect_issue = ''
+        self.response_timeouts = 0
         self.library = None
         self.temporary_engine = None
         self.notice_tab = None
@@ -504,6 +565,8 @@ class Browser:
         self.window.connect('delete-event', self._close)
         self.window.connect('key-press-event', self._key)
         self._layout()
+        # Build the previous-session rows only when Downloads is opened.
+        self._prior_downloads = self.store.saved_downloads() if self.store and not self.private else []
         self.timer = GLib.timeout_add(500, self._poll)
         restored = self.store.data['tabs'][:MAX_TABS] if self.store else []
         self.restoring = True
@@ -663,10 +726,16 @@ class Browser:
         self.route_label.get_style_context().add_class('connection-line')
         self.cancel_button = self._button('取消连接', self._cancel, '停止本次连接')
         self.reconnect_button = self._button('重新连接', self._reconnect, '重新建立所选线路，不会自动提交旧请求')
+        self.disconnect_button = self._button(
+            '断开连接', self._disconnect, '停止此窗口的所有标签和下载，清除当前私密网页会话。重连后需手动重试。')
+        # Only a live private route exposes this action. A later show_all()
+        # must not bring it back while disconnected or in Standard.
+        self.disconnect_button.set_no_show_all(True)
         toolbar.pack_start(self.cancel_button, False, False, 0)
         toolbar.pack_start(self.reconnect_button, False, False, 0)
+        toolbar.pack_start(self.disconnect_button, False, False, 0)
         toolbar.pack_start(self._icon_button('starred-symbolic', self._bookmark, '添加 / 移除书签'), False, False, 0)
-        toolbar.pack_start(self._icon_button('folder-download-symbolic', self._toggle_downloads, '下载'), False, False, 0)
+        toolbar.pack_start(self._icon_button('folder-download-symbolic', self._toggle_downloads, '下载  Ctrl+J'), False, False, 0)
         toolbar.pack_start(self._icon_button('open-menu-symbolic', self._menu, '浏览器菜单'), False, False, 0)
         root.pack_start(self.route_label, False, False, 0)
         self.notebook = G.Notebook()
@@ -695,11 +764,49 @@ class Browser:
         if self.download_panel.get_visible():
             self.download_panel.hide()
         else:
+            self._restore_download_rows()
             if not self.download_box.get_children():
                 self._notice('尚无下载记录')
+                return
             self._show_downloads()
 
+    def _restore_download_rows(self):
+        if not getattr(self, '_prior_downloads', None) or self.private or not self.store:
+            return
+        retained = self.store.saved_downloads()
+        for item in self._prior_downloads:
+            if not any(entry is item for entry in retained):
+                continue
+            row = self.Gtk.Box(spacing=8)
+            title = '曾保存：{} · {} 字节'.format(item['path'], item['bytes'])
+            label = self.Gtk.Label(label=title, xalign=0)
+            label.set_ellipsize(2)
+            label.set_tooltip_text(title)
+            label.set_selectable(True)
+            row.pack_start(label, True, True, 0)
+            self._add_dismiss_download(row, item)
+            self.download_box.pack_start(row, False, False, 0)
+        self._prior_downloads.clear()
+
+    def _add_dismiss_download(self, row, item):
+        button = self._button('移除记录' if item else '关闭',
+                              lambda *_: self._dismiss_download_row(row, item), '保留已保存的文件')
+        row.pack_start(button, False, False, 0)
+        button.show()
+
+    def _dismiss_download_row(self, row, item=None):
+        if item is not None and not self.private and self.store:
+            try:
+                self.store.forget_download(item)
+            except (OSError, ValueError):
+                self._notice('无法更新下载记录，已保留原记录和文件')
+                return
+        row.destroy()
+        if not self.download_box.get_children():
+            self.download_panel.hide()
+
     def _show_downloads(self):
+        self._restore_download_rows()
         child = self.download_panel.get_child()
         if child is not None:
             child.show_all()
@@ -898,10 +1005,15 @@ class Browser:
             self._sync()
 
     def _reveal_tab(self, tab):
-        if tab.header is None:
+        # A queued GTK idle can outlive a closed tab, a second switch or
+        # the entire window. Never query an adjustment on a destroyed range.
+        if (self.destroying or tab not in self.tabs or tab is not self.current()
+                or tab.header is None or tab.header.get_parent() is not self.tab_strip):
             return False
         allocation = tab.header.get_allocation()
         adjustment = self.tab_scroll.get_hadjustment()
+        if adjustment is None:
+            return False
         left, right = allocation.x, allocation.x + allocation.width
         current, width = adjustment.get_value(), adjustment.get_page_size()
         if left < current:
@@ -996,7 +1108,7 @@ class Browser:
         return False
 
     def _switch(self, notebook, page, index):
-        if getattr(self, 'restoring', False):
+        if getattr(self, 'restoring', False) or self.destroying:
             return
         # Clear the previous tab's transport/status synchronously, before any paint.
         for old in self.tabs:
@@ -1132,6 +1244,7 @@ class Browser:
         actual = urlsplit(uri)._replace(fragment='').geturl()
         if wait.response_at is None and same_private_target(actual, expected):
             wait.response_at = time.monotonic()
+            self.response_timeouts = 0
 
     def _private_wait_message(self, wait):
         if wait.response_at is None:
@@ -1157,6 +1270,10 @@ class Browser:
             # Revoke this timer's authority before WebKit can deliver cancellation callbacks.
             tab.private_wait = None
             tab.stopped = True
+            if expected.response_at is None:
+                # Only count expired document requests for this live route.
+                # No site identities, stored history, probes, or automatic retries.
+                self.response_timeouts = min(2, getattr(self, 'response_timeouts', 0) + 1)
             phase = '等待网站首响应' if expected.response_at is None else '等待页面显示'
             message = '私密导航' + phase + '超时，已停止本次加载（Timeout）。未自动重试。'
             if expected.opening.previous is not None and (tab.committed or tab.internal):
@@ -1460,6 +1577,14 @@ class Browser:
                 decision.ignore()
                 return True
             status = response.get_status_code()
+            if (self.private and view is tab.view and decision.is_main_frame_main_resource()
+                    and web_address(uri) and not tab.stopped):
+                # A main response (even an HTTP refusal) distinguishes a live
+                # transport from a silent one. It says nothing about results.
+                if opening is None:
+                    self.response_timeouts = 0
+                else:
+                    self._mark_private_response(tab, view, uri)
             headers = response.get_http_headers()
             disposition = headers.get_one('Content-Disposition') if headers else ''
             attachment = (disposition or '').split(';', 1)[0].strip().lower() == 'attachment'
@@ -1485,7 +1610,6 @@ class Browser:
                 tab.response_method = decision.get_request().get_http_method() or ''
                 tab.response_url = uri
                 tab.response_status = status
-                self._mark_private_response(tab, view, uri)
             decision.use()
             return True
         if opening and kind != W.PolicyDecisionType.NAVIGATION_ACTION:
@@ -2113,6 +2237,7 @@ class Browser:
                 ('前进  Alt+→', lambda *_: self.go_forward()),
                 ('刷新 / 停止  Ctrl+R / Esc', lambda *_: self.reload_stop()),
                 ('书签', lambda *_: self._show_library('bookmarks')),
+                ('下载记录  Ctrl+J', self._toggle_downloads),
                 ('历史记录', lambda *_: self._show_library('history')), ('自定义搜索引擎', self._custom_search),
                 ('连接详情  Ctrl+Shift+I', self._show_connection),
                 ('快捷键 / Shortcuts', self._show_shortcuts),
@@ -2367,6 +2492,8 @@ class Browser:
         if not offered:
             text = '组合模式未开放，当前页面已停止联网。'
             retryable = False
+        elif ready and self.private and getattr(self, 'response_timeouts', 0) >= 2:
+            text = '连续等待网页响应超时，可重试网页，或断开连接后重新连接。'
         elif paused:
             waiting = '已停止此窗口联网；等待连接退出，未自动重试。'
             retry = '已停止此窗口联网；可点击重新连接，之后手动重试网页。'
@@ -2422,6 +2549,7 @@ class Browser:
     def _revoke(self):
         if self.revoking:
             return
+        self.response_timeouts = 0
         if (self.context is None and not self.downloads and not self.dialogs and
                 all(t.view is None and t.opening is None for t in self.tabs)):
             # Before the first connection there is nothing to revoke. The same
@@ -2541,6 +2669,7 @@ class Browser:
         cancel = self._button('取消', lambda *_: self._cancel_download(download))
         row.pack_start(cancel, False, False, 0)
         self.download_box.pack_start(row, False, False, 0)
+        self.download_box.reorder_child(row, 0)
         self._show_downloads()
         row.show_all()
         self.downloads[download] = {'row': row, 'label': label, 'cancel': cancel,
@@ -2673,6 +2802,7 @@ class Browser:
             return
         self._dismiss_chooser(state)
         stage = state['stage']
+        item = None
         try:
             if not state['cancelled'] and not state['failed'] and self._available() and stage and stage.is_file():
                 response = download.get_response()
@@ -2688,6 +2818,11 @@ class Browser:
                 state['label'].set_text(summary)
                 state['label'].set_tooltip_text(summary)
                 self._notice(summary)
+                if not self.private and self.route == 'standard' and self.store:
+                    try:
+                        item = self.store.add_download(location, size)
+                    except (OSError, ValueError):
+                        self._notice('文件已保存，未能写入下载记录')
         except (OSError, ValueError) as error:
             state['label'].set_text(friendly_error(str(error), '下载'))
             state['label'].set_tooltip_text(str(error))
@@ -2696,9 +2831,7 @@ class Browser:
             state['cancel'].set_sensitive(False)
             row = state.get('row')
             if row is not None:
-                dismiss = self._button('关闭', lambda *_: row.destroy())
-                row.pack_start(dismiss, False, False, 0)
-                dismiss.show()
+                self._add_dismiss_download(row, item)
 
     def _key(self, window, event):
         modifiers = self.Gdk.ModifierType
@@ -2721,6 +2854,8 @@ class Browser:
             self.close_tab(self.current())
         elif action == 'bookmark':
             self._bookmark()
+        elif action == 'downloads':
+            self._toggle_downloads()
         elif action and (action.startswith('tab-') or action == 'last-tab'):
             index = len(self.tabs) - 1 if action == 'last-tab' else int(action.split('-', 1)[1]) - 1
             if 0 <= index < len(self.tabs):

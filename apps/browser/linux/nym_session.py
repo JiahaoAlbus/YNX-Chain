@@ -49,9 +49,9 @@ ROOTS = [
 BOOTSTRAP_SOURCE = '596d541b58fdfe26082f858437165969a3933316482c279efbd21f5494b55a7b'
 PINS = dict(schema='P05_NYM_LINUX_RUNTIME_INPUTS_V3', clientVersion='1.1.88',
     sourceCommit='f92749c5f45bf1fdaacb824f9796bca2d641c6f9',
-    sourceTreeSHA256='7f455a9e05f784e8138d12c8649997471c50d2bca06cf650c50c853335f6883a',
-    directoryRecoveryPatchSHA256='d662ea584669fa66c8cc53842a82603814b182177a085513938f818897e161c1',
-    runtimeDiagnosticsPatchSHA256='ff0f04f051ab8463845cc117731ac3bda6cc44b9448647552c2c62871eec6001',
+    sourceTreeSHA256='f383133399aac156c7153dbb79dce0d3a1df6447fb39d3f6918b48305b7d65b4',
+    directoryRecoveryPatchSHA256='48435e0e6bc434c974ec03d622976c52bd745e9e985218165a8e29e8ae5278b1',
+    runtimeDiagnosticsPatchSHA256='9c9eae83176c5547cbd6b1a02400ba6b66a19bb0906fcb17fde087392bd9bd22',
     sourceFiles=6614, cargoLockSHA256='29275bf9e41f6d6acad87f4737b5640e89ada39e0d7752a9211d04fec7871558',
     baseOverlaySHA256='382895ca68660776a0d92ad99e448c4289c8234e8075d24fb4c199cdbb6e69a3',
     successorPatchSHA256='bd7e793d89ad0beb0647be9de00be1e147ae462229a3a7fe9be1258502aae761',
@@ -72,7 +72,7 @@ RUNTIME_STAGES = frozenset("""
     surb_requested surb_unknown_rejected surb_clamped surb_prepared surb_preparation_failed
     provider_message provider_parse_failed provider_network_data provider_connection_error
     client_channel_queued client_channel_closed local_write local_write_failed remote_error_closed
-    ack_invalid ack_cover_received ack_real_received ack_timer_started ack_timer_expired ack_pending_removed ack_untracked lane_connection_dequeued lane_retransmission_dequeued lane_surb_dequeued lane_other_dequeued gateway_write_started gateway_write_completed gateway_write_failed gateway_write_abandoned gateway_write_stalled
+    ack_invalid ack_cover_received ack_real_received ack_timer_started ack_timer_expired ack_pending_removed ack_untracked ack_timer_already_active lane_closed lane_connection_dequeued lane_retransmission_dequeued lane_surb_dequeued lane_other_dequeued gateway_write_started gateway_write_completed gateway_write_failed gateway_write_abandoned gateway_write_stalled
     observation_limit
 """.split())
 RUNTIME_LINE = re.compile(rb"YNX_RUNTIME_EVENT stage=([a-z_]{3,32}) count=([1-9][0-9]{0,18}) "
@@ -83,7 +83,7 @@ def runtime_record(line):
     if match is None:
         return None
     stage, count, amount, peer = (x.decode('ascii') for x in match.groups())
-    if stage not in RUNTIME_STAGES:
+    if stage not in RUNTIME_STAGES or (stage == 'ack_timer_already_active' and amount != '0'):
         return None
     return dict(event='mixnet', stage=stage, count=int(count), amount=int(amount), peer=peer)
 
@@ -543,6 +543,16 @@ def process_birth(pid):
     fields = text.rsplit(')', 1)[1].split()
     return int(fields[1]), int(fields[2]), fields[19]
 
+def gateway_write_pending_record(raw):
+    match = re.fullmatch(rb'YNX_GATEWAY_WRITE_PENDING elapsed_ms=([1-9][0-9]{0,9})', raw)
+    if match is None:
+        return None
+    elapsed = int(match[1])
+    if not 5000 <= elapsed <= 4294967295:
+        return None
+    # Waiting is neither a failed write, transport delivery nor route readiness.
+    return dict(event='gateway_write_pending', elapsed_ms=elapsed)
+
 def directory_http_record(raw):
     # Fixed metadata only, after reqwest's automatic decoding. This never
     # supplies readiness, a directory, a retry or an HTTP-cache permission.
@@ -843,6 +853,16 @@ class Child:
                 self.data.clear()
                 return
             if terminated:
+                if index == 1 and line.startswith(b'YNX_GATEWAY_WRITE_PENDING '):
+                    item = gateway_write_pending_record(line)
+                    if item is not None and getattr(self, 'diagnostic_budget', 0):
+                        self.diagnostic_budget -= 1
+                        item['boottime'] = round(time.clock_gettime(time.CLOCK_BOOTTIME), 3)
+                        try:
+                            os.write(2, encoded(item) + b'\n')
+                        except OSError:
+                            pass
+                    return
                 if index == 1 and line.startswith(b'YNX_DIRECTORY_HTTP '):
                     item = directory_http_record(line)
                     if item is not None and getattr(self, 'diagnostic_budget', 0):
@@ -1227,11 +1247,14 @@ class UpstreamOwner:
 
 
 class Session:
-    def __init__(self, root, timeout, session_seconds=SESSION_SECONDS, chain_upstream=False, new_reply_session=False):
+    def __init__(self, root, timeout, session_seconds=SESSION_SECONDS, chain_upstream=False, new_reply_session=False, directory_format="json"):
         if type(chain_upstream) is not bool:
             raise Blocked('upstream_configuration')
         if type(new_reply_session) is not bool:
             raise Blocked('reply_session_action')
+        if type(directory_format) is not str or directory_format not in ('json', 'bincode'):
+            raise Blocked('directory_representation')
+        self.directory_format = directory_format
         self.new_reply_session = new_reply_session
         self.reused_complete = False
         self.runtime_view = None
@@ -1426,7 +1449,14 @@ class Session:
         remaining = 16 * 1024**2
         for attempt in range(2):
             self.last_freshness = None
-            raw, _ = self.command(['ynx-reviewed-directory'], deadline, remaining, 'directory', directory=True)
+            original_environment = self.environment
+            try:
+                # Only this finite directory child receives a fixed format enum.
+                # Initialization, gateway and runtime use the original environment.
+                self.environment = dict(original_environment, YNX_DIRECTORY_OUTPUT=self.directory_format)
+                raw, _ = self.command(['ynx-reviewed-directory'], deadline, remaining, 'directory', directory=True)
+            finally:
+                self.environment = original_environment
             remaining -= len(raw)
             try:
                 candidate = Selection(raw, previous)
@@ -1821,6 +1851,8 @@ def main():
                         help='Dedicated uplink service only; /run/ynx-uplink and127.0.0.1:19053; never the ordinary Nym profile.')
     parser.add_argument('--session-seconds', type=int, default=SESSION_SECONDS,
                         help='Explicit new runtime lease, 1..3600 seconds; always clamped to the verified epoch. No live renewal.')
+    parser.add_argument('--directory-format', choices=('json', 'bincode'), default='json',
+                        help='Explicit official Described representation; unchanged source, bounds and full validation. Requires the matching runtime cohort.')
     args = parser.parse_args()
     if (not sys.platform.startswith('linux') or not args.runtime_dir.is_absolute()
             or not 1 <= args.bootstrap_timeout <= 600
@@ -1830,7 +1862,7 @@ def main():
     os.umask(0o077)
     if stat.S_ISFIFO(os.fstat(1).st_mode):
         os.set_blocking(1, False)
-    session = Session(args.runtime_dir, args.bootstrap_timeout, args.session_seconds, args.chain_upstream, args.new_reply_session)
+    session = Session(args.runtime_dir, args.bootstrap_timeout, args.session_seconds, args.chain_upstream, args.new_reply_session, args.directory_format)
     for number in (signal.SIGINT, signal.SIGTERM):
         signal.signal(number, lambda *_: session.cancelled.set())
     return session.supervise()
