@@ -1,0 +1,1 @@
+YNX Social R6.4.1. Apply from-r640.patch at the R6.4.0 Go module root. New enrollment discovery validates original status certificates on the service. Linux and isolated remote preflight passed. No user account registration or service switch. The private Native provider, signing material and host configuration are excluded.
