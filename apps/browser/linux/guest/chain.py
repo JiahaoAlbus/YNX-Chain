@@ -55,6 +55,11 @@ class Coupling:
         payload = b"attach:uplink"
         if self.channel.sendmsg([payload], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fds)]) != len(payload):
             raise OSError("cannot attach bridge port")
+        # SCM_RIGHTS now owns a ref to the same *listening* socket. Do not
+        # shutdown() a dup underneath the receiver's event loop. The session
+        # channel revokes the uplink and its accepted connections together.
+        self.listener.close()
+        self.listener = None
         self.channel.setblocking(False)
         self.last = uptime()
 
@@ -123,10 +128,8 @@ class Coupling:
             except OSError:
                 pass
         if self.listener is not None:
-            try:
-                self.listener.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+            self.listener.close()
+            self.listener = None
 
     async def close(self):
         self.revoke()

@@ -874,5 +874,105 @@ class TerminalControls(unittest.TestCase):
         self.assertEqual(session.command.call_count, 2)
         self.assertIsNone(session.selection)
 
+
+class SDKControlControls(unittest.TestCase):
+    temporary = ControllerControls.temporary
+    child_reader = ControllerControls.child_reader
+    process_reader = TerminalControls.process_reader
+
+    def test_exact_control_http_and_sdk_frame_vocabulary(self):
+        for phase, failure, status in [('headers','none','200'),('headers','http_status','503'),
+                ('headers','step_timeout','none'),('headers','connect_timeout','none'),
+                ('body','body_timeout','200'),('decode','decode_failed','200'),
+                ('policy','policy_expired','none'),('consistency','epoch_mismatch','none')]:
+            raw = f'YNX_CONTROL_HTTP stage=topology phase={phase} failure={failure} elapsed_ms=20000 status={status}'.encode()
+            self.assertEqual(nym.control_record(raw), dict(event='control_http',stage='topology',phase=phase,failure=failure,
+                elapsed_ms=20000,status=None if status=='none' else int(status)))
+        self.assertEqual(nym.control_record(b'YNX_SDK_STAGE stage=key_rotation event=start'),
+                         dict(event='sdk_stage',stage='key_rotation',transition='start'))
+        for raw in [b'YNX_SDK_STAGE stage=custom event=start',b'YNX_SDK_STAGE stage=topology event=ready',
+                b'YNX_CONTROL_HTTP stage=topology phase=headers failure=none elapsed_ms=1 status=none',
+                b'YNX_CONTROL_HTTP stage=topology phase=headers failure=http_status elapsed_ms=1 status=200',
+                b'YNX_CONTROL_HTTP stage=topology phase=headers failure=step_timeout elapsed_ms=1 status=200',
+                b'YNX_CONTROL_HTTP stage=topology phase=body failure=body_timeout elapsed_ms=1 status=503',
+                b'YNX_CONTROL_HTTP stage=topology phase=policy failure=step_timeout elapsed_ms=1 status=none',
+                b'YNX_CONTROL_HTTP stage=topology phase=decode failure=decode_failed elapsed_ms=86400001 status=200',
+                b'YNX_CONTROL_HTTP stage=topology phase=consistency failure=epoch_mismatch elapsed_ms=1 status=200',
+                b'YNX_CONTROL_HTTP stage=topology phase=headers failure=connect_failed elapsed_ms=1 status=none EXTRA',
+                b'YNX_CONTROL_HTTP stage=topology phase=headers failure=transport_failed elapsed_ms=1 status=none\xff']:
+            self.assertIsNone(nym.control_record(raw),raw)
+
+    def test_phase_success_and_background_refresh_do_not_pollute_later_exit(self):
+        value=nym.Diagnostics()
+        def feed(raw):
+            value.control(nym.control_record(raw))
+        feed(b'YNX_SDK_STAGE stage=topology event=start')
+        feed(b'YNX_CONTROL_HTTP stage=topology phase=body failure=body_timeout elapsed_ms=20000 status=200')
+        self.assertIsNone(value.reason)
+        feed(b'YNX_SDK_STAGE stage=topology event=complete')
+        self.assertIsNone(value.reason)
+        feed(b'YNX_CONTROL_HTTP stage=topology phase=headers failure=step_timeout elapsed_ms=20000 status=none')
+        feed(b'YNX_SDK_STAGE stage=gateway_transport event=start')
+        feed(b'YNX_SDK_STAGE stage=gateway_transport event=failed')
+        self.assertIsNone(value.reason)
+        feed(b'YNX_SDK_STAGE stage=key_rotation event=start')
+        feed(b'YNX_CONTROL_HTTP stage=background phase=headers failure=step_timeout elapsed_ms=20000 status=none')
+        feed(b'YNX_CONTROL_HTTP stage=key_rotation phase=headers failure=connect_timeout elapsed_ms=8007 status=none')
+        feed(b'YNX_SDK_STAGE stage=topology event=failed')  # wrong-stage late frame
+        self.assertIsNone(value.reason)
+        feed(b'YNX_SDK_STAGE stage=key_rotation event=failed')
+        self.assertEqual(value.reason,'control_connect_timeout')
+        value.reason='policy_expired'
+        feed(b'YNX_SDK_STAGE stage=key_rotation event=start')
+        feed(b'YNX_CONTROL_HTTP stage=key_rotation phase=headers failure=step_timeout elapsed_ms=20000 status=none')
+        feed(b'YNX_SDK_STAGE stage=key_rotation event=failed')
+        self.assertEqual(value.reason,'policy_expired')
+
+    def test_real_short_child_phase_failure_survives_generic_terminal_and_dual_eof(self):
+        program = "import os; " + "; ".join([
+            "os.write(2, b'YNX_SDK_STAGE stage=key_rotation event=start\\n')",
+            "os.write(2, b'YNX_CONTROL_HTTP stage=key_rotation phase=headers failure=step_timeout elapsed_ms=20000 status=none\\n')",
+            "os.write(2, b'YNX_SDK_STAGE stage=key_rotation event=failed\\n')",
+            "os.write(1, b'An error occurred: client-core error: failed to resolve a query to nym API: DATA\\n')",
+            "raise SystemExit(1)"])
+        child=self.process_reader(program,startup=True,delay=.05)
+        child.process.wait(timeout=2)
+        session=nym.Session(self.temporary(),60)
+        session.child=child
+        session.check=mock.Mock()
+        code,raw=session.finish_child(child,'runtime',time.monotonic()+2)
+        self.assertEqual(session.exit_reason(child,'runtime',code),'control_step_timeout')
+        self.assertEqual(raw,b'')
+        self.assertTrue(session.terminal_result['stdout_eof'])
+        self.assertTrue(session.terminal_result['stderr_eof'])
+        self.assertIsNone(child.diagnostics.sdk_stage)
+        self.assertIsNone(child.diagnostics.control_failure)
+
+    def test_partial_wrong_stream_and_opt_in_forwarding_do_not_retain_raw_lines(self):
+        child=self.child_reader(nym.Startup(selection(),nym.digest(ADDRESS.encode())))
+        child.diagnostic_budget=1
+        raw=b'YNX_SDK_STAGE stage=topology event=start'
+        child.line(0,raw,True)
+        child.line(1,raw,False)
+        self.assertIsNone(child.diagnostics.sdk_stage)
+        records=[]
+        with mock.patch.object(nym.time,'CLOCK_BOOTTIME',7,create=True), \
+                mock.patch.object(nym.time,'clock_gettime',return_value=42,create=True), \
+                mock.patch.object(nym.os,'write',side_effect=lambda fd,raw: records.append((fd,json.loads(raw))) or len(raw)):
+            child.line(1,raw,True)
+            child.line(1,b'YNX_CONTROL_HTTP stage=topology phase=headers failure=headers_timeout elapsed_ms=20000 status=none',True)
+            child.line(1,b'YNX_SDK_STAGE stage=topology event=failed',True)
+        self.assertEqual(len(records),1)
+        self.assertEqual(records[0],(2,dict(event='sdk_stage',stage='topology',transition='start',boottime=42)))
+        self.assertEqual(child.diagnostics.reason,'control_headers_timeout')
+        self.assertEqual(child.data,b'')
+
+    def test_no_diagnostics_flag_terminal_timeout_still_differs_from_policy_expiry(self):
+        for suffix,expected in [('request step timed out','control_step_timeout'),
+                                ('policy deadline expired','control_policy_expired')]:
+            value=nym.Diagnostics()
+            value.terminal_line(('An error occurred: client-core error: failed to resolve a query to nym API: Protected network rejected: '+suffix).encode())
+            self.assertEqual(value.terminal_reason,expected)
+
 if __name__ == '__main__':
     unittest.main()

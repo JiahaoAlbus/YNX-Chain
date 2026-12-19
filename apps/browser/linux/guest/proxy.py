@@ -48,12 +48,35 @@ async def target(reader, writer, mode):
     return name, port
 
 
+_lookups = {}
+
+
+async def resolve_public(name, port):
+    # No TTL or negative caching. Parallel requests from a single page can
+    # share the pending OS query, never an answer from a previous navigation.
+    if normalize_host(name).endswith(".onion"):
+        raise ValueError("unexpected onion name")
+    loop = asyncio.get_running_loop()
+    key = (loop, name, port)
+    task = _lookups.get(key)
+    if task is None or task.done():
+        task = loop.create_task(loop.getaddrinfo(name, port, type=socket.SOCK_STREAM))
+        _lookups[key] = task
+        def release(job):
+            if _lookups.get(key) is job:
+                del _lookups[key]
+            if not job.cancelled():
+                job.exception()
+        task.add_done_callback(release)
+    return await asyncio.shield(task)
+
+
 async def standard(name, port):
     # Host resolution is exclusively for Standard, on the VM's own network.
     # Reject non-global destinations after resolution, then connect numerically.
     if normalize_host(name).endswith(".onion"):
         raise ValueError("unexpected onion name")
-    endpoints = await asyncio.get_running_loop().getaddrinfo(name, port, type=socket.SOCK_STREAM)
+    endpoints = await resolve_public(name, port)
     candidates = []
     for family, _, _, _, address in endpoints:
         ip = ipaddress.ip_address(address[0])
@@ -63,23 +86,32 @@ async def standard(name, port):
     if not candidates:
         raise OSError("no global endpoint")
     # Keep browser latency bounded on IPv4-only uplinks.
-    async def attempt(family, host, stagger):
-        await asyncio.sleep(stagger)
+    async def attempt(family, host):
         return await asyncio.open_connection(host, port, family=family, flags=socket.AI_NUMERICHOST)
     # Alternate address families without DNS re-resolution.
     order = []
     while candidates and len(order) < 8:
         j = next((i for i, (family, _) in enumerate(candidates) if order and family != order[-1][0]), 0)
         order.append(candidates.pop(j))
-    jobs = [asyncio.create_task(attempt(f, h, i * 0.26)) for i, (f, h) in enumerate(order)]
+    jobs = []
     chosen = None
     try:
-        for item in asyncio.as_completed(jobs):
-            try:
-                chosen = await item
-                return chosen
-            except OSError:
-                pass
+        # A fast network-unreachable response must not charge every new
+        # resource a full fallback delay. Stagger only pending connections.
+        live = set()
+        while order or live:
+            if order:
+                job = asyncio.create_task(attempt(*order.pop(0)))
+                live.add(job)
+                jobs.append(job)
+            done, live = await asyncio.wait(live, return_when=asyncio.FIRST_COMPLETED,
+                                            timeout=0.2 if order else None)
+            for item in done:
+                try:
+                    chosen = item.result()
+                    return chosen
+                except OSError:
+                    pass
         raise OSError("connection failed")
     finally:
         for job in jobs:

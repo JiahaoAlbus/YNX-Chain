@@ -48,9 +48,9 @@ ROOTS = [
 BOOTSTRAP_SOURCE = '596d541b58fdfe26082f858437165969a3933316482c279efbd21f5494b55a7b'
 PINS = dict(schema='P05_NYM_LINUX_RUNTIME_INPUTS_V3', clientVersion='1.1.88',
     sourceCommit='f92749c5f45bf1fdaacb824f9796bca2d641c6f9',
-    sourceTreeSHA256='4feea2d997308a2b12bc08767b20e5319cb3d4857f508466f92b7a6506815c45',
+    sourceTreeSHA256='48e43294ffb31b9769f3a9bfead888fc5296e228e93c1d196af1ae8fb5a9a5be',
     directoryRecoveryPatchSHA256='0ce4cdd09a7b9dab5fa52e8089236ff8ea90ef09c9d60abcf43c370797d20bca',
-    runtimeDiagnosticsPatchSHA256='d0b445ddd34d01560dc5ec68b79949df6c435bfdcb3888eb3c16f302e2f5c208',
+    runtimeDiagnosticsPatchSHA256='b3056f284b95633cf10da060381204ef267e0530d7a35c9e0269d5e31c7fd783',
     sourceFiles=6614, cargoLockSHA256='29275bf9e41f6d6acad87f4737b5640e89ada39e0d7752a9211d04fec7871558',
     baseOverlaySHA256='382895ca68660776a0d92ad99e448c4289c8234e8075d24fb4c199cdbb6e69a3',
     successorPatchSHA256='bd7e793d89ad0beb0647be9de00be1e147ae462229a3a7fe9be1258502aae761',
@@ -84,6 +84,48 @@ def runtime_record(line):
     if stage not in RUNTIME_STAGES:
         return None
     return dict(event='mixnet', stage=stage, count=int(count), amount=int(amount), peer=peer)
+
+
+CONTROL_HTTP_LINE = re.compile(rb'YNX_CONTROL_HTTP stage=(key_rotation|topology|gateway_transport|background) phase=(headers|body|decode|policy|consistency) '
+    rb'failure=([a-z_]{4,24}) elapsed_ms=([0-9]{1,9}) status=(none|[1-5][0-9]{2})')
+SDK_STAGE_LINE = re.compile(rb'YNX_SDK_STAGE stage=(key_rotation|topology|gateway_transport) event=(start|complete|failed)')
+CONTROL_FAILURES = {
+    'step_timeout': 'control_step_timeout', 'policy_expired': 'control_policy_expired',
+    'connect_timeout': 'control_connect_timeout', 'headers_timeout': 'control_headers_timeout',
+    'connect_failed': 'control_connect_failed', 'transport_failed': 'control_transport_failed',
+    'body_timeout': 'control_body_timeout', 'body_read_failed': 'control_body_read_failed',
+    'http_status': 'control_http_status', 'decode_failed': 'control_decode_failed',
+    'epoch_mismatch': 'control_epoch_mismatch',
+}
+
+def control_record(line):
+    match = SDK_STAGE_LINE.fullmatch(line)
+    if match:
+        stage, transition = (item.decode('ascii') for item in match.groups())
+        return dict(event='sdk_stage', stage=stage, transition=transition)
+    match = CONTROL_HTTP_LINE.fullmatch(line)
+    if not match:
+        return None
+    stage, phase, failure, elapsed, status = (item.decode('ascii') for item in match.groups())
+    elapsed = int(elapsed)
+    status = None if status == 'none' else int(status)
+    if elapsed > 86400000 or failure not in CONTROL_FAILURES.keys() | {'none'}:
+        return None
+    if phase == 'policy':
+        valid = failure == 'policy_expired' and status is None
+    elif phase == 'consistency':
+        valid = failure == 'epoch_mismatch' and status is None
+    elif phase == 'headers':
+        valid = ((failure == 'none' and status is not None and 200 <= status <= 299)
+                 or (failure == 'http_status' and status is not None and not 200 <= status <= 299)
+                 or (failure in {'step_timeout', 'connect_timeout', 'headers_timeout', 'connect_failed', 'transport_failed'}
+                     and status is None))
+    else:
+        allowed = {'body': {'none', 'body_timeout', 'body_read_failed'}, 'decode': {'none', 'decode_failed'}}
+        valid = failure in allowed[phase] and status is not None and 200 <= status <= 299
+    if not valid:
+        return None
+    return dict(event='control_http', stage=stage, phase=phase, failure=failure, elapsed_ms=elapsed, status=status)
 
 class Blocked(Exception):
     """Fixed reason only; never send raw SDK error text to the UI."""
@@ -476,12 +518,28 @@ class Diagnostics:
         self.reason = None
         self.emitted = 0
         self.terminal_reason = None
+        self.sdk_stage = None
+        self.control_failure = None
+    def control(self, item):
+        if item['event'] == 'sdk_stage':
+            if item['transition'] == 'start':
+                self.sdk_stage = item['stage']
+                self.control_failure = None
+            elif item['stage'] == self.sdk_stage:
+                if item['transition'] == 'failed':
+                    self.reason = self.reason or self.control_failure
+                self.sdk_stage = None
+                self.control_failure = None
+        elif self.sdk_stage is not None and item['stage'] == self.sdk_stage and item['failure'] != 'none':
+            self.control_failure = self.control_failure or CONTROL_FAILURES[item['failure']]
     # These are exact Display prefixes from the pinned official error enums,
     # accepted only in main's terminal stdout frame. Dynamic suffixes are dropped.
     terminal_exact = {
         'Failed to validate the loaded config': 'config_invalid',
         'Fail to bind address': 'listener_bind_failed',
         'SOCKS proxy error': 'socks_proxy_failed',
+        'failed to resolve a query to nym API: Protected network rejected: request step timed out': 'control_step_timeout',
+        'failed to resolve a query to nym API: Protected network rejected: policy deadline expired': 'control_policy_expired',
         'no gateways on network': 'gateway_none_available',
         'list of nym apis is empty': 'directory_apis_empty',
         'gateway connection was abruptly closed': 'gateway_connection_closed',
@@ -611,25 +669,35 @@ class Child:
         # Adopt before identity checks or reader creation can fail. No shell,
         # grandchild, separate session or detached process is ever introduced.
         owner.child = self
-        self.birth = process_birth(self.process.pid)
-        if owner.chain_upstream:
-            owner.upstream_owner.require_child(self.process.pid)
-        if self.birth[:2] != (os.getpid(), os.getpgrp()):
-            raise Blocked('backend_identity')
         try:
-            actual = (Path('/proc') / str(self.process.pid) / 'exe').stat()
-            if actual.st_dev != owner.supply.stat.st_dev or actual.st_ino != owner.supply.stat.st_ino:
-                raise Blocked('backend_identity')
-        except FileNotFoundError:
-            # Exact verified-fd exec already succeeded (Popen's exec-error pipe).
-            # A finite command may be reaped before /proc/exe can be inspected.
-            # Runtime never receives this finite-success exception.
-            if startup is not None or self.process.poll() is None:
-                raise Blocked('backend_identity')
-        for index, stream in enumerate([self.process.stdout, self.process.stderr]):
-            worker = threading.Thread(target=self.drain, args=(index, stream), daemon=True)
-            self.threads.append(worker)
-            worker.start()
+            self.birth = process_birth(self.process.pid)
+            if owner.chain_upstream:
+                owner.upstream_owner.require_child(self.process.pid)
+            if self.birth[:2] != (os.getpid(), os.getpgrp()):
+                raise Blocked('backend_parent_identity')
+            try:
+                actual = (Path('/proc') / str(self.process.pid) / 'exe').stat()
+            except FileNotFoundError:
+                # Linux tears down mm (and hence /proc/PID/exe) before it
+                # publishes the wait status. Popen has already exec'd our
+                # verified fd. Only an original, reaped, finite command may
+                # return data in this case. Never adopt a live unverified PID.
+                try:
+                    self.process.wait(timeout=.12)
+                except subprocess.TimeoutExpired:
+                    raise Blocked('backend_executable_unconfirmed') from None
+                if startup is not None:
+                    raise Blocked('runtime_exited_before_identity')
+            else:
+                if (actual.st_dev, actual.st_ino) != (owner.supply.stat.st_dev, owner.supply.stat.st_ino):
+                    raise Blocked('backend_executable_mismatch')
+        finally:
+            # A rejected launch also needs both streams drained and joined.
+            # Otherwise normal exit is misreported as uncertain cleanup.
+            for index, stream in enumerate([self.process.stdout, self.process.stderr]):
+                worker = threading.Thread(target=self.drain, args=(index, stream), daemon=True)
+                worker.start()
+                self.threads.append(worker)
     def drain(self, index, stream):
         partial = bytearray()
         cap = self.limit if index == 0 and self.startup is None else 1024**2
@@ -671,6 +739,18 @@ class Child:
                 self.data.clear()
                 return
             if terminated:
+                if index == 1 and line.startswith((b'YNX_CONTROL_HTTP ', b'YNX_SDK_STAGE ')):
+                    item = control_record(line)
+                    if item is not None:
+                        self.diagnostics.control(item)
+                        if getattr(self, 'diagnostic_budget', 0):
+                            self.diagnostic_budget -= 1
+                            item['boottime'] = round(time.clock_gettime(time.CLOCK_BOOTTIME), 3)
+                            try:
+                                os.write(2, encoded(item) + b'\n')
+                            except OSError:
+                                pass
+                    return
                 if index == 1 and line.startswith(b'YNX_RUNTIME_EVENT '):
                     if getattr(self, 'diagnostic_budget', 0):
                         self.diagnostic_budget -= 1
@@ -1167,6 +1247,7 @@ class Session:
                     'gateway': 'gateway_failed', 'runtime': 'backend_exited'}.get(phase, 'backend_failed'))
     def directory(self, until, previous=None):
         self.selection = None
+        self.last_directory = None
         # The only controller-level retry is a complete, structurally validated
         # previous-epoch publication snapshot before any mutation in this session.
         # Rust owns GET transport retries; those are not retried here.
@@ -1190,6 +1271,9 @@ class Session:
                 self.check(deadline)
                 continue
             self.selection = candidate
+            # Preserve the directory observations already emitted. A recovered
+            # attempt doesn't describe a later gateway or runtime failure.
+            self.last_directory = None
             return candidate
         raise Blocked('directory_publication_pending')
     def refresh_if_needed(self, until):

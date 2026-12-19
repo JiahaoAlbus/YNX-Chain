@@ -41,9 +41,9 @@ class EnginesTest(unittest.TestCase):
             self.assertFalse(self.s.allows(url))
 
     def test_pref_and_query(self):
-        self.assertEqual((self.s.default(), self.t.default(), self.n.default()), ("bing", "onion", "ddg"))
+        self.assertEqual((self.s.default(), self.t.default(), self.n.default()), ("bing", "onion-lite", "ddg-lite"))
         text = "中文   & +?#% /é=完整"
-        for s, host in [(self.s, "www.bing.com"), (self.t, ONION), (self.n, "duckduckgo.com")]:
+        for s, host in [(self.s, "www.bing.com"), (self.t, ONION), (self.n, "lite.duckduckgo.com")]:
             kind, target = s.resolve(text)
             self.assertEqual(kind, "url")
             self.assertEqual(urlsplit(target).hostname, host)
@@ -54,9 +54,22 @@ class EnginesTest(unittest.TestCase):
         self.assertEqual(parse_qs(urlsplit(self.t.resolve(text, "yandex")[1]).query)["text"], [text])
         self.assertEqual(Search("tor", self.home).default(), "google")
         self.assertEqual(Search("standard", self.home).default(), "bing")
-        self.assertEqual(Search("nym", self.home).default(), "ddg")
+        self.assertEqual(Search("nym", self.home).default(), "ddg-lite")
         self.assertNotIn("onion", self.n.engines())
         self.assertNotIn("firefox", self.s.engines())
+
+    def test_legacy_user_choice_stays_full_even_on_upgrade(self):
+        for engine, route, mode, host in ((self.t, 'tor', 'onion', ONION),
+                                           (self.n, 'nym', 'ddg', 'duckduckgo.com')):
+            self.assertEqual(urlsplit(engine.resolve('查询 & text')[1]).path, '/lite/')
+            engine.set_default(mode)
+            loaded = Search(route, self.home)
+            self.assertEqual(loaded.default(), mode)
+            target = urlsplit(loaded.resolve('查询 & text')[1])
+            self.assertEqual((target.hostname, target.path), (host, '/'))
+            self.assertEqual(parse_qs(target.query)['q'], ['查询 & text'])
+        self.assertNotIn('onion-lite', self.s.engines())
+        self.assertNotIn('onion-lite', self.n.engines())
 
     def test_custom(self):
         for t in ("http://example.org/?q={query}", "https://evil.org/{query}?q=f",

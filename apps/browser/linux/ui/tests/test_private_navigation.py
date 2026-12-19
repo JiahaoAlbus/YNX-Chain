@@ -49,6 +49,7 @@ class NavigationTests(TestCase):
         b.downloads, b.dialogs, b.closed_tabs = {}, set(), []
         b.store = None
         b._ready = Mock(return_value=True)
+        b.Gtk = Mock()
         b._sync = b._notice = b._persist = Mock()
         b.W = NS(LoadEvent=NS(STARTED=1, COMMITTED=2, FINISHED=3),
                  PolicyDecisionType=NS(NAVIGATION_ACTION=1, NEW_WINDOW_ACTION=2, RESPONSE=3),
@@ -68,6 +69,7 @@ class NavigationTests(TestCase):
             if slot.view is None:
                 view = Mock()
                 view.get_uri.return_value = 'about:blank'
+                view.get_title.return_value = 'Example page'
                 view.is_loading.return_value = False
                 view.get_back_forward_list().get_current_item().get_uri.return_value = 'https://prior.example/'
                 slot.view = view
@@ -118,11 +120,15 @@ class NavigationTests(TestCase):
             b._policy(view, response, 3, t)
             response.use.assert_called_once_with()
             b._load_changed(view, 2, t)
+            # COMMITTED alone no longer replaces the prior web view.
+            prior.destroy.assert_not_called()
+            self.assertTrue(t.opening.presentation.committed)
+            b._present_private(t, view, t.opening, t.opening.presentation, confirmed=True)
             prior.destroy.assert_called_once_with()
             self.assertIsNone(t.opening)
             self.assertTrue(t.committed)
             self.assertEqual((t.url, t.committed_status), (target, 200))
-            t.stack.child_set_property.assert_called_once_with(view, 'name', 'web')
+            t.stack.add_named.assert_any_call(view, 'web')
             self.assertIsNone(b.store)
 
     def test_real_search_keeps_route_and_ordinary_path(self):

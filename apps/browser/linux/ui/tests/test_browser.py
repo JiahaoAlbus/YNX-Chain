@@ -360,6 +360,7 @@ class InteractionCompletionTests(unittest.TestCase):
     def _controller(self, private=False):
         browser = ui.Browser.__new__(ui.Browser)
         browser.private = private
+        browser.route = 'tor' if private else 'standard'
         browser.closed_tabs = []
         browser.destroying = False
         browser.status = Widget()

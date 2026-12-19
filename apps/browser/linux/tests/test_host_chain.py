@@ -69,7 +69,7 @@ class HostLinkTests(unittest.TestCase):
             service.set_default("google")
             self.assertEqual(Search("chain", Path(d)).default(), "google")
             self.assertEqual([engines[k].default() for k in ('tor','nym','standard')],
-                             ['onion', 'ddg', 'bing'])
+                             ['onion-lite', 'ddg-lite', 'bing'])
             self.assertFalse(engines['nym'].allows("https://" + ONION))
 
 

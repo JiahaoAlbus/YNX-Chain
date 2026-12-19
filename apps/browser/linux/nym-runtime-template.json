@@ -4,11 +4,10 @@
   "clientVersion": "1.1.88",
   "directoryRecoveryPatchSHA256": "0ce4cdd09a7b9dab5fa52e8089236ff8ea90ef09c9d60abcf43c370797d20bca",
   "runtimeContract": "ynx-protected-numeric-v2",
-  "runtimeDiagnosticsPatchSHA256": "d0b445ddd34d01560dc5ec68b79949df6c435bfdcb3888eb3c16f302e2f5c208",
-  "runtimeSHA256": "REPLACE_WITH_ACTUAL_LINUX_ELF_SHA256_FROM_BUILD_RESULT",
+  "runtimeDiagnosticsPatchSHA256": "b3056f284b95633cf10da060381204ef267e0530d7a35c9e0269d5e31c7fd783",
   "schema": "P05_NYM_LINUX_RUNTIME_INPUTS_V3",
   "sourceCommit": "f92749c5f45bf1fdaacb824f9796bca2d641c6f9",
   "sourceFiles": 6614,
-  "sourceTreeSHA256": "4feea2d997308a2b12bc08767b20e5319cb3d4857f508466f92b7a6506815c45",
+  "sourceTreeSHA256": "48e43294ffb31b9769f3a9bfead888fc5296e228e93c1d196af1ae8fb5a9a5be",
   "successorPatchSHA256": "bd7e793d89ad0beb0647be9de00be1e147ae462229a3a7fe9be1258502aae761"
 }

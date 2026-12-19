@@ -103,6 +103,10 @@ REASON = {
     "initialization_failed": "Nym 未能完成首次连接",
     "provisioning_unknown": "上次网关注册结果尚未确认，已停止重复注册",
     "proof": "线路已建立，但未能确认 HTTPS 响应",
+    "backend_parent_identity": "Nym 进程不属于当前连接，已停止",
+    "backend_executable_unconfirmed": "无法确认正在运行的 Nym 组件，已停止",
+    "backend_executable_mismatch": "Nym 程序与安装版本不符，已停止",
+    "runtime_exited_before_identity": "Nym 启动时意外退出，请重新连接",
     "isolation": "浏览器网络隔离未生效，已停止请求",
     "unavailable": "网络服务未就绪，请重试",
 }

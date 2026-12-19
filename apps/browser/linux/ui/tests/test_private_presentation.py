@@ -1,0 +1,285 @@
+"""Presentation policy tests; widgets, JSC and events are offline substitutes.
+
+The actual GTK mapped-overlay/FCP capability is independently recorded by the
+VM owner. These tests do not load websites, run GTK or inspect any page data.
+"""
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import types
+import unittest
+
+spec=importlib.util.spec_from_file_location('ynx_wait_fixture',Path(__file__).with_name('test_private_navigation_wait.py'))
+fixture=importlib.util.module_from_spec(spec);sys.modules[spec.name]=fixture;spec.loader.exec_module(fixture)
+ui=fixture.ui
+
+
+class Widget(fixture.Widget):
+    def __init__(self, **kwargs):
+        super().__init__(); self.parent=None; self.children=[]; self.destroyed=0; self.sensitive=True
+        self.styles=[]; self.callback=None; self.visible=True
+    def get_parent(self): return self.parent
+    def get_sensitive(self): return self.sensitive
+    def get_style_context(self): return types.SimpleNamespace(add_class=lambda name:self.styles.append(name))
+    def set_halign(self, value): pass
+    def set_valign(self, value): pass
+    def set_line_wrap(self, value): pass
+    def set_max_width_chars(self, value): pass
+    def set_no_show_all(self, value): self.no_show_all=value
+    def add(self, child): self.children.append(child);child.parent=self
+    def add_overlay(self, child): self.add(child)
+    def add_named(self, child, name): self.add(child);child.name=name
+    def pack_start(self, child, *args): self.add(child)
+    def set_overlay_pass_through(self, child, value): child.pass_through=value
+    def remove(self, child): self.children.remove(child);child.parent=None
+    def show_all(self):
+        self.visible=True
+        for child in self.children:
+            if not getattr(child,'no_show_all',False):child.show_all()
+    def start(self): pass
+    def destroy(self):
+        self.destroyed+=1
+        for child in list(self.children):child.destroy()
+        if self.parent is not None:self.parent.remove(self)
+
+
+class View(fixture.View):
+    def __init__(self, uri):
+        super().__init__(uri);self.parent=None;self.sensitive=True;self.calls=[];self.title='Owned document'
+    def get_parent(self): return self.parent
+    def get_sensitive(self): return self.sensitive
+    def set_sensitive(self, value): self.sensitive=value
+    def set_halign(self, value): pass
+    def set_valign(self, value): pass
+    def show_all(self): pass
+    def get_title(self): return self.title
+    def destroy(self):
+        super().destroy()
+        if self.parent is not None:self.parent.remove(self)
+    def evaluate_javascript(self, script, length, world, source, cancel, callback, data):
+        self.calls.append((script,world,callback))
+    def evaluate_javascript_finish(self, result):
+        if isinstance(result,Exception):raise result
+        return types.SimpleNamespace(is_string=lambda:True,to_string=lambda:json.dumps(result))
+    def respond(self, painted, available=True, index=0):
+        callback=self.calls[index][2]
+        callback(self,{'available':available,'painted':painted})
+
+
+class PresentationTests(unittest.TestCase):
+    def browser(self, previous=True):
+        browser,tab,_,_=fixture.TimeoutUITests().browser()
+        old=View('https://old.example/form') if previous else None
+        view=View('https://next.example/page')
+        tab.stack=Widget();tab.view=view;tab.loading_label=Widget()
+        tab.url=old.uri if old else '';tab.committed=bool(old)
+        tab.pending_url=view.uri;tab.response_method='GET';tab.response_url=view.uri;tab.response_status=200
+        tab.opening=ui.PrivateNavigation(view.uri,old,15,admitted=True)
+        tab.private_wait=types.SimpleNamespace(opening=tab.opening,view=view,started=0,response_at=None,warned=False)
+        if old:tab.stack.add_named(old,'web')
+        tab.stack.add_named(view,'opening')
+        browser.Gtk=types.SimpleNamespace(Overlay=Widget,Box=Widget,Label=Widget,Spinner=Widget,
+            Align=types.SimpleNamespace(FILL=1,CENTER=2),Orientation=types.SimpleNamespace(VERTICAL=1))
+        def button(text,callback,*args):
+            value=Widget();value.text=text;value.callback=callback;return value
+        browser._button=button
+        if hasattr(browser,'_mount_private_presentation'):
+            browser._mount_private_presentation(tab,view,tab.opening)
+        return browser,tab,view,old
+
+    def commit(self,browser,tab,view): browser._load_changed(view,2,tab)
+
+    def test_commit_without_paint_keeps_previous_identity(self):
+        browser,tab,view,old=self.browser()
+        self.commit(browser,tab,view)
+        self.assertEqual(old.destroyed,0,'COMMITTED must not discard the last presented page')
+        self.assertEqual(tab.url,'https://old.example/form')
+        self.assertIsNotNone(tab.opening)
+        self.assertIsNone(tab.private_wait)
+
+    def test_real_widgets_are_mapped_but_neither_old_nor_candidate_accepts_input(self):
+        browser,tab,view,old=self.browser()
+        stage=tab.opening.presentation.stage
+        self.assertIs(view.parent,stage);self.assertIs(old.parent,stage)
+        self.assertFalse(old.sensitive);self.assertFalse(view.sensitive)
+        self.assertEqual(tab.stack.visible,'presentation')
+        self.assertFalse(tab.opening.presentation.reveal.visible)
+
+    def test_only_positive_fcp_presents_new_origin_and_releases_previous(self):
+        browser,tab,view,old=self.browser();self.commit(browser,tab,view)
+        script,world,_=view.calls[0]
+        self.assertEqual(world,ui.PAINT_WORLD)
+        self.assertNotIn('document.',script);self.assertNotIn('cookie',script)
+        view.respond(True)
+        self.assertIsNone(tab.opening);self.assertEqual(old.destroyed,1)
+        self.assertEqual(tab.url,view.uri);self.assertEqual(tab.title,'Owned document')
+        self.assertTrue(view.sensitive);self.assertIs(view.parent,tab.stack)
+        self.assertEqual(tab.committed_status,200)
+
+    def test_false_paint_and_finished_do_not_promote_or_destroy_old(self):
+        browser,tab,view,old=self.browser();self.commit(browser,tab,view)
+        view.respond(False);view.loading=False
+        browser._load_changed(view,3,tab)
+        self.assertEqual(old.destroyed,0);self.assertIsNotNone(tab.opening)
+        self.assertIn('尚未报告',tab.opening.presentation.message.text)
+        self.assertTrue(tab.opening.presentation.reveal.sensitive)
+
+    def test_no_api_or_restricted_script_has_explicit_exit_without_fake_success(self):
+        for error in [False,True]:
+            browser,tab,view,old=self.browser();self.commit(browser,tab,view)
+            callback=view.calls[0][2]
+            callback(view,RuntimeError('owned script restriction') if error else {'available':False,'painted':False})
+            presentation=tab.opening.presentation
+            self.assertFalse(presentation.available)
+            self.assertTrue(presentation.reveal.visible)
+            self.assertEqual(old.destroyed,0)
+            presentation.reveal.callback(None)
+            self.assertIsNone(tab.opening);self.assertEqual(tab.url,view.uri)
+            self.assertIn('按你的选择',browser.status.text)
+
+    def test_explicitly_disabled_javascript_uses_the_manual_exit_without_eval(self):
+        browser,tab,view,old=self.browser()
+        view.get_settings=lambda:types.SimpleNamespace(find_property=lambda name:True,get_property=lambda name:False)
+        self.commit(browser,tab,view)
+        self.assertFalse(tab.opening.presentation.available)
+        self.assertFalse(view.calls)
+        self.assertTrue(tab.opening.presentation.reveal.visible)
+        tab.opening.presentation.reveal.callback(None)
+        self.assertIsNone(tab.opening)
+
+    def test_an_eval_that_never_returns_still_has_a_manual_exit(self):
+        browser,tab,view,old=self.browser();self.commit(browser,tab,view)
+        self.assertTrue(tab.opening.presentation.checking)
+        tab.opening.presentation.reveal.callback(None)
+        self.assertIsNone(tab.opening);self.assertEqual(tab.url,view.uri)
+
+    def test_pending_window_action_or_post_replay_never_opens_an_untrusted_prompt(self):
+        browser,tab,view,old=self.browser();self.commit(browser,tab,view)
+        ignored=[]
+        unknown=types.SimpleNamespace(ignore=lambda:ignored.append('window'))
+        browser._policy(view,unknown,99,tab)
+        self.assertEqual(ignored,['window'])
+        request=types.SimpleNamespace(get_uri=lambda:view.uri,get_http_method=lambda:'POST')
+        action=types.SimpleNamespace(get_request=lambda:request,get_navigation_type=lambda:browser.W.NavigationType.RELOAD)
+        replay=types.SimpleNamespace(get_navigation_action=lambda:action,ignore=lambda:ignored.append('replay'))
+        browser._policy(view,replay,2,tab)
+        self.assertEqual(ignored,['window','replay'])
+        self.assertTrue(tab.failed);self.assertIs(tab.view,old)
+        self.assertIn('未自动发送',tab.error_label.text)
+
+    def test_first_tab_has_lightweight_hint_stop_and_explicit_show(self):
+        browser,tab,view,old=self.browser(previous=False)
+        self.assertIsNone(old);self.assertIsNotNone(tab.opening.presentation.message)
+        self.commit(browser,tab,view)
+        self.assertTrue(tab.opening.presentation.reveal.visible)
+        self.assertNotIn('上一页不可操作',browser._page_status(tab))
+        browser.reload_stop()
+        self.assertIsNone(tab.view);self.assertTrue(tab.home);self.assertEqual(view.destroyed,1)
+
+    def test_stop_and_back_restore_interaction_form_and_address_without_reloading(self):
+        for action in ['reload_stop','go_back']:
+            browser,tab,view,old=self.browser();self.commit(browser,tab,view)
+            callback=view.calls[0][2]
+            getattr(browser,action)()
+            self.assertIs(tab.view,old);self.assertTrue(old.sensitive)
+            self.assertIs(old.parent,tab.stack);self.assertEqual(old.destroyed,0)
+            self.assertEqual(tab.draft,'中文未提交')
+            callback(view,{'available':True,'painted':True})
+            self.assertIs(tab.view,old);self.assertEqual(old.destroyed,0)
+
+    def test_new_same_url_generation_rejects_old_paint_callback(self):
+        browser,tab,view,old=self.browser();self.commit(browser,tab,view)
+        callback=view.calls[0][2]
+        browser._load_changed(view,1,tab)
+        callback(view,{'available':True,'painted':True})
+        self.assertIsNotNone(tab.opening);self.assertEqual(old.destroyed,0)
+        self.assertFalse(tab.opening.presentation.committed)
+
+    def test_tls_or_navigation_error_wins_before_a_late_paint_result(self):
+        browser,tab,view,old=self.browser();self.commit(browser,tab,view)
+        callback=view.calls[0][2]
+        browser._tls_failed(view,view.uri,None,0,tab)
+        callback(view,{'available':True,'painted':True})
+        self.assertTrue(tab.failed);self.assertIs(tab.view,old)
+        self.assertEqual(tab.url,'https://old.example/form');self.assertEqual(old.destroyed,0)
+        self.assertIn('证书',tab.error_label.text)
+
+    def test_script_dialog_and_popup_cannot_use_the_old_origin(self):
+        browser,tab,view,old=self.browser()
+        closed=[];dialog=types.SimpleNamespace(close=lambda:closed.append(True))
+        self.assertTrue(browser._script_dialog(view,dialog,tab))
+        self.assertTrue(browser._script_dialog(old,dialog,tab))
+        self.assertEqual(len(closed),2)
+        self.assertIsNone(browser._create_popup(view,object(),tab))
+        self.commit(browser,tab,view);view.respond(True)
+        self.assertFalse(browser._script_dialog(view,dialog,tab))
+
+    def test_private_tor_reconnect_preserves_ready_context_then_cleans_only_on_explicit_retry(self):
+        browser,tab,view,old=fixture.TimeoutUITests().browser('tor')
+        state={'ready':True};calls=[]
+        browser.controller.ready=lambda:state['ready']
+        browser.controller.can_retry=lambda:True
+        browser.controller.reconnect=lambda:calls.append('reconnect')
+        browser._revoke=lambda:calls.append('revoke')
+        browser._reconnect()
+        self.assertTrue(browser.private);self.assertEqual(browser.route,'tor')
+        self.assertFalse(calls)
+        state['ready']=False
+        browser._reconnect()
+        self.assertEqual(calls,['revoke','reconnect'])
+
+    def test_pending_main_frame_redirect_changes_only_the_provisional_address(self):
+        browser,tab,view,old=self.browser()
+        view.uri='https://redirect.example/final'
+        browser._uri(tab)
+        self.assertEqual(tab.pending_url,view.uri)
+        self.assertEqual(tab.url,old.uri)
+        self.assertFalse(old.sensitive)
+        self.assertIn('redirect.example',tab.opening.presentation.message.text)
+        view.uri='about:blank';browser._uri(tab)
+        self.assertEqual(tab.pending_url,'https://redirect.example/final')
+
+    def test_waiting_snapshot_is_not_an_old_https_success_state(self):
+        browser,tab,view,old=self.browser();self.commit(browser,tab,view)
+        text=browser._page_status(tab)
+        self.assertIn('等待',text);self.assertNotIn('HTTPS',text);self.assertNotIn('HTTP 200',text)
+        self.assertEqual(tab.pending_url,view.uri)
+
+    def test_boolean_protocol_rejects_non_boolean_or_extra_page_data(self):
+        for payload in ['{"available":true,"painted":"yes"}','{"available":true,"painted":true,"body":"forbidden"}']:
+            with self.assertRaises(ValueError):ui.paint_boolean_result(payload)
+
+
+class ShortcutTests(unittest.TestCase):
+    def browser(self):
+        browser,tab,view,old=PresentationTests().browser()
+        browser.Gdk=types.SimpleNamespace(keyval_name=lambda key:key,ModifierType=types.SimpleNamespace(
+            CONTROL_MASK=1,SHIFT_MASK=2,MOD1_MASK=4,SUPER_MASK=8,META_MASK=16))
+        return browser,tab
+    def test_bookmark_shortcut_writes_only_the_current_ordinary_page(self):
+        browser,tab=self.browser();browser.private=False
+        saves=[];browser.store=types.SimpleNamespace(data={'bookmarks':[]},save=lambda:saves.append(True))
+        self.assertTrue(browser._key(None,types.SimpleNamespace(keyval='d',state=1)))
+        self.assertEqual(browser.store.data['bookmarks'][0]['url'],tab.url)
+        self.assertEqual(len(saves),1)
+        browser.private=True
+        browser._key(None,types.SimpleNamespace(keyval='d',state=1))
+        self.assertEqual(len(saves),1)
+    def test_numeric_shortcuts_select_existing_items_and_last_without_loading(self):
+        browser,tab=self.browser();selected=[]
+        browser.tabs=[object() for _ in range(10)]
+        browser.notebook=types.SimpleNamespace(set_current_page=lambda index:selected.append(index))
+        for key in '123456789':browser._key(None,types.SimpleNamespace(keyval=key,state=1))
+        self.assertEqual(selected,list(range(8))+[9])
+        browser.tabs=browser.tabs[:2];browser._key(None,types.SimpleNamespace(keyval='8',state=1))
+        self.assertEqual(selected,list(range(8))+[9])
+    def test_existing_and_system_combinations_keep_their_contract(self):
+        self.assertEqual(ui.shortcut_action('T',control=True,shift=True),'reopen')
+        self.assertEqual(ui.shortcut_action('ISO_Left_Tab',control=True,shift=True),'previous-tab')
+        for key in '0123':self.assertIsNone(ui.shortcut_action(key,control=True,alt=True))
+        self.assertIsNone(ui.shortcut_action('d',control=True,shift=True))
+        self.assertIsNone(ui.shortcut_action('1',control=True,super_key=True))
+
+
+if __name__=='__main__':unittest.main()

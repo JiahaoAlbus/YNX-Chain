@@ -23,6 +23,8 @@ APPS = {
     "ddg": ("DuckDuckGo", "https://duckduckgo.com/?q={query}"),
 }
 TOR_SEARCH = ("DuckDuckGo · onion", "https://" + ONION + "/?q={query}")
+TOR_LITE = ("DuckDuckGo Lite · onion", "https://" + ONION + "/lite/?q={query}")
+HTTPS_LITE = ("DuckDuckGo Lite", "https://lite.duckduckgo.com/lite/?q={query}")
 DOTS = str.maketrans({k: "." for k in "。．｡"})
 PROTOCOL = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):")
 LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
@@ -117,7 +119,8 @@ def validated_engine(name, template, route):
         raise ValueError("请填写名称和搜索地址")
     name, template = name.strip(), template.strip()
     if (not name or len(name) > 40 or unsafe_chars(name) or name.casefold() in
-            {v[0].casefold() for v in APPS.values()} | {"ynx search", "firefox", TOR_SEARCH[0].casefold()}):
+            {v[0].casefold() for v in APPS.values()} |
+            {"ynx search", "firefox", TOR_SEARCH[0].casefold(), TOR_LITE[0].casefold(), HTTPS_LITE[0].casefold()}):
         raise ValueError("请为自定义引擎取一个不同的名称")
     if (len(template) > 2048 or template.count("{query}") != 1 or HEX.search(template)
             or any(c.isspace() for c in template) or "#" in template
@@ -184,9 +187,9 @@ class Search:
         self.pref = self.root / ("engines-" + route + ".json")
         self.snapshot = self.root / "search" / "index.json"
         self.observed = self.root / "search-profile-seen"
-        self._providers = dict(APPS)
+        self._providers = {**APPS, "ddg-lite": HTTPS_LITE}
         if route in ("tor", "chain"):
-            self._providers = {"onion": TOR_SEARCH, **self._providers}
+            self._providers = {"onion": TOR_SEARCH, "onion-lite": TOR_LITE, **self._providers}
         self._default = {"standard": "bing", "tor": "onion", "nym": "ddg", "chain": "onion"}[route]
         self._explicit = False
         self._invalid = False
@@ -205,6 +208,13 @@ class Search:
             pass
         except (OSError, ValueError, TypeError, RecursionError):
             self._invalid = True
+        # Only the unconfigured defaults prefer the low-bandwidth version.
+        # A user's explicit choice of the original engine keeps its URL.
+        if not self._invalid and not self._explicit:
+            if route in ("tor", "chain"):
+                self._default = "onion-lite"
+            elif route == "nym":
+                self._default = "ddg-lite"
 
     def _save(self, selected, custom):
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)

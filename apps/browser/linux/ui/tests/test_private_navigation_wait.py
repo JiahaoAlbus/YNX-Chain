@@ -232,7 +232,7 @@ class TimeoutUITests(unittest.TestCase):
         tab.response_method, tab.response_url = 'GET', view.uri
         browser._load_changed(view, 2, tab)
         self.assertIsNone(tab.private_wait)
-        self.assertIsNone(tab.opening)
+        self.assertIsNotNone(tab.opening)  # Commit is not the first content frame.
         with patch.object(ui.time, 'monotonic', return_value=1000): browser._poll()
         self.assertTrue(view.loading)
         self.assertEqual((view.stops, view.destroyed), (0, 0))

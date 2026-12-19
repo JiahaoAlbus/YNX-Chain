@@ -169,7 +169,9 @@ class Broker:
             return False
         now = uptime()
         if now - self.last_link >= 0.08:
-            if host_link.snapshot(now=now) != self.host_key:
+            # Read the clock *after* the atomically replaced state file.
+            # A tick between the two reads is not a clock reversal.
+            if host_link.snapshot() != self.host_key:
                 self.host_key = None
                 return False
             self.last_link = now
@@ -321,8 +323,14 @@ class Broker:
         # Only the two fixed TLS checks may race. No navigation, download,
         # search or form submission is replayed. A slow site needn't consume
         # the entire budget before checking an independent destination.
-        jobs = [asyncio.create_task(attempt("www.iana.org", "/domains/reserved", 0)),
-                asyncio.create_task(attempt("example.com", "/", 12))]
+        # Mixnet anonymous replies have a limited batch of return blocks.
+        # Start with the smaller static proof, leaving the same independent
+        # fallback, certificate verification and absolute time budget.
+        sites = [("www.iana.org", "/domains/reserved"), ("example.com", "/")]
+        if self.mode in ("nym", "uplink"):
+            sites.reverse()
+        jobs = [asyncio.create_task(attempt(host, uri, delay))
+                for (host, uri), delay in zip(sites, (0, 12))]
         try:
             for job in asyncio.as_completed(jobs):
                 if await job and current():
