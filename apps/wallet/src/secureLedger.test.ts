@@ -66,9 +66,9 @@ test("secure build does not enroll a device from the lab or allow arbitrary redi
 });
 
 test("custody lab requires both the matching installed version and its dedicated HTTPS transport",()=>{
-  const current="1.0.55-testnet-preview-custody-lab";
+  const current="1.0.56-testnet-preview-custody-lab";
   assert.match(render("tlsLab","idle",current),/Read balance and nonce/);
-  for(const [transport,version] of [["tlsLab","1.0.37-testnet-preview-custody-lab"],
+  for(const [transport,version] of [["tlsLab","1.0.55-testnet-preview-custody-lab"],["tlsLab","1.0.37-testnet-preview-custody-lab"],
     ...["tlsDevice","tlsUnavailable","direct","observer",undefined].map(t=>[t,current])] as const){
     const result=render(transport,{balance:"6789",nonce:"9",height:"13"},version);
     assert.match(result,/No approved ledger/);

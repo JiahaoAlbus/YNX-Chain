@@ -213,8 +213,8 @@ android {
         }
         if (variant.buildType.name == "custodyLab") {
             variant.outputs.each { output ->
-                output.versionCodeOverride = 61
-                output.versionNameOverride = "1.0.55-testnet-preview-custody-lab"
+                output.versionCodeOverride = 62
+                output.versionNameOverride = "1.0.56-testnet-preview-custody-lab"
             }
         }
         if (variant.buildType.name == "secure") {

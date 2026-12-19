@@ -1,4 +1,4 @@
-# Android Wallet 61 · isolated HTTPS account reads
+# Android Wallet 62 · isolated HTTPS account reads and draft estimates
 
 This update targets the existing com.ynxweb4.wallet installation on a disposable
 Android emulator. A physical device has no reviewed endpoint. No balance, nonce,
@@ -11,10 +11,18 @@ Run from apps/wallet.
 ```sh
 node --import tsx --test scripts/direct-ledger-1219/*.test.mjs \
   scripts/check-custody-runtime-apk.test.mjs src/secureLedger.test.ts \
+  src/state/isolatedTransferPreview*.test.ts \
   src/directLedger.test.ts src/chain/isolatedAccount.test.ts \
   src/state/dashboardNavigation.test.ts src/security/androidRequestCreation.test.ts \
   src/i18n/approvalReadiness.test.ts src/state/historyModalUI.test.ts
 ```
+
+Build 62 checks the selected account again from an open draft only after the user
+explicitly requests an estimate. It reports what would be needed to cover the
+amount plus fee. The next nonce is advisory and never reserved. The check is
+discarded after 30 seconds, an edit, a lifecycle transition or a new selection.
+No issuer power or write path follows from this observation. The installed
+VersionName and the direct pinned transport must both match.
 
 The lab shares foreground-only package measurement and fixed-file presence checks
 with release. Its own YNXApprovalInspection exposes only inspectDevice. EnrollmentStore.open

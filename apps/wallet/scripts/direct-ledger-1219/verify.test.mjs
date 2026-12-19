@@ -7,9 +7,9 @@ import {join} from "node:path";
 import {labInputs,verifyLabEntry} from "./verify.mjs";
 
 // Packaging metadata controls only. No enrollment, issuer or TLS credentials.
-const name = "1.0.55-testnet-preview-custody-lab";
+const name = "1.0.56-testnet-preview-custody-lab";
 const files = ["assets/index.android.bundle"];
-const info = "package: name='com.ynxweb4.wallet' versionCode='61' versionName='" + name +
+const info = "package: name='com.ynxweb4.wallet' versionCode='62' versionName='" + name +
   "'\nuses-permission: name='android.permission.INTERNET'";
 const manifest = [
   "E: queries (line=3)", 'A: android:name="android.intent.action.VIEW"',
@@ -24,7 +24,7 @@ const check = (entries=files, badging=info, tree=manifest, js=markers) =>
 test("require same application, installed version and embedded lab JS",()=>{
   check();
   for (const key of markers) assert.throws(()=>check(files,info,manifest,markers.filter(v=>v!==key)));
-  for (const invalid of [info.replace("61","43"),info.replace(".wallet'",".wallet.observer'"),
+  for (const invalid of [info.replace("62","61"),info.replace("62","43"),info.replace(".wallet'",".wallet.observer'"),
     info+"\napplication-debuggable",info.replace("INTERNET","VIBRATE")]) assert.throws(()=>check(files,invalid));
   for (const invalid of [[],[...files,...files],[...files,"assets/lab.key"]]) assert.throws(()=>check(invalid));
 });

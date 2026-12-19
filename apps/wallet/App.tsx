@@ -12,6 +12,7 @@ import QRCodeView from "react-native-qrcode-svg";
 import {pickReceivingCode,receivePNGAvailable,saveReceivePNG} from "./modules/ynx-receive-png";
 import {LocalCodeSelection,reviewLocalDraft,type LocalCode} from "./src/state/localDraft";
 import {LabObservations} from "./src/chain/isolatedAccount";
+import {IsolatedTransferPreview,type IsolatedDraft,type IsolatedPreviewState} from "./src/state/isolatedTransferPreview";
 import {labCopy} from "./src/i18n/ledgerLabCopy";
 import {draftCopy} from "./src/i18n/localDraftCopy";
 import {readPQNativeHostStatus,querySelectedOriginal,reviewSelectedTransfer,selectedTransferNetwork,type SignedTransferView,type OriginalObservation} from "./native/selected-original-host/runtime";
@@ -766,7 +767,7 @@ function LedgerObservation({account,locale}:{account:string;locale:WalletLocale}
   const [state,setState]=useState<ObservationState>("idle");
   const transport=NativeModules.YNXIsolatedLedger?.transport;
   const admitted=custodyLab?
-    nativeApplicationVersion==="1.0.55-testnet-preview-custody-lab"&&transport==="tlsLab":
+    nativeApplicationVersion==="1.0.56-testnet-preview-custody-lab"&&transport==="tlsLab":
     observerQA&&["direct","observer","tlsLab","tlsDevice"].includes(transport);
   const secure=transport==="tlsLab"||transport==="tlsDevice";
   const busy=useRef(false);
@@ -1015,17 +1016,69 @@ function RegisteredTransfer({review,network,locale}:{review:ReturnType<typeof re
   </>;
 }
 
+function IsolatedDraftObservation({account,draft,locale}:{account:string;draft:IsolatedDraft|null;locale:WalletLocale}){
+  const operations=useWalletOperations(),scope=useOperationScope(true,account);
+  const controller=useMemo(()=>new IsolatedTransferPreview(observations),[]);
+  const [result,setResult]=useState<{draft:IsolatedDraft;account:string;generation:number;bridge:unknown;state:IsolatedPreviewState}|null>(null);
+  const [working,setWorking]=useState(false),[expired,setExpired]=useState(false);
+  const flight=useRef(false);
+  const bridge=NativeModules.YNXIsolatedLedger;
+  const admitted=custodyLab&&nativeApplicationVersion==="1.0.56-testnet-preview-custody-lab"&&bridge?.transport==="tlsLab";
+  const current=useRef({account,draft,bridge,admitted});current.current={account,draft,bridge,admitted};
+  const mounted=useRef(true);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;scope.cancel()}},[scope]);
+  useEffect(()=>operations.subscribe(()=>{setResult(null);setExpired(false)}),[operations]);
+  useEffect(()=>{scope.cancel();setResult(null);setExpired(false)},[scope,account,draft,bridge,admitted]);
+  useEffect(()=>{
+    if(result?.state.kind!=="ready")return;
+    const deadline=result.state.value.expiresAt;
+    const timer=setTimeout(()=>setExpired(true),Math.max(0,deadline-Date.now()));
+    return()=>clearTimeout(timer);
+  },[result]);
+  const refresh=async()=>{
+    if(!draft||!admitted||flight.current)return;
+    const original=draft,generation=operations.capture();
+    const valid=()=>mounted.current&&current.current.account===account&&current.current.draft===original&&
+      current.current.bridge===bridge&&current.current.admitted&&NativeModules.YNXIsolatedLedger===bridge&&bridge.transport==="tlsLab"&&
+      operations.capture()===generation&&operations.selectedAccount()===account&&operations.isUnlocked()&&operations.isActive()&&AppState.currentState==="active";
+    if(!valid())return;
+    flight.current=true;setWorking(true);setExpired(false);
+    try{await controller.refresh({bridge,scope,account,draft:original,isCurrent:valid,publish:state=>{if(valid())setResult({draft:original,account,generation,bridge,state})}})}
+    finally{flight.current=false;if(mounted.current)setWorking(false)}
+  };
+  if(!admitted||!draft)return null;
+  const c=(en:string,zh:string)=>locale.startsWith("zh")?zh:en;
+  const state=result?.draft===draft&&result.account===account&&result.generation===operations.capture()&&result.bridge===bridge&&
+    operations.selectedAccount()===account&&operations.isUnlocked()&&operations.isActive()&&AppState.currentState==="active"?result.state:null;
+  const value=state?.kind==="ready"&&!expired&&Date.now()<state.value.expiresAt?state.value:null;
+  return <View style={styles.auditRow}>
+    <Text style={styles.sheetText}>{c("Isolated chain estimate · Sending off","隔离链估算 · 未开放发送")}</Text>
+    <Text style={styles.sheetText}>{c("Pinned HTTPS observation. Not approval or final confirmation. Recheck before any future transfer.","来源为固定 HTTPS 观察，非授权或最终确认；后续转账仍须重新核对。")}</Text>
+    {value?<>
+      <ReviewRow label={c("Observed balance","观察余额")} value={value.balance===null?c("Unavailable — account not recorded","不可用 — 账户尚未入账"):value.balance+" YNXT"}/>
+      <ReviewRow label={c("Observed nonce / next estimate","观察 nonce / 下一值估算")} value={value.nonce===null?c("Unavailable","不可用"):value.nonce+" / "+(value.nextNonce??c("Exhausted","已耗尽"))}/>
+      <Text accessibilityRole="alert" style={styles.sheetText}>{value.sufficient===null?c("Balance sufficiency unknown.","余额是否足够尚不明确。"):
+        value.sufficient?c("Observed balance covers this amount and the estimated 1 YNXT fee.","观察余额足以覆盖该金额和估算的 1 YNXT 手续费。"):
+        c("Short by ","尚缺 ")+value.shortfall+" YNXT"}</Text>
+      <Text style={styles.sheetText}>{c("Observed block ","观察区块 ")+value.height+" · "+new Date(value.observedAt).toLocaleTimeString()+c(" · Expires in 30s"," · 30 秒后过期")}</Text>
+    </>:state?.kind==="failed"?<Text accessibilityRole="alert" style={styles.error}>{c("Could not check. Balance and nonce unavailable.","核对失败，余额和 nonce 不可用。")}</Text>:
+      state?.kind==="ready"?<Text accessibilityRole="alert" style={styles.sheetText}>{c("Estimate expired. Check again.","估算已过期，请重新核对。")}</Text>:null}
+    <SecondaryButton label={working?c("Checking…","核对中…"):c("Check balance","核对余额")} disabled={working} onPress={refresh}/>
+  </View>;
+}
+
 function OfflineDraftModal({account,initialRecipient,close}:{account:WalletAccount;initialRecipient:string;close:()=>void}){
   const locale=useContext(WalletLocaleContext);
   const [network]=useState(registeredNetwork);
+  const isolated=custodyLab&&nativeApplicationVersion==="1.0.56-testnet-preview-custody-lab"&&NativeModules.YNXIsolatedLedger?.transport==="tlsLab";
   const [recipient,setRecipient]=useState(initialRecipient),[amount,setAmount]=useState("");
   const [review,setReview]=useState<ReturnType<typeof reviewLocalDraft>|null>(null),[invalid,setInvalid]=useState(false);
   const edit=()=>{setReview(null);setInvalid(false)};
   const check=()=>{try{setReview(reviewLocalDraft(account.account,recipient,amount));setInvalid(false)}catch{setReview(null);setInvalid(true)}};
   if(!offlineQA)return null;
   return <Modal visible transparent animationType={MODAL_ANIMATION} onRequestClose={close}>
-    <Sheet title={network?translate(locale,"send"):draftCopy(locale,"draft")} close={close}>
-      <Text style={styles.sheetText}>{network?(locale.startsWith("zh")?"仅签署与已登记请求一致的转账。请核对网络、地址和费用。":"Only a matching registered transfer can be signed. Check network, recipient and fee."):draftCopy(locale,"help")}</Text>
+    <Sheet title={network?translate(locale,"send"):isolated?(locale.startsWith("zh")?"转账预览":"Transfer preview"):draftCopy(locale,"draft")} close={close}>
+      <Text style={styles.sheetText}>{network?(locale.startsWith("zh")?"仅签署与已登记请求一致的转账。请核对网络、地址和费用。":"Only a matching registered transfer can be signed. Check network, recipient and fee."):isolated?(locale.startsWith("zh")?"核对金额和估算费用，可在下方读取隔离余额。不签名、不提交。":"Check the amount and estimated fee. Read the isolated balance below. No signature or submission."):draftCopy(locale,"help")}</Text>
       <ReviewRow label={translate(locale,"account")} value={account.label+"\n"+account.account}/>
       <ReviewRow label={translate(locale,"network")} value="ynx_6423-1 · YNXT"/>
       {!review||!network?<>
@@ -1038,6 +1091,7 @@ function OfflineDraftModal({account,initialRecipient,close}:{account:WalletAccou
         <ReviewRow label={walletAppFlowCopy(locale,"Amount / fee / total")} value={review.amount+" / "+review.fee+" / "+review.total+" "+review.asset}/>
         {network?<RegisteredTransfer review={review} network={network} locale={locale}/>:null}
       </View>:<Button label={draftCopy(locale,"review")} onPress={check}/>}
+      <IsolatedDraftObservation account={account.account} draft={review} locale={locale}/>
       <SecondaryButton label={translate(locale,"close")} onPress={close}/>
     </Sheet>
   </Modal>;

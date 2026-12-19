@@ -123,8 +123,8 @@ async function check(apk,readelf,aapt,variant,work,lab,...inputs) {
   assert.match(info,/^native-code: 'arm64-v8a'$/m);
   let labInputs;
   if(variant==="custodyLab"){
-    assert.equal(pkg[2],"61");
-    assert.equal(pkg[3],"1.0.55-testnet-preview-custody-lab");
+    assert.equal(pkg[2],"62");
+    assert.equal(pkg[3],"1.0.56-testnet-preview-custody-lab");
     const {verifyLabAssets,verifyLabEntry,labAssets:expected}=await import("./direct-ledger-1219/verify.mjs");
     verifyLabEntry(entries,info,text(aapt,"dump","xmltree",apk,"AndroidManifest.xml"),
       ()=>execFileSync("unzip",["-p",apk,"assets/index.android.bundle"],{maxBuffer:32*1024*1024}));

@@ -49,7 +49,7 @@ export function verifyLabAssets(args, entries, extract) {
 // Check the merged manifest and packaged JS, not the launcher overlay or
 // Gradle version alone. This catches a stale bundle, not malicious code.
 export function verifyLabEntry(entries, info, manifest, bundle) {
-  assert.match(info, /^package: name='com\.ynxweb4\.wallet' versionCode='61' versionName='1\.0\.55-testnet-preview-custody-lab'/m);
+  assert.match(info, /^package: name='com\.ynxweb4\.wallet' versionCode='62' versionName='1\.0\.56-testnet-preview-custody-lab'/m);
   assert.match(info, /uses-permission: name='android\.permission\.INTERNET'/);
   assert.doesNotMatch(info, /^application-debuggable$/m);
   assert(!entries.some(name => /\.(key|pem|pkcs8|p12|jks|keystore)$/i.test(name)), "Unexpected credential file");
@@ -63,7 +63,7 @@ export function verifyLabEntry(entries, info, manifest, bundle) {
   assert.match(app, /"com\.ynxweb4\.wallet\.CustodyLabLauncher"/);
   assert.doesNotMatch(app, /android\.intent\.action\.VIEW|android\.intent\.category\.BROWSABLE|android:scheme|ApprovalEnrollmentActivity/);
   const js = bundle();
-  for (const literal of ["1.0.55-testnet-preview-custody-lab","YNXApprovalInspection","YNXIsolatedLedger","tlsLab"]) {
+  for (const literal of ["1.0.56-testnet-preview-custody-lab","YNXApprovalInspection","YNXIsolatedLedger","tlsLab"]) {
     assert(js.includes(literal), "Packaged JS missing " + literal);
   }
 }
