@@ -143,13 +143,31 @@ sealed partial class Probe
         Require(text.Contains(expected, StringComparison.Ordinal) &&
                 text.Split('\n').Any(line => line.Trim().Equals(destination, StringComparison.OrdinalIgnoreCase)),
                 "UnexpectedDialogTextOrDestination");
+        // A Win32 message box may expose its single acknowledgement as
+        // IDCANCEL instead of IDOK. Allow that case only for the verified
+        // completion notice with exactly one enabled acknowledgement.
+        bool ack = buttonId == 1 && title == SetupTitle && expected == "Installed for the current user.";
+        static string Normalized(A x) => Name(x).Replace("&","").Trim().ToUpperInvariant();
+        var choices = Descendants(root, ControlType.Button).Where(x =>
+            x.Current.ProcessId == p.Id && x.Current.IsEnabled && !x.Current.IsOffscreen).ToList();
+        Metric("dialog_" + title + "_" + buttonId, choices.Count);
         var handle = GetDlgItem(dialog, buttonId);
-        Require(handle != IntPtr.Zero, "MissingDialogButton");
-        var choice = A.FromHandle(handle);
+        A choice;
+        if (handle != IntPtr.Zero)
+            choice = A.FromHandle(handle);
+        else
+        {
+            var matches = choices.Where(x => ack ? Normalized(x) is "OK" or "确定"
+                                                  : buttonId == 6 && Normalized(x) is "YES" or "是").ToList();
+            Require(matches.Count == 1 && (!ack || choices.Count(x => x.Current.AutomationId != "Close") == 1),
+                    "MissingDialogButton_" + buttonId);
+            choice = matches.Single();
+            handle = new IntPtr(choice.Current.NativeWindowHandle);
+        }
         Require(choice.Current.ControlType == ControlType.Button && choice.Current.ProcessId == p.Id && choice.Current.IsEnabled &&
                 !choice.Current.IsOffscreen && !expired && Owns(dialog, p.Id, title), "WrongDialogButton");
         Pattern<InvokePattern>(choice, InvokePattern.Pattern).Invoke();
-        Wait(() => !Owns(dialog, p.Id, title) || GetDlgItem(dialog, buttonId) != handle,
+        Wait(() => !Owns(dialog, p.Id, title) || (handle != IntPtr.Zero && !IsWindowVisible(handle)),
              "DialogDidNotClose", 12000);
     }
 
