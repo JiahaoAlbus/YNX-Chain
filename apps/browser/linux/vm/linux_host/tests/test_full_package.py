@@ -49,15 +49,22 @@ class OfflinePackageTests(unittest.TestCase):
     def build(self, gzip=False):
         return full_package.prepare(self.tools, self.pin, self.image, self.template, self.output, gzip)
 
-    def extract(self, receipt):
-        destination = self.root / '解压 空格'
-        destination.mkdir(mode=0o700)
-        with tarfile.open(self.output / receipt['archive']) as tar:
-            members = tar.getmembers()
-            self.assertTrue(all((item.isfile() or item.isdir()) and not Path(item.name).is_absolute()
-                                and '..' not in Path(item.name).parts for item in members))
-            tar.extractall(destination, filter='data')
-        return destination / 'YNX-Browser-Linux-Offline-81.12.1.1'
+    def extract(self, receipt, name='解压 空格'):
+        # data_filter deliberately discards directory modes. Match the documented
+        # private extraction mask in this single-threaded test, never repair an
+        # existing directory or change the invoking shell's mask.
+        previous = os.umask(0o077)
+        try:
+            destination = self.root / name
+            destination.mkdir(mode=0o700)
+            with tarfile.open(self.output / receipt['archive']) as tar:
+                members = tar.getmembers()
+                self.assertTrue(all((item.isfile() or item.isdir()) and not Path(item.name).is_absolute()
+                                    and '..' not in Path(item.name).parts for item in members))
+                tar.extractall(destination, filter='data')
+            return destination / 'YNX-Browser-Linux-Offline-81.12.1.1'
+        finally:
+            os.umask(previous)
 
     def test_full_tar_is_closed_exact_preserves_release_and_excludes_extra_data(self):
         (self.tools / 'PersonalProfiles.qcow2').write_bytes(b'NEVER-PACK-PERSONAL-DATA')
@@ -72,6 +79,72 @@ class OfflinePackageTests(unittest.TestCase):
         self.assertEqual(receipt['runtimeAcceptanceInheritedUnchanged'], self.metadata['runtimeAcceptance'])
         self.assertNotIn('PersonalProfiles.qcow2', str(list(root.rglob('*'))))
         self.assertEqual(self.image.read_bytes(), b'NOT-A-REAL-VM; harmless pinned image fixture')
+
+    def test_private_extraction_handles_common_umasks_without_changing_caller(self):
+        receipt = self.build()
+        for mask in (0o000, 0o002, 0o022, 0o027, 0o077):
+            with self.subTest(mask=oct(mask)):
+                previous = os.umask(mask)
+                try:
+                    root = self.extract(receipt, '提取-' + oct(mask))
+                    self.assertEqual(os.umask(mask), mask)
+                    for relative in ('', 'tools', 'payload', 'tools/tests', 'tools/tests/fixtures'):
+                        self.assertEqual((root / relative).stat().st_mode & 0o777, 0o700)
+                    offline.verify_bundle(root, payload=True)
+                finally:
+                    os.umask(previous)
+
+    def test_private_extraction_restores_mask_when_extraction_fails(self):
+        receipt = self.build()
+        previous = os.umask(0o002)
+        try:
+            with mock.patch.object(tarfile.TarFile, 'extractall', side_effect=OSError('controlled extraction failure')):
+                with self.assertRaisesRegex(OSError, 'controlled extraction failure'):
+                    self.extract(receipt)
+            self.assertEqual(os.umask(0o002), 0o002)
+        finally:
+            os.umask(previous)
+
+    def test_data_filter_under_open_mask_still_fails_strict_bundle_validation(self):
+        receipt = self.build()
+        destination = self.root / 'unsafe-extraction-fixture'
+        destination.mkdir(mode=0o700)
+        previous = os.umask(0o002)
+        try:
+            with tarfile.open(self.output / receipt['archive']) as tar:
+                self.assertTrue(all(item.mode == 0o700 for item in tar.getmembers() if item.isdir()))
+                tar.extractall(destination, filter='data')
+        finally:
+            os.umask(previous)
+        root = destination / 'YNX-Browser-Linux-Offline-81.12.1.1'
+        self.assertTrue(root.stat().st_mode & 0o020)
+        with self.assertRaises(ValueError):
+            offline.verify_bundle(root, payload=True)
+        self.assertTrue(root.stat().st_mode & 0o020)  # No permission repair.
+
+    def test_documented_shell_extraction_is_private_and_refuses_existing_destination(self):
+        receipt = self.build()
+        archive = self.output / receipt['archive']
+        script = ('umask "$3"\n'
+                  'original=$(umask)\n'
+                  'mkdir -m 700 "$2" &&\n'
+                  '(umask 077; tar --no-same-owner -xf "$1" -C "$2") &&\n'
+                  'test "$(umask)" = "$original"\n')
+        for mask in ('0000', '0002', '0022', '0027', '0077'):
+            with self.subTest(mask=mask):
+                destination = self.root / ('shell-private-' + mask)
+                command = ['/bin/sh', '-ec', script, 'ynx-extract-test', str(archive), str(destination), mask]
+                result = subprocess.run(command, capture_output=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                root = destination / 'YNX-Browser-Linux-Offline-81.12.1.1'
+                self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+                verified = subprocess.run([str(root / 'ynx-browser'), 'verify'], capture_output=True, timeout=15)
+                self.assertEqual(verified.returncode, 0, verified.stderr.decode())
+                sentinel = destination / 'UNKNOWN-MUST-STAY'
+                sentinel.write_bytes(b'unknown user-owned data')
+                repeated = subprocess.run(command, capture_output=True, timeout=15)
+                self.assertNotEqual(repeated.returncode, 0)
+                self.assertEqual(sentinel.read_bytes(), b'unknown user-owned data')
 
     def test_optional_gzip_uses_only_fixture_bytes(self):
         receipt = self.build(gzip=True)

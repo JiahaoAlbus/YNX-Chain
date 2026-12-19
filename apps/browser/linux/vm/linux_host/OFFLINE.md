@@ -12,14 +12,19 @@
 在全新目录解压，拒绝覆盖已有解压目录。下面文件名以实际发行版本为准：
 
 ```sh
-mkdir -m 700 ynx-offline
-cd ynx-offline
-tar --no-same-owner -xf /path/to/YNX-Browser-Linux-Offline-VERSION.tar
-cd YNX-Browser-Linux-Offline-VERSION
-./ynx-browser verify
-./ynx-browser install
+mkdir -m 700 ynx-offline &&
+cd ynx-offline &&
+(umask 077; tar --no-same-owner -xf /path/to/YNX-Browser-Linux-Offline-VERSION.tar) &&
+cd YNX-Browser-Linux-Offline-VERSION &&
+./ynx-browser verify &&
+./ynx-browser install &&
 ./ynx-browser start
 ```
+
+命令之间的 `&&` 会在新目录创建或任一步失败时停止，已有目录不会被继续解压覆盖。
+解压命令的 `umask 077` 只作用于该子 shell，不改变你终端的默认权限。
+某些解压程序（包括 Python `tarfile` 的 `data` 过滤器）会忽略归档目录权限，直接使用当前 umask；应在新建的本人私有目录中、以 `077` 受限环境解压。
+不要移除安全过滤器、放宽校验或对已有目录递归 chmod。若校验报告可组写目录，保留原件，在另一全新私有目录按上面命令重解压。
 
 `verify` 会流式读取两盘核对摘要，不启动VM。`install` 调用同包原 launcher.py，再做真实 qcow2 检查后安装。
 默认安装和资料位置是 `~/.local/share/ynx-browser-vm`。如需自定义，所有命令一致使用 `./ynx-browser --root /absolute/private/location ...`，

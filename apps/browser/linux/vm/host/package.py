@@ -1,5 +1,5 @@
 """Local, ad hoc, native QEMU launcher. No Apple capabilities, system extension or Developer ID."""
-import argparse, hashlib, json, os, platform, plistlib, re, shutil, subprocess
+import argparse, hashlib, json, os, platform, plistlib, re, subprocess
 from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PROFILE_SHA = '8fef20aeef87467e67b710fcbc3476300db4dbca6a7f742962e46b78497b1c9b'
@@ -45,8 +45,14 @@ def main():
     binary.parent.mkdir()
     for src,name,pin in ((source,"Browser",receipt["imageSHA256"]), (args.profiles,"EmptyProfiles",PROFILE_SHA)):
         target=resources/(name+'.qcow2')
-        shutil.copyfile(src,target)
-        if digest(target)!=pin: raise RuntimeError("Input changed during copy")
+        # macOS cp -c creates an independent copy-on-write file on APFS and
+        # falls back to copying across volumes. Never hard-link an image into
+        # the app: changing its permissions must not change a build input.
+        if os.path.lexists(target):
+            raise FileExistsError(target)
+        subprocess.run(["/bin/cp", "-c", "-n", str(src.absolute()), str(target.absolute())], check=True)
+        if (digest(target) != pin or target.samefile(src) or target.stat().st_nlink != 1):
+            raise RuntimeError("Image copy is not independent or its content changed")
         target.chmod(0o444)
     (contents/"Info.plist").write_bytes(plistlib.dumps({
         "CFBundleIdentifier":"com.ynxweb4.browser.qa.linuxarm64",
