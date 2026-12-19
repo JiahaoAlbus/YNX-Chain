@@ -20,23 +20,162 @@ sealed partial class Probe
         return Name(items[0]);
     }
 
-    void Submit(string value)
+    long Submit(string value)
     {
         var editor = Pattern<ValuePattern>(Field("Address"), ValuePattern.Pattern);
         Require(!editor.Current.IsReadOnly, "AddressNotEditable");
         editor.SetValue(value);
         Wait(() => Address() == value, "AddressInputNotApplied", 2500);
-        Click("Go");
+        var button = Field("Go");
+        Require(button.Current.ControlType == ControlType.Button && button.Current.IsEnabled && !button.Current.IsOffscreen,
+                "UnavailableButton_Go");
+        var action = Pattern<InvokePattern>(button, InvokePattern.Pattern);
+        long submitted = watch.ElapsedMilliseconds;
+        action.Invoke();
+        return submitted;
     }
+
+    static bool IsBingHost(Uri u) => u.Scheme == Uri.UriSchemeHttps && u.IsDefaultPort &&
+        u.UserInfo.Length == 0 && (u.IdnHost.Equals("bing.com", StringComparison.OrdinalIgnoreCase) ||
+        u.IdnHost.EndsWith(".bing.com", StringComparison.OrdinalIgnoreCase));
+
+    static string? Parameter(Uri url, string name)
+    {
+        var matches = url.Query.TrimStart('?').Split('&')
+            .Where(p => p.StartsWith(name + "=", StringComparison.OrdinalIgnoreCase)).ToArray();
+        return matches.Length == 1 ? Uri.UnescapeDataString(matches[0][(name.Length + 1)..].Replace('+', ' ')) : null;
+    }
+
+    static bool BingQuery(Uri u) => IsBingHost(u) &&
+        u.AbsolutePath.TrimEnd('/').Equals("/search", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(Parameter(u, "q"), Query, StringComparison.OrdinalIgnoreCase);
 
     bool IsBing()
     {
-        if (!Uri.TryCreate(Address(), UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
-            !(uri.IdnHost.Equals("bing.com", StringComparison.OrdinalIgnoreCase) ||
-              uri.IdnHost.EndsWith(".bing.com", StringComparison.OrdinalIgnoreCase))) return false;
-        return uri.Query.TrimStart('?').Split('&').Any(pair => pair.StartsWith("q=", StringComparison.OrdinalIgnoreCase) &&
-            Uri.UnescapeDataString(pair[2..].Replace('+', ' ')).Equals(Query, StringComparison.OrdinalIgnoreCase));
+        bool parsed = Uri.TryCreate(Address(), UriKind.Absolute, out var url);
+        bool host = parsed && IsBingHost(url!);
+        bool query = host && BingQuery(url!);
+        bool match = query && Label("Identity").Equals("Standard · " + url!.IdnHost, StringComparison.OrdinalIgnoreCase);
+        Metric("bingAddress", match ? "matchingQueryAndIdentity" : query ? "identityPending" :
+               host ? "bingOtherPathOrQuery" : parsed ? "otherSite" : "notYetUrl");
+        if (host && (url!.AbsolutePath.Contains("/challenge", StringComparison.OrdinalIgnoreCase) ||
+                     url!.AbsolutePath.Contains("/captcha", StringComparison.OrdinalIgnoreCase) ||
+                     url!.AbsolutePath.Contains("/turing/", StringComparison.OrdinalIgnoreCase)))
+        {
+            searchChallenge = true;
+            throw new Rejected("SiteVerificationOrRefusal");
+        }
+        return match;
     }
+
+    static bool ExactIana(string value) =>
+        !string.IsNullOrWhiteSpace(value) && !value.Contains('\\') && !value.Any(char.IsControl) &&
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == "https" &&
+        uri.IdnHost.Equals("www.iana.org", StringComparison.OrdinalIgnoreCase) && uri.IsDefaultPort &&
+        uri.UserInfo.Length == 0 && (uri.AbsolutePath is "/domains/reserved" or "/domains/reserved/") &&
+        uri.Query.Length == 0;
+
+    static string CheckDestination(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "missing";
+        if (raw.Length > 8192 || raw.Any(char.IsControl) || raw.Contains('\\')) return "rejected";
+        if (ExactIana(raw)) return "direct";
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out var link) || !IsBingHost(link) ||
+            link.AbsolutePath.TrimEnd('/') != "/ck/a") return "rejected";
+        // Inspect the destination of a genuine result link locally. Always
+        // activate the original rendered anchor, never navigate to decoded data.
+        var target = Parameter(link, "u");
+        if (string.IsNullOrWhiteSpace(target)) return "rejected";
+        if (ExactIana(target)) return "bingWrapped";
+        if (!target.StartsWith("a1", StringComparison.Ordinal) ||
+            !target[2..].All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '=')) return "rejected";
+        try
+        {
+            string b64 = target[2..].Replace('-', '+').Replace('_', '/');
+            var bytes = Convert.FromBase64String(b64.PadRight((b64.Length + 3) / 4 * 4, '='));
+            string destination = new UTF8Encoding(false, true).GetString(bytes);
+            return ExactIana(destination) ? "bingWrapped" : "rejected";
+        }
+        catch (Exception error) when (error is FormatException or DecoderFallbackException) { return "rejected"; }
+    }
+
+    // Some WebView2 providers omit ValuePattern on an otherwise visible
+    // hyperlink. Read its MSAA value only through the browser's own child
+    // HWND, at the UIA link's own point. No desktop-wide accessibility scan,
+    // clipboard, simulated input, navigation, or URL logging.
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct LinkPoint { public int X, Y; }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern IntPtr WindowFromPoint(LinkPoint point);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool IsChild(IntPtr parent, IntPtr child);
+    [System.Runtime.InteropServices.DllImport("oleacc.dll")]
+    static extern int AccessibleObjectFromWindow(IntPtr window, uint objectId, ref Guid iid,
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Interface)] out Accessibility.IAccessible result);
+
+    string? ScopedLinkValue(A link)
+    {
+        if (link.Current.IsOffscreen || !Embedded(link) || !link.TryGetClickablePoint(out var point) ||
+            !link.Current.BoundingRectangle.Contains(point) || !Root().Current.BoundingRectangle.Contains(point))
+            return null;
+        var location = new LinkPoint { X = (int)point.X, Y = (int)point.Y };
+        var child = WindowFromPoint(location);
+        if (child == IntPtr.Zero || !IsChild(main, child)) return null;
+        var iid = typeof(Accessibility.IAccessible).GUID;
+        if (AccessibleObjectFromWindow(child, 0xfffffffc, ref iid, out var node) != 0 || node == null)
+            return null; // OBJID_CLIENT
+        object id = 0;
+        for (int i = 0; i < 24; i++)
+        {
+            if (node.get_accRole(id) is int role && role == 30) // ROLE_SYSTEM_LINK
+            {
+                if (!string.Equals(Plain(node.get_accName(id) ?? ""), Plain(Name(link)), StringComparison.Ordinal) ||
+                    WindowFromPoint(location) != child || !IsChild(main, child) || !Embedded(link)) return null;
+                return node.get_accValue(id);
+            }
+            object? hit = node.accHitTest(location.X, location.Y);
+            if (hit is int index && index > 0 && id is int self && self == 0) { id = index; continue; }
+            if (hit is not Accessibility.IAccessible inner || ReferenceEquals(inner, node)) break;
+            node = inner;
+            id = 0;
+        }
+        return null;
+    }
+
+
+    string Destination(A link)
+    {
+        string? value = link.GetCurrentPropertyValue(ValuePattern.ValueProperty, true) as string;
+        if (string.IsNullOrWhiteSpace(value) && link.TryGetCurrentPattern(ValuePattern.Pattern, out var raw))
+            value = ((ValuePattern)raw).Current.Value;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            // UIA_LegacyIAccessibleValuePropertyId, when this UIA client
+            // exposes it. A title or page-provided tooltip is not a URL.
+            try
+            {
+                var legacyValue = AutomationProperty.LookupById(30093);
+                if (legacyValue != null) value = link.GetCurrentPropertyValue(legacyValue, true) as string;
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException) { }
+        }
+        if (string.IsNullOrWhiteSpace(value) && !link.Current.IsOffscreen)
+        {
+            try
+            {
+                value = ScopedLinkValue(link);
+                if (!string.IsNullOrWhiteSpace(value)) Metric("bingLinkValueFromAccessibleChild", true);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+            { Metric("bingAccessibleChildError", Reason(ex)); }
+        }
+        return CheckDestination(value);
+    }
+
+    static string Plain(string value) => string.Join(' ', new string(value.Normalize(NormalizationForm.FormKC)
+        .Select(c => char.IsLetterOrDigit(c) ? char.ToLowerInvariant(c) : ' ').ToArray())
+        .Split(' ', StringSplitOptions.RemoveEmptyEntries));
 
     // Provider processes for an embedded renderer can differ from the WPF
     // process. Accept documents only in the verified application window tree.
@@ -77,19 +216,122 @@ sealed partial class Probe
             throw new Rejected("SiteVerificationOrRefusal");
     }
 
-    A? Result()
+    sealed record ResultLink(A Document, A Link, string DestinationKind, bool Visible);
+
+    int bingScrollActions;
+    long nextScroll;
+    int maxDocuments, maxLinks, maxTitles, maxTargets;
+    bool sawOffscreen, sawUntargeted;
+
+    bool Visible(A page, A link)
     {
-        foreach (var page in Documents())
+        if (link.Current.IsOffscreen || page.Current.IsOffscreen) return false;
+        var visible = link.Current.BoundingRectangle;
+        if (visible.IsEmpty) return false;
+        visible.Intersect(page.Current.BoundingRectangle);
+        visible.Intersect(Root().Current.BoundingRectangle);
+        return !visible.IsEmpty && visible.Width > 1 && visible.Height > 1;
+    }
+
+    void Reveal(ResultLink? item, A page)
+    {
+        if (bingScrollActions >= 8 || watch.ElapsedMilliseconds < nextScroll) return;
+        if (item == null && bingScrollActions > 1) return;
+        if (!Embedded(page) || !IsBing()) return;
+        nextScroll = watch.ElapsedMilliseconds + 550;
+        bingScrollActions++;
+        Metric("bingRevealAttempts", bingScrollActions);
+        try
         {
-            try { RejectChallenge(Name(page) + "\n" + Body(page)); }
-            catch (Rejected) { searchChallenge = true; throw; }
-            foreach (A link in Descendants(page, ControlType.Hyperlink))
+            if (item != null && bingScrollActions == 1 &&
+                item.Link.TryGetCurrentPattern(ScrollItemPattern.Pattern, out var scroll))
             {
-                string name = Name(link).Trim().Replace('‑', '-').Replace('–', '-');
-                if (!name.StartsWith("IANA-managed Reserved Domains", StringComparison.OrdinalIgnoreCase)) continue;
-                if (link.Current.IsEnabled && Embedded(link)) return link;
+                Metric("bingLastReveal", "scrollItem");
+                ((ScrollItemPattern)scroll).ScrollIntoView();
+                return;
             }
+            if (item != null && bingScrollActions <= 3 && page.TryGetCurrentPattern(TextPattern.Pattern, out var text))
+            {
+                try
+                {
+                    var range = ((TextPattern)text).RangeFromChild(item.Link);
+                    if (range != null)
+                    {
+                        Metric("bingLastReveal", "textRange");
+                        range.ScrollIntoView(true);
+                        return;
+                    }
+                }
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or InvalidOperationException)
+                { Metric("bingTextRangeUnavailable", true); }
+            }
+            if (page.TryGetCurrentPattern(ScrollPattern.Pattern, out var viewport) &&
+                ((ScrollPattern)viewport).Current.VerticallyScrollable)
+            {
+                bool above = item is not null && !item.Link.Current.BoundingRectangle.IsEmpty &&
+                    item.Link.Current.BoundingRectangle.Top < page.Current.BoundingRectangle.Top;
+                Metric("bingLastReveal", above ? "documentUp" : "documentDown");
+                ((ScrollPattern)viewport).ScrollVertical(above ? ScrollAmount.LargeDecrement : ScrollAmount.LargeIncrement);
+            }
+            else Metric("bingLastReveal", "noSupportedScroll");
         }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+        { Metric("bingRevealError", Reason(ex)); }
+    }
+
+    ResultLink? Result()
+    {
+        bool expectedSearch = IsBing();
+        var documents = Documents();
+        maxDocuments = Math.Max(maxDocuments, documents.Length);
+        Metric("bingVisibleDocumentCountMax", maxDocuments);
+        ResultLink? best = null;
+        int score = 0;
+        foreach (var page in documents)
+        {
+            var body = Name(page) + "\n" + Body(page);
+            try { RejectChallenge(body); }
+            catch (Rejected) { searchChallenge = true; throw; }
+            if (!expectedSearch) continue;
+            var links = Descendants(page, ControlType.Hyperlink);
+            maxLinks = Math.Max(maxLinks, links.Length);
+            int titles = 0, targets = 0;
+            foreach (var link in links.Take(180))
+            {
+                string label = Plain(Name(link));
+                bool titleMatch = label.Contains("iana managed reserved domains", StringComparison.Ordinal);
+                if (titleMatch) titles++;
+                if (!titleMatch && !label.Contains("iana") && !label.Contains("reserved domain")) continue;
+                var destination = Destination(link);
+                bool verified = destination is "direct" or "bingWrapped";
+                if (verified) targets++;
+                if (!verified && !titleMatch) continue;
+                if (!link.Current.IsEnabled || !Embedded(link)) continue;
+                bool visible = Visible(page, link);
+                sawOffscreen |= !visible;
+                sawUntargeted |= !verified;
+                int rank = (verified ? 8 : 0) + (visible ? 4 : 0) + (titleMatch ? 2 : 0) + 1;
+                if (rank > score)
+                {
+                    best = new ResultLink(page, link, destination, visible);
+                    score = rank;
+                }
+            }
+            maxTitles = Math.Max(maxTitles, titles);
+            maxTargets = Math.Max(maxTargets, targets);
+        }
+        Metric("bingHyperlinksMax", maxLinks);
+        Metric("bingIanaTitlesMax", maxTitles);
+        Metric("bingVerifiedDestinationsMax", maxTargets);
+        Metric("bingObservedOffscreen", sawOffscreen);
+        Metric("bingMissingOrRejectedDestination", sawUntargeted);
+        Metric("bingCandidate", best?.DestinationKind ?? "none");
+        Metric("bingCandidateVisible", best?.Visible ?? false);
+        if (best is { Visible: true }) return best;
+        if (best != null) Reveal(best, best.Document);
+        else if (expectedSearch && documents.Length == 1 && maxLinks > 0) Reveal(null, documents[0]);
+        // Never assert visibility on the stale provider object returned before
+        // scrolling. Poll the currently rendered tree and recheck the target.
         return null;
     }
 
@@ -97,49 +339,63 @@ sealed partial class Probe
     {
         Require(Selected("Engine") == "Bing", "BingNotSelected");
         long start = watch.ElapsedMilliseconds;
+        nextScroll = start + 3500;
         Submit(Query);
-        Wait(() =>
-        {
-            if (!IsBing())
-            {
-                foreach (var document in Documents())
-                {
-                    try { RejectChallenge(Name(document) + "\n" + Body(document)); }
-                    catch (Rejected) { searchChallenge = true; throw; }
-                }
-                return false;
-            }
-            return Result() != null;
-        }, "RenderedBingResultNotFound", 33000);
+        Wait(() => Result() != null, "RenderedBingResultNotFound", 33000);
         Metric("bingRenderedResultMs", watch.ElapsedMilliseconds - start);
     }
 
     void ClickResult()
     {
-        Require(IsBing(), "BingDocumentChanged");
-        var anchor = Result() ?? throw new Rejected("IanaLinkUnavailable");
-        if (anchor.Current.IsOffscreen && anchor.TryGetCurrentPattern(ScrollItemPattern.Pattern, out var scroll))
-            ((ScrollItemPattern)scroll).ScrollIntoView();
-        Require(Embedded(anchor) && !anchor.Current.IsOffscreen && IsBing(), "IanaLinkNotVisible");
-        Pattern<InvokePattern>(anchor, InvokePattern.Pattern).Invoke();
-        WaitForIana("resultLanding");
+        InvokePattern? invoke = null;
+        Wait(() =>
+        {
+            var match = Result();
+            if (match == null || match.DestinationKind is not ("direct" or "bingWrapped")) return false;
+            var anchor = match.Link;
+            if (!anchor.TryGetCurrentPattern(InvokePattern.Pattern, out var raw))
+            {
+                Metric("bingInvokePattern", false);
+                return false;
+            }
+            Metric("bingInvokePattern", true);
+            if (!IsBing() || !Embedded(anchor) || !Visible(match.Document, anchor) ||
+                Destination(anchor) != match.DestinationKind) return false;
+            invoke = (InvokePattern)raw;
+            return true;
+        }, "IanaLinkOrDestinationNotConfirmed", 7500);
+        // Invoke once. No typed replacement, no redirect replay and no
+        // alternative site if the provider declines the navigation.
+        Metric("bingLinkAction", "invokeRequested");
+        long start = watch.ElapsedMilliseconds;
+        invoke!.Invoke();
+        Metric("bingLinkAction", "invokeReturned");
+        WaitForIana("resultLanding", start);
+        string path = Path.Combine(profile, "state.json");
+        Regular(path, false);
+        Require(new FileInfo(path).Length < 512 * 1024, "StateFileTooLarge");
+        using var tabs = JsonDocument.Parse(File.ReadAllBytes(path));
+        bool hasSearchTab = tabs.RootElement.EnumerateArray().Any(tab =>
+            Uri.TryCreate(tab.GetProperty("Url").GetString(), UriKind.Absolute, out var uri) && BingQuery(uri));
+        Metric("resultLandingTab", hasSearchTab ? "ianaAndBingRetained" : "ianaOnly");
     }
 
-    static bool ExactIana(string value) =>
-        Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == "https" &&
-        uri.IdnHost == "www.iana.org" && uri.IsDefaultPort && uri.UserInfo.Length == 0 &&
-        uri.AbsolutePath.TrimEnd('/') == "/domains/reserved";
-
-    void WaitForIana(string metric)
+    void WaitForIana(string metric, long? actionStart = null)
     {
         long start = watch.ElapsedMilliseconds;
         Wait(() =>
         {
-            if (!ExactIana(Address()) || Label("Identity") != "Standard · www.iana.org") return false;
-            foreach (A document in Documents())
+            string address = Address();
+            bool expected = ExactIana(address) && Label("Identity") == "Standard · www.iana.org";
+            Metric(metric + "Address", expected ? "iana" :
+                Uri.TryCreate(address, UriKind.Absolute, out var site) && IsBingHost(site) ? "bing" : "pendingOrUnexpected");
+            var documents = Documents();
+            Metric(metric + "DocumentCount", documents.Length);
+            foreach (A document in documents)
             {
                 string text = Body(document);
                 RejectChallenge(Name(document) + "\n" + text);
+                if (!expected) continue;
                 if ((Name(document) + "\n" + text).Contains("IANA-managed Reserved Domains", StringComparison.OrdinalIgnoreCase) &&
                     text.Contains("example.org", StringComparison.OrdinalIgnoreCase) &&
                     text.Contains("RFC 2606", StringComparison.OrdinalIgnoreCase))
@@ -147,7 +403,10 @@ sealed partial class Probe
             }
             return false;
         }, "IanaRenderedContentNotObserved", 26000);
-        Metric(metric + "RenderedMs", watch.ElapsedMilliseconds - start);
+        long rendered = watch.ElapsedMilliseconds;
+        Metric(metric + "RenderedMs", rendered - start);
+        if (actionStart.HasValue)
+            Metric(metric == "direct" ? "directSubmitToRenderedMs" : "resultClickToRenderedMs", rendered - actionStart.Value);
         Wait(() => Label("Security").StartsWith("HTTPS", StringComparison.Ordinal) && SnapshotHasIana(), "IanaNavigationNotCommitted", 10000);
     }
 
@@ -170,8 +429,8 @@ sealed partial class Probe
     void Direct()
     {
         Require(Label("Identity").StartsWith("Standard · ", StringComparison.Ordinal), "NotStandard");
-        Submit(Iana);
-        WaitForIana("direct");
+        long submitted = Submit(Iana);
+        WaitForIana("direct", submitted);
     }
 
     void NewBlank()
@@ -303,8 +562,8 @@ sealed partial class Probe
             if (!Step("coldStart", 35, () => Launch(false))) return 1;
             Step("ownedLocalWindowCapture", 6, CaptureLocalTab);
             if (Step("bingRenderedResult", 36, Bing))
-                Step("bingResultToIana", 39, ClickResult);
-            else Metric("bingChallengeOrRefusal", searchChallenge);
+                Step("bingResultToIana", 46, ClickResult);
+            Metric("bingChallengeOrRefusal", searchChallenge);
             bool retired = Step("retireSearchTabs", 18, ReturnToLocal);
             bool direct = Step("ianaDirectHttps", 38, Direct);
             bool downloadOk = Step("newStandardTab", 12, NewBlank) && Step("downloadCsv", 48, Download);

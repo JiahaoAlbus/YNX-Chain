@@ -1,3 +1,4 @@
+using Microsoft.Win32.SafeHandles;
 using System;
 using System.Diagnostics;
 using System.Drawing;
@@ -222,10 +223,81 @@ sealed partial class Probe
         finally { Marshal.FinalReleaseComObject(link); }
     }
 
+    // A name list may still contain the just-closed process while an OS/UIA
+    // reference exists. Only retire the exact identity whose own handle we
+    // saw signal a normal exit. Reused PIDs remain in the candidate set.
+    int closedPid;
+    long closedCreation;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern SafeProcessHandle OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern uint WaitForSingleObject(SafeProcessHandle process, uint milliseconds);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetProcessTimes(SafeProcessHandle process, out long creation, out long exit, out long kernel, out long user);
+
+    static bool NoInstances(string name)
+    {
+        var list = Process.GetProcessesByName(name);
+        try { return list.Length == 0; }
+        finally { foreach (var item in list) item.Dispose(); }
+    }
+
+    bool IsObservedExit(Process candidate)
+    {
+        if (closedPid == 0 || closedCreation == 0 || candidate.Id != closedPid) return false;
+        using var handle = OpenProcess(0x00100000 | 0x1000, false, candidate.Id); // SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+        if (handle.IsInvalid)
+        {
+            int error = Marshal.GetLastWin32Error();
+            // ERROR_INVALID_PARAMETER on the already validated old PID means
+            // the process object disappeared between enumeration and open.
+            Metric("priorProcessProbe", error == 87 ? "goneAfterSnapshot" : "cannotQuery");
+            Require(error == 87, "PriorProcessStateUnknown");
+            return true;
+        }
+        Require(GetProcessTimes(handle, out long started, out long ended, out _, out _),
+                "PriorProcessTimesUnavailable");
+        if (started != closedCreation)
+        {
+            Metric("priorProcessProbe", "pidReusedNotRetired");
+            return false;
+        }
+        uint signal = WaitForSingleObject(handle, 0);
+        Metric("priorProcessProbe", signal == 0 && ended > 0 ? "sameExitedInstance" :
+               signal == 258 ? "stillRunning" : "unknown");
+        Require(signal == 0 && ended > 0, "PriorProcessNotProvenExited");
+        return true;
+    }
+
+    Process? SnapshotBrowser(bool afterShortcut)
+    {
+        var list = Process.GetProcessesByName("YNXBrowser");
+        Process? transfer = null;
+        try
+        {
+            string prefix = (closedPid == 0 ? "first" : "restart") + (afterShortcut ? "After" : "Before");
+            Metric(prefix + "NameMatches", list.Length);
+            var candidates = list.Where(p => !IsObservedExit(p)).ToArray();
+            Metric(prefix + "RetiredEntries", list.Length - candidates.Length);
+            Metric(prefix + "UnresolvedOrLive", candidates.Length);
+            if (!afterShortcut)
+                Require(candidates.Length == 0, "ConflictingProcess");
+            Require(candidates.Length <= 1, "MultipleLaunchCandidates");
+            if (afterShortcut && candidates.Length == 1) transfer = candidates[0];
+            return transfer;
+        }
+        finally
+        {
+            foreach (var item in list)
+                if (!ReferenceEquals(item, transfer)) item.Dispose();
+        }
+    }
+
     void Launch(bool restart)
     {
         VerifyShortcut();
-        Require(Process.GetProcessesByName("YNXBrowser").Length == 0, "ConflictingProcess");
+        _ = SnapshotBrowser(afterShortcut: false);
         string expected = Path.Combine(target, "YNXBrowser.exe");
         Require(Hash(expected).Equals(manifest["YNXBrowser.exe"], StringComparison.OrdinalIgnoreCase), "InstalledExecutableChanged");
         var timestamp = DateTime.UtcNow;
@@ -235,14 +307,16 @@ sealed partial class Probe
         {
             Wait(() =>
             {
-                var candidates = Process.GetProcessesByName("YNXBrowser");
-                Require(candidates.Length <= 1, "MultipleLaunchCandidates");
-                if (candidates.Length == 0) return false;
-                launched = candidates[0];
-                return true;
+                launched = SnapshotBrowser(afterShortcut: true);
+                return launched != null;
             }, "ShortcutDidNotStartProcess", 12000);
         }
-        Require(launched!.StartTime.ToUniversalTime() >= timestamp.AddSeconds(-1) && Matches(launched, expected), "WrongLaunchedProcess");
+        try
+        {
+            Require(launched!.StartTime.ToUniversalTime() >= timestamp.AddSeconds(-1) &&
+                    Matches(launched, expected), "WrongLaunchedProcess");
+        }
+        catch { launched?.Dispose(); throw; }
         app = launched;
         Wait(() => (main = OwnWindow(app, MainTitle, false)) != IntPtr.Zero, "BrowserWindowMissing", 20000);
         Metric(restart ? "restartWindowMs" : "firstWindowMs", watch.ElapsedMilliseconds - start);
@@ -260,12 +334,21 @@ sealed partial class Probe
     {
         var p = app ?? throw new Rejected("MissingApp");
         Root();
+        var handle = p.SafeHandle;
+        Require(GetProcessTimes(handle, out long created, out _, out _, out _) &&
+                created > 0 && WaitForSingleObject(handle, 0) == 258, "LiveIdentityUnknown");
         Require(PostMessage(main, 0x0010, IntPtr.Zero, IntPtr.Zero), "CloseNotDelivered");
-        Wait(() => p.HasExited, "BrowserDidNotExit", 10000);
+        Wait(() => p.WaitForExit(0), "BrowserDidNotExit", 10000);
         Require(p.ExitCode == 0, "BrowserExitFailure");
-        p.Dispose();
+        Require(WaitForSingleObject(handle, 0) == 0, "BrowserExitNotSignaled");
+        Require(GetProcessTimes(handle, out long same, out long ended, out _, out _) &&
+                same == created && ended > 0, "ExitIdentityUnknown");
+        Metric(closedPid == 0 ? "firstExitVerified" : "restartExitVerified", true);
+        closedPid = p.Id;
+        closedCreation = created;
         main = IntPtr.Zero;
         app = null;
+        p.Dispose();
     }
 
     void CaptureLocalTab()

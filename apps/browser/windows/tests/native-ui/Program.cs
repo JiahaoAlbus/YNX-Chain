@@ -242,8 +242,7 @@ sealed partial class Probe
         MustBeAbsent(shortcut);
         MustBeAbsent(download);
         MustBeAbsent(download + ".crdownload");
-        Require(Process.GetProcessesByName("YNXBrowser").Length == 0 &&
-                Process.GetProcessesByName("Install-YNXBrowserQA").Length == 0, "ExistingBrowserProcess");
+        Require(NoInstances("YNXBrowser") && NoInstances("Install-YNXBrowserQA"), "ExistingBrowserProcess");
         Regular(bundle, true);
         foreach (string name in new[] { "YNXBrowser.exe", "YNXBrowser.dll", "Install-YNXBrowserQA.exe", "Install-YNXBrowserQA.dll" })
         {
