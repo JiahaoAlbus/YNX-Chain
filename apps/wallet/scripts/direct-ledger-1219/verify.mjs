@@ -49,14 +49,14 @@ export function verifyLabAssets(args, entries, extract) {
 // Check the merged manifest and packaged JS, not the launcher overlay or
 // Gradle version alone. This catches a stale bundle, not malicious code.
 export function verifyLabEntry(entries, info, manifest, bundle) {
-  assert.match(info, /^package: name='com\.ynxweb4\.wallet' versionCode='66' versionName='1\.0\.60-testnet-preview-custody-lab'/m);
-  return verifyReadonlyEntry(entries, info, manifest, bundle, ["1.0.60-testnet-preview-custody-lab","tlsLab"]);
+  assert.match(info, /^package: name='com\.ynxweb4\.wallet' versionCode='68' versionName='1\.0\.62-testnet-preview-custody-lab'/m);
+  return verifyReadonlyEntry(entries, info, manifest, bundle, ["1.0.62-testnet-preview-custody-lab","tlsLab"]);
 }
 
 export function verifyPhoneEntry(entries, info, manifest, bundle) {
-  assert.match(info, /^package: name='com\.ynxweb4\.wallet' versionCode='67' versionName='1\.0\.61-testnet-preview-device-lab'/m);
+  assert.match(info, /^package: name='com\.ynxweb4\.wallet' versionCode='69' versionName='1\.0\.63-testnet-preview-device-lab'/m);
   assert.match(info, /uses-permission: name='android\.permission\.ACCESS_NETWORK_STATE'/);
-  return verifyReadonlyEntry(entries, info, manifest, bundle, ["1.0.61-testnet-preview-device-lab","tlsPhoneLab","deviceLab"]);
+  return verifyReadonlyEntry(entries, info, manifest, bundle, ["1.0.63-testnet-preview-device-lab","tlsPhoneLab","deviceLab"]);
 }
 
 function verifyReadonlyEntry(entries, info, manifest, bundle, markers) {

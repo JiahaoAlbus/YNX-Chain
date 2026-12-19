@@ -39,6 +39,7 @@ import { WalletConnectButton, walletConnectRuntime, localWalletConnectPermission
 import type { LocalReviewOutcome } from "./src/walletConnect/pendingReviewRecovery";
 import type { LocalGrant } from "./src/walletConnect/securityStore";
 import {localDAppCopy,localDAppPermissionView} from "./src/state/localDAppPermissionView";
+import {originalQueryNotice,originalQueryNoticeCopy,accountAuditCopy,accountAuditActionCopy,type OriginalQueryNotice} from "./src/state/accountRecordPresentation";
 import {readSavedNativeTransferDetails,savedNativeTransferCopy,savedNativeTransferPhase,type SavedNativeTransferDetails} from "./src/state/savedNativeTransferDetails";
 import { walletConnectPermissionLabel } from "./src/walletConnect/permissionPresentation";
 import { walletConnectAddressOnlyCopy } from "./src/walletConnect/addressOnlyPresentation";
@@ -609,7 +610,7 @@ function Dashboard({localCode,pickCode,clearCode,openSettings,locale,manifest,se
     {payHistory?<WalletPayHistoryModal key={selected.account} account={selected} close={()=>setPayHistory(false)}/>:null}
     {nativeHistory?<NativeTransferHistoryModal key={selected.account} account={selected} close={()=>setNativeHistory(false)}/>:null}
     <RecoveryExportModal visible={recovery} account={selected} close={()=>setRecovery(false)}/>
-    <Modal visible={auditOpen} transparent animationType={MODAL_ANIMATION} onRequestClose={()=>setAuditOpen(false)}><Sheet title={translate(locale,"audit")} close={()=>setAuditOpen(false)}><InfoCard title="History on this device" body="These records show local approval decisions. They do not confirm whether an app session is still connected. View and revoke live sessions in Connected Apps."/>{auditError?<Text style={styles.error}>{auditError}</Text>:null}{records.length===0?<Text style={styles.sheetText}>No authorization decisions are stored on this device.</Text>:records.slice().reverse().map((record)=><View key={record.hash} style={styles.auditRow}><Text style={styles.infoTitle}>{record.action==="approval-revoked"?"Local approval record disabled":record.action} · {record.productClientId}</Text><Text style={styles.infoBody}>{formatDateTime(locale,record.at)} · {short(record.account)}{"\n"}{record.scopes.join(", ")}</Text></View>)}</Sheet></Modal>
+    <AccountAuditPanel visible={auditOpen} locale={locale} offline={offlineQA} records={records} error={auditError} close={()=>setAuditOpen(false)}/>
     <DeleteModal visible={remove} account={selected} close={()=>setRemove(false)} deleted={(next)=>{setRemove(false);onManifest(next)}} failed={onMutationError}/>
     <RenameModal visible={rename} account={selected} close={()=>setRename(false)} renamed={(next)=>{setRename(false);onManifest(next)}}/>
   </View>
@@ -772,6 +773,10 @@ function FaucetDetail({label,value}:{label:Parameters<typeof walletCopy>[1];valu
 
 const observations=new LabObservations();
 type ObservationState="tlsRejected"|"runtime"|"idle"|"loading"|"disconnected"|"invalid"|"timeout"|Awaited<ReturnType<LabObservations["read"]>>;
+function AccountAuditPanel({visible,locale,offline,records,error,close}:{visible:boolean;locale:WalletLocale;offline:boolean;records:readonly AuthorizationAuditRecord[];error:string|null;close:()=>void}){
+  return <Modal visible={visible} transparent animationType={MODAL_ANIMATION} onRequestClose={close}><Sheet title={translate(locale,"audit")} close={close}><InfoCard title={accountAuditCopy(locale,"title",offline)} body={accountAuditCopy(locale,"body",offline)}/>{error?<Text style={styles.error}>{error}</Text>:null}{records.length===0?<Text style={styles.sheetText}>{accountAuditCopy(locale,"empty",offline)}</Text>:records.slice().reverse().map((record)=><View key={record.hash} style={styles.auditRow}><Text style={styles.infoTitle}>{accountAuditActionCopy(locale,record.action)} · {record.productClientId}</Text><Text style={styles.infoBody}>{formatDateTime(locale,record.at)} · {short(record.account)}{"\n"}{record.scopes.join(", ")}</Text></View>)}</Sheet></Modal>;
+}
+
 function LedgerObservation({account,locale}:{account:string;locale:WalletLocale}){
   const operations=useWalletOperations(),scope=useOperationScope(true,account);
   const [state,setState]=useState<ObservationState>("idle");
@@ -963,51 +968,80 @@ function LocalPermissions({account,locale}:{account:string;locale:WalletLocale})
 
 function OriginalLookup({account,locale}:{account:string;locale:WalletLocale}){
   const operations=useWalletOperations(),scope=useOperationScope(true,account);
-  const [state,setState]=useState<"idle"|"reading"|"unknown"|OriginalObservation>("idle");
-  const pending=useRef(false);
+  const [state,setState]=useState<"idle"|"reading"|"unavailable"|OriginalObservation>("idle");
+  const [notice,setNotice]=useState<OriginalQueryNotice>("unavailable");
+  const [previousOnly,setPreviousOnly]=useState(false);
+  const pending=useRef(false),mounted=useRef(true),selected=useRef<OriginalObservation|null>(null),currentAccount=useRef(account);currentAccount.current=account;
+  const generation=operations.capture();
+  const viewCurrent=()=>mounted.current&&currentAccount.current===account&&operations.capture()===generation&&operations.selectedAccount()===account&&operations.isUnlocked()&&operations.isActive()&&AppState.currentState==="active";
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;selected.current=null;scope.cancel()}},[scope]);
   const custodyCopy=(en:string,zh:string)=>locale.startsWith("zh")?zh:en;
   const readback=useRef<AbortController|null>(null);
   useEffect(()=>{
-    const unsubscribe=operations.subscribe(()=>{readback.current?.abort();setState("idle")});
+    const unsubscribe=operations.subscribe(()=>{readback.current?.abort();selected.current=null;setState("idle");setNotice("unavailable");setPreviousOnly(false)});
     return ()=>{unsubscribe();readback.current?.abort()};
   },[operations,account]);
   const lookup=async(prior?:OriginalObservation)=>{
-    if(pending.current||AppState.currentState!=="active"||!operations.isUnlocked())return;
+    if(pending.current||!viewCurrent()||(prior&&selected.current!==prior))return;
     let lease:WalletOperationLease;
     try{lease=scope.begin({account})}catch{return}
-    pending.current=true;setState("reading");
+    const previous=selected.current;
+    pending.current=true;setState("reading");setPreviousOnly(false);if(!prior)selected.current=null;
+    const abort=prior?new AbortController():null;readback.current=abort;
+    const guard=()=>{lease.assert();if(!viewCurrent()||(prior&&selected.current!==prior))throw Error("ORIGINAL_QUERY_VIEW_RETIRED")};
     try{
-      const abort=prior?new AbortController():null;readback.current=abort;
-      const result=await querySelectedOriginal(evmAddressFromYNX(account).toLowerCase(),lease.assert,
+      const result=await querySelectedOriginal(evmAddressFromYNX(account).toLowerCase(),guard,
         prior&&abort?{prior,signal:abort.signal}:undefined);
-      if(lease.isCurrent())setState(result);
-    }catch{if(lease.isCurrent())setState(prior?{...prior,gateway:"unknown"}:"unknown")}
-    finally{readback.current=null;pending.current=false;if(lease.ownsScope()&&!lease.isCurrent())setState("unknown");lease.finish()}
+      guard();selected.current=result;setState(result);
+    }catch{
+      if(lease.isCurrent()&&viewCurrent()){
+        if(prior){const retained={...prior,gateway:"unknown" as const};selected.current=retained;setState(retained)}
+        else{
+          let facts:unknown;
+          const inspection=isolatedLab?NativeModules.YNXApprovalInspection:NativeModules.YNXApprovalSetup;
+          if(typeof inspection?.inspectDevice==="function")try{facts=await lease.step(()=>inspection.inspectDevice())}catch{}
+          if(lease.isCurrent()&&viewCurrent()){
+            setNotice(originalQueryNotice(facts));
+            if(previous){const retained={...previous,...(previous.gateway?{gateway:"unknown" as const}:{})};selected.current=retained;setState(retained);setPreviousOnly(true)}
+            else setState("unavailable");
+          }
+        }
+      }
+    }finally{
+      if(readback.current===abort)readback.current=null;pending.current=false;
+      if(viewCurrent()&&lease.ownsScope()&&!lease.isCurrent()){
+        if(prior){const retained={...prior,gateway:"unknown" as const};selected.current=retained;setState(retained)}
+        else{setNotice("unavailable");if(previous){const retained={...previous,...(previous.gateway?{gateway:"unknown" as const}:{})};selected.current=retained;setState(retained);setPreviousOnly(true)}else setState("unavailable")}
+      }
+      lease.finish();
+    }
   };
+  const visibleState=viewCurrent()?state:"idle";
   return <View style={styles.auditRow}>
     <Text style={styles.infoTitle}>{custodyCopy("Original transfer","原交易查询")}</Text>
     <Text style={styles.infoBody}>{custodyCopy("Read the original signature or receipt on this device. This will not send funds or confirm settlement.","从设备选择原交易，查看已保存的签名状态或回执。查询不会发送资金，也不代表链上确认。")}</Text>
-    <SecondaryButton disabled={state==="reading"} label={state==="reading"?custodyCopy("Reading…","读取中…"):custodyCopy("Check original transfer","查询原交易")} onPress={()=>void lookup()}/>
-    {state==="unknown"?<Text accessibilityRole="alert" style={styles.error}>{custodyCopy("Result unknown. Check the original device and enrollment. Do not pay again.","结果未知，请核对原设备与登记状态。请勿再次付款。")}</Text>:null}
-    {typeof state==="object"?<>
-      <Text accessibilityRole="alert" style={styles.sheetText}>{state.submissionEntered?
+    <SecondaryButton disabled={visibleState==="reading"} label={visibleState==="reading"?custodyCopy("Reading…","读取中…"):custodyCopy("Check original transfer","查询原交易")} onPress={()=>void lookup()}/>
+    {visibleState==="unavailable"||previousOnly&&viewCurrent()?<Text accessibilityRole="alert" style={styles.sheetText}>{originalQueryNoticeCopy(locale,notice)}</Text>:null}
+    {typeof visibleState==="object"?<>
+      {previousOnly?<Text style={styles.footnote}>{custodyCopy("This query did not return a verified original. Below is only the previously read original, not this query’s result.","本次未能核实原件。下方仅为上次已读取的原记录，不代表本次查询结果。")}</Text>:null}
+      <Text accessibilityRole="alert" style={styles.sheetText}>{visibleState.submissionEntered?
         custodyCopy("Submission started. Settlement unknown. Do not pay again.","已尝试提交，链上结果未知，请勿再次付款。"):
         custodyCopy("Signature recovered. No submission recorded on this device. Do not sign again.","已找回原签名。本机未记录提交，请勿重复签名。")}</Text>
-      <ReviewRow label={custodyCopy("Original network","原网络标识")} value={state.networkId}/>
-      <ReviewRow label={custodyCopy("Request digest","原请求摘要")} value={state.requestDigest}/>
-      {state.transactionHash?<ReviewRow label={custodyCopy("Transaction hash","交易哈希")} value={state.transactionHash}/>:null}
-      {state.submissionEntered&&!state.localResponse?<Text style={styles.footnote}>{custodyCopy("No local response found. Check the original hash on this network. Do not send again.","本机未找到回执，请在原网络按上述哈希核对，不要重新发送。")}</Text>:null}
-      {state.submissionEntered&&state.retainedSignature&&state.transactionHash&&state.operationDigest?<>
+      <ReviewRow label={custodyCopy("Original network","原网络标识")} value={visibleState.networkId}/>
+      <ReviewRow label={custodyCopy("Request digest","原请求摘要")} value={visibleState.requestDigest}/>
+      {visibleState.transactionHash?<ReviewRow label={custodyCopy("Transaction hash","交易哈希")} value={visibleState.transactionHash}/>:null}
+      {visibleState.submissionEntered&&!visibleState.localResponse?<Text style={styles.footnote}>{custodyCopy("No local response found. Check the original hash on this network. Do not send again.","本机未找到回执，请在原网络按上述哈希核对，不要重新发送。")}</Text>:null}
+      {visibleState.submissionEntered&&visibleState.retainedSignature&&visibleState.transactionHash&&visibleState.operationDigest?<>
         <Text style={styles.footnote}>{custodyCopy("Reselect the same transfer. Only its hash goes to the original network gateway.",
           "请再次选择同一笔交易。仅向原网络网关发送交易哈希。")}</Text>
-        <SecondaryButton label={custodyCopy("Check hash on original network","用原哈希核对网络")} onPress={()=>void lookup(state)}/>
-        {state.gateway?<Text accessibilityRole="alert" style={styles.footnote}>{state.gateway==="matched"?
+        <SecondaryButton label={custodyCopy("Check hash on original network","用原哈希核对网络")} onPress={()=>void lookup(visibleState)}/>
+        {visibleState.gateway?<Text accessibilityRole="alert" style={styles.footnote}>{visibleState.gateway==="matched"?
           custodyCopy("The gateway reports this exact transfer as committed. Independent confirmation is pending. Do not pay again.",
             "网关已记录这笔原交易，仍待独立确认。请勿再次付款。"):
           custodyCopy("Could not verify the same transfer. Keep the original hash and do not pay again.",
             "暂时无法核对同一笔交易。请保留原哈希，不要再次付款。")}</Text>:null}
       </>:null}
-      {state.localResponse?<Text style={styles.footnote}>{custodyCopy("Local response found. Check the chain for confirmation.","已找到本地回执，仍须核对链上确认。")}</Text>:null}
+      {visibleState.localResponse?<Text style={styles.footnote}>{custodyCopy("Local response found. Check the chain for confirmation.","已找到本地回执，仍须核对链上确认。")}</Text>:null}
     </>:null}
   </View>
 }
@@ -1138,7 +1172,11 @@ function OfflineDraftModal({account,initialRecipient,close}:{account:WalletAccou
   const [recipient,setRecipient]=useState(initialRecipient),[amount,setAmount]=useState("");
   const [review,setReview]=useState<ReturnType<typeof reviewLocalDraft>|null>(null),[invalid,setInvalid]=useState(false);
   const edit=()=>{setReview(null);setInvalid(false)};
-  const check=()=>{try{setReview(reviewLocalDraft(account.account,recipient,amount));setInvalid(false)}catch{setReview(null);setInvalid(true)}};
+  const check=()=>{
+    let checked:ReturnType<typeof reviewLocalDraft>;
+    try{checked=reviewLocalDraft(account.account,recipient,amount)}catch{setReview(null);setInvalid(true);return}
+    setReview(checked);setInvalid(false);Keyboard.dismiss();
+  };
   if(!offlineQA)return null;
   return <Modal visible transparent animationType={MODAL_ANIMATION} onRequestClose={close}>
     <Sheet title={network?translate(locale,"send"):isolatedLab?isolatedLabCopy(locale,"review"):draftCopy(locale,"draft")} close={close}>

@@ -8,7 +8,7 @@ import {admitIsolatedLab,phoneLabNotice} from "./chain/isolatedLabAdmission";
 
 const read=(path:string)=>readFileSync(new URL("../"+path,import.meta.url),"utf8");
 
-function render(transport:string|undefined,state:unknown="idle",nativeApplicationVersion?:string,buildType?:string,versionCode=nativeApplicationVersion?.endsWith("custody-lab")?"66":"67"){
+function render(transport:string|undefined,state:unknown="idle",nativeApplicationVersion?:string,buildType?:string,versionCode=nativeApplicationVersion?.endsWith("custody-lab")?"68":"69"){
   const source=read("App.tsx");
   const component=source.slice(source.indexOf("function LedgerObservation("),source.indexOf("function NativeCustodyStatus("));
   const compiled=ts.transpileModule(component,{fileName:"App.tsx",compilerOptions:{
@@ -68,7 +68,7 @@ test("secure build does not enroll a device from the lab or allow arbitrary redi
 });
 
 test("custody lab requires both the matching installed version and its dedicated HTTPS transport",()=>{
-  const current="1.0.60-testnet-preview-custody-lab";
+  const current="1.0.62-testnet-preview-custody-lab";
   assert.match(render("tlsLab","idle",current),/Read balance and nonce/);
   for(const [transport,version] of [["tlsLab","1.0.55-testnet-preview-custody-lab"],["tlsLab","1.0.37-testnet-preview-custody-lab"],
     ...["tlsDevice","tlsUnavailable","direct","observer",undefined].map(t=>[t,current])] as const){
@@ -78,11 +78,11 @@ test("custody lab requires both the matching installed version and its dedicated
   }
 });
 
-test('phone observation requires Build67 deviceLab and tlsPhoneLab with no emulator or public fallback',()=>{
-  const version='1.0.61-testnet-preview-device-lab';
-  assert.match(render('tlsPhoneLab','idle',version,'deviceLab','67'),/Read balance and nonce/);
-  assert.match(render('tlsPhoneLab','idle',version,'deviceLab','67'),/configured local network/);
-  for(const [transport,buildType,code] of [['tlsLab','deviceLab','67'],['tlsDevice','deviceLab','67'],['tlsPhoneLab','custodyLab','67'],['tlsPhoneLab',undefined,'67'],['tlsPhoneLab','deviceLab','66']] as const){
+test('phone observation requires Build69 deviceLab and tlsPhoneLab with no emulator or public fallback',()=>{
+  const version='1.0.63-testnet-preview-device-lab';
+  assert.match(render('tlsPhoneLab','idle',version,'deviceLab','69'),/Read balance and nonce/);
+  assert.match(render('tlsPhoneLab','idle',version,'deviceLab','69'),/configured local network/);
+  for(const [transport,buildType,code] of [['tlsLab','deviceLab','69'],['tlsDevice','deviceLab','69'],['tlsPhoneLab','custodyLab','69'],['tlsPhoneLab',undefined,'69'],['tlsPhoneLab','deviceLab','68']] as const){
     const result=render(transport,{balance:'6789',nonce:'9',height:'13'},version,buildType,code);
     assert.match(result,/No approved ledger/);assert.doesNotMatch(result,/6789|button|certificate verified/);
   }

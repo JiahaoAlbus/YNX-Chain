@@ -105,7 +105,7 @@ def reviewedAndroidBuild = findProperty("ynxReviewedAndroidBuild")
 def reviewedAndroidSigner = findProperty("ynxReviewedAndroidSignerSHA256")
 if (reviewedAndroidBuild != null || reviewedAndroidSigner != null) {
     if (!(reviewedAndroidBuild instanceof String && reviewedAndroidBuild ==~ /[1-9][0-9]{0,9}/) ||
-        reviewedAndroidBuild.toLong() <= 67L || reviewedAndroidBuild.toLong() > 2100000000L ||
+        reviewedAndroidBuild.toLong() <= 69L || reviewedAndroidBuild.toLong() > 2100000000L ||
         !(reviewedAndroidSigner instanceof String && reviewedAndroidSigner ==~ /[0-9a-f]{64}/) ||
         !findProperty("ynxAuthMobilePQArchive") || !findProperty("ynxAuthMobileCoreRuntime") ||
         !walletLinkRecord || !ynxReleaseSigningConfigured) {
@@ -248,14 +248,14 @@ android {
         }
         if (variant.buildType.name == "deviceLab") {
             variant.outputs.each { output ->
-                output.versionCodeOverride = 67
-                output.versionNameOverride = "1.0.61-testnet-preview-device-lab"
+                output.versionCodeOverride = 69
+                output.versionNameOverride = "1.0.63-testnet-preview-device-lab"
             }
         }
         if (variant.buildType.name == "custodyLab") {
             variant.outputs.each { output ->
-                output.versionCodeOverride = 66
-                output.versionNameOverride = "1.0.60-testnet-preview-custody-lab"
+                output.versionCodeOverride = 68
+                output.versionNameOverride = "1.0.62-testnet-preview-custody-lab"
             }
         }
         if (variant.buildType.name == "secure") {
