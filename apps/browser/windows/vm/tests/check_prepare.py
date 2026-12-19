@@ -33,6 +33,9 @@ def main():
     require(rid in kit.MACHINE, "Unsupported architecture")
     pins = kit.manifest(source.parent / "installer/nuget-versions.json", kit.NUGET_SHA)
     dist = kit.manifest(source / "supply.json", kit.SUPPLY_SHA)
+    require(dist.get("guest") == "81.17" and
+            f'const string Version = "{dist["guest"]}";' in (source / "Models.cs").read_text(encoding="utf-8"),
+            "The launcher and its reviewed guest metadata disagree.")
     for key in ("winget", "msys2"):
         provider = dist[key]
         require(set(provider["packages"]) == set(kit.MACHINE), "Incomplete architecture coverage")

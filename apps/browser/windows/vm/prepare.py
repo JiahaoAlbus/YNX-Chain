@@ -23,7 +23,7 @@ import zipfile
 from xml.etree import ElementTree
 
 HERE = Path(__file__).resolve().parent
-SUPPLY_SHA = "079b5aefec1445df066a8c9fc86845d411be45c2791f4ab8eb435fed370aac46"
+SUPPLY_SHA = "e2d409725eef0df224b5dd29f4445260ebc6755d564752c6e2a09f59111f4356"
 NUGET_SHA = "b7cffc8d4d34db26dd1e3c81bf8ed211122df892b26542306e8506b9ea66df89"
 SDK = "8.0.428"
 VERSION = "0.4.3-windows-vm-qa2"
