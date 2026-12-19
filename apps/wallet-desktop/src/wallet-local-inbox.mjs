@@ -1,4 +1,5 @@
 import {join} from 'node:path';
+import {currentDeviceLab} from './packaged-device-lab.mjs';
 import {lstatSync,realpathSync} from 'node:fs';
 import {intakePeer,localIntakeEndpoint} from './wallet-client-ledger.mjs';
 const unavailable=()=>Object.assign(Error('WALLET_CLIENT_INTAKE_UNAVAILABLE'),{code:'WALLET_CLIENT_INTAKE_UNAVAILABLE'});
@@ -6,10 +7,13 @@ const unavailable=()=>Object.assign(Error('WALLET_CLIENT_INTAKE_UNAVAILABLE'),{c
 // Only the unprivileged local account build imports this controller.
 // A normal, registered service socket is never started or closed here.
 export function localWalletInbox({app,utilityProcess,profilePath}){
- if(process.platform!=='darwin'||app.isPackaged||process.getuid()===0||
-    process.env.YNX_WALLET_LOCAL_ACCOUNT_QA!=='1'||app.getPath('userData')!==profilePath||
-    profilePath!==process.env.YNX_WALLET_PROFILE_PATH)throw unavailable();
- const file=join(app.getAppPath(),'scripts/auth-service/client-intake/isolated-inbox.cjs');
+ if(process.platform!=='darwin'||process.getuid()===0||app.getPath('userData')!==profilePath)throw unavailable();
+ const lab=app.isPackaged?currentDeviceLab(app):null;
+ if(app.isPackaged ? !lab||lab.profile!==profilePath :
+     process.env.YNX_WALLET_LOCAL_ACCOUNT_QA!=='1'||profilePath!==process.env.YNX_WALLET_PROFILE_PATH)
+     throw unavailable();
+ const desktop=lab?join(process.resourcesPath,'apps/wallet-desktop'):app.getAppPath();
+ const file=join(desktop,'scripts/auth-service/client-intake/isolated-inbox.cjs');
  const path=localIntakeEndpoint(profilePath);
  let current=null,shut=false;
  function owns(){
@@ -45,7 +49,7 @@ export function localWalletInbox({app,utilityProcess,profilePath}){
    if(shut||current||lstatSync(path,{throwIfNoEntry:false})||realpathSync.native(file)!==file||!lstatSync(file).isFile())
      throw unavailable();
    const child=utilityProcess.fork(file,[profilePath],{serviceName:'YNX Wallet — local public inbox',
-     cwd:app.getAppPath(),stdio:'ignore',execArgv:[],
+     cwd:desktop,stdio:'ignore',execArgv:[],
      env:{YNX_WALLET_LOCAL_ACCOUNT_QA:'1',LANG:'C',TZ:'UTC',PATH:'/usr/bin:/bin'}});
    let ready,fail,ended;
    const opening=new Promise((resolve,reject)=>{ready=resolve;fail=reject;});

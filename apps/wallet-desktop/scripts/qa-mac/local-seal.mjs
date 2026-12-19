@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {existsSync,lstatSync,realpathSync} from 'node:fs';
 const ensure=ok=>{if(!ok)throw Error('QA_LOCAL_SEAL_INPUT');};
 const opt={env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},encoding:'utf8',timeout:120000};
-function adhocOnly(file){
+export function adhocOnly(file){
  const out=spawnSync('/usr/bin/codesign',['-dvv',file],opt);
  ensure(out.status===0&&/^Signature=adhoc$/m.test(out.stderr)&&
      /^TeamIdentifier=not set$/m.test(out.stderr)&&!/^Authority=/m.test(out.stderr));

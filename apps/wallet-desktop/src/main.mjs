@@ -2,6 +2,7 @@ import {readInterruptedTransfer} from './wallet-pq-original-read.mjs';
 import {publisherItem} from './publisher-host.mjs';
 import {checkLocalTransferDraft} from './local-transfer-draft.mjs';
 import { isolatedLedger } from './isolated-ledger.mjs';
+import { packagedDeviceLab } from './packaged-device-lab.mjs';
 import {projectWalletPolicyFailure} from './original-policy-supplier/transaction-diagnostic.mjs';
 import {createMainStandalonePayNavigationSteps} from './main-standalone-pay-navigation.mjs';
 import {recordWalletTransactionPolicyFailure} from './transaction-policy-failure-record.mjs';
@@ -132,9 +133,11 @@ function handleWalletIPC(channel, handler) {
     return handler(event, ...args);
   });
 }
-const localAccountQA = !app.isPackaged && process.env.YNX_WALLET_LOCAL_ACCOUNT_QA === "1";
-const observeLocal = localAccountQA && process.env.YNX_WALLET_LOCAL_LEDGER
-  ? isolatedLedger(process.env.YNX_WALLET_LOCAL_LEDGER) : null;
+const deviceLab = packagedDeviceLab(app,directory);
+const localAccountQA = deviceLab!==null || (!app.isPackaged && process.env.YNX_WALLET_LOCAL_ACCOUNT_QA === "1");
+const isolatedObservation = deviceLab?.observation ?? process.env.YNX_WALLET_LOCAL_LEDGER;
+const observeLocal = localAccountQA && isolatedObservation
+  ? isolatedLedger(isolatedObservation) : null;
 const accountChannels = new Set([
   'app-info','status','security-status','account-status','password-setup','unlock','lock',
   'prepare-mnemonic-account','commit-mnemonic-account','cancel-mnemonic-account',
@@ -145,9 +148,9 @@ const accountChannels = new Set([
   'runtime-readiness','device-application','local-payment-records','local-app-permissions','remove-local-grant','cross-chain-original-history','walletconnect-status','local-transfer-draft','payment-recipient','payment-qr'
 ].map(name => 'wallet:'+name));
 if (observeLocal) accountChannels.add('wallet:balance');
-const isolatedProfile = process.env.YNX_WALLET_PROFILE_PATH;
+const isolatedProfile = deviceLab?.profile ?? process.env.YNX_WALLET_PROFILE_PATH;
 if (localAccountQA && !isolatedProfile) throw Error("QA_ISOLATED_PROFILE_REQUIRED");
-if (isolatedProfile) {
+if (isolatedProfile && !deviceLab) {
   if (!path.isAbsolute(isolatedProfile)) throw new Error("YNX_WALLET_PROFILE_PATH must be an absolute path");
   app.setPath("userData", isolatedProfile);
 }

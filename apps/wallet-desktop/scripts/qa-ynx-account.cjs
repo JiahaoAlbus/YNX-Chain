@@ -9,6 +9,9 @@ const jsqr=require('jsqr');
 // executable with its own debug flags, not the user's installed launcher.
 const bundle=process.argv[2]==='--bundle'?fs.realpathSync(process.argv[3]):null;
 const resources=bundle&&path.join(bundle,'Contents/Resources');
+const packagedLab=process.argv.includes('--packaged-device-lab');
+if(packagedLab)assert.ok(resources&&process.argv.includes('--sealed-observation')&&
+  !process.argv.includes('--upgrade-from')&&process.env.YNX_QA_REQUIRE_NATIVE==='1'&&process.env.YNX_QA_REQUIRE_MANIFEST==='1');
 const intakeRun=process.argv.includes('--verify-intake');
 const reviewExport=process.argv.includes('--review-export');
 if(reviewExport)assert.ok(intakeRun&&bundle);
@@ -59,7 +62,7 @@ if(previous){
 const homes=[0,1].map(()=>fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'ynx-local-account-')));
 const profiles=homes.map(home=>{
   fs.mkdirSync(path.join(home,'tmp'),{mode:0o700});
-  const profile=path.join(home,'Library/Application Support/YNX Wallet Account QA');
+  const profile=path.join(home,'Library/Application Support',packagedLab?'YNX Wallet Device Lab':'YNX Wallet Account QA');
   fs.mkdirSync(profile,{recursive:true,mode:0o700});
   return profile;
 });
@@ -73,15 +76,17 @@ async function exercise(mode){
   const upgrading=previous&&mode==='create';
   const appRoot=upgrading?path.join(previous,'Contents/Resources'):resources;
   const cwd=appRoot?path.join(appRoot,'apps/wallet-desktop'):path.resolve(process.argv[2]||path.join(__dirname,'..'));
-  const executablePath=appRoot?path.join(appRoot,'engine/Electron.app/Contents/MacOS/Electron'):process.argv[3]||require('electron');
+  const executablePath=packagedLab?path.join(bundle,'Contents/MacOS/YNX Wallet Device Lab'):
+    appRoot?path.join(appRoot,'engine/Electron.app/Contents/MacOS/Electron'):process.argv[3]||require('electron');
   const app=await electron.launch({
-    cwd,executablePath,args:['.','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost'],
+    cwd:packagedLab?'/':cwd,executablePath,args:packagedLab?[]:['.','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost'],
     env:{HOME:home,TMPDIR:path.join(home,'tmp')+path.sep,PATH:'/usr/bin:/bin',LANG:'en_US.UTF-8',
-      ...(lab?{YNX_WALLET_LOCAL_LEDGER:lab.config}:{}),YNX_WALLET_PROFILE_PATH:profiles[index],YNX_WALLET_LEGACY_DEVELOPMENT:'0',YNX_WALLET_LOCAL_ACCOUNT_QA:'1'},
-    timeout:40000
+      ...(packagedLab?{CFFIXED_USER_HOME:home}:{...(lab?{YNX_WALLET_LOCAL_LEDGER:lab.config}:{}),
+        YNX_WALLET_PROFILE_PATH:profiles[index],YNX_WALLET_LEGACY_DEVELOPMENT:'0',YNX_WALLET_LOCAL_ACCOUNT_QA:'1'})},
+    timeout:packagedLab?90000:40000
   });
   try{
-    const page=await app.firstWindow({timeout:18000});
+    const page=await app.firstWindow({timeout:packagedLab?60000:18000});
     const errors=[];
     page.on('pageerror',e=>errors.push(e.name));
     page.setDefaultTimeout(15000);
@@ -115,12 +120,13 @@ async function exercise(mode){
     // Activate once at launch after navigation, while the QA user is idle.
     // Never override a later switch to another application.
     await page.waitForLoadState('domcontentloaded');
-    await app.evaluate(({app,BrowserWindow})=>{
+    await app.evaluate(({app,BrowserWindow,powerMonitor},lab)=>{
       const [main]=BrowserWindow.getAllWindows();
-      if(process.platform==='darwin')app.focus({steal:false});
+      const idle=lab&&process.platform==='darwin'&&powerMonitor.getSystemIdleState(10)==='idle';
+      if(process.platform==='darwin')app.focus({steal:idle});
       main.show();
       main.focus();
-    });
+    },packagedLab);
     await page.bringToFront();
     if(intakeRun)await page.evaluate(()=>{
       window.addEventListener('blur',()=>console.info('Wallet UA focus lost'),{capture:false});
@@ -135,15 +141,40 @@ async function exercise(mode){
     const password=async setup=>{
       await fill('#local-password',passwords[index]);
       if(setup)await fill('#local-confirm',passwords[index]);
+      await waitForWalletFocus();
       await click('#submit-password');
-      await page.locator('#password-sheet').waitFor({state:'hidden'});
+      try { await page.locator('#password-sheet').waitFor({state:'hidden'}); }
+      catch(e){
+        const text=await page.locator('#password-result').textContent();
+        const code=[['focus',/lock|焦点|聚焦|锁定/i],['interrupted',/cancel|finish|完成|取消/i],
+          ['unavailable',/unavailable|不可用/i],['incorrect',/incorrect|不正确/]]
+          .find(([,re])=>re.test(text??''));
+        console.log('Unlock notice',code?.[0]??'unknown',text?require('node:crypto').createHash('sha256').update(text).digest('hex'):'no notice');
+        throw e;
+      }
     };
     const observed=await app.evaluate(({app})=>({
       profile:app.getPath('userData'),appPath:app.getAppPath(),engine:process.execPath,home:process.env.HOME,
       isolated:!process.env.NODE_PATH&&!process.env.NODE_OPTIONS&&!process.env.ELECTRON_RUN_AS_NODE
     }));
     assert.ok(observed.isolated);
-    for(const [actual,expected] of [[observed.profile,profiles[index]],[observed.home,home],[observed.appPath,cwd],[observed.engine,executablePath]]){
+    if(packagedLab) {
+      const direct=await app.evaluate(({app})=>({packaged:app.isPackaged,name:app.getName(),version:app.getVersion(),
+        external:!!(process.defaultApp||process.env.YNX_WALLET_LOCAL_LEDGER||process.env.YNX_WALLET_LOCAL_ACCOUNT_QA||
+        process.env.YNX_WALLET_PROFILE_PATH||app.commandLine.hasSwitch('user-data-dir'))}));
+      console.log('Packaged runtime fields',JSON.stringify(direct),await app.evaluate(({app})=>({
+        processDefault:!!process.defaultApp,userDirSwitch:app.commandLine.hasSwitch('user-data-dir'),
+        userDirMatched:app.commandLine.getSwitchValue('user-data-dir')===app.getPath('userData'),
+        passedUserDir:process.argv.some(v=>v.startsWith('--user-data-dir')),
+        hasQaOverride:!!(process.env.YNX_WALLET_LOCAL_LEDGER||process.env.YNX_WALLET_PROFILE_PATH||process.env.YNX_WALLET_LOCAL_ACCOUNT_QA)})));
+      // Bootstrap checks productName before import. The actual main sets the shared
+      // menu name in configureWalletRuntimeBranding. Profile and executable must
+      // still be those of Device Lab after rendering and on every cold start.
+      assert.deepEqual(direct,{packaged:true,name:'YNX Wallet',version:'0.6.11-testnet.16',external:false});
+      assert.match(await page.title(),/YNX Wallet/);
+      console.log(mode,'installed Electron main, standalone metadata and original lab profile verified');
+    }
+    for(const [actual,expected] of [[observed.profile,profiles[index]],[observed.home,home],[observed.appPath,packagedLab?path.join(resources,'app'):cwd],[observed.engine,executablePath]]){
       assert.equal(fs.realpathSync(actual),fs.realpathSync(expected));
     }
     assert.deepEqual(await page.evaluate(()=>Object.keys(window.ynxWallet).filter(k=>/^(?:family|multichain)|^crossChain$/.test(k))),[]);
@@ -332,7 +363,7 @@ async function exercise(mode){
         await compare(pin,'Fingerprints match|摘要一致');
         console.log(mode,'verified registration mismatch and exact public fingerprint, no grant');
       }
-      if(intakeRun&&!upgrading){
+      if(intakeRun&&!upgrading&&!(packagedLab&&mode==='create')){
         // Own isolated service process. The second run uses the same account
         // and fresh service/Wallet processes. Recovery in a different vault
         // must not associate the old device with the new installation.
@@ -418,7 +449,7 @@ async function exercise(mode){
                   [...facts,require('node:crypto').createHash('sha256').update(originalPacket).digest('hex')]);
                 assert.ok(await page.locator('#client-action').isHidden());
                 assert.equal(fs.readdirSync(path.join(profiles[index],'isolated-received-v1')).length,1);
-                console.log('Offline after upgrade and cold start: altered file refused, exact saved application matched. One receipt, no grant.');
+                console.log(packagedLab?'Offline after standalone cold start: altered file refused, exact saved application matched. One receipt, no grant.':'Offline after upgrade and cold start: altered file refused, exact saved application matched. One receipt, no grant.');
               }
             }
             console.log(checkOnly?'Cold lookup matched original':'Stored application matched receipt',op,'duplicate submit refused, no authority');
@@ -629,6 +660,18 @@ async function exercise(mode){
       console.log('Installed Auth runtime',verify(sdk));
     }
   }
+  if(packagedLab) {
+    const {verifyBundle}=await import('./auth-service/client-record/app-entry-1219/entry.mjs');
+    const {auditBase,clientNodePath}=await import('./auth-service/client-record/compiled-release-1219/graph.mjs');
+    const {loopbackProfile}=await import('./build-local-account-qa.mjs');
+    assert.equal(verifyBundle(bundle).admitted,false);
+    const runtime=auditBase(resources,path.join(resources,clientNodePath));
+    assert.equal(runtime.approvalEnabled,false);
+    const config=loopbackProfile(process.argv.slice(sealedIndex+1,sealedIndex+5));
+    assert.equal(fs.readFileSync(path.join(resources,'device-lab.observation'),'utf8'),config);
+    console.log('Matched standalone observation and original verifier',runtime.runtime.sha256);
+    lab=Object.freeze({config,sealed:true,stop:async()=>{}});
+  }
   await exercise('create');
   if(verifyRemoval){
     step='isolated saved site setup';
@@ -639,7 +682,7 @@ async function exercise(mode){
     assert.deepEqual(await savedPermission.localAccountGrants(selectedAccount,()=>{}),[]);
     await savedPermission.grantAccount(retired,selectedAccount,new Date().toISOString());
   }
-  if(sealedIndex!==-1){
+  if(sealedIndex!==-1&&!packagedLab){
     assert.ok(bundle&&!lab&&bind===-1&&process.argv[4]!=='--lab'&&!process.argv.includes('--run-bound'));
     const {loopbackProfile}=await import('./build-local-account-qa.mjs');
     const config=loopbackProfile(process.argv.slice(sealedIndex+1,sealedIndex+5));
@@ -666,7 +709,7 @@ async function exercise(mode){
       await exercise('bound');
     }
     if(intakeRun){
-      assert.ok(pairRun&&previous&&originalApplication);
+      assert.ok(pairRun&&(previous||packagedLab)&&originalApplication);
       checkOnly=true;
       try{await exercise('cold');}finally{checkOnly=false;}
     }

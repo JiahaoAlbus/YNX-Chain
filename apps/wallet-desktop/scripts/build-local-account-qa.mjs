@@ -190,7 +190,9 @@ export function loopbackProfile([config,digest,leaf,leafDigest,...extra]){
   return encodeObservationProfile(original(config,1024),digest,original(leaf,4096),leafDigest);
 }
 
-function build(destination,archive,authInputs,nativeInputs,dependencies,currentSDK,observation){
+async function build(destination,archive,authInputs,nativeInputs,dependencies,currentSDK,observation,verifier){
+  if(verifier&&(!currentSDK||!authInputs||!nativeInputs||!observation||!path.isAbsolute(verifier)))
+    throw Error('DEVICE_LAB_REQUIRES_FULL_INPUTS');
   const metadata=json(path.join(source,'package.json'));
   assertNativeOnlyPackageProfile(metadata,json(path.join(source,'src/native-only-release-profile.json')));
   const app=path.join(destination,'YNX Wallet Account QA.app','Contents');
@@ -281,6 +283,13 @@ function build(destination,archive,authInputs,nativeInputs,dependencies,currentS
         env:{PATH:'/usr/bin:/bin',LANG:'C',ELECTRON_RUN_AS_NODE:'1'}});
   }
   if(currentSDK){
+    if(verifier){
+      const {buildDeviceLab}=await import('./auth-service/client-record/app-entry-1219/stage.mjs');
+      const output=buildDeviceLab(destination,resources,observation,verifier);
+      verifyQaScope(path.join(output,'apps/wallet-desktop'));
+      checkQaLinks(output);
+      return;
+    }
     const facts=sealDevelopmentLauncher(app,observation);
     console.log('Bound public observation',observation?sha256(observation):'offline');
     verifyQaScope(runtime);checkQaLinks(resources);
@@ -305,6 +314,11 @@ exec "$base/engine/Electron.app/Contents/MacOS/Electron" . '--host-resolver-rule
 if(import.meta.main){
   if(process.platform!=='darwin'||process.arch!=='arm64'||!process.argv[2])throw Error('Expected macOS arm64 and a new output directory');
   const args=process.argv.slice(3);
+  let verifier;
+  if(args.at(-2)==='--device-lab-verifier'){
+    verifier=args.pop();args.pop();
+    if(!verifier)throw Error('DEVICE_LAB_VERIFIER_REQUIRED');
+  }
   let observation;
   if(args.at(-5)==='--isolated-observation')observation=loopbackProfile(args.splice(-5).slice(1));
   let dependencies;
@@ -324,5 +338,5 @@ if(import.meta.main){
   // Resolve the existing output parent once, before creating anything.
   // Darwin maps /tmp to /private/tmp. Reject any alias inside the new tree.
   const output=path.resolve(process.argv[2]);
-  build(path.join(realpathSync.native(path.dirname(output)),path.basename(output)),archive,args[1],args[3],dependencies,currentSDK,observation);
+  await build(path.join(realpathSync.native(path.dirname(output)),path.basename(output)),archive,args[1],args[3],dependencies,currentSDK,observation,verifier);
 }
