@@ -89,6 +89,19 @@ test("missing issuer or biometrics still distinguishes observed local files with
     assert.equal(canOfferInstallationRequest(row),false);
   }
 });
+test("an unlocked release can explain the retained-request inquiry even without current hardware",()=>{
+  const retained={...facts,issuerFingerprint:"ab".repeat(32),appSigner:"cd".repeat(32),build:"80",
+    minimum:3,confirmation:"no",enrollmentRecords:"present"};
+  assert.match(explainDeviceCheck(retained,true,"account"),/核对原申请.*比对先前保存的申请文件/);
+  assert.match(explainDeviceCheck(retained,false,"account"),/Check original request.*compare the saved request/);
+  assert.equal(canOfferInstallationRequest(retained),false);
+  for(const context of ["locked","lab","firstLaunch"] as const)
+    assert.doesNotMatch(explainDeviceCheck(retained,false,context),/Check original request/);
+  for(const diff of [{issuer:"legacy"},{issuer:"missing"},{issuer:"invalid"},{enrollmentRecords:"unknown"},
+    {enrollmentRecords:"not-observed"},{api:27}])
+    assert.doesNotMatch(explainDeviceCheck({...retained,...diff},false,"account"),/Check original request/);
+  assert.doesNotMatch(explainDeviceCheck(retained,false,"account",false),/Prepare device approval proof/);
+});
 test("absence and failed local observations cannot imply no enrollment or an empty original journal",()=>{
   assert.match(explainDeviceCheck({...facts,enrollmentRecords:"not-observed"},false),/does not prove no prior enrollment or operation/);
   for(const enrollmentRecords of [undefined,"unknown","present\nUNTRUSTED",{},0]){

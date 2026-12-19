@@ -1,11 +1,11 @@
-# Android Wallet 78/79 · isolated HTTPS account reads and draft estimates
+# Android Wallet 84/85 · isolated HTTPS account reads and draft estimates
 
 The current read-only checks for `com.ynxweb4.wallet` require these exact pairs.
 
 | Variant | Code | Version name | Transport |
 | --- | --- | --- | --- |
-| custodyLab | 78 | `1.0.72-testnet-preview-custody-lab` | `tlsLab` |
-| deviceLab | 79 | `1.0.73-testnet-preview-device-lab` | `tlsPhoneLab` |
+| custodyLab | 84 | `1.0.78-testnet-preview-custody-lab` | `tlsLab` |
+| deviceLab | 85 | `1.0.79-testnet-preview-device-lab` | `tlsPhoneLab` |
 
 The instructions below target a disposable Android emulator. Phones require
 the [dedicated device inputs](../direct-device-1219/README.md). The current

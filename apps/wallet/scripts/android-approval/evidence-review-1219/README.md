@@ -2,7 +2,7 @@
 
 Run only on the approved issuer host. The outputs are read-only comparisons.
 They do not create a registration receipt, sign an approval, prove present
-possession, decide revocation, or write a release row. Neither command
+possession, decide revocation, or write a release row. No command
 accesses a token, contacts a device or prepares a transfer.
 
 ## Inputs and operator responsibilities
@@ -109,6 +109,38 @@ still requires independent device acceptance, verified Auth Root, enrollment,
 profile, original account, registered role and current records. Transaction
 confirmation and submission require separate approval. The transaction
 journal's SignOnceV2 and ReadOriginalV2 are unrelated to this issuer lookup.
+
+## Check archived serials against a current signed list
+
+For `status`, keep the five `reopen` lines unchanged. Append one ASCII line
+`YNX2-STATUS-SNAPSHOT CURRENT_SHA` plus LF. Obtain CURRENT_SHA independently
+from the reviewer. It covers the complete current signed
+`attestation-snapshot.v1` including its signature and line endings. Never
+replace SNAPSHOT_SHA in line three. A list-file digest alone is insufficient.
+
+~~~sh
+java -Xmx768m -cp "$CP:$PRIVATE/review.jar" "$MAIN" status \
+  "$APK" "$REQUEST" "$DELIVERED_REPLY" "$PEM" < "$STATUS_PINS"
+~~~
+
+This checks the same archived bytes and original issuer operation as
+`reopen`. The live signed snapshot must still cover that exact deployment,
+APK and archived chain root. The lookup checks the saved challenge against
+the leaf extension and reads every certificate serial against the complete
+signed-list input. Only the list window may be used for this historical
+observation. No live challenge, certificate path or hardware approval can be
+inferred. The original deployment, exports, issuer entry and snapshot are
+checked again before reporting. If the deployment has been replaced or a
+required current snapshot is unavailable, preserve the originals. Do not
+substitute another release or an archived list.
+
+With a successful exit, `SERIAL_LOOKUP_ONLY` reports `SERIAL_LIST` as
+`REVOKED`, `SUSPENDED`, `REVOKED_AND_SUSPENDED` or `NO_LIST_MATCH`.
+Any match anywhere in the chain blocks the live evidence check. An unmatched
+list only describes the reviewed snapshot. It does not establish current
+authorization. `REGISTRY` separately describes the original challenge entry,
+which can be expired or absent. All outputs retain `ENROLLMENT=UNKNOWN`.
+No result permits registration, signing, retry or transfer.
 
 ## Isolated controls
 

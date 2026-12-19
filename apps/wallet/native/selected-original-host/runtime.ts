@@ -83,7 +83,7 @@ async function drain(operation:PQHeldOperation,row:Child){
   if(row.closed)return;
   for(const action of ['copyOriginalPublicOutcome','cancel','retire','join','close','copyOriginalPublicOutcome'] as const){
     try{keep(row,await operation[action]());}catch(error){keepCause(row,error);}
-    if(row.closed)break;
+    if(row.closed)return action==='close'?row.lastOutcome:undefined;
   }
 }
 
@@ -139,15 +139,16 @@ export type OriginalObservation=Readonly<{
   operationDigest?:string;
   retainedSignature:boolean; submissionEntered:boolean; localResponse:boolean;
   gateway?:'matched'|'unknown';
+  gatewayFailure?:'PQ_NATIVE_OPERATION_RETAINED';
   consensusFinality:false; canRetry:false;
 }>;
 let selectionPending=false;
 let abortSelection:(()=>void)|null=null;
 let selectionFlight:Promise<OriginalObservation>|null=null;
 const digest=(value:unknown):value is string=>typeof value==='string'&&/^0x[0-9a-f]{64}$/.test(value)&&!/^0x0+$/.test(value);
-function inspectOriginal(out:PQPublicOutcome,account:string){
+function inspectOriginal(out:PQPublicOutcome,account:string,afterClose=false){
   if(out.version!==1||out.firstCause!==null||out.cleanupCause!==null||out.operationSucceeded!==true||
-    out.closed!==false||out.cancelled!==false||out.signEntered!==true||out.restoreEntered!==false||
+    out.closed!==afterClose||out.cancelled!==afterClose||out.signEntered!==true||out.restoreEntered!==false||
     out.account!==account||!digest(out.networkId)||!digest(out.requestDigest)||
     (out.transactionHash!==null&&!digest(out.transactionHash))||out.canRetry!==false||
     out.consensusFinality!==false||out.clearsOriginal!==false||
@@ -186,6 +187,9 @@ export function querySelectedOriginal(account:string,assertCurrent:()=>void,
     const row:Child={closed:false,failureCount:0};
     children.set(op,row);
     let result:OriginalObservation;
+    let gatewayFailure:OriginalObservation['gatewayFailure'];
+    let verifyClose:((last:PQPublicOutcome)=>void)|undefined;
+    let closed:PQPublicOutcome|undefined;
     let cancellation:Promise<void>|undefined,stopped=false;
     const stop=()=>{
       if(stopped)return;
@@ -226,25 +230,52 @@ export function querySelectedOriginal(account:string,assertCurrent:()=>void,
           throw Error('PQ_ORIGINAL_UNCONFIRMED');
         abortSelection=stop;signal.addEventListener('abort',stop);
         check();
-        const observed=await op.checkSubmittedNetwork();check();
-        const last=await op.copyOriginalPublicOutcome();check();
-        const after=inspectOriginal(last,account);
-        if(!last.queryEntered||!last.submitEntered||!last.storageConfirmed||!last.memberRetained||
-          last.operationDigest!==operationDigest||last.queryObserved!==out.queryObserved||after.transactionHash!==current.transactionHash||
-          after.requestDigest!==current.requestDigest||after.networkId!==current.networkId)
-          throw Error('PQ_ORIGINAL_CHANGED');
+        const verify=(last:PQPublicOutcome,afterClose=false)=>{
+          const after=inspectOriginal(last,account,afterClose);
+          if(last.queryEntered!==true||last.submitEntered!==true||last.storageConfirmed!==true||last.memberRetained!==true||
+            last.operationDigest!==operationDigest||last.queryObserved!==out.queryObserved||after.transactionHash!==current.transactionHash||
+            after.requestDigest!==current.requestDigest||after.networkId!==current.networkId||
+            (gatewayFailure&&(last.primitiveStatus!==0||last.primitiveCleanup!==2)))
+            throw Error('PQ_ORIGINAL_CHANGED');
+        };
+        // A synchronous bridge failure gives no evidence of worker delivery.
+        const pending=op.checkSubmittedNetwork();
+        let observed=false;
+        try{observed=await pending}
+        catch(error){
+          // JSI reports an interrupted worker call, not its cause or closure.
+          // Keep only a newly found local ACK, never a network observation.
+          if(error!=='PQ_NATIVE_OPERATION_RETAINED'||expected.localResponse!==false||
+              out.queryObserved!==true||out.primitiveStatus!==0||out.primitiveCleanup!==2)throw error;
+          gatewayFailure='PQ_NATIVE_OPERATION_RETAINED';
+          check();
+          // On this exact child queryEntered is already true. CustodySession
+          // rechecks current, then returns cached querySucceeded_ without a
+          // second journal read, selection or gateway request.
+          const cached=await queryRetainedPQOriginal(op);check();verify(cached);
+          verifyClose=last=>verify(last,true);
+        }
+        check();
+        const last=await op.copyOriginalPublicOutcome();check();verify(last);
         gateway=observed===true?'matched':'unknown';
       }
-      result=Object.freeze({...current,...(operationDigest?{operationDigest}:{}),...(gateway?{gateway}:{}),retainedSignature:retained,submissionEntered:out.submitEntered,
+      result=Object.freeze({...current,...(operationDigest?{operationDigest}:{}),...(gateway?{gateway}:{}),...(gatewayFailure?{gatewayFailure}:{}),retainedSignature:retained,submissionEntered:out.submitEntered,
         localResponse:out.submitEntered&&out.queryObserved===true,consensusFinality:false,canRetry:false});
-    }finally{
+    }catch(error){throw gatewayFailure??error}
+    finally{
       signal?.removeEventListener('abort',stop);abortSelection=null;
       if(cancellation)await cancellation;
-      await drain(op,row);
+      closed=await drain(op,row);
       if(row.closed&&!row.failureCount&&!row.lastOutcome?.cleanupCause)children.delete(op);
     }
-    check();
-    if(!row.closed||row.failureCount||row.lastOutcome?.cleanupCause!==null)throw Error('PQ_ORIGINAL_CLOSE_UNCONFIRMED');
+    try{
+      check();
+      if(!row.closed||row.failureCount||row.lastOutcome?.cleanupCause!==null)throw Error('PQ_ORIGINAL_CLOSE_UNCONFIRMED');
+      if(gatewayFailure){
+        if(!closed||!verifyClose)throw gatewayFailure;
+        verifyClose(closed);
+      }
+    }catch(error){throw gatewayFailure??error}
     return result;
   };
   selectionFlight=Promise.resolve().then(run).finally(()=>{selectionFlight=null;selectionPending=false});

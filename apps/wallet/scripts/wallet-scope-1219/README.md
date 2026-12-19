@@ -7,7 +7,7 @@ python3 -B scripts/wallet-scope-1219/test_scope.py -v
 python3 -B scripts/wallet-scope-1219/inspect_scope.py "$APK" "$EXPECTED_SHA256" "$ANDROID_HOME/build-tools/36.0.0"
 ```
 
-从独立交接记录取得 APK 的 SHA-256。检查前后都核摘要。只处理 Build 68/69、70/71、72/73、74/75、76/77、78/79 与 Hermes 98，版本、表结构或组件变化须重新审核。退出 0 时标准输出为 JSON。其余退出状态不得作为通过。可在原 direct-ledger 验包成功后对同一个 APK 调用此命令，仍须单独验签、核 TLS 输入和 Native 链接记录。
+从独立交接记录取得 APK 的 SHA-256。检查前后都核摘要。只处理 Build 68/69、70/71、72/73、74/75、76/77、78/79、80/81、82/83、84/85 与 Hermes 98，版本、表结构或组件变化须重新审核。退出 0 时标准输出为 JSON。其余退出状态不得作为通过。可在原 direct-ledger 验包成功后对同一个 APK 调用此命令，仍须单独验签、核 TLS 输入和 Native 链接记录。
 
 - 合并清单检查实际启动别名、事件入口、组件和 Expo 更新开关。应用可查询外部 VIEW 处理器，未因此取得同类入站路由。
 - 检查每个 DEX 的 Wallet 类和宿主、模块注册、默认内嵌 bundle 的指令。检查独立脚本、额外运行库、资源名与已知执行标记。保留通用 WalletConnect、EVM 和 SDK 依赖。

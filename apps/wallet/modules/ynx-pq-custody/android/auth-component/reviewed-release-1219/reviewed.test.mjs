@@ -72,3 +72,59 @@ test('lab, alternate apps, historical signing, role alias and cross-network pins
     const p=data();mutate(p,p.rows[0]);assert.throws(()=>compare(p),String(mutate));
   }
 });
+
+// Compare public input bytes only. No protected directory, signed approval,
+// device, release authority or reviewedBuild override.
+test('the prior enrollment and independent evidence comparison bind the reviewed upgrade together',async()=>{
+  const {compareDeviceHandoff}=await import('./inputs.mjs');
+  const {receiptDigest}=await import('../../../../../scripts/enrollment-release-1219/review.mjs');
+  const p={...data(),build:'101'};
+  const build='100',issuer=h('issuer'),reviewer=h('reviewer'),minimum=2;
+  const first='YNX2-RELEASE 2 '+build+' '+p.signer+' '+issuer+' '+reviewer+' '+p.deployment+'\n';
+  const pins=Buffer.from(first+
+    'YNX2-ORIGINAL '+['op','account','request'].map(h).join(' ')+'\n'+
+    'YNX2-EVIDENCE '+['review-op','apk','snapshot','reply','pem'].map(h).join(' ')+'\n'+
+    'YNX2-AUTH-COMPARE '+p.androidApprovalSpkiSHA256+' 2\n');
+  const record={format:'YNX-ANDROID-ENROLLMENT-COMPARISON/v1',
+    package:p.applicationId,variant:'release',build,versionName:'1.0.100-testnet-preview-custody',
+    signer:p.signer,apkSHA256:h('apk'),custodySHA256:h('image'),coreSHA256:corePin,
+    enrollment:{mode:'v2',minimum,sha256:p.issuerAssetSHA256,spkiSha256:issuer},
+    review:{build,signer:p.signer,minimum,issuer,reviewer,deployment:p.deployment,
+      releaseSHA256:sha(Buffer.from(first)),issuerAssetSHA256:p.issuerAssetSHA256},
+    auth:{variant:'release',build,scope:'uncommissioned',reviewedRows:0,deviceRegistration:false,
+      authenticatedDispatch:false,releaseQualified:false,archiveSHA256:h('archive'),receiptSHA256:h('receipt')},
+    linkID:'e'.repeat(24),link:{mapSHA256:h('map'),reproductionSHA256:h('tar'),commandSHA256:h('cmd')},
+    loads:{unstrippedSHA256:h('before'),loadSHA256:h('load')}};
+  const correlation=body=>sha(Buffer.concat([Buffer.from('YNX2-EVIDENCE-COMPARISON/v1\n'),body]));
+  const independent={comparisonSHA256:correlation(pins),enrollmentReceiptSHA256:receiptDigest(record),
+    acceptedEvidenceSHA256:p.evidenceSHA256};
+  const receipt=encode(record);
+  assert.equal(independent.enrollmentReceiptSHA256,sha(receipt));
+  assert.equal(typeof compareDeviceHandoff,'function');
+  const comparison=compareDeviceHandoff(p,independent,pins,receipt);
+  assert.deepEqual(comparison,{issuer,minimum});
+  for(const change of [{build:'100'},{build:'99'},{signer:h('new')},{issuerAssetSHA256:h('unexpected')},
+    {androidApprovalSpkiSHA256:h('other')},{minimumProtection:3},{deployment:h('offline')},
+    {evidenceSHA256:h('other approval')}]){
+    const changed={...p,...change};
+    assert.doesNotThrow(()=>compare(changed)); // syntax-only manifest is insufficient
+    assert.throws(()=>compareDeviceHandoff(changed,independent,pins,receipt));
+  }
+  assert.throws(()=>compareDeviceHandoff(p,null,pins,receipt));
+  for(const key of Object.keys(independent))
+    assert.throws(()=>compareDeviceHandoff(p,{...independent,[key]:h('stale')},pins,receipt));
+  assert.throws(()=>compareDeviceHandoff({...p,evidenceSHA256:correlation(pins)},
+    {...independent,acceptedEvidenceSHA256:correlation(pins)},pins,receipt));
+  for(const bad of [pins.toString().replace(h('apk'),h('other')),pins.toString().replace(' 2\n',' 3\n'),
+      pins.toString().replace(reviewer,issuer),pins.toString()+'\n',pins.toString().replace(h('op'),'0'.repeat(64))]){
+    const body=Buffer.from(bad);
+    assert.throws(()=>compareDeviceHandoff(p,{...independent,comparisonSHA256:correlation(body)},body,receipt));
+  }
+  for(const change of [{variant:'deviceLab'},{package:p.applicationId+'.offline'},
+    {enrollment:{...record.enrollment,mode:'legacy'}},{auth:{...record.auth,reviewedRows:1}},
+    {apkSHA256:h('replacement')},{review:{...record.review,releaseSHA256:h('other')}}]){
+    const changed=encode({...record,...change});
+    assert.throws(()=>compareDeviceHandoff(p,{...independent,enrollmentReceiptSHA256:sha(changed)},pins,changed));
+  }
+  assert.throws(()=>openReviewedBuild(),/NO_INDEPENDENT_AUTH_ROOT_RELEASE/);
+});

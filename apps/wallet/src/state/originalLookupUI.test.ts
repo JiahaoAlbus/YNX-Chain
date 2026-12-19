@@ -30,7 +30,7 @@ function fixture({issuer='missing',locale='zh-Hans',inspectFails=false,inspectio
   const render=()=>{cursor=0;const tree=fn(props);for(const run of effects.splice(0))run();return tree};
   const nodes=(tree:any):any[]=>!tree||typeof tree!=='object'?[]:[tree,...(tree.children??[]).flat(Infinity).flatMap(nodes)];
   const button=(tree:any,remote=false)=>{const list=nodes(tree).filter(n=>n.type==='button');const chosen=list[remote?1:0];assert.ok(chosen);return chosen.props};
-  return{life,props,render,button,remotes,complete:(value=original)=>complete(value),reject:()=>reject(Error('PQ_ORIGINAL_UNCONFIRMED')),finishInspection:()=>finishInspection({issuer}),get queries(){return queries},get inspections(){return inspections},get lateSets(){return lateSets},unmount(){live=false;scope.cancel();for(const slot of slots)slot?.cleanup?.()}};
+  return{life,props,render,button,remotes,complete:(value:unknown=original)=>complete(value),reject:()=>reject(Error('PQ_ORIGINAL_UNCONFIRMED')),finishInspection:()=>finishInspection({issuer}),get queries(){return queries},get inspections(){return inspections},get lateSets(){return lateSets},unmount(){live=false;scope.cancel();for(const slot of slots)slot?.cleanup?.()}};
 }
 test('first unavailable native query explains build configuration without inventing enrollment or transaction outcome',async()=>{
   const f=fixture();const old=f.button(f.render());assert.equal(f.queries,0);assert.equal(f.inspections,0);old.onPress();old.onPress();assert.equal(f.queries,1);
@@ -68,4 +68,77 @@ test('a failed new selection keeps the previously verified UNKNOWN original dist
   f.button(f.render()).onPress();f.reject();await flush();const text=JSON.stringify(f.render());
   assert.ok(text.includes(original.transactionHash));assert.match(text,/下方仅为上次已读取的原记录/);assert.match(text,/链上结果未知/);assert.match(text,/查询暂不可用/);
   old.onPress();assert.equal(f.queries,2);f.unmount();
+});
+test('cold local results distinguish original operations even when the request and transaction hashes coincide',async()=>{
+  const f=fixture({locale:'en'}),next={...original,operationDigest:'0x'+'a'.repeat(64)};
+  f.button(f.render()).onPress();f.complete({...original,localResponse:true});await flush();
+  const first=f.render(),old=f.button(first,true);
+  assert.match(JSON.stringify(first),/Original operation digest/);
+  assert.ok(JSON.stringify(first).includes(original.operationDigest));
+  f.button(first).onPress();f.complete(next);await flush();
+  const second=f.render(),text=JSON.stringify(second);
+  assert.ok(text.includes(next.operationDigest));assert.ok(!text.includes(original.operationDigest));
+  assert.match(text,/No local response found/);assert.doesNotMatch(text,/Local response found/);
+  old.onPress();assert.deepEqual([...f.remotes],[undefined,undefined]);
+  f.button(second,true).onPress();assert.deepEqual(f.remotes[2].prior,next);
+  f.reject();await flush();f.unmount();
+});
+test('same locally selected V2 operation cannot erase a prior receipt or move back to signed-only',async()=>{
+  const acknowledged={...original,localResponse:true};
+  for(const changed of [original,{...original,submissionEntered:false},
+    {...acknowledged,requestDigest:'0x'+'b'.repeat(64)},{...acknowledged,transactionHash:'0x'+'c'.repeat(64)}]){
+    const f=fixture();f.button(f.render()).onPress();f.complete(acknowledged);await flush();
+    const old=f.button(f.render(),true);
+    f.button(f.render()).onPress();f.complete(changed);await flush();
+    const text=JSON.stringify(f.render());
+    assert.match(text,/同一原操作返回的记录不一致/);assert.equal(f.inspections,0);
+    assert.match(text,/下方仅为上次已读取的原记录/);assert.match(text,/已找到本地回执/);
+    assert.match(text,/链上结果未知/);assert.doesNotMatch(text,/本机未记录提交|本机未找到回执/);
+    assert.ok(text.includes(original.transactionHash));assert.ok(text.includes(original.requestDigest));
+    old.onPress();assert.deepEqual([...f.remotes],[undefined,undefined]);
+    f.unmount();
+  }
+});
+test('a failed hash recheck cannot promote a previous-only view; a fresh same-operation local receipt can replace it',async()=>{
+  const f=fixture();f.button(f.render()).onPress();f.complete();await flush();
+  f.button(f.render()).onPress();f.reject();await flush();
+  f.button(f.render(),true).onPress();f.reject();await flush();
+  const stale=JSON.stringify(f.render());
+  assert.match(stale,/下方仅为上次已读取的原记录/);assert.match(stale,/暂时无法核对同一笔交易/);
+  f.button(f.render()).onPress();f.complete({...original,localResponse:true});await flush();
+  const fresh=JSON.stringify(f.render());assert.match(fresh,/已找到本地回执/);assert.match(fresh,/链上结果未知/);
+  assert.doesNotMatch(fresh,/上次已读取|暂时无法核对同一笔交易/);
+  assert.equal(f.queries,4);f.unmount();
+});
+test('legacy local reads remain distinct without guessing an operation from the request or hash',async()=>{
+  const f=fixture();f.button(f.render()).onPress();f.complete({...original,localResponse:true});await flush();
+  const {operationDigest,...legacy}=original;
+  f.button(f.render()).onPress();f.complete({...legacy,retainedSignature:false});await flush();
+  const text=JSON.stringify(f.render());assert.ok(!text.includes(operationDigest));
+  assert.match(text,/本机未找到回执/);assert.doesNotMatch(text,/上次已读取|原操作摘要|用原哈希核对网络/);
+  assert.deepEqual(f.remotes,[undefined,undefined]);f.unmount();
+});
+test('network changes and account invalidation prevent prior ACKs or operation digests from crossing scopes',async()=>{
+  const f=fixture(),other={...original,networkId:'0x'+'d'.repeat(64)};
+  f.button(f.render()).onPress();f.complete({...original,localResponse:true});await flush();
+  f.button(f.render()).onPress();f.complete(other);await flush();
+  const fresh=JSON.stringify(f.render());
+  assert.ok(fresh.includes(other.networkId));assert.ok(!fresh.includes(original.networkId));
+  assert.match(fresh,/本机未找到回执/);assert.doesNotMatch(fresh,/上次已读取|记录不一致/);
+  const old=f.button(f.render(),true);old.onPress();f.life.setAccount(b);f.life.setAccount(a);
+  assert.equal(f.remotes[2].signal.aborted,true);
+  f.complete({...other,localResponse:true,gateway:'matched'});await flush();old.onPress();
+  const cleared=JSON.stringify(f.render());
+  assert.ok(!cleared.includes(other.operationDigest));assert.ok(!cleared.includes(other.transactionHash));
+  assert.doesNotMatch(cleared,/上次已读取|网关已记录|已找到本地回执/);assert.equal(f.queries,3);f.unmount();
+});
+test('a prior signed-only result is not evidence of no submission after a failed refresh',async()=>{
+  const f=fixture();f.button(f.render()).onPress();f.complete({...original,submissionEntered:false});await flush();
+  assert.match(JSON.stringify(f.render()),/本机未记录提交/);
+  f.button(f.render()).onPress();f.reject();await flush();
+  const stale=JSON.stringify(f.render());assert.match(stale,/本次未核实提交状态/);
+  assert.doesNotMatch(stale,/本机未记录提交|已尝试提交|用原哈希核对网络/);
+  f.button(f.render()).onPress();f.complete(original);await flush();
+  const updated=JSON.stringify(f.render());assert.match(updated,/已尝试提交/);
+  assert.doesNotMatch(updated,/上次已读取|记录不一致/);f.unmount();
 });

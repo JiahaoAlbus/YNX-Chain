@@ -381,3 +381,70 @@ test('an original network recheck cannot lose a previously observed submission r
     assert.equal(child.calls.some(a=>/signOnce|submitSignedOnce|saveOriginal/.test(a)),false);
   }
 });
+
+test('a late local ACK survives a retained lookup failure only after same-child current, copy and explicit close',async()=>{
+  const first={...selected,state:'submission-unknown',submitEntered:true,transactionHash:'0x'+'78'.repeat(32),
+    queryEntered:false,memberRetained:false,queryObserved:false};
+  const stored={...first,operationDigest:'0x'+'19'.repeat(32),memberRetained:true,queryEntered:true,
+    primitiveStatus:0,primitiveCleanup:2};
+  const prior=await localRead(first,stored).host.querySelectedOriginal(user,()=>{});
+  const failure='PQ_NATIVE_OPERATION_RETAINED';
+  for(const scenario of ['late','no-ack','other-error','sync','aborted','no-current','changed-operation','read-failed',
+      'expired','wrong-account','lost-ack','already-closed','changed-close','failed-close','still-open','late-close-copy','cleanup','cancel-error']){
+    const signal=new AbortController();
+    const receipt={...stored,queryObserved:scenario!=='no-ack'};
+    let copies=0,queries=0,lookups=0,active=true;
+    const closed={...receipt,cancelled:true,closed:true};
+    let closedSeen!:()=>void,releaseClose!:()=>void;
+    const closing=new Promise<void>(resolve=>{closedSeen=resolve});
+    const waiting=new Promise<void>(resolve=>{releaseClose=resolve});
+    const child=operation({
+      queryOriginal:()=>{
+        if(!queries++)return receipt;
+        // CustodySession::queryOriginal rechecks current and returns the
+        // completed querySucceeded_ on re-entry, without reading the journal.
+        if(scenario==='no-current')return {...receipt,operationSucceeded:false};
+        if(scenario==='changed-operation')return {...receipt,operationDigest:'0x'+'18'.repeat(32)};
+        if(scenario==='read-failed')throw Error('CACHE_UNAVAILABLE');
+        return receipt;
+      },
+      copyOriginalPublicOutcome:()=>{
+        if(!copies++)return first;
+        if(scenario==='wrong-account')return {...receipt,account:intent.to};
+        if(scenario==='already-closed')return closed;
+        if(scenario==='late-close-copy'&&copies===4)return closed;
+        if(scenario==='lost-ack')return {...receipt,queryObserved:false};
+        return receipt;
+      },
+      cancel:()=>{if(scenario==='cancel-error')throw Error('CANCEL_FAILED');return {...receipt,cancelled:true}},
+      close:()=>scenario==='late'?(closedSeen(),waiting.then(()=>closed)):
+        scenario==='changed-close'?{...closed,requestDigest:'0x'+'22'.repeat(32)}:
+        scenario==='failed-close'?{...closed,operationSucceeded:false}:
+        scenario==='still-open'||scenario==='late-close-copy'?{...closed,closed:false}:
+        scenario==='cleanup'?{...closed,cleanupCause:{kind:'native-code',code:7}}:closed
+    });
+    child.value.checkSubmittedNetwork=()=>{
+      lookups++;
+      if(scenario==='sync')throw failure;
+      if(scenario==='aborted')signal.abort();
+      if(scenario==='expired')active=false;
+      return Promise.reject(scenario==='other-error'?'PQ_RUNTIME_CLOSED':failure);
+    };
+    const {host}=fixture({prepareSelectedOriginalQuery(){return child.value}});
+    host.initializePQNativeHost();
+    const result=host.querySelectedOriginal(user,()=>{if(!active)throw Error('STALE')},{prior,signal:signal.signal});
+    if(scenario==='late'){
+      assert.equal(await Promise.race([closing.then(()=>true),result.then(()=>false)]),true);
+      assert.equal(host.readPQNativeHostStatus().retainedChildren,1);
+      assert.throws(()=>host.querySelectedOriginal(user,()=>{}),/PQ_ORIGINAL_SELECTION_UNAVAILABLE/);
+      releaseClose();
+      assert.deepEqual({...await result},{...prior,localResponse:true,gateway:'unknown',gatewayFailure:failure});
+      assert.equal(prior.localResponse,false);
+    }else await assert.rejects(result,(err:unknown)=>err===(scenario==='other-error'?'PQ_RUNTIME_CLOSED':failure),scenario);
+    assert.equal(queries,['no-ack','other-error','sync','aborted','expired'].includes(scenario)?1:2,scenario);
+    assert.equal(lookups,1);
+    assert.equal(child.calls.filter(a=>a==='close').length,scenario==='already-closed'?0:1,scenario);
+    assert.equal(child.calls.some(a=>/signOnce|submitSignedOnce|saveOriginal/.test(a)),false);
+    assert.equal(host.readPQNativeHostStatus().retainedChildren,scenario==='still-open'?1:0,scenario);
+  }
+});

@@ -281,8 +281,14 @@ bool CustodySession::readEnteredOriginal(){
   bool allowRetainedSubmission=false;
   original::Buffer operation;
   auto result=original::readOriginalV2(capture_,member,allowRetainedSubmission,readback_,operation);
-  if(!current(YNX_MOBILE_PQ_CURRENT_QUERY))return false;
-  if(!result&&!member.empty()){
+  const bool recovered=!result&&!member.empty();
+  // An original read can fail before the Source retires. Keep that first
+  // cause, but always check current even when there is nothing to publish.
+  // A stable pre-V2 submission miss is eligible for its retained reply.
+  const bool rejected=!recovered&&(!outcome_.submitEntered||!allowRetainedSubmission);
+  if(rejected)fail(result?result:Unconfirmed);
+  if(!current(YNX_MOBILE_PQ_CURRENT_QUERY)||rejected)return false;
+  if(recovered){
    // A V2 signer can have durably retained the result even if the outer
    // process stopped before SIGNED_ACK. Recover only its public hash.
    // The same transaction bytes and hash need not identify the same local
@@ -307,7 +313,7 @@ bool CustodySession::readEnteredOriginal(){
     outcome_.state="signed-unsubmitted";
     return true;
    }
-  }else if(!outcome_.submitEntered||!allowRetainedSubmission)return fail(result?result:Unconfirmed);
+  }
  }
 #endif
  auto code=ynx_auth_mobile_pq_query_original_v1(capture_);

@@ -46,6 +46,53 @@ fun main(args: Array<String>) {
     val reference = candidate.reference
     val reopened = read(record + reference + "\n", true)
     check(reopened.reference == reference)
+    val nowPin = pin("current signed list")
+    val currentLine = "YNX2-STATUS-SNAPSHOT $nowPin\n"
+    fun statusInput(text: String) = EvidenceInputs(text.toByteArray(), true, true)
+    val original = record + reference + "\n"
+    val status = statusInput(original + currentLine)
+    check(status.historical && status.reference == reference)
+    candidate.checkSnapshot(pin("snapshot"), pin("apk"))
+    status.checkSnapshot(nowPin, pin("apk"))
+    refuse { status.checkSnapshot(pin("snapshot"), pin("apk")) }
+    refuse { status.checkSnapshot(nowPin, missing) }
+    refuse { candidate.checkSnapshot(nowPin, pin("apk")) }
+    refuse { reopened.checkSnapshot(nowPin, pin("apk")) }
+    refuse { statusInput(original) }
+    refuse { statusInput(original + currentLine + currentLine) }
+    refuse { statusInput(original.replace(reference, missing) + currentLine) }
+    refuse { statusInput(original + currentLine.replace(nowPin, "0".repeat(64))) }
+    refuse { read(original + currentLine, true) }
+    refuse { EvidenceInputs((original + currentLine).toByteArray(), false, true) }
+    val now = System.currentTimeMillis() / 1000
+    val expired = DeviceChallenge(ByteArray(32), 3, 1, 2)
+    status.reviewWindow(expired, now - 60, now + 60).checkLive()
+    refuse { candidate.reviewWindow(expired, now - 60, now + 60).checkLive() }
+    refuse { reopened.reviewWindow(expired, now - 60, now + 60).checkLive() }
+    refuse { status.reviewWindow(expired, 1, 2).checkLive() }
+    refuse { status.reviewWindow(expired, now + 60, now + 120).checkLive() }
+    check(approvalState(data("old"), data("old"), 1, 2, now) == "EXPIRED")
+    check(approvalState(null, data("old"), 1, 2, now) == "ENTRY_ABSENT")
+    val serials = setOf("a", "f", "ef")
+    fun listBytes(entries: String) = """{"entries":{$entries}}""".toByteArray()
+    val suspended = """"f":{"status":"SUSPENDED","expires":"2000-01-01"}"""
+    val revoked = """"ef":{"status":"REVOKED"}"""
+    for ((entries, expected) in listOf(
+        suspended to SerialListing.SUSPENDED, revoked to SerialListing.REVOKED,
+        "$suspended,$revoked" to SerialListing.REVOKED_AND_SUSPENDED,
+        "$revoked,$suspended" to SerialListing.REVOKED_AND_SUSPENDED
+    )) {
+        check(observeStatus(listBytes(entries), serials) == expected)
+        refuse { checkStatus(listBytes(entries), serials) }
+    }
+    val unrelated = listBytes(""""ff":{"status":"REVOKED"}""")
+    check(observeStatus(unrelated, serials) == SerialListing.NO_LIST_MATCH)
+    checkStatus(unrelated, serials)
+    refuse { observeStatus(unrelated, emptySet()) }
+    refuse { observeStatus(listBytes("""$revoked,"b":{"status":"ACTIVE"}"""), serials) }
+    refuse { observeStatus(listBytes("$suspended,$suspended"), serials) }
+    refuse { observeStatus(listBytes(revoked) + 1, serials) }
+    println("PASS historical status only, independent snapshot, expired challenge, live comparison still blocks listed serials")
     val cold = child(record + reference + "\n", "com.ynxweb4.wallet.CheckEvidenceReviewKt", "cold-fields")
     check(cold == (0 to "$reference\n"))
     println("PASS public comparison bytes across two JVMs, no issuer or enrollment")
@@ -64,7 +111,7 @@ fun main(args: Array<String>) {
     refuse { read(record.replace(" 3\n", " 0\n")) }
     refuse { read(record.replace(" 3\n", " 4\n")) }
     refuse { read(record.replace(" 3\n", " 2\n") + reference + "\n", true) }
-    for (case in listOf(candidate, reopened)) {
+    for (case in listOf(candidate, reopened, status)) {
         case.checkFiles(data("request"), data("reply"), data("pem"))
         case.checkOriginal(op, account, review, 3)
         refuse { case.checkOriginal(missing, account, review, 3) }
@@ -84,6 +131,8 @@ fun main(args: Array<String>) {
     refuse { candidate.checkHardware(3, fields.copy(levels = HardwareLevels(3,2))) }
     refuse { candidate.checkHardware(2, fields) }
     refuse { reopened.checkHardware(3, fields) }
+    refuse { status.checkHardware(3, fields) }
+    refuse { status.checkArchivedLeaf(missing) }
     refuse { candidate.checkArchivedLeaf(point) }
     refuse { reopened.checkArchivedLeaf(missing) }
     reopened.checkArchivedLeaf(point)
@@ -113,6 +162,11 @@ fun main(args: Array<String>) {
         val block = if (apk.lab) "LAB_BUILD_EXCLUDED" else "RELEASE_V2_ISSUER_REQUIRED"
         require(exit == 2 && text == "BLOCKED=$block ENROLLMENT=UNKNOWN PRESERVE_ORIGINALS NO_RETRY\n")
         println("PASS CLI $lookup $block before files and registry, ENROLLMENT=UNKNOWN")
+        val statusBody = input + read(input).reference + "\n" + currentLine
+        val result = child(statusBody, "com.ynxweb4.wallet.EvidenceReviewKt", "status",
+            path, "NO_REQUEST", "NO_REPLY", "NO_CHAIN")
+        require(result == (exit to text))
+        println("PASS CLI status $block before files and registry, ENROLLMENT=UNKNOWN")
         println("PASS signed APK ${apk.version} lab=${apk.lab} issuerAsset=absent candidate=REJECTED sha256=${apk.hash}")
     }
 }

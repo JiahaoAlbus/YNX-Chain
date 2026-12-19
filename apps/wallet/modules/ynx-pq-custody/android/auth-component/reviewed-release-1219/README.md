@@ -144,3 +144,39 @@ node check-archive.mjs "$ABS_ARCHIVE" "$ABS_CORE" "$ARCHIVE_SHA256" "$RECEIPT_SH
 
 The second command requires the previously reviewed zero-row Android split
 cohort. It never edits the inputs or builds a package.
+
+### Upgrade from the original enrollment installation
+
+Keep the transaction manifest and accepted-evidence digest unchanged. The
+reviewedBuild decision for a nonempty archive must additionally pin a
+`device` object with three independent references. These references must
+be selected by the original Auth/Root reviewer, never from a phone, build
+argument, directory scan or the unauthenticated output of a comparison.
+
+* `acceptedEvidenceSHA256` is the already reviewed evidence decision
+  digest in the transaction manifest. The following two comparisons cannot
+  be used as this decision.
+* `comparisonSHA256` is the independently retained digest from the live
+  `EvidenceReviewKt compare` review of the original issued request and
+  hardware proof. Preserve its four original ASCII input lines including
+  each LF at `<manifest>.device-pins`. The domain separator is included
+  when calculating the digest. Never append a historical or status line.
+* `enrollmentReceiptSHA256` is the original enrollment package owner's
+  protected `.package-<build>.sha256` digest from
+  `scripts/enrollment-release-1219/release.mjs verify`. Preserve its exact
+  `JSON.stringify(result.record) + LF` bytes at
+  `<manifest>.enrollment-record`. Keep the wrapper outside this input.
+
+Both files require the same protected directory, owner and 0440 single-link
+rules as the manifest. Keep them outside source control and the application.
+The four lines bind the original enrollment build, signer, deployment,
+device SPKI, minimum protection and exact APK to this upgrade. The original
+enrollment version must precede the transaction build. Neither current lab
+version numbers nor the later transaction APK can stand in for that APK.
+Unchanged enrollment issuer assets keep the original request readable.
+Mode 3 retains its independent registration and current requirements.
+The build, archive recheck and signed comparison entry all require these
+inputs. Public manifest comparison still checks shape and digests only.
+This handoff grants no approval and supplies no physical Source, credential
+or journal. Current status and authorization still belong to the issuer
+and the live Native actor.

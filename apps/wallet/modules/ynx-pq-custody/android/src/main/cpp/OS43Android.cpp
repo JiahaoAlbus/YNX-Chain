@@ -51,18 +51,60 @@ Result inspect(const YNXMobileOS43Descriptor& d){
  if(!method||s.clear())return {};auto a=s.env->NewStringUTF(alias(d).c_str());auto o=s.env->CallStaticObjectMethod(api,method,a);s.env->DeleteLocalRef(a);return unpack(s,o);
 }
 
+// Only the digest primitive is shared. Source has its own per-file bounds,
+// checked by HeldOriginals and the type-specific Source verifier. Its largest
+// public input is an 8 MiB policy/registered record. Never materialize an
+// entire large input on the managed heap or concatenate per-chunk hashes.
+int32_t digestSource(Environment& s,const uint8_t* p,size_t n,uint8_t* out){
+ auto e=s.env;
+ if(e->PushLocalFrame(8)!=JNI_OK){s.clear();return denied;}
+ struct Frame {JNIEnv* env;~Frame(){env->PopLocalFrame(nullptr);}} frame{e};
+ auto type=e->FindClass("java/security/MessageDigest");
+ if(s.clear()||!type)return denied;
+ auto get=e->GetStaticMethodID(type,"getInstance","(Ljava/lang/String;)Ljava/security/MessageDigest;");
+ if(s.clear()||!get)return denied;
+ auto update=e->GetMethodID(type,"update","([BII)V");
+ if(s.clear()||!update)return denied;
+ auto finish=e->GetMethodID(type,"digest","()[B");
+ if(s.clear()||!finish)return denied;
+ auto algorithm=e->NewStringUTF("SHA-256");
+ if(s.clear()||!algorithm)return denied;
+ auto md=e->CallStaticObjectMethod(type,get,algorithm);
+ if(s.clear()||!md)return denied;
+ constexpr size_t chunk=49152;
+ auto bytes=e->NewByteArray(chunk);
+ if(s.clear()||!bytes)return denied;
+ int32_t status=ok;
+ while(n){
+  const jsize count=static_cast<jsize>(std::min(n,chunk));
+  e->SetByteArrayRegion(bytes,0,count,reinterpret_cast<const jbyte*>(p));
+  if(s.clear()){status=denied;break;}
+  e->CallVoidMethod(md,update,bytes,jint(0),count);
+  if(s.clear()){status=denied;break;}
+  n-=count;p+=count;
+ }
+ clearArray(e,bytes);
+ if(s.clear()||status!=ok)return denied;
+ auto result=static_cast<jbyteArray>(e->CallObjectMethod(md,finish));
+ if(s.clear()||!result||e->GetArrayLength(result)!=32)return denied;
+ e->GetByteArrayRegion(result,0,32,reinterpret_cast<jbyte*>(out));
+ return s.clear()?denied:ok;
+}
+
 }
 bool bindAndroid(JNIEnv* e){std::lock_guard<std::mutex> lock(bindingMutex);if(api)return true;if(e->GetJavaVM(&machine)!=JNI_OK)return false;auto local=e->FindClass("com/ynx/wallet/pq/NativeSecure43");if(!local){e->ExceptionClear();return false;}api=static_cast<jclass>(e->NewGlobalRef(local));e->DeleteLocalRef(local);return api!=nullptr;}
 int32_t platformSHA256(const uint8_t* p,size_t n,uint8_t* out){
- // Hash-only input covers the entire public Core Member (up to 96 KiB).
- // Credential, storage and other JNI arrays keep their original limits.
+ // Members stay bounded at 96 KiB before reaching this function. The
+ // Android credential, storage, and single-array limits are unchanged.
  constexpr size_t digestLimit=98304;
- Environment s;if(!s.env||!api||!p||!n||n>digestLimit||!out)return unsupported;
- auto method=s.env->GetStaticMethodID(api,"digest","([B)[B");if(!method||s.clear())return denied;
+ Environment s;if(!s.env||!api||!p||!n||n>8388608||!out)return unsupported;
+ if(n>digestLimit)return digestSource(s,p,n,out);
+ auto method=s.env->GetStaticMethodID(api,"digest","([B)[B");if(s.clear()||!method)return denied;
  auto input=array(s.env,p,n,digestLimit);
  if(s.clear()||!input){if(input)s.env->DeleteLocalRef(input);return denied;}
- auto output=static_cast<jbyteArray>(s.env->CallStaticObjectMethod(api,method,input));clearArray(s.env,input);
- if(s.clear()||!output||s.env->GetArrayLength(output)!=32){if(output)clearArray(s.env,output);return denied;}
+ auto output=static_cast<jbyteArray>(s.env->CallStaticObjectMethod(api,method,input));
+ const bool digestFailed=s.clear();clearArray(s.env,input);
+ if(s.clear()||digestFailed||!output||s.env->GetArrayLength(output)!=32){if(output)clearArray(s.env,output);return denied;}
  s.env->GetByteArrayRegion(output,0,32,reinterpret_cast<jbyte*>(out));
  const bool failed=s.clear();clearArray(s.env,output);return (s.clear()||failed)?denied:0;
 }

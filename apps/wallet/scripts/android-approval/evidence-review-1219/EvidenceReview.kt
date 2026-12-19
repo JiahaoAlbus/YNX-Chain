@@ -7,8 +7,8 @@ import kotlin.system.exitProcess
 
 // Comparisons only. The independent review channel supplies the pins, including
 // account and proposed row fields. None is derived from the evidence under test.
-internal class EvidenceInputs(bytes: ByteArray, val historical: Boolean) {
-    private val lines = asciiLines(bytes, if (historical) 5 else 4)
+internal class EvidenceInputs(bytes: ByteArray, val historical: Boolean, status: Boolean = false) {
+    private val lines = asciiLines(bytes, if (status) 6 else if (historical) 5 else 4)
     private fun fields(line: Int, domain: String, count: Int) = lines[line].split(' ').also {
         require(it.size == count && it.first() == domain)
     }
@@ -30,9 +30,24 @@ internal class EvidenceInputs(bytes: ByteArray, val historical: Boolean) {
     // Unkeyed correlation ONLY. A digest is never an issuer decision.
     val reference = fingerprint(("YNX2-EVIDENCE-COMPARISON/v1\n" +
         lines.take(4).joinToString("\n", postfix = "\n")).toByteArray(Charsets.US_ASCII))
+    val statusSnapshot = if (status) originalHash(fields(5, "YNX2-STATUS-SNAPSHOT", 2)[1]) else null
 
     init {
+        require(!status || historical)
         if (historical) require(originalHash(lines[4]) == reference)
+    }
+
+    fun checkSnapshot(statement: String, signedApk: String) {
+        require(!historical || statusSnapshot != null)
+        require(statement == (statusSnapshot ?: snapshot) && signedApk == apk)
+    }
+
+    // Only the list lookup can outlive the challenge. The normal comparison
+    // still requires the intersection of the two signed intervals.
+    fun reviewWindow(ticket: DeviceChallenge, start: Long, end: Long): IssueWindow {
+        require(!historical || statusSnapshot != null)
+        return if (historical) IssueWindow(start, end)
+        else IssueWindow(maxOf(ticket.issued, start), minOf(ticket.expires, end))
     }
 
     fun checkFiles(exported: ByteArray, delivered: ByteArray, chain: ByteArray) {
@@ -108,19 +123,19 @@ private fun observe(pins: EvidenceInputs, apk: ApprovalApk, data: Exports, probe
     val path = issuer.approvalDirectory().resolve(op)
     val approval = if (Files.notExists(path, NOFOLLOW_LINKS)) null else issuer.approved(op).ledgerKey.original
     val state = approvalState(approval, signed.ledgerKey.original, signed.start, signed.end, System.currentTimeMillis()/1000)
-    if (pins.historical) return Observation(signed, ticket, state, null)
-    require(state == "ENTRY_MATCHED_IN_WINDOW")
+    if (pins.historical && pins.statusSnapshot == null) return Observation(signed, ticket, state, null)
+    if (!pins.historical) require(state == "ENTRY_MATCHED_IN_WINDOW")
     probe.stage = "CURRENT_SIGNED_SNAPSHOT"
     val snapshot = Snapshot.read(issuer)
-    require(snapshot.digest == pins.snapshot && snapshot.apkHash == apk.hash)
+    pins.checkSnapshot(snapshot.digest, snapshot.apkHash)
     return Observation(signed, ticket, state, snapshot)
 }
 
 private fun runReview(args: Array<String>, probe: ReviewedIssuer.Progress): String {
-    require(args.size == 5 && args[0] in listOf("compare", "reopen"))
+    require(args.size == 5 && args[0] in listOf("compare", "reopen", "status"))
     probe.stage = "INDEPENDENT_PINS"
     ReviewedIssuer.requireSoftwareVerification()
-    val pins = EvidenceInputs(System.`in`.bounded(2048), args[0] == "reopen")
+    val pins = EvidenceInputs(System.`in`.bounded(2048), args[0] != "compare", args[0] == "status")
     fun readApk(): ApprovalApk {
         probe.stage = "APK_SIGNATURE_AND_DIGEST"
         val path = Path.of(args[1])
@@ -140,14 +155,18 @@ private fun runReview(args: Array<String>, probe: ReviewedIssuer.Progress): Stri
     probe.stage = "EXACT_PRIVATE_EXPORTS"
     val data = Exports(args, pins)
     val before = observe(pins, apk, data, probe)
-    val window = before.snapshot?.let {
-        IssueWindow(maxOf(before.signed.start, it.start), minOf(before.signed.end, it.end)).also { w -> w.checkLive() }
-    }
+    val window = before.snapshot?.let { pins.reviewWindow(before.ticket, it.start, it.end) }?.also { it.checkLive() }
+    var listing: SerialListing? = null
     if (pins.historical) {
         // No simulated earlier clock, no expired certificate acceptance and
         // no stale snapshot substituted for a current hardware check.
         probe.stage = "ARCHIVED_LEAF_BYTES_ONLY"
-        pins.checkArchivedLeaf(fingerprint(exportedChain(data.pem).first().publicKey.encoded))
+        val chain = exportedChain(data.pem)
+        pins.checkArchivedLeaf(fingerprint(chain.first().publicKey.encoded))
+        if (pins.statusSnapshot != null) {
+            probe.stage = "ARCHIVED_SERIAL_LIST"
+            listing = archivedListing(chain, before.ticket, checkNotNull(before.snapshot))
+        }
     } else {
         probe.stage = "DEVICE_CHAIN_AND_REVOCATION"
         val snapshot = checkNotNull(before.snapshot)
@@ -163,6 +182,11 @@ private fun runReview(args: Array<String>, probe: ReviewedIssuer.Progress): Stri
     probe.stage = "RECHECK"
     require(before.state == after.state && before.signed.ledgerKey.original.contentEquals(after.signed.ledgerKey.original))
     if (pins.historical) {
+        if (pins.statusSnapshot != null) {
+            require(after.snapshot?.digest == pins.statusSnapshot)
+            checkNotNull(window).checkLive()
+            return "SERIAL_LOOKUP_ONLY SERIAL_LIST=${checkNotNull(listing)} REGISTRY=${after.state} HARDWARE=NOT_RECHECKED ENROLLMENT=UNKNOWN"
+        }
         require(window == null && after.snapshot == null)
         return "HISTORICAL_BYTES_ONLY REGISTRY=${after.state} HARDWARE=NOT_RECHECKED ENROLLMENT=UNKNOWN"
     }

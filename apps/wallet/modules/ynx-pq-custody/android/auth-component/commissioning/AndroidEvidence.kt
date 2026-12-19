@@ -76,9 +76,18 @@ internal fun hardwareDescription(extension: ByteArray, ticket: DeviceChallenge, 
 // Use the complete reviewed Google status list. Any listed serial is blocked,
 // including SUSPENDED, regardless of reason or a claimed expiry.
 internal fun checkStatus(raw: ByteArray, serials: Set<String>) {
+    require(observeStatus(raw, serials) == SerialListing.NO_LIST_MATCH)
+}
+
+// A list observation never implies a valid certificate, device or registration.
+internal enum class SerialListing { NO_LIST_MATCH, REVOKED, SUSPENDED, REVOKED_AND_SUSPENDED }
+
+internal fun observeStatus(raw: ByteArray, serials: Set<String>): SerialListing {
     require(serials.isNotEmpty())
     val serial = Regex("[1-9a-f][0-9a-f]*")
     val entries = hashSetOf<String>()
+    var revoked = false
+    var suspended = false
     JsonReader(raw.decodeToString(throwOnInvalidSequence = true).reader()).use { reader ->
         reader.strictness = Strictness.STRICT
         reader.beginObject()
@@ -86,7 +95,7 @@ internal fun checkStatus(raw: ByteArray, serials: Set<String>) {
         reader.beginObject()
         while (reader.hasNext()) {
             val number = reader.nextName()
-            require(serial.matches(number) && entries.add(number) && number !in serials)
+            require(serial.matches(number) && entries.add(number))
             reader.beginObject()
             val keys = hashSetOf<String>()
             while (reader.hasNext()) {
@@ -94,7 +103,11 @@ internal fun checkStatus(raw: ByteArray, serials: Set<String>) {
                 require(keys.add(name) && reader.peek() == JsonToken.STRING)
                 val value = reader.nextString()
                 when (name) {
-                    "status" -> require(value == "REVOKED" || value == "SUSPENDED")
+                    "status" -> when (value) {
+                        "REVOKED" -> if (number in serials) revoked = true
+                        "SUSPENDED" -> if (number in serials) suspended = true
+                        else -> error("Unsupported listing")
+                    }
                     "reason", "expires", "comment" -> Unit
                     else -> error("Unsupported status field")
                 }
@@ -106,6 +119,21 @@ internal fun checkStatus(raw: ByteArray, serials: Set<String>) {
         reader.endObject()
         require(reader.peek() == JsonToken.END_DOCUMENT)
     }
+    return when {
+        revoked && suspended -> SerialListing.REVOKED_AND_SUSPENDED
+        revoked -> SerialListing.REVOKED
+        suspended -> SerialListing.SUSPENDED
+        else -> SerialListing.NO_LIST_MATCH
+    }
+}
+
+// Reuse only the original challenge binding and serials. Never change the
+// validation date or substitute this for checkChain, even on an empty list.
+internal fun archivedListing(chain: List<X509Certificate>, ticket: DeviceChallenge, snapshot: Snapshot): SerialListing {
+    require(fingerprint(chain.last().encoded) == snapshot.root)
+    require(matchesAttestation(checkNotNull(chain.first().getExtensionValue(OID)), ticket))
+    require(chain.all { it.serialNumber.signum() > 0 })
+    return observeStatus(snapshot.bytes, chain.map { it.serialNumber.toString(16) }.toSet())
 }
 
 internal fun exportedChain(pem: ByteArray): List<X509Certificate> {

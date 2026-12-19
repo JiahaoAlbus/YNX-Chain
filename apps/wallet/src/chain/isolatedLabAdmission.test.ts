@@ -4,32 +4,33 @@ import {readFileSync} from 'node:fs';
 import ts from 'typescript';
 import {admitIsolatedLab,phoneLabNotice} from './isolatedLabAdmission';
 import {isolatedLabCopy} from '../i18n/isolatedLabCopy';
-import {explainDeviceCheck} from '../i18n/approvalReadiness';
+import {explainDeviceCheck,explainInstallation,canOfferInstallationRequest} from '../i18n/approvalReadiness';
+import {WalletOperationLifecycle} from '../security/operationLifecycle';
 
-const phone={platform:'android',applicationId:'com.ynxweb4.wallet',versionName:'1.0.73-testnet-preview-device-lab',versionCode:'79',buildType:'deviceLab',transport:'tlsPhoneLab'};
+const phone={platform:'android',applicationId:'com.ynxweb4.wallet',versionName:'1.0.79-testnet-preview-device-lab',versionCode:'85',buildType:'deviceLab',transport:'tlsPhoneLab'};
 test('phone read admission needs every exact native build field and its own dedicated transport',()=>{
   assert.equal(admitIsolatedLab(phone),'phone');
   for(const patch of [{platform:'ios'},{applicationId:'com.ynxweb4.wallet.observer'},{versionName:'1.0.56-testnet-preview-device-lab'},
-    {versionName:'1.0.57-testnet-preview-custody-lab'},{versionCode:'78'},{versionCode:'63'},{versionCode:79},{versionCode:undefined},{buildType:'release'},{buildType:'custodyLab'},{buildType:undefined},
+    {versionName:'1.0.57-testnet-preview-custody-lab'},{versionCode:'84'},{versionCode:'63'},{versionCode:85},{versionCode:undefined},{buildType:'release'},{buildType:'custodyLab'},{buildType:undefined},
     ...['tlsLab','tlsDevice','tlsUnavailable','direct','observer',undefined].map(transport=>({transport}))])assert.equal(admitIsolatedLab({...phone,...patch}),null,JSON.stringify(patch));
 });
-test('Build78 emulator pair remains usable and can never consume the phone transport',()=>{
-  const emulator={...phone,versionName:'1.0.72-testnet-preview-custody-lab',versionCode:'78',buildType:undefined,transport:'tlsLab'};
+test('Current custodyLab emulator pair remains usable and can never consume the phone transport',()=>{
+  const emulator={...phone,versionName:'1.0.78-testnet-preview-custody-lab',versionCode:'84',buildType:undefined,transport:'tlsLab'};
   assert.equal(admitIsolatedLab(emulator),'emulator');assert.equal(admitIsolatedLab({...emulator,buildType:'custodyLab'}),'emulator');
-  for(const patch of [{versionName:'1.0.55-testnet-preview-custody-lab'},{versionCode:'62'},{versionCode:'79'},{versionCode:undefined},{versionCode:78},{buildType:'deviceLab'},{transport:'tlsPhoneLab'},{transport:'tlsDevice'}])assert.equal(admitIsolatedLab({...emulator,...patch}),null);
+  for(const patch of [{versionName:'1.0.55-testnet-preview-custody-lab'},{versionCode:'62'},{versionCode:'85'},{versionCode:undefined},{versionCode:84},{buildType:'deviceLab'},{transport:'tlsPhoneLab'},{transport:'tlsDevice'}])assert.equal(admitIsolatedLab({...emulator,...patch}),null);
 });
 const app=readFileSync(new URL('../../App.tsx',import.meta.url),'utf8');
 const declarations=app.slice(app.indexOf('const observerQA='),app.indexOf('function WalletApp('));
 const code=ts.transpileModule(declarations,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
 function actualFlags(version:string|null,buildType?:string){
   let registeredReads=0;
-  const context={Platform:{OS:'android'},walletApplicationId:'com.ynxweb4.wallet',nativeApplicationVersion:version,nativeBuildVersion:'79',
+  const context={Platform:{OS:'android'},walletApplicationId:'com.ynxweb4.wallet',nativeApplicationVersion:version,nativeBuildVersion:'85',
     NativeModules:{YNXIsolatedLedger:{buildType,transport:'tlsPhoneLab'}},admitIsolatedLab,selectedTransferNetwork:()=>{registeredReads++;return 'registered'}};
   const result=new Function(...Object.keys(context),code+'\nreturn {custodyLab,deviceLab,isolatedLab,offlineQA,network:registeredNetwork()};')(...Object.values(context));
   return{...result,registeredReads};
 }
 test('actual App classifies device and stale device builds as offline and never reads a sending network',()=>{
-  for(const version of ['1.0.73-testnet-preview-device-lab','1.0.71-testnet-preview-device-lab','1.0.69-testnet-preview-device-lab','1.0.61-testnet-preview-device-lab','1.0.56-testnet-preview-device-lab','1.0.58-testnet-preview-device-lab']){
+  for(const version of ['1.0.79-testnet-preview-device-lab','1.0.71-testnet-preview-device-lab','1.0.69-testnet-preview-device-lab','1.0.61-testnet-preview-device-lab','1.0.56-testnet-preview-device-lab','1.0.58-testnet-preview-device-lab']){
     const flags=actualFlags(version);assert.equal(flags.deviceLab,true);assert.equal(flags.offlineQA,true);assert.equal(flags.network,null);assert.equal(flags.registeredReads,0);
   }
   for(const version of [null,'1.0.57-testnet-preview-custody']){
@@ -99,11 +100,82 @@ test('locked device check is passive on both labs and release, and expires on bu
   }
 });
 
+// Invoke the installed source's JS handoff handlers only. No native Activity,
+// request bytes, issuer, account data, device credentials or permission are used.
+function approvalEntry(firstLaunch:boolean,options:{busy?:boolean;lab?:boolean;available?:boolean}={}){
+  const body=app.slice(app.indexOf('function DeviceApprovalCheck('),app.indexOf('function EmptyWallet('));
+  const code=ts.transpileModule(body,{fileName:'App.tsx',compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None,jsx:ts.JsxEmit.React}}).outputText;
+  const operations=new WalletOperationLifecycle();
+  const account=firstLaunch?undefined:'local-view-a';
+  if(account){
+    operations.setAccount(account);
+    const lease=operations.scope().begin({requireUnlocked:false});
+    operations.unlock(lease);lease.finish();
+  }
+  const alerts:any[][]=[],launches:string[]=[],listeners=new Map<string,(state:string)=>void>();
+  let done!:(value?:void)=>void,fail!:(reason:Error)=>void,cleanup!:()=>void,checks=0;
+  const launch=(mode:string)=>{launches.push(mode);return new Promise<void>((yes,no)=>{done=yes;fail=no})};
+  const setup={available:options.available!==false,open:()=>launch('account'),openRequest:()=>launch('request'),
+    inspectDevice:async()=>{checks++;return{api:36,minimum:2,build:'84',appSigner:'12'.repeat(32),issuerFingerprint:'34'.repeat(32),
+      issuer:'present',lock:'yes',strong:'enrolled',confirmation:firstLaunch?'yes':'no',enrollmentRecords:'present'}}};
+  const scope={isolatedLab:!!options.lab,custodyPreview:true,explainDeviceCheck,explainInstallation,canOfferInstallationRequest,
+    NativeModules:{YNXApprovalSetup:setup,YNXApprovalInspection:setup},useMemo:(fn:()=>unknown)=>fn(),useRef:(current:unknown)=>({current}),
+    useState:()=>[null,()=>{}],useEffect:(fn:()=>()=>void)=>{cleanup=fn()},
+    AppState:{currentState:'active',addEventListener:(name:string,fn:(state:string)=>void)=>{
+      listeners.set(name,fn);return {remove:()=>listeners.delete(name)}}},
+    Alert:{alert:(...args:unknown[])=>alerts.push(args)},SecondaryButton:'button',
+    React:{Fragment:'fragment',createElement:(type:string,props:unknown,...children:unknown[])=>type==='fragment'?children:[props]}};
+  const component=new Function(...Object.keys(scope),code+'\nreturn DeviceApprovalCheck;')(...Object.values(scope));
+  const buttons=component({locale:'en',firstLaunch,account,operations,busy:options.busy}).flat();
+  return {alerts,launches,operations,buttons,checks:()=>checks,close:()=>cleanup(),background:()=>listeners.get('change')!('background'),
+    resolve:()=>done(),reject:()=>fail(Error('DO_NOT_DISPLAY'))};
+}
+const settleApproval=()=>new Promise(ok=>setImmediate(ok));
+
+test('the initial request requires a current deliberate action, consumes one alert and never retries a lost result',async()=>{
+  assert.match(app,/<DeviceApprovalCheck locale=\{locale\} firstLaunch busy=\{busy\} operations=\{operations\}/);
+  const busy=approvalEntry(true,{busy:true});busy.buttons[0].onPress();assert.equal(busy.checks(),0);
+  const page=approvalEntry(true);page.buttons[0].onPress();await settleApproval();
+  const action=page.alerts[0]![2].find((a:any)=>a.text==='Device request');
+  assert.deepEqual(page.launches,[]);action.onPress();action.onPress();
+  assert.deepEqual(page.launches,['request']);
+  page.reject();await settleApproval();action.onPress();
+  assert.deepEqual(page.launches,['request']);assert.equal(page.alerts.length,2);
+  assert.match(page.alerts[1]![1],/status unknown.*Do not reapply/);assert.doesNotMatch(JSON.stringify(page.alerts),/DO_NOT_DISPLAY/);
+  page.buttons[0].onPress();await settleApproval();assert.equal(page.checks(),2);
+  page.operations.setAccount('another-view');page.alerts[2]![2][0].onPress();
+  assert.deepEqual(page.launches,['request']);
+});
+
+test('account proof access stays manual, deduplicates a handoff and drops retired results',async()=>{
+  assert.match(app,/<DeviceApprovalCheck locale=\{locale\} account=\{selected.account\} operations=\{operations\}/);
+  assert.doesNotMatch(app,/NativeModules\.YNXApprovalSetup\.open\(/);
+  for(const options of [{lab:true},{available:false}]){
+    const blocked=approvalEntry(false,options);assert.equal(blocked.buttons.length,1);
+    blocked.buttons[0].onPress();await settleApproval();
+    assert.doesNotMatch(JSON.stringify(blocked.alerts),/Check original request|Prepare device approval proof/);
+  }
+  for(const end of ['lock','switch','background','leave','resolve']){
+    const page=approvalEntry(false);page.buttons[0].onPress();await settleApproval();
+    assert.match(page.alerts[0]![1],/Check original request/);assert.deepEqual(page.launches,[]);
+    const [,proof]=page.buttons;
+    proof.onPress();proof.onPress();page.buttons[0].onPress();
+    assert.equal(page.checks(),1);assert.deepEqual(page.launches,['account']);
+    if(end==='lock')page.operations.lock();
+    if(end==='switch'){page.operations.setAccount('local-view-b');page.operations.setAccount('local-view-a')}
+    if(end==='background'){page.operations.setAppState('background');page.background()}
+    if(end==='leave')page.close();
+    if(end==='resolve')page.resolve();else page.reject();
+    await settleApproval();proof.onPress();
+    assert.deepEqual(page.launches,['account']);assert.equal(page.alerts.length,1);
+  }
+});
+
 test('lab builds align with Gradle and native pins, reserving later reviewed release codes',()=>{
   const read=(path:string)=>readFileSync(new URL('../../'+path,import.meta.url),'utf8');
   const gradle=read('android/app/build.gradle');
-  assert.match(gradle,/variant\.buildType\.name == "deviceLab"[^]*?output\.versionCodeOverride = 79[^]*?output\.versionNameOverride = "1\.0\.73-testnet-preview-device-lab"/);
-  assert.match(gradle,/variant\.buildType\.name == "custodyLab"[^]*?output\.versionCodeOverride = 78[^]*?output\.versionNameOverride = "1\.0\.72-testnet-preview-custody-lab"/);
+  assert.match(gradle,/variant\.buildType\.name == "deviceLab"[^]*?output\.versionCodeOverride = 85[^]*?output\.versionNameOverride = "1\.0\.79-testnet-preview-device-lab"/);
+  assert.match(gradle,/variant\.buildType\.name == "custodyLab"[^]*?output\.versionCodeOverride = 84[^]*?output\.versionNameOverride = "1\.0\.78-testnet-preview-custody-lab"/);
   assert.match(gradle,/reviewedAndroidBuild\.toLong\(\) <= 79L \|\| reviewedAndroidBuild\.toLong\(\) > 2100000000L/);
   assert.match(gradle,/if \(enrollmentOnly && transactionReview\) \{\s*throw new GradleException/);
   assert.match(gradle,/enrollmentAndroidBuild\.toLong\(\) <= 79L \|\| enrollmentAndroidBuild\.toLong\(\) > 2100000000L/);
@@ -115,14 +187,14 @@ test('lab builds align with Gradle and native pins, reserving later reviewed rel
   assert.match(gradle,/bundle.*package.*Bundle[^]*?throw new GradleException\("Signed custody currently qualifies only the inspected original APK"/);
   assert.match(gradle,/variant\.buildType\.name == "release"[^]*?output\.versionCodeOverride = releaseApprovalBuild != null \? releaseApprovalBuild\.toInteger\(\) : 60\s+output\.versionNameOverride = releaseApprovalBuild != null \? "1\.0\.\$\{releaseApprovalBuild\}-testnet-preview-custody" : "1\.0\.54-testnet-preview-custody"/);
   for(const path of ['android/app/src/custodyLab/java/com/ynxweb4/wallet/CustodyPackages.kt','scripts/direct-device-1219/java/LabTransport.kt']){
-    const native=read(path);assert.match(native,/BuildConfig\.VERSION_CODE == 79/);assert.match(native,/BuildConfig\.VERSION_NAME == "1\.0\.73-testnet-preview-device-lab"/);
+    const native=read(path);assert.match(native,/BuildConfig\.VERSION_CODE == 85/);assert.match(native,/BuildConfig\.VERSION_NAME == "1\.0\.79-testnet-preview-device-lab"/);
   }
   assert.equal(admitIsolatedLab({...phone,versionName:'1.0.57-testnet-preview-device-lab',versionCode:'63'}),null);
   assert.equal(admitIsolatedLab({...phone,versionName:'1.0.56-testnet-preview-custody-lab',versionCode:'62',buildType:'custodyLab',transport:'tlsLab'}),null);
 });
 
-test('78/79 refuse 64–77 and mixed-generation version codes or names',()=>{
-  const emulator={...phone,versionName:'1.0.72-testnet-preview-custody-lab',versionCode:'78',buildType:'custodyLab',transport:'tlsLab'};
+test('84/85 refuse 64–83 and mixed-generation version codes or names',()=>{
+  const emulator={...phone,versionName:'1.0.78-testnet-preview-custody-lab',versionCode:'84',buildType:'custodyLab',transport:'tlsLab'};
   for(const [current,versionCode,versionName] of [
     [emulator,'64','1.0.58-testnet-preview-custody-lab'],
     [phone,'65','1.0.59-testnet-preview-device-lab'],
@@ -138,6 +210,12 @@ test('78/79 refuse 64–77 and mixed-generation version codes or names',()=>{
     [phone,'75','1.0.69-testnet-preview-device-lab'],
     [emulator,'76','1.0.70-testnet-preview-custody-lab'],
     [phone,'77','1.0.71-testnet-preview-device-lab'],
+    [emulator,'78','1.0.72-testnet-preview-custody-lab'],
+    [phone,'79','1.0.73-testnet-preview-device-lab'],
+    [emulator,'80','1.0.74-testnet-preview-custody-lab'],
+    [phone,'81','1.0.75-testnet-preview-device-lab'],
+    [emulator,'82','1.0.76-testnet-preview-custody-lab'],
+    [phone,'83','1.0.77-testnet-preview-device-lab'],
   ] as const){
     for(const patch of [{versionCode,versionName},{versionCode},{versionName}]){
       assert.equal(admitIsolatedLab({...current,...patch}),null);

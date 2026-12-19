@@ -17,6 +17,7 @@ call(process.execPath,[join(root,'test/run-native-controls.mjs')]);
 // Exercise the actual JNI attachment boundary on the Android CI worker.
 // The host-only suite also supports projects which do not install an NDK.
 if (process.env.ANDROID_NDK_HOME) call(process.execPath,[join(root,'test/android-review-actor/run.mjs')]);
+if (process.env.ANDROID_NDK_HOME) call(process.execPath,[join(root,'test/android-source-digest/run.mjs')]);
 call(process.execPath,[join(root,'test/run-os-controls.mjs')]);
 call(process.execPath,[join(root,'test/run-directory-controls.mjs')]);
 call(process.execPath,[join(root,'test/run-app-directory-controls.mjs')]);

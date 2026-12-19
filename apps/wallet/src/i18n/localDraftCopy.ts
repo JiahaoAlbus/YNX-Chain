@@ -2,6 +2,9 @@ import type {WalletLocale} from "./i18n";
 
 const locales = ["en","zh-Hans","zh-Hant","ja","ko","es","fr","de","pt","ru","id","ar"] as const;
 const rows = {
+  reviewAmount:["Amount","金额","金額","金額","금액","Importe","Montant","Betrag","Valor","Сумма","Jumlah","المبلغ"],
+  estimatedFee:["Estimated network fee","预估网络费","預估網路費","ネットワーク手数料の見積もり","예상 네트워크 수수료","Comisión de red estimada","Frais de réseau estimés","Geschätzte Netzwerkgebühr","Taxa de rede estimada","Ожидаемая комиссия сети","Perkiraan biaya jaringan","رسوم الشبكة المقدّرة"],
+  estimatedTotal:["Estimated total","预计总计","預估總計","合計見込額","예상 합계","Total estimado","Total estimé","Geschätzter Gesamtbetrag","Total estimado","Ожидаемый итог","Perkiraan total","الإجمالي المقدّر"],
   draft:["Offline draft","离线草稿","離線草稿","オフライン下書き","오프라인 초안","Borrador sin conexión","Brouillon hors ligne","Offline-Entwurf","Rascunho offline","Локальный черновик","Draf luring","مسودة دون اتصال"],
   image:["Read receiving QR from PNG","从 PNG 读取收款码","從 PNG 讀取收款碼","PNG から受取 QR を読取","PNG에서 수신 QR 읽기","Leer QR de un PNG","Lire le QR d’un PNG","Empfangs-QR aus PNG lesen","Ler QR de um PNG","Считать QR из PNG","Baca QR dari PNG","قراءة رمز الاستلام من PNG"],
   qrRecipient:["Recipient from QR","收款码中的地址","收款碼中的地址","QR の送金先","QR 수취 주소","Destino del QR","Destinataire du QR","Empfänger aus QR-Code","Destinatário do QR","Адрес из QR-кода","Penerima dari QR","عنوان المستلم من الرمز"],

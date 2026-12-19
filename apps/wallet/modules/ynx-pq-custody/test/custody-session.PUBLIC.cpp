@@ -21,7 +21,7 @@ struct Config {
  int capture=0,current=0,borrow=0,releaseLoan=0,open=0,sign=0,save=0,begin=0,dispatch=0,query=0,restore=0,close=0;
  int captures=0,picks=0,borrows=0,opens=0,signs=0,saves=0,begins=0,dispatches=0,queries=0,restores=0,releases=0;
  int signedCurrent=0;
- int expectedCredential=43,failPhase=0,failCurrentAt=0,currentCalls=0;
+ int expectedCredential=43,failPhase=0,failCurrentAt=0,currentCalls=0,originalReads=0;
  bool selected=true,occupied=false,retainPartial=false,submitPreviouslyEntered=true,closeCompleted=true;
  int bindingFailure=0,liveCaptures=0,liveLoans=0,signBegin=0,signBegins=0;
  int cancelRequests=0,osCopies=0;
@@ -100,6 +100,7 @@ int32_t ynx::mobilepq::original::signOriginalV2(YNXMobilePQCapture*,uint64_t){st
 static size_t recoveredLength=0;
 static bool stableRetainedSubmission=false;
 int32_t ynx::mobilepq::original::readOriginalV2(YNXMobilePQCapture*,Buffer& bytes,bool& allowRetained,gateway::Destination& d,Buffer& operation){
+ ++f.originalReads;
  if(f.readMember){
   std::string net;for(int n=0;n<32;n++)net+=f.mismatchNetwork?"03":"02";
   d={"test.invalid",std::string(64,'e'),net,"6423"};
@@ -165,6 +166,29 @@ int main(){
   auto out=x.copyProjection();assert(out.state=="signing-unknown"&&!out.memberRetained);
   assert(!x.signOnce()&&!x.submitSignedOnce()&&!x.restoreRegisteredEmptyOnce());
   assert(f.picks==1&&!f.captures&&!f.dispatches&&!f.borrows&&!f.queries&&!f.restores&&x.close());
+ });
+ for(auto flags:{1u,3u,7u})control("cold V2 read failure survives revocation before return",[&]{
+  f.retainPartial=true;f.coldFlags=flags;f.saves=flags==1u?0:1;
+  CustodySession x(3);assert(x.prepareSelectedOriginalQuery());
+  f.failCurrentAt=f.currentCalls+2;
+  assert(!x.queryOriginal()&&f.currentCalls==f.failCurrentAt);
+  auto out=x.copyProjection();
+  assert(out.firstCause.present&&out.firstCause.code==11);
+  assert(out.state==(flags==7u?"submission-unknown":"signing-unknown"));
+  assert(out.queryEntered&&!out.querySelected&&!out.memberRetained&&!out.operationDigestAvailable);
+  assert(!x.queryOriginal()&&f.originalReads==1&&!f.queries&&!f.reads&&!f.signs&&!f.dispatches&&!f.borrows&&x.close());
+ });
+ for(bool legacy:{false,true})control("a usable original still requires post-read current authorization",[&]{
+  f.retainPartial=true;f.coldFlags=legacy?7u:1u;f.saves=legacy?1:0;
+  stableRetainedSubmission=legacy;recoveredLength=legacy?0:5;
+  CustodySession x(3);assert(x.prepareSelectedOriginalQuery());
+  f.failCurrentAt=f.currentCalls+2;
+  assert(!x.queryOriginal()&&f.currentCalls==f.failCurrentAt);
+  auto out=x.copyProjection();
+  assert(out.firstCause.present&&out.firstCause.code==91);
+  assert(out.queryEntered&&!out.querySelected&&!out.memberRetained&&!out.operationDigestAvailable);
+  assert(!x.queryOriginal()&&f.originalReads==1&&!f.queries&&!f.reads&&!f.signs&&!f.dispatches&&!f.borrows&&x.close());
+  stableRetainedSubmission=false;recoveredLength=0;
  });
  control("submitted cold operation never falls through after a changed V2 original",[]{
   f.retainPartial=true;f.coldFlags=7;f.saves=1;

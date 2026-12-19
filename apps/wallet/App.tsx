@@ -450,9 +450,10 @@ function WalletApp(){
   </SafeAreaView></WalletRecoveryContext.Provider></WalletLocaleContext.Provider></WalletOperationsContext.Provider></ReduceMotion.Provider>;
 }
 
-function DeviceApprovalCheck({locale,firstLaunch=false,locked=false,busy=false}:
-    {locale:WalletLocale;firstLaunch?:boolean;locked?:boolean;busy?:boolean}){
-  const view=useMemo(()=>({live:true,pending:false}),[locale,firstLaunch,locked,busy]);
+function DeviceApprovalCheck({locale,firstLaunch=false,locked=false,busy=false,account,operations}:
+    {locale:WalletLocale;firstLaunch?:boolean;locked?:boolean;busy?:boolean;account?:string;operations?:WalletOperationLifecycle}){
+  const generation=operations?.capture();
+  const view=useMemo(()=>({live:true,pending:false}),[locale,firstLaunch,locked,busy,account,generation,operations]);
   const latest=useRef(view);latest.current=view;
   const [checking,setChecking]=useState<typeof view|null>(null);
   const revision=useRef(0);
@@ -469,8 +470,33 @@ function DeviceApprovalCheck({locale,firstLaunch=false,locked=false,busy=false}:
   const setup=isolatedLab?NativeModules.YNXApprovalInspection:NativeModules.YNXApprovalSetup;
   if(!custodyPreview||typeof setup?.inspectDevice!=="function")return null;
   const zh=locale.startsWith("zh");
+  const live=()=>!busy&&view.live&&latest.current===view&&AppState.currentState==="active"&&
+    (!operations||(operations.isActive()&&operations.capture()===generation&&
+      (firstLaunch?operations.selectedAccount()===null:
+        !!account&&operations.isUnlocked()&&operations.selectedAccount()===account)));
+  const accountEntry=!isolatedLab&&!firstLaunch&&!locked&&!!operations&&!!account&&setup.available===true&&typeof setup.open==="function";
+  async function openScreen(){
+    if(!operations||!live()||view.pending||locked||isolatedLab||setup.available!==true||
+      (firstLaunch?typeof setup.openRequest!=="function":!accountEntry))return;
+    // Consume this review once, including the interval between startActivity
+    // resolving and Wallet backgrounding. The native promise is not a receipt.
+    const ticket=++revision.current;
+    view.pending=true;
+    setChecking(view);
+    try{
+      if(firstLaunch)await setup.openRequest();
+      else await setup.open();
+    }catch{
+      view.pending=false;
+      if(view.live&&latest.current===view)setChecking(null);
+      if(live()&&ticket===revision.current)Alert.alert(
+        zh?"未能确认设备登记页已打开":"Could not confirm that device setup opened",
+        zh?"申请状态未知。请保留应用数据，向原签发方核对已有申请，勿重复申请。":
+          "Request status unknown. Keep Wallet data and check any original request with its issuer. Do not reapply."
+      );
+    }
+  }
   async function inspect(){
-    const live=()=>!busy&&view.live&&latest.current===view&&AppState.currentState==="active";
     if(!live()||view.pending)return;
     const ticket=++revision.current;
     const current=()=>live()&&ticket===revision.current;
@@ -482,15 +508,12 @@ function DeviceApprovalCheck({locale,firstLaunch=false,locked=false,busy=false}:
     if(view.live&&latest.current===view)setChecking(null);
     if(!current())return;
     const details=locked?null:explainInstallation(facts,zh);
-    const offer=!locked&&!isolatedLab&&firstLaunch&&setup.available===true&&typeof setup.openRequest==="function"&&canOfferInstallationRequest(facts);
+    const offer=!locked&&!isolatedLab&&firstLaunch&&!!operations&&setup.available===true&&typeof setup.openRequest==="function"&&canOfferInstallationRequest(facts);
     const context=locked?"locked":isolatedLab?"lab":firstLaunch?"firstLaunch":"account";
-    Alert.alert(zh?"交易审批条件":"Transfer approval requirements",explainDeviceCheck(facts,zh,context),
+    Alert.alert(zh?"交易审批条件":"Transfer approval requirements",explainDeviceCheck(facts,zh,context,offer||accountEntry),
       details?[
         ...(offer?[{text:zh?"设备请求":"Device request",onPress:()=>{
-          if(!current())return;
-          void setup.openRequest().catch(()=>{
-            if(current())Alert.alert(zh?"无法打开设备请求":"Device request unavailable");
-          });
+          if(current())void openScreen();
         }}]:[]),
         {text:zh?"核对安装信息":"Check installation",onPress:()=>{
           if(current())
@@ -499,10 +522,14 @@ function DeviceApprovalCheck({locale,firstLaunch=false,locked=false,busy=false}:
         {text:zh?"关闭":"Close",style:"cancel"}
       ]:undefined);
   }
-  return <SecondaryButton label={zh?"检查设备能否批准交易":"Check device for transfers"} disabled={busy||checking===view} onPress={()=>void inspect()}/>;
+  const check=<SecondaryButton label={zh?"检查设备能否批准交易":"Check device for transfers"} disabled={busy||checking===view} onPress={()=>void inspect()}/>;
+  if(!accountEntry)return check;
+  return <>{check}<SecondaryButton label={zh?"准备设备审批证明":"Prepare device approval proof"}
+    disabled={busy||checking===view} onPress={()=>void openScreen()}/></>;
 }
 
 function EmptyWallet({locale,create,importAccount,recover,restoreLegacy,busy}:{locale:WalletLocale;create:()=>void;importAccount:()=>void;recover:()=>void;restoreLegacy:()=>void;busy:boolean}){
+  const operations=useWalletOperations();
   return <Screen>
     <PageIn style={styles.entryContent}>
       <EntryArtwork><KeyRound color={ACTIVE_COLORS.ink} size={36} strokeWidth={1.8}/></EntryArtwork>
@@ -512,7 +539,7 @@ function EmptyWallet({locale,create,importAccount,recover,restoreLegacy,busy}:{l
       <Button label={translate(locale,"createWallet")} icon={<Plus color={ACTIVE_COLORS.white} size={21}/>} onPress={create}/>
       <SecondaryButton label={translate(locale,"importWallet")} onPress={importAccount}/>
       <SecondaryButton label={translate(locale,"recoverReplacement")} onPress={recover} kind="link"/>
-      <DeviceApprovalCheck locale={locale} firstLaunch/>
+      <DeviceApprovalCheck locale={locale} firstLaunch busy={busy} operations={operations}/>
       <Disclosure label={walletDashboardCopy(locale,"options")}>
         <Text style={styles.infoTitle}>{translate(locale,"beforeBegin")}</Text>
         <Text style={styles.infoBody}>{yankTitle(setupCopy(locale,"previousFailure"))}</Text>
@@ -695,15 +722,9 @@ function Dashboard({localCode,takeCode,pickCode,clearCode,openSettings,locale,ma
         <SecondaryButton kind="row" icon={<Settings2 color={ACTIVE_COLORS.ink} size={20}/>} label={translate(locale,"settingsTitle")} onPress={openSettings}/>
         <SecondaryButton kind="row" icon={<Lock color={ACTIVE_COLORS.ink} size={20}/>} label={translate(locale,"lockWallet")} onPress={lock}/>
         <Text accessibilityRole="header" style={styles.groupTitle}>{walletDashboardCopy(locale,"device")}</Text>
-        <NativeCustodyStatus locale={locale}/><DeviceApprovalCheck locale={locale}/>
+        <NativeCustodyStatus locale={locale}/><DeviceApprovalCheck locale={locale} account={selected.account} operations={operations}/>
         {custodyPreview?isolatedLab?<LocalDAppRecords key={selected.account} account={selected.account} locale={locale}/>:<LocalPermissions key={selected.account} account={selected.account} locale={locale}/>:null}
         {(!offlineQA||custodyPreview)?<LocalReviewHistory key={selected.account+"-requests"} account={selected.account} locale={locale}/>:null}
-        {!isolatedLab && Platform.OS==="android" && NativeModules.YNXApprovalSetup?.available===true
-          ? <SecondaryButton label={locale==="zh-Hans"?"准备设备审批证明":"Prepare device approval proof"}
-              onPress={()=>void NativeModules.YNXApprovalSetup.open().catch(()=>Alert.alert(
-                locale==="zh-Hans"?"无法打开设备证明，请检查签发请求。":"Cannot open device proof. Check the enrollment request."
-              ))}/>
-          : null}
         <DangerButton label={translate(locale,"removeAccountFromDevice")} onPress={()=>setRemove(true)}/>
       </>:null}
       </PageIn>
@@ -1155,7 +1176,7 @@ function OriginalLookup({account,locale}:{account:string;locale:WalletLocale}){
   const operations=useWalletOperations(),scope=useOperationScope(true,account);
   const [state,setState]=useState<"idle"|"reading"|"unavailable"|OriginalObservation>("idle");
   const [notice,setNotice]=useState<OriginalQueryNotice>("unavailable");
-  const [previousOnly,setPreviousOnly]=useState(false);
+  const [previousOnly,setPreviousOnly]=useState<"unavailable"|"conflict"|null>(null);
   const pending=useRef(false),mounted=useRef(true),selected=useRef<OriginalObservation|null>(null),currentAccount=useRef(account);currentAccount.current=account;
   const generation=operations.capture();
   const viewCurrent=()=>mounted.current&&currentAccount.current===account&&operations.capture()===generation&&operations.selectedAccount()===account&&operations.isUnlocked()&&operations.isActive()&&AppState.currentState==="active";
@@ -1163,7 +1184,7 @@ function OriginalLookup({account,locale}:{account:string;locale:WalletLocale}){
   const custodyCopy=(en:string,zh:string)=>locale.startsWith("zh")?zh:en;
   const readback=useRef<AbortController|null>(null);
   useEffect(()=>{
-    const unsubscribe=operations.subscribe(()=>{readback.current?.abort();selected.current=null;setState("idle");setNotice("unavailable");setPreviousOnly(false)});
+    const unsubscribe=operations.subscribe(()=>{readback.current?.abort();selected.current=null;setState("idle");setNotice("unavailable");setPreviousOnly(null)});
     return ()=>{unsubscribe();readback.current?.abort()};
   },[operations,account]);
   const lookup=async(prior?:OriginalObservation)=>{
@@ -1171,13 +1192,29 @@ function OriginalLookup({account,locale}:{account:string;locale:WalletLocale}){
     let lease:WalletOperationLease;
     try{lease=scope.begin({account})}catch{return}
     const previous=selected.current;
-    pending.current=true;setState("reading");setPreviousOnly(false);if(!prior)selected.current=null;
+    pending.current=true;setState("reading");if(!prior)selected.current=null;
+    const keepPrevious=(value:OriginalObservation,reason:"unavailable"|"conflict")=>{
+      const retained={...value,...(value.gateway?{gateway:"unknown" as const}:{})};
+      selected.current=retained;setState(retained);setPreviousOnly(reason);
+    };
     const abort=prior?new AbortController():null;readback.current=abort;
     const guard=()=>{lease.assert();if(!viewCurrent()||(prior&&selected.current!==prior))throw Error("ORIGINAL_QUERY_VIEW_RETIRED")};
     try{
       const result=await querySelectedOriginal(evmAddressFromYNX(account).toLowerCase(),guard,
         prior&&abort?{prior,signal:abort.signal}:undefined);
-      guard();selected.current=result;setState(result);
+      guard();
+      // A local picker may return a different approval for the same transaction.
+      // Only the native V2 operation digest within this account and network can
+      // identify a repeat. Do not let a conflicting reread erase prior evidence.
+      if(!prior&&previous?.operationDigest&&previous.networkId===result.networkId&&
+          previous.operationDigest===result.operationDigest&&
+          (previous.requestDigest!==result.requestDigest||
+           (previous.transactionHash!==null&&previous.transactionHash!==result.transactionHash)||
+           (previous.submissionEntered&&!result.submissionEntered)||
+           (previous.localResponse&&!result.localResponse))){
+        keepPrevious(previous,"conflict");return;
+      }
+      selected.current=result;setState(result);setPreviousOnly(null);
     }catch{
       if(lease.isCurrent()&&viewCurrent()){
         if(prior){const retained={...prior,gateway:"unknown" as const};selected.current=retained;setState(retained)}
@@ -1187,7 +1224,7 @@ function OriginalLookup({account,locale}:{account:string;locale:WalletLocale}){
           if(typeof inspection?.inspectDevice==="function")try{facts=await lease.step(()=>inspection.inspectDevice())}catch{}
           if(lease.isCurrent()&&viewCurrent()){
             setNotice(originalQueryNotice(facts));
-            if(previous){const retained={...previous,...(previous.gateway?{gateway:"unknown" as const}:{})};selected.current=retained;setState(retained);setPreviousOnly(true)}
+            if(previous)keepPrevious(previous,"unavailable");
             else setState("unavailable");
           }
         }
@@ -1196,7 +1233,7 @@ function OriginalLookup({account,locale}:{account:string;locale:WalletLocale}){
       if(readback.current===abort)readback.current=null;pending.current=false;
       if(viewCurrent()&&lease.ownsScope()&&!lease.isCurrent()){
         if(prior){const retained={...prior,gateway:"unknown" as const};selected.current=retained;setState(retained)}
-        else{setNotice("unavailable");if(previous){const retained={...previous,...(previous.gateway?{gateway:"unknown" as const}:{})};selected.current=retained;setState(retained);setPreviousOnly(true)}else setState("unavailable")}
+        else{setNotice("unavailable");if(previous)keepPrevious(previous,"unavailable");else setState("unavailable")}
       }
       lease.finish();
     }
@@ -1206,13 +1243,16 @@ function OriginalLookup({account,locale}:{account:string;locale:WalletLocale}){
     <Text accessibilityRole="header" style={styles.recordIntroTitle}>{custodyCopy("Original transfer","原交易查询")}</Text>
     <Text style={styles.infoBody}>{custodyCopy("Read the original signature or receipt on this device. This will not send funds or confirm settlement.","从设备选择原交易，查看已保存的签名状态或回执。查询不会发送资金，也不代表链上确认。")}</Text>
     <SecondaryButton kind="paired" disabled={visibleState==="reading"} label={visibleState==="reading"?custodyCopy("Reading…","读取中…"):custodyCopy("Check original transfer","查询原交易")} onPress={()=>void lookup()}/>
-    {visibleState==="unavailable"||previousOnly&&viewCurrent()?<Text accessibilityRole="alert" style={styles.sheetText}>{originalQueryNoticeCopy(locale,notice)}</Text>:null}
+    {visibleState==="unavailable"||(previousOnly==="unavailable"&&typeof visibleState==="object")?<Text accessibilityRole="alert" style={styles.sheetText}>{originalQueryNoticeCopy(locale,notice)}</Text>:null}
     {typeof visibleState==="object"?<>
+      {previousOnly==="conflict"?<Text accessibilityRole="alert" style={styles.sheetText}>{custodyCopy("The device returned inconsistent records for this operation. Do not sign or pay again.","本机对同一原操作返回的记录不一致，请勿重复签名或付款。")}</Text>:null}
       {previousOnly?<Text style={styles.footnote}>{custodyCopy("This query did not return a verified original. Below is only the previously read original, not this query’s result.","本次未能核实原件。下方仅为上次已读取的原记录，不代表本次查询结果。")}</Text>:null}
       <Text accessibilityRole="alert" style={styles.sheetText}>{visibleState.submissionEntered?
         custodyCopy("Submission started. Settlement unknown. Do not pay again.","已尝试提交，链上结果未知，请勿再次付款。"):
+        previousOnly?custodyCopy("Only a previous signature was recovered. Submission is unverified. Do not sign or pay again.","上次仅找回原签名，本次未核实提交状态，请勿重复签名或付款。"):
         custodyCopy("Signature recovered. No submission recorded on this device. Do not sign again.","已找回原签名。本机未记录提交，请勿重复签名。")}</Text>
       <ReviewRow label={custodyCopy("Original network","原网络标识")} value={visibleState.networkId}/>
+      {visibleState.operationDigest?<ReviewRow label={custodyCopy("Original operation digest","原操作摘要")} value={visibleState.operationDigest}/>:null}
       <ReviewRow label={custodyCopy("Request digest","原请求摘要")} value={visibleState.requestDigest}/>
       {visibleState.transactionHash?<ReviewRow label={custodyCopy("Transaction hash","交易哈希")} value={visibleState.transactionHash}/>:null}
       {visibleState.submissionEntered&&!visibleState.localResponse?<Text style={styles.footnote}>{custodyCopy("No local response found. Check the original hash on this network. Do not send again.","本机未找到回执，请在原网络按上述哈希核对，不要重新发送。")}</Text>:null}
@@ -1387,7 +1427,16 @@ function OfflineDraftModal({account,initialRecipient,close}:{account:WalletAccou
       {invalid?<Text accessibilityRole="alert" style={styles.error}>{draftCopy(locale,"invalid")}</Text>:null}
       {review?<View style={styles.auditRow}>
         <ReviewRow label={walletAppFlowCopy(locale,"Recipient")} value={review.to}/>
-        <ReviewRow label={walletAppFlowCopy(locale,"Amount / fee / total")} value={review.amount+" / "+review.fee+" / "+review.total+" "+review.asset}/>
+        {([["reviewAmount",review.amount],["estimatedFee",review.fee],["estimatedTotal",review.total]] as const).map(([kind,amount])=>{
+          const label=draftCopy(locale,kind),value=amount+" "+review.asset;
+          const rtl=isRTL(locale),total=kind==="estimatedTotal";
+          return <View key={kind} accessible accessibilityRole="text" accessibilityLanguage={locale}
+            accessibilityLabel={label+(rtl?"، ":", ")+value}
+            style={[styles.reviewRow,{direction:rtl?"rtl":"ltr",flexWrap:"wrap",alignItems:"baseline",rowGap:3,paddingVertical:8}]}>
+            <Text accessible={false} style={[styles.reviewLabel,{width:"auto",maxWidth:"100%",flexShrink:0,textAlign:rtl?"right":"left",fontWeight:total?"600":"400"}]}>{label}</Text>
+            <Text accessible={false} selectable style={[styles.reviewValue,{direction:"ltr",writingDirection:"ltr",flexBasis:"auto",flexGrow:1,flexShrink:0,maxWidth:"100%",textAlign:rtl?"left":"right",fontVariant:["tabular-nums"],fontWeight:total?"700":"500"}]}>{value}</Text>
+          </View>;
+        })}
         {network?<RegisteredTransfer review={review} network={network} locale={locale}/>:null}
       </View>:<Button label={draftCopy(locale,"review")} onPress={check}/>}
       <IsolatedDraftObservation account={account.account} draft={review} locale={locale}/>

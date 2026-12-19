@@ -36,7 +36,7 @@ function render(version,modules){
   const button = entry.DeviceApprovalCheck({firstLaunch:true,locale:"en"});
   return {...entry,button,alerts,background:()=>change("background")};
 }
-const lab="1.0.72-testnet-preview-custody-lab";
+const lab="1.0.78-testnet-preview-custody-lab";
 const settle = ()=>new Promise(resolve=>setImmediate(resolve));
 
 test("lab never selects the release enrollment module, including stale or unavailable metadata",async()=>{

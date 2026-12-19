@@ -23,6 +23,12 @@ BUILDS = {
     77: ('1.0.71-testnet-preview-device-lab', 'tlsPhoneLab'),
     78: ('1.0.72-testnet-preview-custody-lab', 'tlsLab'),
     79: ('1.0.73-testnet-preview-device-lab', 'tlsPhoneLab'),
+    80: ('1.0.74-testnet-preview-custody-lab', 'tlsLab'),
+    81: ('1.0.75-testnet-preview-device-lab', 'tlsPhoneLab'),
+    82: ('1.0.76-testnet-preview-custody-lab', 'tlsLab'),
+    83: ('1.0.77-testnet-preview-device-lab', 'tlsPhoneLab'),
+    84: ('1.0.78-testnet-preview-custody-lab', 'tlsLab'),
+    85: ('1.0.79-testnet-preview-device-lab', 'tlsPhoneLab'),
 }
 COMPONENTS = {
     'activity': {PACKAGE + '.MainActivity', 'com.google.mlkit.vision.codescanner.internal.GmsBarcodeScanningDelegateActivity',

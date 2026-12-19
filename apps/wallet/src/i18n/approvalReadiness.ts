@@ -8,7 +8,7 @@ function screenLevel(row:Record<string,unknown>,api:number,level:2|3){
 }
 
 export function explainDeviceCheck(value:unknown,zh:boolean,
-    context:"locked"|"lab"|"firstLaunch"|"account"="account"):string {
+    context:"locked"|"lab"|"firstLaunch"|"account"="account",entryAvailable=true):string {
   const pick=(a:string,b:string)=>zh?a:b;
   const unknown=pick("无法判断，请稍后复查","Unavailable. Check again later");
   if(!value||typeof value!=="object")return unknown;
@@ -68,6 +68,10 @@ export function explainDeviceCheck(value:unknown,zh:boolean,
   const next=row.issuer==="missing"
     ?pick("请使用保留原签名且含签发配置的更新包。不要卸载或清除数据。",
       "Update with a build signed by the same publisher that includes issuer configuration. Do not uninstall or clear Wallet data.")
+    :!entryAvailable?""
+    :context==="account"&&row.issuer==="present"&&row.enrollmentRecords==="present"&&sdk>=28
+      ?pick("在“准备设备审批证明”中选择“核对原申请”，再比对先前保存的申请文件。若没有该选项，请联系原签发方。不要保存新请求或重置密钥。",
+        "Open “Prepare device approval proof”, choose “Check original request”, then compare the saved request file. If the option is missing, contact the original issuer. Do not create a new request or reset keys.")
     :context==="firstLaunch"&&canOfferInstallationRequest(row)
       ?pick("如已确认签发方，可在“设备请求”中核对并保存公开申请。请勿重复申请。",
         "Once you have verified the issuer, use “Device request” to check and save the public request. Do not reapply.")

@@ -168,6 +168,59 @@ export function compareManifest(record,expected){
     queryRows:p.rows.filter(row=>row.mode===3).length};
 }
 
+// Match archived public inputs only. The unkeyed comparison from EvidenceReview
+// cannot stand in for the independent decision or a live Source. Never copy
+// these lines, reviewer/operation references or APK details into the C++ table.
+export function compareDeviceHandoff(plan,device,lines,receipt){
+  check(device&&digest(device.acceptedEvidenceSHA256)===plan.evidenceSHA256,'ACCEPTED_EVIDENCE');
+  const comparison=sha(Buffer.concat([Buffer.from('YNX2-EVIDENCE-COMPARISON/v1\n'),lines]));
+  check(comparison===digest(device.comparisonSHA256)&&comparison!==plan.evidenceSHA256,'DEVICE_COMPARISON');
+  check(sha(receipt)===digest(device.enrollmentReceiptSHA256)&&
+    device.enrollmentReceiptSHA256!==plan.evidenceSHA256,'ENROLLMENT_RECEIPT_PIN');
+  const parts=lines.toString('latin1').split('\n');
+  check(parts.length===5&&parts[4]==='','EVIDENCE_LINES');
+  function line(i,domain,count){
+    const [tag,...values]=parts[i].split(' ');
+    check(tag===domain&&values.length===count,'EVIDENCE_FIELDS');
+    return values;
+  }
+  const [level,build,signer,issuer,reviewer,deployment]=line(0,'YNX2-RELEASE',6);
+  line(1,'YNX2-ORIGINAL',3).forEach(digest);
+  const evidence=line(2,'YNX2-EVIDENCE',5).map(digest);
+  const [approval,floor]=line(3,'YNX2-AUTH-COMPARE',2);
+  check(['2','3'].includes(level)&&['1','2','3'].includes(floor)&&
+    Math.max(2,Number(floor))===plan.minimumProtection&&Number(level)<=plan.minimumProtection,'DEVICE_FLOOR');
+  check(digest(approval)===plan.androidApprovalSpkiSHA256&&digest(deployment)===plan.deployment&&
+    new Set([digest(issuer),digest(reviewer),approval]).size===3,'DEVICE_BINDING');
+  check(digest(signer)===plan.signer&&BigInt(decimal(build,2100000000n))<BigInt(plan.build),'DEVICE_UPGRADE');
+
+  // This is the exact independently compared record, not the wrapper or a
+  // re-issued receipt. Historical builds must not use today's moving lab floor.
+  const record=JSON.parse(receipt.toString('utf8'));
+  check(Buffer.from(JSON.stringify(record)+'\n').equals(receipt)&&
+    record.format==='YNX-ANDROID-ENROLLMENT-COMPARISON/v1'&&record.package===plan.applicationId&&
+    record.variant==='release'&&record.versionName==='1.0.'+build+'-testnet-preview-custody'&&
+    record.build===build&&record.signer===signer&&record.apkSHA256===evidence[1],'ORIGINAL_APK');
+  const {auth,review,enrollment}=record;
+  check(auth?.scope==='uncommissioned'&&auth.variant==='release'&&auth.build===build&&
+    auth.reviewedRows===0&&auth.deviceRegistration===false&&auth.authenticatedDispatch===false&&
+    auth.releaseQualified===false,'ORIGINAL_ZERO_ROWS');
+  const minimum=Number(level);
+  check(review?.releaseSHA256===sha(Buffer.from(parts[0]+'\n','ascii'))&&review.build===build&&
+    review.minimum===minimum&&review.deployment===deployment&&review.signer===signer&&
+    review.issuer===issuer&&review.reviewer===reviewer&&review.issuerAssetSHA256===plan.issuerAssetSHA256&&
+    enrollment?.mode==='v2'&&enrollment.minimum===minimum&&enrollment.spkiSha256===issuer&&
+    enrollment.sha256===plan.issuerAssetSHA256,'ORIGINAL_ISSUER');
+  return Object.freeze({issuer,minimum});
+}
+
+function reviewedDevice(plan){
+  const {path,device}=reviewedBuild;
+  check(device,'NO_REVIEWED_DEVICE_HANDOFF');
+  return compareDeviceHandoff(plan,device,read(path+'.device-pins',2048,true),
+    read(path+'.enrollment-record',65536,true));
+}
+
 // Only a separately reviewed toolchain may consume a protected row file.
 // An NDK version string alone cannot authenticate caller-supplied executables.
 function checkCompiler(bin){
@@ -203,6 +256,7 @@ export function signedOriginalDigest(build, signer) {
   compareManifest(raw,manifestSHA256);
   const row=validate(raw);
   check(row.build===String(build)&&row.signer===digest(signer),'RELEASE_TARGET');
+  reviewedDevice(row);
   const holder=path+'.package-'+row.build+'.sha256';
   const expected=read(holder,65,true);
   check(expected.length===65&&expected[64]===10,'SIGNED_PACKAGE_DIGEST');
@@ -218,11 +272,12 @@ export function openReviewedBuild(){
     const comparison=compareManifest(raw,manifestSHA256);
     check(comparison.headerSHA256===digest(headerSHA256),'HEADER_PIN');
     const p=validate(raw);
+    const device=reviewedDevice(p);
     const now=Date.now();
     check(started>=p.from*1000&&now>=started&&Math.max(now,started+performance.now()-tick)<p.until*1000,'RELEASE_EXPIRED');
-    return {p,comparison};
+    return {p,comparison,device};
   };
-  const {p,comparison}=load();
+  const {p,comparison,device}=load();
   return {comparison:Object.freeze(comparison),header:header(p),checkCompiler,recheck(){load();},
     checkTarget({variant,build,signer,issuerAsset}){
       check(variant==='release'&&String(build)===p.build&&signer===p.signer,'RELEASE_TARGET');
@@ -231,6 +286,7 @@ export function openReviewedBuild(){
       const match=/^YNX2-ISSUER ([23]) (3059301306072a8648ce3d020106082a8648ce3d03010703420004[0-9a-f]{128})\n$/.exec(asset.toString('latin1'));
       check(match&&Number(match[1])<=p.minimumProtection,'ISSUER_LEVEL');
       const der=Buffer.from(match[2],'hex');
+      check(Number(match[1])===device.minimum&&sha(der)===device.issuer,'DEVICE_ISSUER');
       const key=createPublicKey({key:der,format:'der',type:'spki'});
       check(key.export({type:'spki',format:'der'}).equals(der)&&sha(der)!==p.androidApprovalSpkiSHA256,'DEVICE_KEY_ROLE');
     }};
