@@ -4,6 +4,8 @@ import {readFileSync} from "node:fs";
 import ts from "typescript";
 import {WalletOperationLifecycle} from "../security/operationLifecycle";
 import {ModalActionGate} from "./modalActionGate";
+import {readWalletPayLocalRecords} from "./walletPayLocalRecovery";
+import {walletPayLocalRecoveryCopy} from "./walletPayLocalRecoveryCopy";
 import {walletAppFlowCopy} from "../i18n/appFlowCopy";
 import {SUPPORTED_LOCALES,type WalletLocale} from "../i18n/i18n";
 const source=readFileSync(new URL("../../App.tsx",import.meta.url),"utf8");
@@ -19,7 +21,7 @@ function harness(name:typeof names[number],retained:any=null,initialRecords:any[
   const calls:Array<{kind:string;args:any[];resolve:(value:any)=>void;reject:(error:Error)=>void}>=[];let index=0;
   const read=(kind:string)=>(...args:any[])=>new Promise((resolve,reject)=>calls.push({kind,args,resolve,reject}));
   const localeContext={},integrationContext={};
-  const context={offlineQA,ModalActionGate,walletAppFlowCopy,useWalletOperations:()=>operations,useContext:(value:unknown)=>value===localeContext?locale:null,WalletLocaleContext:localeContext,WalletSignedPayIntegrationContext:integrationContext,
+  const context={walletPayLocalRecoveryCopy,readWalletPayLocalRecords,offlineQA,ModalActionGate,walletAppFlowCopy,useWalletOperations:()=>operations,useContext:(value:unknown)=>value===localeContext?locale:null,WalletLocaleContext:localeContext,WalletSignedPayIntegrationContext:integrationContext,
     useMemo:(factory:()=>unknown)=>factory(),useEffect:(effect:()=>void|(()=>void))=>effects.push(effect),
     useState:(initial:any)=>{const position=index++;state[position]=name==="WalletPayHistoryModal"&&position===5?retained:position===0&&name!=="WalletLegacyInvoiceReferenceModal"?initialRecords:initial;return[state[position],(value:any)=>{state[position]=typeof value==="function"?value(state[position]):value}]},
     nativeOutbox:{history:read("history"),read:read("journal")},walletPayFlow:{findReceipt:read("find"),recovery:read("recovery"),history:read("receipts"),checkOriginal:read("check"),acknowledgeSettled:read("done")},
@@ -58,9 +60,10 @@ for(const name of names){
 test("receipt check and archive share the read single-flight gate",async()=>{
   for(const mode of ["check","done"]){
     const h=harness("WalletPayHistoryModal",{hash:"controlled-hash",actions:["check","done"]});
+    const initial=h.handlers.load(false);h.calls[0]!.resolve({hash:"controlled-hash",actions:["check","done"]});await Promise.resolve();h.calls[1]!.resolve({receipts:[],nextCursor:null});await initial;
     const pending=h.handlers.recover(mode);await h.handlers.recover(mode);await h.handlers.load(false);
-    assert.equal(h.calls.length,1);assert.equal(h.calls[0]!.kind,mode);
-    h.handlers.dismiss();h.calls[0]!.resolve(null);await pending;assert.equal(h.calls.length,1);h.unmount();
+    assert.equal(h.calls.length,3);assert.equal(h.calls[2]!.kind,mode);
+    h.handlers.dismiss();h.calls[2]!.resolve(null);await pending;assert.equal(h.calls.length,3);h.unmount();
   }
 });
 test("Pay receipt page returning after account change cannot append or replace retained records",async()=>{
@@ -73,11 +76,13 @@ test("Pay receipt page returning after account change cannot append or replace r
 test("repeated Pay receipt page is rejected without duplicating the original receipt",async()=>{
   const saved={binding:{hash:"original"}},h=harness("WalletPayHistoryModal",null,[saved]),pending=h.handlers.load(true);
   h.calls[0]!.resolve(null);await Promise.resolve();h.calls[1]!.resolve({receipts:[saved],nextCursor:"original"});await pending;
-  assert.deepEqual(h.state[0],[saved]);assert.match(h.state[4],/could not be verified/);assert.equal(h.state[3],false);h.unmount();
+  assert.deepEqual(h.state[0],[saved]);assert.match(h.state[4],/could not all be checked/);assert.equal(h.state[3],false);h.unmount();
 });
 for(const name of names)test(`${name} releases a failed action for an explicit retry`,async()=>{
-  const h=harness(name),first=h.handlers.load(false);h.calls[0]!.reject(Error("read unavailable"));await first;
-  const next=h.handlers.load(false);assert.equal(h.calls.length,2);h.handlers.dismiss();h.calls[1]!.resolve(null);await next;h.unmount();
+  const h=harness(name),first=h.handlers.load(false);h.calls[0]!.reject(Error("read unavailable"));
+  if(name==="WalletPayHistoryModal"){await Promise.resolve();h.calls[1]!.reject(Error("receipt read unavailable"));}
+  await first;
+  const next=h.handlers.load(false);const nextIndex=name==="WalletPayHistoryModal"?2:1;assert.equal(h.calls.length,nextIndex+1);h.handlers.dismiss();h.calls[nextIndex]!.resolve(null);await next;h.unmount();
 });
 
 test("actual composed history and invoice error handlers use the selected locale in all twelve languages",async()=>{
@@ -88,8 +93,10 @@ test("actual composed history and invoice error handlers use the selected locale
   };
   for(const name of names)for(const locale of SUPPORTED_LOCALES){
     const h=harness(name,null,[],locale),pending=h.handlers.load(false);
-    h.calls[0]!.reject(Error("controlled unavailable"));await pending;
-    assert.equal(h.state[name==="WalletLegacyInvoiceReferenceModal"?2:4],walletAppFlowCopy(locale,messages[name]),name+": "+locale);
+    h.calls[0]!.reject(Error("controlled unavailable"));
+    if(name==="WalletPayHistoryModal"){await Promise.resolve();h.calls[1]!.reject(Error("controlled receipt unavailable"));}
+    await pending;
+    assert.equal(h.state[name==="WalletLegacyInvoiceReferenceModal"?2:4],name==="WalletPayHistoryModal"?walletPayLocalRecoveryCopy(locale):walletAppFlowCopy(locale,messages[name]),name+": "+locale);
     h.unmount();
   }
 });
@@ -141,4 +148,21 @@ test("local Pay receipt lookup shares the original-account gate and discards lat
     else assert.equal(h.state[4],null);
     assert.equal(h.calls.length,1);h.unmount();
   }
+});
+
+test("Pay history still reads saved receipts after an unreadable retained original",async()=>{
+  const saved={binding:{hash:"archived-original"}},h=harness("WalletPayHistoryModal",{hash:"stale-retained",actions:["done"]});
+  const pending=h.handlers.load(false);h.calls[0]!.reject(Error("original unknown"));await Promise.resolve();
+  assert.equal(h.calls.length,2);assert.equal(h.calls[1]!.kind,"receipts");
+  h.calls[1]!.resolve({receipts:[saved],nextCursor:null});await pending;
+  assert.deepEqual(h.state[0],[saved]);assert.equal(h.state[5],null);assert.equal(h.state[9],true);
+  assert.match(h.state[4],/do not pay again/);assert.equal(h.state[3],false);h.unmount();
+});
+
+test("stale Pay completion callbacks cannot archive after a partial read or before any verified read",async()=>{
+  const retained={hash:"original",actions:["done"]},h=harness("WalletPayHistoryModal",retained);
+  await h.handlers.recover("done");assert.equal(h.calls.length,0);
+  const initial=h.handlers.load(false);h.calls[0]!.resolve(retained);await Promise.resolve();h.calls[1]!.resolve({receipts:[],nextCursor:null});await initial;
+  const refresh=h.handlers.load(false);h.calls[2]!.reject(Error("original unavailable"));await Promise.resolve();h.calls[3]!.resolve({receipts:[],nextCursor:null});await refresh;
+  await h.handlers.recover("done");assert.equal(h.calls.length,4);assert.equal(h.state[5],null);assert.equal(h.state[9],true);h.unmount();
 });

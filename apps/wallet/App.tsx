@@ -39,6 +39,8 @@ import { walletConnectPermissionLabel } from "./src/walletConnect/permissionPres
 import { walletConnectAddressOnlyCopy } from "./src/walletConnect/addressOnlyPresentation";
 import { offerWalletConnectDeepLink } from "./src/walletConnect/inbox";
 import { WalletPayFlow, type WalletPayReceipt } from "./src/state/walletPayFlow";
+import { readWalletPayLocalRecords } from "./src/state/walletPayLocalRecovery";
+import { walletPayLocalRecoveryCopy } from "./src/state/walletPayLocalRecoveryCopy";
 import type { WalletPayReview } from "./src/state/walletPayReview";
 import { ModalActionGate } from "./src/state/modalActionGate";
 import { WalletSignedPayFlow, type SignedPayRecovery } from "./src/state/walletSignedPayFlow";
@@ -1214,8 +1216,10 @@ function WalletPayHistoryModal({account,close}:{account:WalletAccount;close:()=>
   const [recovery,setRecovery]=useState<WalletPayReview|null>(null);
   const [signedHistory,setSignedHistory]=useState(false);
   const [reference,setReference]=useState(""),[found,setFound]=useState<WalletPayReceipt|null>(null);
+  const [recordsIncomplete,setRecordsIncomplete]=useState(false);
+  const recordsState=useMemo(()=>({complete:false}),[account.account,scope]);
   const c=(en:string,_zh:string)=>walletAppFlowCopy(locale,en);
-  const dismiss=()=>{gate.close();scope.cancel();close()};
+  const dismiss=()=>{recordsState.complete=false;gate.close();scope.cancel();close()};
   const find=async(input:string)=>{
     const action=gate.acquire();if(!action)return;
     let lease:WalletOperationLease|undefined;
@@ -1231,27 +1235,46 @@ function WalletPayHistoryModal({account,close}:{account:WalletAccount;close:()=>
       const owns=action.finish();if(owns&&(!lease||lease.ownsScope()))setBusy(false);lease?.finish();
     }
   };
-  const load=async(more:boolean)=>{const action=gate.acquire();if(!action)return;let lease:WalletOperationLease|undefined;setBusy(true);setError(null);setFound(null);setReference("");try{lease=scope.begin({account:account.account});const retained=await walletPayFlow.recovery(account.account,lease.assert);lease.assert();setRecovery(retained);const page=await walletPayFlow.history(account.account,lease.assert,more?cursor:null,10);lease.assert();if(more&&page.receipts.some(item=>receipts.some(prior=>prior.binding.hash===item.binding.hash)))throw new Error("Repeated receipt page");setReceipts(previous=>more?[...previous,...page.receipts]:page.receipts);setCursor(page.nextCursor);setLoaded(true)}catch{if(action.isCurrent()&&(!lease||lease.isCurrent()))setError(c("Saved receipts could not be verified. Original records are kept; this does not permit paying again.","暂时无法核对已保存收据。原记录仍被保留，不代表可以重新付款。"))}finally{const owns=action.finish();if(owns&&(!lease||lease.ownsScope()))setBusy(false);lease?.finish()}};
+  const load=async(more:boolean)=>{
+    const action=gate.acquire();if(!action)return;
+    let lease:WalletOperationLease|undefined;setBusy(true);setError(null);setFound(null);setReference("");setRecordsIncomplete(true);recordsState.complete=false;setRecovery(null);
+    try{
+      lease=scope.begin({account:account.account});
+      const guard=()=>{lease!.assert();if(!action.isCurrent())throw Error("PAY_HISTORY_VIEW_CLOSED")};
+      const result=await readWalletPayLocalRecords(walletPayFlow,account.account,guard,more?cursor:null,more?receipts:[]);guard();
+      setRecovery(result.recovery.status==="verified"?result.recovery.value:null);
+      if(result.history.status==="verified"){
+        const page=result.history.value;setReceipts(previous=>more?[...previous,...page.receipts]:page.receipts);setCursor(page.nextCursor);setLoaded(true);
+      }
+      recordsState.complete=result.complete;setRecordsIncomplete(!result.complete);
+      if(!result.complete)setError(walletPayLocalRecoveryCopy(locale));
+    }catch{if(action.isCurrent()&&(!lease||lease.isCurrent()))setError(c("Saved receipts could not be verified. Original records are kept; this does not permit paying again.","暂时无法核对已保存收据。原记录仍被保留，不代表可以重新付款。"))}
+    finally{const owns=action.finish();if(owns&&(!lease||lease.ownsScope()))setBusy(false);lease?.finish()}
+  };
   useEffect(()=>{setFound(null);setReference("");setRecovery(null);setReceipts([]);setCursor(null);setLoaded(false);void load(false);return()=>scope.cancel()},[account.account,scope]);
-  const recover=async(mode:"check"|"done")=>{if(offlineQA||!recovery?.hash||!recovery.actions.includes(mode))return;const action=gate.acquire();if(!action)return;const reviewedHash=recovery.hash;let lease:WalletOperationLease|undefined;setBusy(true);setError(null);setFound(null);setReference("");try{lease=scope.begin({account:account.account});
+  const recover=async(mode:"check"|"done")=>{if(offlineQA||!recordsState.complete||!recovery?.hash||!recovery.actions.includes(mode))return;const action=gate.acquire();if(!action)return;const reviewedHash=recovery.hash;recordsState.complete=false;setRecordsIncomplete(true);let lease:WalletOperationLease|undefined;setBusy(true);setError(null);setFound(null);setReference("");try{lease=scope.begin({account:account.account});
     if(mode==="check")await walletPayFlow.checkOriginal(account.account,chainClient(),lease.assert,recovery);
     else await walletPayFlow.acknowledgeSettled(account.account,reviewedHash,lease.assert);
-    lease.assert();const retained=await walletPayFlow.recovery(account.account,lease.assert);lease.assert();setRecovery(retained);
-    const page=await walletPayFlow.history(account.account,lease.assert,null,10);lease.assert();setReceipts(page.receipts);setCursor(page.nextCursor);setLoaded(true);
+    const guard=()=>{lease!.assert();if(!action.isCurrent())throw Error("PAY_HISTORY_VIEW_CLOSED")};guard();
+    const result=await readWalletPayLocalRecords(walletPayFlow,account.account,guard);guard();
+    setRecovery(result.recovery.status==="verified"?result.recovery.value:null);
+    if(result.history.status==="verified"){const page=result.history.value;setReceipts(page.receipts);setCursor(page.nextCursor);setLoaded(true)}
+    recordsState.complete=result.complete;setRecordsIncomplete(!result.complete);
+    if(!result.complete)setError(walletPayLocalRecoveryCopy(locale));
   }catch{if(action.isCurrent()&&(!lease||lease.isCurrent()))setError(c("Recovery could not be verified. Keep the original payment and try again; no replacement was signed.","恢复结果暂时无法核对。请保留原付款后重试，未签署替代交易。"))}finally{const owns=action.finish();if(owns&&(!lease||lease.ownsScope()))setBusy(false);lease?.finish()}};
   return <Modal visible transparent animationType={MODAL_ANIMATION} onRequestClose={dismiss}><Sheet title={c("Pay payment receipts","Pay 付款收据")} close={dismiss}>
     <ReviewRow label={c("Account","账户")} value={account.account}/><InfoCard title={c("Verified records on this device","本设备经核对的记录")} body={c("Every listed receipt binds the original signed transfer, local durability checkpoint and matching invoice settlement. A local checkpoint is not consensus finality. Records on other devices are not implied.","每张收据均绑定原签名交易、本地持久性检查点和相符的发票结算。本地检查点不代表共识最终确认，也不代表其他设备的记录。")}/>
     {recovery?<View style={styles.auditRow}><Text style={styles.infoTitle}>{c("Retained payment recovery","保留付款恢复")}</Text><ReviewRow label={c("Invoice / merchant","发票 / 商家")} value={`${recovery.invoice.id}\n${recovery.invoice.merchant}`}/><ReviewRow label={c("Recipient","收款地址")} value={recovery.invoice.payoutAddress}/><ReviewRow label={c("Amount / fee","金额 / 手续费")} value={`${recovery.invoice.amount} / 1 YNXT`}/><ReviewRow label={c("Original transaction","原交易")} value={recovery.hash!}/>
       {recovery.state==="settlement_unknown"?<Text accessibilityRole="alert" style={styles.error}>{c("Settlement outcome unknown. Keep the original transaction. Do not pay again.","结算结果未知。请保留原交易，勿重复付款。")}</Text>:
       <InfoCard title={c(recovery.state==="settled"?"Settlement verified":recovery.state==="settlement_pending"?"Settlement still required":recovery.state==="original_unavailable"?"Original journal unavailable":"Original transfer unconfirmed",recovery.state==="settled"?"结算已核对":recovery.state==="settlement_pending"?"仍需核对结算":recovery.state==="original_unavailable"?"原交易日志不可用":"原交易尚未确认")} body={offlineQA?walletDashboardCopy(locale,"localOnly"):c(recovery.state==="settled"?"Review this exact invoice and hash before saving its receipt. Archiving releases the retained journal only after the receipt is stored and verified.":recovery.state==="settlement_pending"?"Native durability alone is not invoice settlement. The original payment remains protected; settlement submission awaits the trusted Pay account-session integration.":"Keep this original payment. Checking reads its original hash only; it does not sign, resend, replace or settle a payment.",recovery.state==="settled"?"请核对这张发票和原交易哈希，再保存收据。仅在收据保存并核对后，归档才会释放保留日志。":recovery.state==="settlement_pending"?"原生交易持久性不等于发票结算。原付款仍受保护；结算提交等待可信 Pay 账户会话接入。":"请保留原付款。查询只读取原交易哈希，不签名、重发、替换或结算付款。")}/>}
-      {!offlineQA&&recovery.actions.includes("check")?<Button label={c("Check original payment","查询原付款")} disabled={busy} onPress={()=>void recover("check")}/>:null}{!offlineQA&&recovery.actions.includes("done")?<Button label={c("Save reviewed receipt and finish","保存已核对收据并完成")} disabled={busy} onPress={()=>void recover("done")}/>:null}
+      {!offlineQA&&!recordsIncomplete&&recovery.actions.includes("check")?<Button label={c("Check original payment","查询原付款")} disabled={busy} onPress={()=>void recover("check")}/>:null}{!offlineQA&&recovery.actions.includes("done")?<Button label={c("Save reviewed receipt and finish","保存已核对收据并完成")} disabled={busy} onPress={()=>void recover("done")}/>:null}
     </View>:null}
     <Text style={styles.fieldLabel}>{c("Invoice ID, link or original transaction hash","发票号、发票链接或原交易哈希")}</Text>
     <TextInput accessibilityLabel={c("Invoice ID, link or original transaction hash","发票号、发票链接或原交易哈希")}
       style={styles.input} autoCorrect={false} autoCapitalize="none" editable={!busy} value={reference}
       onChangeText={value=>{setReference(value);setFound(null);setError(null)}}/>
     <SecondaryButton label={c("Find receipt on this device","在本机查找收据")} disabled={busy||!reference} onPress={()=>void find(reference)}/>
-    {!reference&&!recovery&&!error&&loaded&&receipts.length===0?<Text style={styles.sheetText}>{c("No saved payment receipts for this account on this device.","本设备尚无此账户的已保存付款收据。")}</Text>:null}
+    {!reference&&!recovery&&!error&&!recordsIncomplete&&loaded&&receipts.length===0?<Text style={styles.sheetText}>{c("No saved payment receipts for this account on this device.","本设备尚无此账户的已保存付款收据。")}</Text>:null}
     {(found?[found]:reference?[]:receipts).map(receipt=><View key={receipt.binding.hash} style={styles.auditRow}><Text style={styles.infoTitle}>{receipt.binding.invoice.merchant}</Text><ReviewRow label={c("Invoice","发票")} value={receipt.binding.invoice.id}/><ReviewRow label={c("Recipient","收款地址")} value={receipt.binding.invoice.payoutAddress}/><ReviewRow label={c("Amount / fee","金额 / 手续费")} value={`${receipt.binding.invoice.amount} / 1 YNXT`}/><ReviewRow label={c("Original transaction","原交易")} value={receipt.binding.hash}/><ReviewRow label={c("Settlement","结算")} value={receipt.binding.settlement!.id}/><ReviewRow label={c("Time","时间")} value={formatDateTime(locale,receipt.binding.settlement!.createdAt)}/></View>)}
     {error?<Text accessibilityRole="alert" style={styles.error}>{error}</Text>:null}<Button label={c(busy?"Reading receipts…":loaded?"Refresh receipts":"Read saved receipts",busy?"正在读取收据…":loaded?"刷新收据":"读取已保存收据")} disabled={busy} onPress={()=>void load(false)}/>{!reference&&cursor?<SecondaryButton label={c("Older receipts","更早的收据")} disabled={busy} onPress={()=>void load(true)}/>:null}
     {!offlineQA&&integration?<SecondaryButton label={c("Signed Pay receipts and recovery","签名 Pay 收据与恢复")} disabled={busy} onPress={()=>setSignedHistory(true)}/>:null}
