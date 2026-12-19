@@ -253,20 +253,27 @@ internal class EnrollmentStore private constructor(
         Inspection(Selection(ticket, hasKey), null)
     }
 
-    fun reserveGeneration(ticket: DeviceChallenge, envelope: ByteArray?, foreground: () -> Boolean) {
+    fun reserveGeneration(ticket: DeviceChallenge, envelope: ByteArray?, requireCurrent: () -> Unit) {
         synchronized(guard) {
-            check(foreground() && ticket.live(now()))
+            requireCurrent()
+            check(ticket.live(now()))
             val current = selection()
             if (issuer != null) {
                 check(current == null)
                 val bytes = checkNotNull(envelope)
                 val verified = checkedReply(issuer, version, signer, originalRequest(false), savedReply(), bytes, now())
-                check(verified.level == ticket.level && verified.value.contentEquals(ticket.value))
+                check(verified.level == ticket.level && verified.value.contentEquals(ticket.value) &&
+                    verified.issued == ticket.issued && verified.expires == ticket.expires)
+                check(installation(ctx) == Installation(version, signer))
+                // Recheck after Keystore, file and signature reads. A new
+                // challenge file is already a non-retryable effect.
+                requireCurrent()
                 reserve(challenge, bytes)
             } else {
                 check(current != null && !current.existing && current.ticket === ticket && envelope == null)
             }
-            check(foreground() && !keyStore().containsAlias(ALIAS))
+            check(!keyStore().containsAlias(ALIAS))
+            requireCurrent()
             reserve(claim, digest(ticket.value))
         }
     }

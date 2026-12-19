@@ -45,3 +45,25 @@ test("unconfigured upgrades observe only fixed owner-held file metadata, without
   assert.doesNotMatch(body,/keyStore\(|inputStream\(|openInputStream|readAllBytes|reserve\(|Os\.open|Os\.write|\.delete\(/);
   assert.match(read("ApprovalReadiness.kt"),/putString\("enrollmentRecords", EnrollmentStore\.recordPresence\(host\)\)/);
 });
+
+test("hardware generation rechecks the actual signed level and live device before each irreversible boundary", () => {
+  const activity = read("ApprovalEnrollmentActivity.kt");
+  const method = activity.slice(activity.indexOf("private fun prepare(ticket:"));
+  const fresh = method.slice(method.indexOf("if (!existing)"), method.indexOf("val original = checkNotNull(store.selection())"));
+  assert.match(fresh, /EnrollmentGeneration\(ticket, store\.issuer, foreground, ::now, ::supported\)\s*\{\s*requireRequestDevice\(this, it\)/);
+  const first = fresh.indexOf("generation.requireCurrent()");
+  const init = fresh.indexOf("generator.initialize(");
+  const claim = fresh.indexOf("store.reserveGeneration(ticket, envelope, generation::requireCurrent)");
+  const noAlias = fresh.indexOf("check(!ks.containsAlias(ALIAS))", claim);
+  const gate = fresh.indexOf("generation.requireCurrent()", noAlias);
+  const create = fresh.indexOf("generator.generateKeyPair()");
+  assert.ok(first >= 0 && first < init && init < claim && claim < noAlias && noAlias < gate && gate < create);
+  assert.ok(fresh.indexOf("generation.requireCurrent()", create) > create);
+  assert.equal(method.match(/generateKeyPair\(\)/g)?.length, 1);
+  assert.doesNotMatch(method.slice(method.indexOf("val original = checkNotNull(store.selection())")), /requireRequestDevice|reserveGeneration|generateKeyPair/);
+  const store = read("EnrollmentStore.kt");
+  const reserve = store.slice(store.indexOf("fun reserveGeneration("));
+  assert.match(reserve, /requireCurrent\(\)\s*reserve\(challenge, bytes\)/);
+  assert.match(reserve, /requireCurrent\(\)\s*reserve\(claim, digest\(ticket.value\)\)/);
+  assert.doesNotMatch(reserve, /\.delete|\.rename|\.remove/);
+});

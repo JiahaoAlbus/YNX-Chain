@@ -235,13 +235,22 @@ class ApprovalEnrollmentActivity : Activity() {
             message.append("\n\n请求未生效或已过期 / Request not active or expired")
             return
         }
-        if (!existing && !supported(ticket.level)) {
-            message.append("\n\n本机不支持挑战所需的保护条件。请联系原签发方。\nChallenge protection unavailable. Contact the issuer.")
+        if (!existing && !runCatching {
+                store.issuer?.let { requireRequestDevice(this, it) }
+                supported(ticket.level)
+            }.getOrDefault(false)) {
+            message.append("\n\n请检查安全锁屏、强生物识别及挑战要求的硬件。保留原申请并向签发方核对。\nCheck screen lock, strong biometrics and required hardware. Keep the original request and check with the issuer.")
             return
         }
         button(action, if (existing) "查看原证明 / Read proof" else "准备设备证明 / Prepare proof") {
             val startEpoch = epoch
-            runTask(conflict, { prepare(ticket, envelope, existing) { active && epoch == startEpoch } }) { result ->
+            val failure = if (existing) conflict else
+                "设备条件或原申请无法核实，准备结果未知。请保留资料，联系原签发方，勿重置或重办。\nDevice or request could not be verified. Outcome unknown. Keep the records and contact the issuer. Do not reset or reapply."
+            runTask(failure, { prepare(ticket, envelope, existing) { active && epoch == startEpoch } }) { result ->
+                if (!active || epoch != startEpoch || !hasWindowFocus()) {
+                    show(failure)
+                    return@runTask
+                }
                 proof = result.second
                 show("原审批公钥摘要。证书包含设备信息，仅交独立签发方核验，尚未授予权限。\nApproval key fingerprint. Certificates contain device information. Share only with the issuer. No authority granted.\n\n" + result.first)
                 button(action, "保存公开证明 / Save certificate chain") { choose(SAVE_CHAIN) }
@@ -324,8 +333,11 @@ class ApprovalEnrollmentActivity : Activity() {
         check(!requestOnly && Build.VERSION.SDK_INT >= 28 && foreground())
         val ks = keyStore()
         if (!existing) {
+            val generation = EnrollmentGeneration(ticket, store.issuer, foreground, ::now, ::supported) {
+                requireRequestDevice(this, it)
+            }
             check(!ks.containsAlias(ALIAS))
-            check(ticket.live(now()) && supported(ticket.level))
+            generation.requireCurrent()
             val builder = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
                 .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                 .setDigests(KeyProperties.DIGEST_SHA256)
@@ -337,9 +349,11 @@ class ApprovalEnrollmentActivity : Activity() {
             }
             val generator = KeyPairGenerator.getInstance("EC", "AndroidKeyStore")
             generator.initialize(builder.build())
-            store.reserveGeneration(ticket, envelope, foreground)
-            check(!ks.containsAlias(ALIAS) && ticket.live(now()) && foreground())
+            store.reserveGeneration(ticket, envelope, generation::requireCurrent)
+            check(!ks.containsAlias(ALIAS))
+            generation.requireCurrent()
             generator.generateKeyPair()
+            generation.requireCurrent()
         }
         val original = checkNotNull(store.selection())
         check(original.existing && original.ticket.level == ticket.level &&
