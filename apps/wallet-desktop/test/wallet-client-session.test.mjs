@@ -112,6 +112,35 @@ function publicRequest(t){
     scopes:['account:read']},at);
   return {dir,safe,at,deviceId,binding,application,registrationOriginal,request};
 }
+import {inspectWalletClientOriginalDATA,readWalletCurrent} from '../src/wallet-v4-current.mjs';
+
+test('the V4 journal cannot replace a selected completion before inspection or a current read',only,async t=>{
+  const {registrationOriginal,request,at}=publicRequest(t);
+  const requestDigest=productSessionRequestDigest(pinned,request,at);
+  const row={request,registrationOriginal,completionSubmission:{responseOriginal:'public original'}};
+  const expectedOriginal=canonicalJSON(row);
+  let reads=0,checks=0;
+  const assertCurrent=()=>{checks++;};
+  const store={async readSessionOriginal(a,key,check){
+    assert.equal(a,account);
+    assert.equal(key,requestDigest);
+    check();reads++;
+    return {...row,completionSubmission:{responseOriginal:'a different original'}};
+  }};
+  // No proof acquisition, storage access or device challenge is needed to
+  // identify substitution. This comparison precedes parsing the next row.
+  await assert.rejects(inspectWalletClientOriginalDATA(store,account,requestDigest,assertCurrent,expectedOriginal),
+    {code:'WALLET_V4_ORIGINAL_CHANGED'});
+  assert.equal(reads,1);
+  const controller=new AbortController();
+  await assert.rejects(readWalletCurrent({store,account,requestDigest,assertCurrent,expectedOriginal,
+    signal:controller.signal,storage:{get(){assert.fail('no session storage read');}}}),
+    {code:'WALLET_V4_ORIGINAL_CHANGED'});
+  assert.equal(reads,2);
+  assert.ok(checks>=6);
+  assert.equal(controller.signal.aborted,false);
+});
+
 import {registerHooks} from 'node:module';
 import {DesktopKeyLifecycle} from '../src/key-lifecycle.mjs';
 test('separate Main IPCs borrow a current selection, never a completed guard or signing permission',
@@ -143,15 +172,34 @@ test('separate Main IPCs borrow a current selection, never a completed guard or 
   inbox.claim('request',application.operationId,application.original);
   inbox.claim('receipt',application.operationId,canonicalJSON({version:1,operationId:application.operationId,digest:application.digest,received:true}));
   const vault={authorization:lifecycle,readWalletApplicationBinding:async()=>({deviceId,publicBinding:binding})};
-  const session='PUBLIC-no-credential';
-  const client=create({vault,profilePath:dir,safe,checkInstallation(){},store:{async readSessionOriginal(){
-    return {request,registrationOriginal,completionSubmission:{responseOriginal:session}};
+  // Public selection data at the isolated observer boundary. These are
+  // account PQ keys. The registered device uses its own, different pair.
+  const accountAuthorization={canonicalOwner:account,networkId:clientNetwork,pkA:publicOnly.pkA,pkB:publicOnly.pkB};
+  const data={account:application.body.identity.account,deviceId,accountAuthorization,requestDigest:key};
+  const session=canonicalJSON(data);
+  let returned=session,attempts=0;
+  const client=create({vault,profilePath:dir,safe,checkInstallation(){},finalization:{
+    async finalizeWalletOriginal(){attempts++;throw Error('PUBLIC crossed the device boundary');}
+  },store:{async readSessionOriginal(){
+    return {request,registrationOriginal,completionSubmission:{responseOriginal:returned}};
   }}});
   const ledger=walletDeviceLedger(dir,safe);
   let prior;
   await lifecycle.run(async g=>{
     await client.remember({requestOriginal:canonicalJSON(request),requestDigest:key,registrationOriginal,account,
       networkId:clientNetwork,assertCurrent:g.assert});
+  });
+  for(const slot of ['pkA','pkB']){
+    await t.test('different '+slot+' on the same account cannot enter finalization',async()=>{
+      const registered=JSON.parse(registrationOriginal);
+      returned=canonicalJSON({...data,accountAuthorization:{...accountAuthorization,[slot]:registered[slot]}});
+      await assert.rejects(lifecycle.run(()=>client.manage('finish',key)),{code:'WALLET_CLIENT_ACCOUNT_PAIR_CHANGED'});
+      assert.equal(attempts,0);
+      assert.equal(await lifecycle.run(async g=>(await ledger.load(key,g)).row.phase),'review');
+    });
+  }
+  returned=session;
+  await lifecycle.run(async g=>{
     const saved=await ledger.load(key,g),pending=await ledger.transition(saved,'finalizing',session,g);
     await ledger.transition(pending,'bound',session,g);
   });

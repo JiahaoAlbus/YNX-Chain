@@ -42,7 +42,7 @@ function installed(){
     fail('WALLET_V4_REGISTRY_NOT_SUPPLIED');
   return productPlatformBinding(registry,'wallet','macos');
 }
-async function original(store,account,requestDigest,guard){
+async function original(store,account,requestDigest,guard,expectedOriginal){
   guard();
   if(typeof account!=='string'||!/^0x[0-9a-f]{40}$/.test(account)||
      typeof requestDigest!=='string'||!(/^[a-f0-9]{64}$/).test(requestDigest)||
@@ -51,6 +51,9 @@ async function original(store,account,requestDigest,guard){
   const value=await store.readSessionOriginal(account,requestDigest,guard);
   guard();
   if(!value)fail('WALLET_V4_ORIGINAL_MISSING');
+  // Keep a wallet selection on one immutable original through every read.
+  // Historical callers can inspect a row without making a live selection.
+  if(expectedOriginal!==undefined&&canonicalJSON(value)!==expectedOriginal)fail('WALLET_V4_ORIGINAL_CHANGED');
   const row=parseSessionOriginal(value),c=row.completionSubmission;
   // V3 denotes the desktop journal schema. The protocol MUST be V4.
   if(row.version!==3||row.request.version!=='4'||row.account!==account||row.requestDigest!==requestDigest||
@@ -76,9 +79,9 @@ async function original(store,account,requestDigest,guard){
 }
 
 // Historical selection only. It must never grant a session, even if complete.
-export async function inspectWalletClientOriginalDATA(store,account,requestDigest,assertCurrent){
+export async function inspectWalletClientOriginalDATA(store,account,requestDigest,assertCurrent,expectedOriginal){
   const guard=checked(assertCurrent);
-  const {data}=await original(store,account,requestDigest,guard);
+  const {data}=await original(store,account,requestDigest,guard,expectedOriginal);
   guard();
   return data;
 }
@@ -161,7 +164,7 @@ export function takeWalletTransferObservation(key,marker){
   check();
   return Object.freeze({packet:state.packet,check});
 }
-async function current({store,account,requestDigest,assertCurrent,storage,signal},stage){
+async function current({store,account,requestDigest,assertCurrent,storage,signal,expectedOriginal},stage){
   const check=checked(assertCurrent);
   check();
   if(!(signal instanceof AbortSignal)||signal.aborted)fail('WALLET_V4_EVENT_ABORTED');
@@ -183,7 +186,7 @@ async function current({store,account,requestDigest,assertCurrent,storage,signal
   let lease,read,result,first,cleanup;
   active=true;
   try{
-    const {binding,row,session,record,data}=await original(store,account,requestDigest,guard);
+    const {binding,row,session,record,data}=await original(store,account,requestDigest,guard,expectedOriginal);
     if(data.outcomeUnknown||record.revokedAt!==null)fail('WALLET_V4_ORIGINAL_UNRESOLVED');
     start=Date.parse(session.issuedAt);
     end=Math.min(Date.parse(record.expiresAt),Date.parse(session.expiresAt));

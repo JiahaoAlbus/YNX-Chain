@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {createCipheriv,createDecipheriv,randomBytes} from 'node:crypto';
 import {canonicalJSON,prepareWalletAttempt,parseProductSessionWalletURL,productSessionRequestDigest} from '@ynx-chain/wallet-auth';
 import {inspectProductSessionDeviceRegistrationOriginalV4Data} from '@ynx-chain/wallet-auth/product-session-device-registration-v4';
+import {pqPublicBindingToRegistrationKeys} from '@ynx-chain/wallet-auth/pq-wallet-authorization';
 import {PasswordVaultFile} from './password-vault-file.mjs';
 import {walletApplication,installedClientRegistry,clientNetwork,sha256} from './wallet-client-application.mjs';
 import {originalJournal} from './wallet-client-ledger.mjs';
@@ -258,12 +259,25 @@ export function walletClientSession({vault,store,finalization,profilePath,safe,c
       if(action==='status')return view(saved.row.phase);
       live();
       const original=await store.readSessionOriginal(guard.account,key,live);
-      const request=match(saved.row,await selected(guard));live();
+      const expectedOriginal=original&&canonicalJSON(original);
+      const application=await selected(guard);
+      const request=match(saved.row,application);live();
       check(original&&canonicalJSON(original.request)===saved.row.requestOriginal&&
         original.registrationOriginal===saved.row.registrationOriginal);
-      const observation=await inspectWalletClientOriginalDATA(store,guard.account,key,live);
-      check(!observation.outcomeUnknown&&Date.parse(observation.expiresAt)>Date.now());
+      const observation=await inspectWalletClientOriginalDATA(store,guard.account,key,live,expectedOriginal);
+      live();
+      check(!observation.outcomeUnknown&&Date.parse(observation.expiresAt)>Date.now()&&
+        canonicalJSON(original)===expectedOriginal);
       const raw=original.completionSubmission.responseOriginal;
+      // The same account and device can survive a PQ key rotation. Match
+      // both ACCOUNT keys, never the registration's separate device keys.
+      // This check precedes reservation, association and device proof use.
+      const session=JSON.parse(raw),auth=session.accountAuthorization;
+      const {pkA,pkB}=pqPublicBindingToRegistrationKeys(application.body.publicBinding);
+      check(canonicalJSON(session)===raw&&session.deviceId===application.body.identity.deviceId&&
+        session.requestDigest===key&&session.account===application.body.identity.account&&
+        auth?.canonicalOwner===guard.account&&auth.networkId===clientNetwork);
+      if(auth.pkA!==pkA||auth.pkB!==pkB)fail('WALLET_CLIENT_ACCOUNT_PAIR_CHANGED');
       if(action==='finish'){
         if(saved.row.phase!=='review')fail('WALLET_CLIENT_QUERY_ONLY');
         saved=await ledger.transition(saved,'finalizing',raw,guard);live();
@@ -272,7 +286,7 @@ export function walletClientSession({vault,store,finalization,profilePath,safe,c
         check(result.phase==='original-local-association-retained'&&result.account===guard.account&&
           result.outcome?.localAssociationFinalized===true&&!result.cleanupUnresolved&&!result.cleanupFailureRetained);
         const latest=await store.readSessionOriginal(guard.account,key,live);
-        check(latest&&canonicalJSON(latest)===canonicalJSON(original));
+        check(latest&&canonicalJSON(latest)===expectedOriginal);
         await ledger.transition(saved,'bound',raw,guard);live();
         return view('bound');
       }
@@ -288,7 +302,7 @@ export function walletClientSession({vault,store,finalization,profilePath,safe,c
           if(name===walletV4StorageKey+':revoke')return now.row.localRevocation;
           fail('WALLET_V4_STORAGE_KEY');
         }});
-      const options={store,account:guard.account,requestDigest:key,assertCurrent:live,storage,signal:ctrl.signal};
+      const options={store,account:guard.account,requestDigest:key,assertCurrent:live,storage,signal:ctrl.signal,expectedOriginal};
       if(stage){
         check(!recovering&&saved.digest===selectedSession.revision);
         const proof=await prepareWalletTransferObservation(options,stage.marker);
