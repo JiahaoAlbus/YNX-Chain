@@ -166,3 +166,27 @@ test("stale Pay completion callbacks cannot archive after a partial read or befo
   const refresh=h.handlers.load(false);h.calls[2]!.reject(Error("original unavailable"));await Promise.resolve();h.calls[3]!.resolve({receipts:[],nextCursor:null});await refresh;
   await h.handlers.recover("done");assert.equal(h.calls.length,4);assert.equal(h.state[5],null);assert.equal(h.state[9],true);h.unmount();
 });
+
+test("actual Pay JSX keeps partial originals visible but hides every completion or network action",()=>{
+  const file=ts.createSourceFile("App.tsx",source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+  const declaration=file.statements.find((node):node is ts.FunctionDeclaration=>ts.isFunctionDeclaration(node)&&node.name?.text==="WalletPayHistoryModal")!;
+  const statement=declaration.body!.statements.find((node):node is ts.ReturnStatement=>ts.isReturnStatement(node))!;
+  const expression=ts.createPrinter().printNode(ts.EmitHint.Expression,statement.expression!,file);
+  const js=ts.transpileModule("return ("+expression+");",{compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React,jsxFactory:"h"}}).outputText;
+  // Public render fixture only. No actor, OS holder, business approval or effect.
+  const h=(type:string,props:any,...children:any[])=>({type,props:props??{},children:children.flat(Infinity).filter(value=>value!==false&&value!==null&&value!==undefined)});
+  const noop=()=>{};
+  const base:any={h,React:{Fragment:"Fragment"},Modal:"Modal",Sheet:"Sheet",View:"View",Text:"Text",ReviewRow:"ReviewRow",InfoCard:"InfoCard",Button:"Button",SecondaryButton:"SecondaryButton",TextInput:"TextInput",WalletSignedPayModal:"WalletSignedPayModal",
+    MODAL_ANIMATION:"none",styles:{},c:(en:string)=>walletAppFlowCopy("en",en),locale:"en",account:{account:"isolated-render-account"},dismiss:noop,
+    recovery:{hash:"isolated-original-hash",state:"settled",actions:["check","done"],invoice:{id:"isolated-invoice",merchant:"Isolated render merchant",payoutAddress:"isolated-recipient",amount:25}},
+    offlineQA:false,busy:false,reference:"",error:null,loaded:true,receipts:[],found:null,cursor:null,signedHistory:false,integration:null,
+    setReference:noop,setFound:noop,setError:noop,find:noop,load:noop,recover:noop,setSignedHistory:noop};
+  const nodes=(tree:any):any[]=>tree&&typeof tree==="object"?[tree,...tree.children.flatMap(nodes)]:[];
+  for(const recordsIncomplete of [true,false]){
+    const context={...base,recordsIncomplete};
+    const tree=new Function(...Object.keys(context),js)(...Object.values(context)),shown=nodes(tree);
+    assert.ok(shown.some(node=>node.type==="ReviewRow"&&node.props.value==="isolated-original-hash"));
+    for(const label of ["Check original payment","Save reviewed receipt and finish"])
+      assert.equal(shown.some(node=>node.type==="Button"&&node.props.label===label),!recordsIncomplete,label);
+  }
+});
