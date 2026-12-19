@@ -297,7 +297,8 @@ class Broker:
     def mark(self, state, **fields):
         if self.end.is_set() and state != "blocked":
             return
-        if state != self.state or fields.get("progress", self.progress) != self.progress:
+        if (state != self.state or fields.get("progress", self.progress) != self.progress
+                or fields.get("phase", self.phase) != self.phase):
             log("route", mode=self.mode, state=state, **fields)
         self.state = state
         self.progress = fields.get("progress", self.progress)

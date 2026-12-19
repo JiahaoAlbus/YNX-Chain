@@ -75,6 +75,7 @@ class TimeoutUITests(unittest.TestCase):
         browser.destroying = browser.revoking = False
         browser.context = object(); browser.context_signal = None; browser.manager = object()
         browser.downloads = {}; browser.dialogs = set(); browser.closed_tabs = []; browser.store = None
+        browser.download_views = {}
         browser.mode = Combo(); browser.route_label = Widget(); browser.status = Widget()
         browser.cancel_button = Widget(); browser.reconnect_button = Widget(); browser.disconnect_button = Widget()
         browser._sync = lambda: None; browser._persist = lambda: None
@@ -205,6 +206,16 @@ class TimeoutUITests(unittest.TestCase):
         self.assertIsNone(tab.opening)
         self.assertIs(tab.view, old)
         self.assertEqual(view.stops, 0)
+        self.assertEqual(view.destroyed, 0)
+        self.assertIn(view, browser.download_views)
+        browser._retire_download_views(0)
+        self.assertEqual(view.destroyed, 0)
+        item = types.SimpleNamespace(get_web_view=lambda: view,
+            get_request=lambda: types.SimpleNamespace(get_uri=lambda: 'file:///not-admitted'),
+            cancel=lambda: None)
+        browser._download_started(browser.context, item)
+        self.assertEqual(view.destroyed, 0)
+        browser._retire_download_views(0)
         self.assertEqual(view.destroyed, 1)
         self.assertEqual((tab.pending_url, tab.pending_method, tab.message), ('', '', ''))
         self.assertEqual(tab.stack.visible, 'web')
@@ -220,6 +231,18 @@ class TimeoutUITests(unittest.TestCase):
         browser._policy(view, decision, 1, tab)
         self.assertTrue(tab.lost_route)
         self.assertEqual(tab.stack.visible, 'error')
+        self.assertFalse(browser.download_views)
+
+    def test_detached_download_source_expires_and_is_revoked_with_its_route(self):
+        for revoke in (True, False):
+            browser, tab, view, old = self.browser()
+            browser._policy(view, Decision(view.uri, attachment=True), 1, tab)
+            if revoke:
+                browser._revoke()
+            else:
+                browser._retire_download_views(browser.download_views[view])
+            self.assertEqual((view.stops, view.terminated, view.destroyed), (int(revoke), int(revoke), 1))
+            self.assertFalse(browser.download_views)
 
     def test_subframe_attachment_must_not_erase_main_navigation_or_its_error(self):
         for code in (200, 503):

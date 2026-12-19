@@ -369,6 +369,43 @@ class BridgeTests(unittest.TestCase):
 
 
 class ControlTests(unittest.TestCase):
+    def test_cold_auth_keeps_partial_frame_and_polls_owner_without_replay(self):
+        wire = MemoryControl(TimeoutError(), b"25", TimeoutError(), b"0 OK\r\n",
+                             b"250-process/pid=1024\r\n250 OK\r\n", b"250 OK\r\n", b"250 OK\r\n")
+        check = Mock()
+        clock = [100.]
+        def on_poll():
+            clock[0] += 1.4 if not any(req.startswith(b"TAKEOWNERSHIP") for req in wire.requests) else 0.
+        check.side_effect = on_poll
+        with patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]):
+            tor.Control(wire).authorize(PID, COOKIE, 520., check)
+        self.assertEqual(check.call_count, 3)
+        self.assertEqual([req.split()[0] for req in wire.requests],
+                         [b"AUTHENTICATE", b"GETINFO", b"TAKEOWNERSHIP", b"SETCONF"])
+
+    def test_cold_auth_honors_outer_budget_and_cancellation(self):
+        for deadline, step, error in ((103., 4., "control_auth_timeout"),
+                                      (520., 9., "control_auth_timeout"),
+                                      (520., 0., "owner_closed")):
+            clock = [100.]
+            wire = MemoryControl(TimeoutError(), b"250 OK\r\n")
+            def check():
+                if not step:
+                    raise tor.Blocked("owner_closed")
+                clock[0] += step
+            with self.subTest(error=error), patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]):
+                with self.assertRaisesRegex(tor.Blocked, error):
+                    tor.Control(wire).authorize(PID, COOKIE, deadline, check)
+                self.assertEqual(len(wire.requests), 1)
+                self.assertTrue(wire.requests[0].startswith(b"AUTHENTICATE "))
+
+    def test_timed_out_enable_is_never_sent_twice(self):
+        wire = MemoryControl(b"250 OK\r\n", b"250-process/pid=1024\r\n250 OK\r\n",
+                             b"250 OK\r\n", TimeoutError(), b"250 OK\r\n")
+        with self.assertRaisesRegex(tor.Blocked, "control_enable_timeout"):
+            tor.Control(wire).authorize(PID, COOKIE, time.monotonic() + 40, lambda: None)
+        self.assertEqual(wire.requests.count(b"SETCONF DisableNetwork=0\r\n"), 1)
+
     def test_real_pid_and_uid_required_before_authentication(self):
         sock = Mock()
         with patch.object(tor.socket, "SO_PEERCRED", 17, create=True):

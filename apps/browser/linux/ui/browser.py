@@ -540,6 +540,7 @@ class Browser:
         self.tabs = []
         self.closed_tabs = []
         self.downloads = {}
+        self.download_views = {}
         self.dialogs = set()
         self.destroying = False
         self.syncing = False
@@ -1455,6 +1456,20 @@ class Browser:
         if self.current() is tab:
             self._sync()
 
+    def _retire_download_views(self, now, *, shutdown=False, revoke=False):
+        # WebKit converts the provisional load into a download *after* the
+        # response policy callback. Do not dispose the originating page in
+        # that callback, or while download-started is still on the stack.
+        views = self.download_views
+        for view, deadline in list(views.items()):
+            if not (shutdown or now >= deadline):
+                continue
+            views.pop(view, None)
+            if revoke:
+                view.stop_loading()
+                view.terminate_web_process()
+            view.destroy()
+
     def _discard_opening(self, tab, *, revoke=False, download=False):
         opening = tab.opening
         if opening is None:
@@ -1479,8 +1494,13 @@ class Browser:
                     tab.stack.add_named(opening.previous, 'web')
                     opening.previous.set_sensitive(presentation.old_sensitive)
         if candidate is not None:
-            if not download:
-                candidate.stop_loading()
+            if download and not revoke:
+                # Detached and no longer eligible for any policy decision.
+                # The normal release is the poll after download-started.
+                # Bound orphaned views even if WebKit cancels the conversion.
+                self.download_views[candidate] = time.monotonic() + 10
+                return
+            candidate.stop_loading()
             if revoke:
                 candidate.terminate_web_process()
             candidate.destroy()
@@ -2537,6 +2557,7 @@ class Browser:
             self._revoke()
         elif ready and self.context is not None:
             now = time.monotonic()
+            self._retire_download_views(now)
             for tab in list(self.tabs):
                 if tab.opening and not tab.opening.admitted and now >= tab.opening.expires:
                     self._error(tab, '本地导航没有启动。请手动重试。')
@@ -2564,7 +2585,7 @@ class Browser:
         if self.revoking:
             return
         self.response_timeouts = 0
-        if (self.context is None and not self.downloads and not self.dialogs and
+        if (self.context is None and not self.download_views and not self.downloads and not self.dialogs and
                 all(t.view is None and t.opening is None for t in self.tabs)):
             # Before the first connection there is nothing to revoke. The same
             # is true after a loss that was already handled by _poll.
@@ -2574,6 +2595,7 @@ class Browser:
             dialog.response(self.Gtk.ResponseType.CANCEL)
         for download in list(self.downloads):
             self._cancel_download(download)
+        self._retire_download_views(0, shutdown=True, revoke=True)
         for tab in list(self.tabs):
             self._release_prior(tab)
             self._discard_opening(tab, revoke=True)
@@ -2668,6 +2690,10 @@ class Browser:
         if context != self.context or not self._available():
             download.cancel()
             return
+        if self.download_views:
+            origin = download.get_web_view()
+            if origin in self.download_views:
+                self.download_views[origin] = 0
         request = download.get_request()
         if not self.search.allows(request.get_uri()):
             download.cancel()
@@ -2922,6 +2948,7 @@ class Browser:
             dialog.destroy()
         for download in list(self.downloads):
             self._cancel_download(download)
+        self._retire_download_views(0, shutdown=True)
         for tab in self.tabs:
             self._release_prior(tab)
             self._discard_opening(tab)

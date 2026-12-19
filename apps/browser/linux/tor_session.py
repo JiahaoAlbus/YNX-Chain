@@ -58,6 +58,10 @@ POLL_SECONDS = 0.5
 BOOTSTRAP_REPORT_SECONDS = 5.0
 HEARTBEAT_SECONDS = 2.0
 CONTROL_SECONDS = 2.0
+# A cold tor can publish the control socket before serving requests (notably
+# while reading its directory cache). Only AUTH may wait for this, with the
+# network still disabled. Never relax a live control or watchdog deadline.
+COLD_AUTH_SECONDS = 8.0
 MAX_CONTROL_BYTES = 16384
 PUBLIC_CHECKPOINT_INTERVAL = 300.0
 PUBLIC_CHECKPOINT_BUDGET = 1.0
@@ -965,7 +969,7 @@ class Control:
     def __init__(self, sock: socket.socket):
         self.sock = sock
 
-    def command(self, request: bytes, deadline: float) -> dict[str, str]:
+    def command(self, request: bytes, deadline: float, *, wait_check=None) -> dict[str, str]:
         if any(ch in request for ch in (b"\r", b"\n", b"\0")):
             raise Blocked("control_protocol")
 
@@ -980,8 +984,16 @@ class Control:
             self.sock.sendall(request + b"\r\n")
             buffer = bytearray()
             while not buffer.endswith(b"250 OK\r\n"):
-                self.sock.settimeout(remaining())
-                chunk = self.sock.recv(4096)
+                self.sock.settimeout(remaining() if wait_check is None else min(0.20, remaining()))
+                try:
+                    chunk = self.sock.recv(4096)
+                except TimeoutError:
+                    if wait_check is None:
+                        raise
+                    # Poll the parent/session during cold startup. Keep the
+                    # partially received frame. Never resend the command.
+                    wait_check()
+                    continue
                 if not chunk:
                     raise Blocked("control_closed")
                 buffer.extend(chunk)
@@ -1035,16 +1047,26 @@ class Control:
 
     def authorize(self, pid: int, cookie: bytes, deadline: float, check,
                   bridge_options: bytes | None = None, *, via_nym: bool = False) -> None:
-        if self.command(b"AUTHENTICATE " + cookie.hex().encode("ascii"), deadline):
-            raise Blocked("control_protocol")
-        if self.command(b"GETINFO process/pid", deadline) != {"process/pid": str(pid)}:
-            raise Blocked("control_identity")
-        if self.command(b"TAKEOWNERSHIP", deadline):
-            raise Blocked("control_protocol")
-        if via_nym:
-            if not bridge_options:
-                raise Blocked("chain_bridge_required")
-            self.check_chain_config(deadline, active=False)
+        stage = "auth"
+        try:
+            auth_until = min(deadline, time.monotonic() + COLD_AUTH_SECONDS)
+            if self.command(b"AUTHENTICATE " + cookie.hex().encode("ascii"), auth_until,
+                            wait_check=check):
+                raise Blocked("control_protocol")
+            stage = "identity"
+            deadline = min(deadline, time.monotonic() + CONTROL_SECONDS)
+            if self.command(b"GETINFO process/pid", deadline) != {"process/pid": str(pid)}:
+                raise Blocked("control_identity")
+            if self.command(b"TAKEOWNERSHIP", deadline):
+                raise Blocked("control_protocol")
+            if via_nym:
+                if not bridge_options:
+                    raise Blocked("chain_bridge_required")
+                self.check_chain_config(deadline, active=False)
+        except Blocked as exc:
+            if str(exc) == "control_timeout":
+                raise Blocked(f"control_{stage}_timeout") from None
+            raise
         # All-or-nothing SETCONF. Neither argv nor torrc contains bridge data.
         # Never follow a rejected bridge configuration with unbridged Tor.
         command = b"SETCONF "
@@ -1054,12 +1076,14 @@ class Control:
         try:
             if self.command(command + b"DisableNetwork=0", deadline):
                 raise Blocked("control_protocol")
+            if via_nym:
+                self.check_chain_config(deadline, active=True)
         except Blocked as exc:
+            if str(exc) == "control_timeout":
+                raise Blocked("control_enable_timeout") from None
             if bridge_options is not None and str(exc) == "control_rejected":
                 raise Blocked("bridge_rejected") from None
             raise
-        if via_nym:
-            self.check_chain_config(deadline, active=True)
 
 
 STATUS = ("process/pid", "net/listeners/socks", "status/bootstrap-phase", "status/circuit-established")
@@ -1263,7 +1287,7 @@ class Session:
                 if self.chain:
                     self.chain.check()
                 self.check(until)
-            control.authorize(self.child.pid, cookie, self.deadline(until), before_enable,
+            control.authorize(self.child.pid, cookie, until, before_enable,
                               self.bridge_options, via_nym=self.via_nym)
             return control
         except BaseException:

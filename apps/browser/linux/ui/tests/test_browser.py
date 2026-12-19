@@ -225,6 +225,7 @@ class ControlTests(unittest.TestCase):
         browser.tabs = []
         browser.closed_tabs = []
         browser.downloads = {}
+        browser.download_views = {}
         return browser
 
     def test_previous_page_retired_by_current_paint_not_prior_redirect(self):
@@ -788,6 +789,7 @@ class PageStatusTests(unittest.TestCase):
         browser.timer = None
         browser.dialogs = set()
         browser.downloads = {}
+        browser.download_views = {}
         browser.tabs = []
         browser.context = None
         browser.context_signal = None

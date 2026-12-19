@@ -36,6 +36,7 @@ class NavigationTests(TestCase):
         b.context_signal = None
         b.revoking = b.destroying = False
         b.downloads, b.dialogs, b.closed_tabs = {}, set(), []
+        b.download_views = {}
         b.store = None
         b._ready = Mock(return_value=True)
         b.Gtk = Mock()
