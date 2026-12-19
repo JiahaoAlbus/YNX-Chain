@@ -21,7 +21,7 @@ const account='0x'+'11'.repeat(20),invoiceId='PUBLIC-invoice-original';
 const request={action:'invoice',merchant:account,invoiceId};
 const gate=()=>{let release;const promise=new Promise(yes=>release=yes);return{promise,release};};
 
-async function fixture(t,{read,close,payMissing=false}={}){
+async function fixture(t,{read,close,payMissing=false,deviceLab=false}={}){
  let startup,focused=true,api,currentEvent,reads=0,acquisitions=0,closes=0;
  const calls=[],wire=[],recognized=new WeakSet(),handlers=new Map();
  const keyAccess=new DesktopKeyLifecycle({focused:()=>focused,
@@ -54,8 +54,11 @@ async function fixture(t,{read,close,payMissing=false}={}){
   ()=>{},path,{getPath:()=>'/PUBLIC-no-wallet-data'});
  const contents={isDestroyed:()=>false,mainFrame:{url:pathToFileURL(path.join(directory,'index.html')).href}};
  currentEvent={sender:contents,senderFrame:contents.mainFrame};
- const handleWalletIPC=Function('ipcMain','assertWalletIPC','mainWindow','pathToFileURL','path','directory','safeIPC',ipcBody+'\nreturn handleWalletIPC;')(
-  {handle:(name,handler)=>handlers.set(name,handler)},assertWalletIPC,{webContents:contents},pathToFileURL,path,directory,safeIPC);
+ const handleWalletIPC=Function('ipcMain','assertWalletIPC','mainWindow','pathToFileURL','path','directory','safeIPC','packagedDeviceLab','app','process',ipcBody+'\nreturn handleWalletIPC;')(
+  {handle:(name,handler)=>handlers.set(name,handler)},assertWalletIPC,{webContents:contents},pathToFileURL,path,directory,safeIPC,
+  // Scope the extracted Main bootstrap to the package under test. Never
+  // inherit a developer's profile, live environment or ledger configuration.
+  ()=>deviceLab?Object.freeze({}):null,{isPackaged:true},{env:{}});
  installWalletNativePayProductIPC({handleWalletIPC,safeIPC,sensitiveIPC:action=>safeIPC(()=>keyAccess.run(action)),service});
  runInNewContext(preload,{require:name=>{
   assert.equal(name,'electron');return {contextBridge:{exposeInMainWorld(name,value){assert.equal(name,'ynxWallet');api=value;}},
@@ -69,6 +72,15 @@ async function fixture(t,{read,close,payMissing=false}={}){
   blur(){focused=false;keyAccess.setFocused(false);},
   foreignFrame(){currentEvent={sender:contents,senderFrame:{url:'https://PUBLIC.invalid/foreign'}};}};
 }
+
+test('device lab package cannot reach authenticated Pay through normal preload IPC',async t=>{
+ const f=await fixture(t,{deviceLab:true});
+ for(const invoke of [()=>f.api.nativePayStatus(),()=>f.api.nativePayInvoke(request),()=>f.api.nativePayCancel()]){
+  const result=await invoke();
+  assert.equal(result.ok,false);assert.equal(result.error.code,'LOCAL_ACCOUNT_QA');
+ }
+ assert.deepEqual(f.counts(),{reads:0,acquisitions:0,closes:0});
+});
 
 test('normal preload reaches per-request original Source and returns nested exact Pay DATA without effects',async t=>{
  const f=await fixture(t),status=await f.api.nativePayStatus();

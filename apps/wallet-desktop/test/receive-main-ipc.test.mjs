@@ -14,7 +14,7 @@ function fixture(){
  const directory='/public-installed/src',url=pathToFileURL(path.join(directory,'index.html')).href;
  const frame={url},contents={mainFrame:frame,isDestroyed:()=>false},event={sender:contents,senderFrame:frame};
  const handlers=new Map();let reads=0,status={initialized:true,account:evm,ynxAccount:account};
- const sandbox={app:{isPackaged:true},ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},assertWalletIPC,mainWindow:{webContents:contents},directory,path,pathToFileURL,
+ const sandbox={packagedDeviceLab:()=>null,process:{env:{}},app:{isPackaged:true},ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},assertWalletIPC,mainWindow:{webContents:contents},directory,path,pathToFileURL,
   safeIPC:async fn=>{try{return {ok:true,value:await fn()};}catch(error){return {ok:false,error};}},
   walletAuthority:{accountStatus:async()=>{reads++;return status;}},createYNXEVMCompatibilityReceiveCode,resolveReceivingAddress};
  const guard=main.slice(main.indexOf('function handleWalletIPC('),main.indexOf('const isolatedProfile'));

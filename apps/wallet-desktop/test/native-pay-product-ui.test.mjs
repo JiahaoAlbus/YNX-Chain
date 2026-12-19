@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {mountNativePayProductUI,nativePayUIDisplay,nativePayUIRequest,NATIVE_PAY_UI_ACTIONS} from '../src/native-pay-product-ui.mjs';
+import {mountNativePayProductUI,nativePayUIDisplay,nativePayUIRequest,NATIVE_PAY_UI_ACTIONS,selectNativePayArchiveReceiptRead} from '../src/native-pay-product-ui.mjs';
 import {createNativePayMainEntry} from '../src/native-pay-client/main-entry.mjs';
 import {createWalletNativePayProduct,installWalletNativePayProductIPC} from '../src/wallet-native-pay-product.mjs';
 const account='0x'+'1'.repeat(40),hash='0x'+'2'.repeat(64),ok=value=>({ok:true,value}),result=(extra={})=>ok({version:'ynx.pay.main-result/v1',ok:true,phase:'read',canRetry:false,...extra});
@@ -228,7 +228,8 @@ test('lost order reconciliation reply never constructs a GET from partial fields
 const aggregateRef={productId:'shop.order',sourceOrder:'order:public',merchant:account,invoiceId:'public-invoice'};
 const archiveQuery=f=>all(f.ui.element,n=>n.type==='button'&&n.textContent.startsWith('Reconcile original archive'))[0];
 const nextArchive=f=>all(f.ui.element,n=>n.type==='button'&&n.textContent.includes('下一页'))[0];
-async function openAggregate({lost=false,refunds=2,pending=0}={}){
+async function openAggregate({lost=false,refunds=2,pending=0,receiptFault=null,failedReceipt=false,waitForReceipt=null}={}){
+ let lastReply;
  const {createPrivateNativeProductPayClient}=await import('../src/native-pay-client/merchant-invoice-approval.mjs');
  const reads=[],genesis='a'.repeat(64),nativeChainId='6423';
  const hashAt=i=>'0x'+i.toString(16).padStart(64,'0');
@@ -240,29 +241,35 @@ async function openAggregate({lost=false,refunds=2,pending=0}={}){
    nativeHash:hashAt(1+i),abciHash:hashAt(1000+i),executionHeight:String(2n**54n+BigInt(i)),
    settlementNativeHash:hashAt(1),eventClaim:'5'.repeat(64),termsHash:'6'.repeat(64),archiveDigest:'7'.repeat(64),
    principalAtoms:i?'1':'100',refundedAtoms:String(i),netPaidAtoms:String(100-i)}));
+ if(failedReceipt){const failed={...receipts.at(-1),nativeHash:hashAt(900),abciHash:hashAt(901),status:'confirmed_failed',principalAtoms:'0',paidAtoms:'0',refundedAtoms:'0',netPaidAtoms:'0'};delete failed.eventClaim;receipts.push(failed);}
  const projection={...totals,version:'ynx.pay.native.archive-reconciliation/v1',receipts,
   completeKnownOriginals:!pending,pendingOriginals:Array.from({length:pending},(_,i)=>hashAt(i+2000))};
  const pay=createPrivateNativeProductPayClient({origin:'https://public.invalid',async requestPrivate(req){
   req.assertCurrent();reads.push([req.method,req.path,req.body]);
-  return {method:req.method,requestPath:req.path,status:200,contentType:'application/json',body:Buffer.from(JSON.stringify(projection))};
+  const match=/\/originals\/(0x[0-9a-f]{64})\/receipt$/.exec(req.path);
+  let value=match?receipts.find(row=>row.nativeHash===match[1]):projection;
+  if(match&&waitForReceipt)await waitForReceipt();
+  if(match&&receiptFault==='lost')throw Error('PUBLIC_RECEIPT_LOST');
+  if(match&&receiptFault==='amount')value={...value,principalAtoms:'2'};
+  return {method:req.method,requestPath:req.path,status:200,contentType:'application/json',body:Buffer.from(JSON.stringify(value))};
  }});
  const entry=createNativePayMainEntry({getContext:()=>({account,revision:1,locked:false,focused:true}),getMain:()=>null});
  entry.compose({pay,current(){},readOriginalInvoiceIntent(selected,current){
   current();assert.deepEqual(selected,{productId:aggregateRef.productId,sourceOrder:aggregateRef.sourceOrder});
   return {...selected,merchant:account,recipient:account,genesis,nativeChainId,assetId:'YNXT',unitVersion:'1',amountAtoms:'100',domainData:{}};
- },readOriginalArchiveReconciliation:pay.readOriginalArchiveReconciliation});
+ },readOriginalArchiveReconciliation:pay.readOriginalArchiveReconciliation,readOriginalArchiveReceipt:pay.readOriginalArchiveReceipt});
  const service=createWalletNativePayProduct({entry:{invoke:entry.invokeResult},getMain:()=>null,getGuard:()=>({account,assert(){}}),
   publishReview(){assert.fail('archive read cannot publish a review');}});
  const handlers=new Map();
  installWalletNativePayProductIPC({handleWalletIPC:(k,fn)=>handlers.set(k,fn),sensitiveIPC:async fn=>ok(await fn()),service});
  const f=fixture({nativePayInvoke:async req=>{
   const reply=await handlers.get('wallet:native-pay-invoke')({},req);
-  assert.equal(reply.value.ok,true,reply.value.code);
+  assert.equal(reply.value.ok,true,reply.value.code);lastReply=reply;
   if(lost&&reads.length===1)throw Error('PUBLIC_IPC_LOST');
   return reply;
  }});
  await f.ui.open();await send(f,'reconcile-archive',aggregateRef);
- return {f,reads,projection};
+ return {f,reads,projection,get reply(){return lastReply}};
 }
 test('lost aggregate GET keeps the original archive selector through close and focus changes, never a POST',async()=>{
  const {f,reads}=await openAggregate({lost:true,refunds:30});
@@ -321,4 +328,73 @@ test('an aggregate read cannot return another order or request Main review',asyn
   await assert.rejects(service.invoke(request),{code:'NATIVE_PAY_MAIN_ORIGINAL_READ_CHANGED'});
   assert.equal(published,0);
  }
+});
+
+const receiptButtons=(f,kind='refund')=>all(f.ui.element,n=>n.tagName==='button'&&n.textContent.startsWith('Read original '+kind+' receipt'));
+test('selected refund row reaches actual Main and private archive client as exact GET while original UNKNOWN stays',async()=>{
+ const {f,reads,projection}=await openAggregate({refunds:3,pending:1});
+ assert(node(f,'select').disabled);assert.equal(receiptButtons(f).length,3);
+ await receiptButtons(f)[1].fire('click');await tick();
+ assert.equal(reads.length,2);assert.deepEqual(reads[1],['GET','/v5/pay/products/shop.order/order%3Apublic/invoices/'+account+'/public-invoice/originals/'+projection.receipts[2].nativeHash+'/receipt',undefined]);
+ assert.match(text(f.ui.element),/Refund 1 · Refunded to date 2 · Net then 98/);
+ assert.match(text(f.ui.element),/Original outcome remains UNKNOWN/);assert(node(f,'select').disabled);assert.equal(f.reviews(),0);
+});
+test('pagination selects the actual original row index and cannot retarget an old page button',async()=>{
+ const {f,reads,projection}=await openAggregate({refunds:21,pending:1}),old=receiptButtons(f)[0];
+ await nextArchive(f).fire('click');await old.fire('click');assert.equal(reads.length,1);
+ await receiptButtons(f)[0].fire('click');await tick();
+ assert.ok(reads[1][1].endsWith('/originals/'+projection.receipts[10].nativeHash+'/receipt'));assert(reads.every(row=>row[0]==='GET'&&row[2]===undefined));
+});
+test('original payment row reads the payment receipt without confusing aggregate refunds with its receipt-time amounts',async()=>{
+ const {f,reads}=await openAggregate({refunds:3});await receiptButtons(f,'payment')[0].fire('click');await tick();
+ assert.equal(reads.length,2);assert.match(text(f.ui.element),/Payment 100 · Refunded to date 0 · Net then 100/);assert.equal(f.reviews(),0);
+});
+test('receipt selector rejects foreign references, duplicate hashes, numeric/overflow amounts and inconsistent snapshots',async()=>{
+ const {reply}=await openAggregate({refunds:2});
+ for(const patch of [{sourceOrder:'other'},{invoiceId:'other'},{merchant:'0x'+'9'.repeat(40)},{principalAtoms:1},{principalAtoms:'18446744073709551616'},{paidAtoms:'99'},{netPaidAtoms:'100'},{nativeGrant:true},{SourceAdmission:true},{queryOnly:false},{kind:'invoice_terms'}]){
+  const copy=structuredClone(reply);Object.assign(copy.value.reconciliation.receipts[1],patch);assert.throws(()=>selectNativePayArchiveReceiptRead(copy,1));
+ }
+ const duplicate=structuredClone(reply);duplicate.value.reconciliation.receipts.push(duplicate.value.reconciliation.receipts[1]);assert.throws(()=>selectNativePayArchiveReceiptRead(duplicate,1));
+ for(const index of [-1,0.5,10000])assert.throws(()=>selectNativePayArchiveReceiptRead(reply,index));
+});
+test('mutated displayed amount or original hash is rejected before IPC, keeping the original recovery',async()=>{
+ for(const field of ['principalAtoms','nativeHash']){
+  const h=await openAggregate({refunds:2,pending:1}),button=receiptButtons(h.f)[0];
+  h.reply.value.reconciliation.receipts[1][field]=field==='principalAtoms'?'2':hash;
+  await button.fire('click');await tick();assert.equal(h.reads.length,1);assert.match(text(h.f.ui.element),/Original receipt changed/);assert.ok(archiveQuery(h.f));
+ }
+});
+test('changed exact receipt response or lost GET retains both original aggregate and selected-receipt recovery, with zero POST',async()=>{
+ for(const receiptFault of ['amount','lost']){
+  const {f,reads}=await openAggregate({refunds:3,pending:1,receiptFault});await receiptButtons(f)[0].fire('click');await tick();
+  assert.equal(reads.length,2);assert.match(text(f.ui.element),/unconfirmed/);assert.ok(archiveQuery(f));assert.ok(archiveButton(f));
+  assert(reads.every(row=>row[0]==='GET'&&row[2]===undefined));assert.equal(f.reviews(),0);assert(node(f,'select').disabled);
+ }
+});
+test('old account, revision, lock, blur and closed receipt buttons cannot issue a read',async()=>{
+ for(const change of ['account','revision','lock','blur','close']){
+  const {f,reads}=await openAggregate({refunds:2,pending:1}),button=receiptButtons(f)[0];
+  if(change==='account')f.set({account:'0x'+'b'.repeat(40)});else if(change==='revision')f.set({keyRevision:2});else if(change==='lock')f.set({locked:true});else if(change==='blur'){f.set({focused:false});await f.win.fire('blur');await tick()}else await f.ui.close();
+  await button.fire('click');await tick();assert.equal(reads.length,1);
+ }
+});
+test('receipt selection expires without pagination renewal and a new explicit archive GET refreshes only the read selection',async t=>{
+ let now=1000;t.mock.method(Date,'now',()=>now);
+ const {f,reads}=await openAggregate({refunds:12,pending:1});now+=120000;
+ await receiptButtons(f)[0].fire('click');assert.equal(reads.length,1);assert.match(text(f.ui.element),/selection expired/);
+ await nextArchive(f).fire('click');await receiptButtons(f)[0].fire('click');assert.equal(reads.length,1);
+ await archiveQuery(f).fire('click');await tick();assert.equal(reads.length,2);await receiptButtons(f)[0].fire('click');await tick();assert.equal(reads.length,3);
+ assert(reads.every(row=>row[0]==='GET'));assert(node(f,'select').disabled);assert.equal(f.reviews(),0);
+});
+
+test('failed original refund remains a failed receipt with zero execution amounts, never a successful refund estimate',async()=>{
+ const {f,reads,projection}=await openAggregate({refunds:2,failedReceipt:true});await receiptButtons(f).at(-1).fire('click');await tick();
+ assert.equal(reads.length,2);assert.ok(reads[1][1].endsWith('/originals/'+projection.receipts.at(-1).nativeHash+'/receipt'));
+ assert.match(text(f.ui.element),/Refund failed/);assert.match(text(f.ui.element),/archiveReceipt\.status\s+confirmed_failed/);assert(!text(f.ui.element).includes('Refund 0 ·'));assert.equal(f.reviews(),0);
+});
+test('a late original receipt after close and same-account reopen cannot publish; only an explicit original read is offered',async()=>{
+ let release;const {f,reads}=await openAggregate({refunds:2,pending:1,waitForReceipt:()=>new Promise(resolve=>{release=resolve})});
+ await receiptButtons(f)[0].fire('click');await tick();assert.equal(reads.length,2);
+ await f.ui.close();await f.ui.open();assert.ok(archiveQuery(f));assert.ok(archiveButton(f));assert(node(f,'select').disabled);
+ release();await tick();assert(!text(f.ui.element).includes('archiveReceipt.principalAtoms'));assert.equal(reads.length,2);assert.equal(f.reviews(),0);
 });
