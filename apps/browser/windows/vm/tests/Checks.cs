@@ -1,0 +1,241 @@
+using System.Buffers.Binary;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using YNXBrowser.VM;
+
+static partial class Checks
+{
+    static int assertions;
+    static void Assert(bool pass, string tag)
+    {
+        if (!pass) throw new InvalidOperationException("Check failed: " + tag);
+        assertions++;
+    }
+
+    static void Refuse<T>(Action test, string tag) where T : Exception
+    {
+        try { test(); }
+        catch (T) { assertions++; return; }
+        throw new InvalidOperationException("Expected rejection: " + tag);
+    }
+
+    static MemoryStream Bytes(string value) => new(Encoding.UTF8.GetBytes(value));
+
+    static void Inputs(string? receipt)
+    {
+        string[] verify = ["verify", "--record", "r", "--image", "i", "--template", "t"];
+        Assert(!Options.Parse(verify).Run, "verify does not run");
+        string[] run = ["run", ..verify[1..], "--qemu-dir", "bin", "--firmware-code", "code", "--firmware-vars", "vars"];
+        Assert(Options.Parse([..run, "--allow-tcg"]).Run, "TCG explicit opt-in");
+        Refuse<ArgumentException>(() => Options.Parse(run), "no silent emulation");
+        Refuse<ArgumentException>(() => Options.Parse([..verify, "--record", "other"]), "no duplicate flags");
+        Refuse<ArgumentException>(() => Options.Parse([..verify, "--qemu-dir", "x"]), "verify gets no tool");
+        Refuse<ArgumentException>(() => Options.Parse([..run, "--allow-tcg", "--extra-args", "x"]), "no arbitrary QEMU args");
+        if (receipt != null)
+        {
+            using var record = File.OpenRead(receipt);
+            Guest.ValidateReceipt(record);
+            Assert(Guest.Hash(record) == "bab7b7061b62597a2602aa81999da0617bfbe379bda6415c32eb69ef99cda183",
+                   "original offline-13 image.json only");
+        }
+        string release = JsonSerializer.Serialize(new {
+            schema = "ynx-linux-host-v1", guest = Guest.Version, guestArchitecture = "aarch64", profileSchema = 1,
+            applicationDebSHA256 = Guest.Deb, imageSHA256 = Guest.Image, templateSHA256 = Guest.Template
+        });
+        Guest.ValidateReceipt(Bytes(release));
+        Guest.ValidateReceipt(Bytes(JsonSerializer.Serialize(new {
+            launcher = "81.16.1", guest = Guest.Version,
+            applicationDebSHA256 = Guest.Deb, imageSHA256 = Guest.Image, templateSHA256 = Guest.Template
+        })));
+        foreach (string hash in new[] { Guest.Deb, Guest.Image, Guest.Template })
+            Refuse<InvalidDataException>(() => Guest.ValidateReceipt(Bytes(release.Replace(hash, "changed"))), "pin");
+        Refuse<InvalidDataException>(() => Guest.ValidateReceipt(Bytes(release.Replace("aarch64", "other"))), "guest ABI");
+        Refuse<InvalidDataException>(() => Guest.ValidateReceipt(Bytes("{\"x\":0,\"x\":1}")), "duplicate key");
+        Refuse<InvalidDataException>(() => Guest.Verify(Bytes(release), Bytes("invalid"), Bytes("invalid")), "payload mismatch");
+
+        byte[] header = new byte[104];
+        BinaryPrimitives.WriteUInt32BigEndian(header, 0x514649fb);
+        header[7] = 3;
+        BinaryPrimitives.WriteInt64BigEndian(header.AsSpan(24), Guest.SystemSize);
+        header[79] = 8;
+        Guest.ValidateHeader(new MemoryStream(header), true);
+        foreach ((int index, byte value) in new (int, byte)[] {
+            (0, 0), (7, 4), (15, 1), (19, 1), (31, 1), (35, 1), (63, 1), (79, 1), (79, 2), (79, 4), (79, 16) })
+        {
+            var modified = (byte[])header.Clone();
+            modified[index] = value;
+            Refuse<InvalidDataException>(() => Guest.ValidateHeader(new MemoryStream(modified), true), "qcow2 byte " + index);
+        }
+        Refuse<EndOfStreamException>(() => Guest.ValidateHeader(Bytes("truncated"), false), "truncated qcow2");
+        const string info = """{"format":"qcow2","virtual-size":12884901888,"dirty-flag":false,"format-specific":{"type":"qcow2","data":{"corrupt":false}}}""";
+        void CheckInfo(string json)
+        {
+            using var doc = Guest.Object(Bytes(json));
+            Guest.ValidateInfo(doc.RootElement, true);
+        }
+        CheckInfo(info);
+        Refuse<InvalidDataException>(() => CheckInfo(info.Replace("false", "true")), "dirty disk");
+        foreach (string key in new[] { "backing-filename", "data-file" })
+            Refuse<InvalidDataException>(() => CheckInfo("{\"" + key + "\":\"ref\"," + info[1..]), "external reference");
+    }
+
+    static void StorageAndArguments(string output)
+    {
+        string target = Path.Combine(output, "copy");
+        using var input = Bytes("profile copy check");
+        string digest = Guest.Hash(input);
+        Copies.New(input, target, digest);
+        Refuse<IOException>(() => Copies.New(input, target, digest), "no existing profile overwrite");
+        Refuse<InvalidDataException>(() => Copies.New(input, target + "-bad", Guest.Image), "wrong staging digest");
+        Assert(!File.Exists(target + "-bad") && File.ReadAllText(target) == "profile copy check", "original preserved");
+        string[] args = Qemu.Arguments(@"C:\program files\fd", "nvram", "overlay", @"C:\资料,x\profile");
+        Assert(args.Contains("virtio-blk-pci,drive=profiles,serial=YNXPROFILES1"), "private profile serial");
+        Assert(args.Contains("virtserialport,bus=ynxbus.0,chardev=hoststate,name=org.ynx.browser.link"), "HostPulse port");
+        Assert(args.Contains("stdio,id=hoststate,signal=off"), "anonymous pipe");
+        Assert(args.Contains("if=virtio,format=qcow2,file=overlay") &&
+               args.Contains(@"if=none,id=profiles,format=qcow2,file=C:\资料,,x\profile"), "disk order and commas");
+        Assert(args.Contains("user,id=usernet,ipv4=on,ipv6=on") && args.Count(x => x == "-netdev") == 1, "single NAT");
+        Assert(!args.Any(x => x.Contains("hostfwd") || x.Contains("qmp") || x.Contains("vnc") ||
+                              x.Contains("share=") || x.Contains("socket") || x.Contains("fsdev")), "no control or sharing");
+        string line = Qemu.Line(@"C:\Program Files\QEMU\app.exe", args);
+        Assert(line.StartsWith("\"C:\\Program Files\\QEMU\\app.exe\" ") && line.Contains("资料,,x"), "Unicode arguments");
+        Refuse<InvalidDataException>(() => Qemu.Line("app", ["a\" -vnc"]), "quote");
+        Refuse<InvalidDataException>(() => Qemu.Line("app", ["x\\"]), "unterminated argument");
+        Assert(Qemu.VersionOf("QEMU emulator version 10.2.0 (v10.2.0)", false)
+               == Qemu.VersionOf("qemu-img version 10.2.0", true), "matching tools");
+        Refuse<InvalidDataException>(() => Qemu.VersionOf("QEMU emulator version 7.2.0", false), "unsupported QEMU");
+        var env = Qemu.EnvironmentFor("trusted", "windows", "session");
+        Assert(env["PATH"].StartsWith("trusted;") && env["HOME"] == "session" &&
+               !env.ContainsKey("QEMU_AUDIO_DRV") && !env.ContainsKey("HTTP_PROXY"), "minimal environment");
+    }
+
+    static void Sessions(string output)
+    {
+        Session Case(string name)
+        {
+            var root = Directory.CreateDirectory(Path.Combine(output, name));
+            return new(root.FullName, root.CreateSubdirectory("run").FullName);
+        }
+        var ok = Case("clean");
+        ok.Begin();
+        Refuse<IOException>(ok.Begin, "one active session");
+        ok.Finish(0, () => { });
+        Assert(File.Exists(Path.Combine(ok.Scratch, "finished.json")) &&
+               !File.Exists(Path.Combine(ok.Root, "Active.json")), "clean closure");
+        var blocked = Case("unknown");
+        blocked.Begin();
+        Refuse<InvalidDataException>(() => blocked.Finish(0, () => throw new InvalidDataException()), "pending check");
+        Assert(File.Exists(Path.Combine(blocked.Root, "Active.json")), "preserve unknown session");
+        var refused = Case("refused");
+        refused.Begin();
+        refused.NotStarted(5);
+        Assert(File.Exists(Path.Combine(refused.Scratch, "refused.json")) &&
+               !File.Exists(Path.Combine(refused.Root, "Active.json")), "known not started");
+        var failed = Case("failure");
+        failed.Begin();
+        failed.Finish(1, () => { });
+        Assert(File.Exists(Path.Combine(failed.Scratch, "failed.json")) &&
+               File.Exists(Path.Combine(failed.Scratch, "exit.json")), "known failure preserved");
+    }
+
+    static void Pulses(string output)
+    {
+        Assert(Marshal.SizeOf<ForwardRow>() == 104 && Marshal.OffsetOf<ForwardTable>("First") == 8,
+               "Windows route table ABI");
+        HashSet<(ushort, uint)> up = [(2, 3), (23, 4)];
+        var row = new ForwardRow { Family = 2, Index = 3, ValidLifetime = 100 };
+        Assert(row.Eligible(up) && (row with { Family = 23, Index = 4 }).Eligible(up), "v4/v6");
+        Assert(!(row with { Family = 23 }).Eligible(up) && !(row with { Index = 0 }).Eligible(up), "adapter mismatch");
+        Assert(!(row with { Loopback = 1 }).Eligible(up) && !(row with { PrefixLength = 8 }).Eligible(up) &&
+               !(row with { ValidLifetime = 0 }).Eligible(up), "loopback, non-default and expired");
+        var pulse = new HostPulse();
+        var frames = new List<object>();
+        void Frame(int ms, int revision, bool connected, int generation, bool flag, bool live, int sleep = 0)
+        {
+            var sample = new PathSample(ms, ms - sleep, revision, connected);
+            string frame = Encoding.ASCII.GetString(pulse.Next(sample, false)!);
+            Assert(frame == $"YNX1 {frames.Count + 1} {generation} {ms} {(flag ? 1 : 0)}\n", "wire frame " + ms);
+            frames.Add(new { frame, guestNowMs = ms, live });
+        }
+        Frame(10000, 0, true, 1, true, false);
+        Frame(10400, 0, true, 1, true, true);
+        Frame(10800, 1, true, 2, false, false);
+        Frame(11200, 1, true, 2, true, false);
+        Frame(11600, 1, true, 2, true, true);
+        Assert(pulse.Next(new(12000, 12000, 1, true), true) == null, "one pending heartbeat only");
+        Frame(12400, 1, true, 3, false, false);
+        Frame(12800, 1, true, 3, true, false);
+        Frame(13200, 1, true, 3, true, true);
+        Frame(13600, 2, false, 4, false, false);
+        Frame(14000, 2, false, 4, false, false);
+        Frame(14400, 3, true, 5, false, false);
+        Frame(14800, 3, true, 5, true, false);
+        Frame(15200, 3, true, 5, true, true);
+        Frame(16600, 3, true, 6, false, false, 1000);
+        Frame(17000, 3, true, 6, true, false, 1000);
+        Frame(17400, 3, true, 6, true, true, 1000);
+        Frame(19400, 3, true, 7, false, false, 1000);
+        Frame(19800, 3, true, 7, true, false, 1000);
+        Frame(20200, 3, true, 7, true, true, 1000);
+        Refuse<InvalidDataException>(() => pulse.Next(new(0, 0, 0, true), false), "missing clock");
+        using var file = new FileStream(Path.Combine(output, "frames.json"), FileMode.CreateNew, FileAccess.Write);
+        JsonSerializer.Serialize(file, frames);
+    }
+
+    // Opt-in Windows-only smoke check. Run this test executable itself as
+    // the pipe sink. No device, actual guest, browser profile or QEMU needed.
+    static int Receive()
+    {
+        if (!Console.IsInputRedirected || Environment.GetEnvironmentVariable("YNX_PIPE_TEST_PARENT") != null) return 3;
+        var work = Task.Run(() =>
+        {
+            using var reader = new StreamReader(Console.OpenStandardInput(), Encoding.ASCII);
+            for (int seq = 1; seq <= 3; seq++)
+                if (!Regex.IsMatch(reader.ReadLine() ?? "", "^YNX1 " + seq + @" [1-9]\d* [1-9]\d* [01]$")) return 4;
+            return 0;
+        });
+        return work.Wait(TimeSpan.FromSeconds(15)) ? work.Result : 5;
+    }
+
+    [SupportedOSPlatform("windows10.0.19041")]
+    static void NativePipe(string output)
+    {
+        var executable = Environment.ProcessPath!;
+        string[] args = Path.GetFileName(executable).Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase)
+            ? [typeof(Checks).Assembly.Location, "--pipe-sink"] : ["--pipe-sink"];
+        using var gate = new FileStream(Path.Combine(output, "check.lock"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+        using var route = new WindowsPath();
+        Environment.SetEnvironmentVariable("YNX_PIPE_TEST_PARENT", "parent-only", EnvironmentVariableTarget.Process);
+        var env = Qemu.EnvironmentFor(Path.GetDirectoryName(executable)!, Path.GetDirectoryName(Environment.SystemDirectory)!, output);
+        var session = new Session(output, output);
+        uint exit = GuestProcess.Run(executable, args, env, session, gate, route);
+        session.Finish(exit, () => { });
+        Assert(exit == 0, "Windows child pipe and path observation");
+    }
+
+    static int Main(string[] args)
+    {
+        if (args is ["--pipe-sink"]) return Receive();
+        bool windows = args.Contains("--windows-pipe");
+        string[] files = args.Where(v => v != "--windows-pipe").ToArray();
+        if (files.Length is < 1 or > 2 || !Path.IsPathFullyQualified(files[0]) || Path.Exists(files[0]))
+            throw new ArgumentException("Supply a new absolute test directory and optionally the original image.json.");
+        string output = Directory.CreateDirectory(files[0]).FullName;
+        Inputs(files.Length == 2 ? files[1] : null);
+        StorageAndArguments(output);
+        ProbeChecks();
+        DesktopChecks();
+        Sessions(output);
+        Pulses(output);
+        if (windows)
+        {
+            if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) throw new PlatformNotSupportedException();
+            NativePipe(output);
+        }
+        Console.WriteLine($"PASS {assertions} assertions. Original receipt={files.Length == 2}. Native pipe={windows}. VM launched=False.");
+        return 0;
+    }
+}

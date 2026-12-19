@@ -1,0 +1,236 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.Versioning;
+using System.Text;
+using System.Text.Json;
+
+namespace YNXBrowser.VM;
+
+internal enum GuestScreen { Other, Standard, Seat }
+
+// Only QEMU's own P6 guest scanout is read. No host desktop, UI automation,
+// clipboard, guest agent, monitor port, or framebuffer server is involved.
+internal static class ScreenSignature
+{
+    internal static GuestScreen Read(Stream source)
+    {
+        string Line()
+        {
+            var line = new StringBuilder();
+            for (int i = 0; i < 32; ++i)
+            {
+                int c = source.ReadByte();
+                if (c == '\n') return line.ToString();
+                Guest.Require(c >= 32 && c < 127, "Invalid guest display header.");
+                line.Append((char)c);
+            }
+            throw new InvalidDataException("Guest display header too long.");
+        }
+
+        Guest.Require(Line() == "P6", "Expected QEMU PPM.");
+        var dims = Line().Split(' ');
+        Guest.Require(dims.Length == 2 && Line() == "255", "Invalid QEMU PPM format.");
+        int width = int.Parse(dims[0], NumberStyles.None, CultureInfo.InvariantCulture);
+        int height = int.Parse(dims[1], NumberStyles.None, CultureInfo.InvariantCulture);
+        Guest.Require(width is > 0 and <= 4096 && height is > 0 and <= 2304 &&
+                      source.Length - source.Position == 3L * width * height, "Invalid guest display dimensions.");
+        if (width < 640 || height < 480) return GuestScreen.Other;
+
+        // The sealed 81.16 GTK styles specify these solid RGB values.
+        // Require separate regions for the wordmark, action and chrome.
+        int tabs = 0, tools = 0, logo = 0, search = 0, standard = 0, paper = 0, panel = 0;
+        var row = new byte[width * 3];
+        for (int y = 0; y < height; ++y)
+        {
+            source.ReadExactly(row);
+            for (int x = 0, pos = 0; x < width; ++x, pos += 3)
+            {
+                int rgb = row[pos] << 16 | row[pos + 1] << 8 | row[pos + 2];
+                switch (rgb)
+                {
+                    case 0xedf1f8 when y < height / 5: tabs++; break;
+                    case 0xf6f8fc when y < height / 4: tools++; break;
+                    case 0xffffff: paper++; break;
+                    case 0xf5f7fb: panel++; break;
+                    case 0x002fa7:
+                        if (x * 10 > width * 4 && x * 10 < width * 6 && y * 5 > height && y * 2 < height) logo++;
+                        if (x * 20 > width * 11 && y * 10 > height * 4 && y * 4 < height * 3) search++;
+                        if (x * 20 < width * 9 && y * 20 > height * 9 && y * 10 < height * 7) standard++;
+                        break;
+                }
+            }
+        }
+        if (tabs >= width * 4 && tools >= width * 3 && paper > width * height / 2 &&
+            logo > 120 && search >= 600) return GuestScreen.Standard;
+        if (panel > width * height / 2 && logo > 120 && standard >= 300 &&
+            tabs < width && tools < width) return GuestScreen.Seat;
+        return GuestScreen.Other;
+    }
+}
+
+internal sealed class DesktopProbe
+{
+    readonly string scratch;
+    readonly Stopwatch elapsed = Stopwatch.StartNew();
+    bool shutdown, requested;
+    string phase = "sealed-prelaunch";
+    readonly Dictionary<string, object> observations = new();
+    DesktopProbe(string output) => scratch = output;
+
+    internal static bool GuestShutdown(string line)
+    {
+        Guest.Require(line.Length is > 0 and < 1_048_576, "Invalid event size.");
+        using var message = Guest.Object(new MemoryStream(Encoding.UTF8.GetBytes(line)));
+        var root = message.RootElement;
+        return root.TryGetProperty("event", out var name) && name.GetString() == "SHUTDOWN" &&
+               root.TryGetProperty("data", out var data) && data.GetProperty("guest").GetBoolean() &&
+               data.GetProperty("reason").GetString() == "guest-shutdown";
+    }
+
+    internal bool ShutdownSeen => shutdown;
+
+    internal void Observe(string line)
+    {
+        if (GuestShutdown(line)) shutdown = requested;
+    }
+
+    internal async Task Visit(Func<string, object?, Task<JsonElement>> ask, StreamReader reader, CancellationToken token)
+    {
+        async Task Stable(GuestScreen expected, string name, int seconds)
+        {
+            phase = name;
+            if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) throw new PlatformNotSupportedException();
+            long limit = elapsed.ElapsedMilliseconds + seconds * 1000L;
+            int consecutive = 0;
+            long first = 0;
+            while (elapsed.ElapsedMilliseconds < limit)
+            {
+                // A new path is used for every QMP request. No stale
+                // frame can satisfy the second observation.
+                string filename = "GuestView-" + Guid.NewGuid().ToString("N") + ".ppm";
+                string file = Path.Combine(scratch, filename);
+                Guest.Require(!Path.Exists(file), "Unexpected pre-existing frame.");
+                var reply = await ask("screendump", new { filename, format = "ppm" });
+                if (reply.ValueKind == JsonValueKind.Undefined)
+                {
+                    consecutive = 0;
+                    await Task.Delay(2500, token);
+                    continue;
+                }
+                using var input = Storage.Input(file, privateFile: true);
+                if (ScreenSignature.Read(input) == expected)
+                {
+                    if (consecutive++ == 0) first = elapsed.ElapsedMilliseconds;
+                    if (consecutive == 2)
+                    {
+                        string hash = Guest.Hash(input);
+                        input.Dispose();
+                        File.Move(file, Path.Combine(scratch, name + ".ppm"), false);
+                        observations[name] = new { firstObservedMs = first, confirmedMs = elapsed.ElapsedMilliseconds,
+                                                   guestPpmSHA256 = hash };
+                        return;
+                    }
+                }
+                else consecutive = 0;
+                input.Dispose();
+                File.Delete(file);
+                await Task.Delay(consecutive == 0 ? 2500 : 600, token);
+            }
+            throw new TimeoutException("Expected 81.16 guest screen not observed during " + name + ".");
+        }
+
+        async Task Shortcut(string number)
+        {
+            // Guest-only, fixed left Ctrl/Alt. No host or general input API.
+            var keys = new[] { "ctrl", "alt", number }.Select(k => new { type = "qcode", data = k }).ToArray();
+            await ask("send-key", new { keys });
+        }
+
+        phase = "boot";
+        await ask("cont", null);
+        Guest.Require((await ask("query-status", null)).GetProperty("running").GetBoolean(), "TCG guest did not start.");
+        await Stable(GuestScreen.Standard, "first-standard", 600);
+        await Shortcut("0");
+        await Stable(GuestScreen.Seat, "window-picker", 45);
+        await Shortcut("1");
+        await Stable(GuestScreen.Standard, "returned-standard", 45);
+        phase = "guest-poweroff";
+        requested = true;
+        await ask("system_powerdown", null);
+        while (!shutdown)
+        {
+            var line = await reader.ReadLineAsync(token);
+            if (line == null) break;
+            Observe(line);
+        }
+        Guest.Require(shutdown, "No guest-initiated shutdown event.");
+    }
+
+    [SupportedOSPlatform("windows10.0.19041")]
+    internal static async Task<object> Run(string vm, string[] args, SortedDictionary<string, string> env, string scratch)
+    {
+        Guest.Require(args.Contains("-S") && args.Contains("null,id=hoststate") &&
+                      args.Count(s => s == "-drive") == 4 && args.Count(s => s == "stdio") == 1 &&
+                      args.All(s => !s.Contains("netdev") && !s.Contains("virtio-net") && !s.Contains("usernet")) &&
+                      args[Array.IndexOf(args, "-nic") + 1] == "none" &&
+                      args[Array.IndexOf(args, "-display") + 1] == "none", "Expected a disconnected guest.");
+        var test = new DesktopProbe(scratch);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(810));
+        using var child = HeadlessProbe.Start(vm, args, env);
+        var errors = child.StandardError.BaseStream.CopyToAsync(Stream.Null);
+        try
+        {
+            await HeadlessProbe.VerifyProtocol(child.StandardOutput, child.StandardInput, true, deadline.Token, test)
+                .WaitAsync(deadline.Token);
+            test.phase = "process-exit";
+            await child.WaitForExitAsync(deadline.Token);
+            await errors.WaitAsync(deadline.Token);
+            Guest.Require(test.shutdown && child.ExitCode == 0, "Guest did not shut down cleanly.");
+            return new {
+                schema = "ynx-vm-guest-desktop-v1", guest = Guest.Version, imageSHA256 = Guest.Image,
+                templateSHA256 = Guest.Template, architecture = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString(),
+                frames = test.observations, shutdownObserved = true, exitCode = 0, durationMs = test.elapsed.ElapsedMilliseconds,
+                hostDisplay = false, guestNetwork = false, productionProfile = false, torTested = false, nymTested = false
+            };
+        }
+        catch
+        {
+            // This is a new disconnected test guest with disposable media.
+            // The normal user VM never enters this path. Never mark a forced
+            // or unobserved shutdown as acceptance.
+            async Task Request(string action)
+            {
+                try
+                {
+                    using var grace = new CancellationTokenSource(1500);
+                    var line = JsonSerializer.Serialize(new { execute = action });
+                    await child.StandardInput.WriteLineAsync(line.AsMemory(), grace.Token).WaitAsync(grace.Token);
+                    await child.StandardInput.FlushAsync(grace.Token).WaitAsync(grace.Token);
+                }
+                catch (Exception e) when (e is IOException or InvalidOperationException or OperationCanceledException) { }
+            }
+
+            bool forced = false;
+            if (!child.HasExited)
+            {
+                if (!test.requested) await Request("system_powerdown");
+                if (!child.WaitForExit(90000))
+                {
+                    forced = true;
+                    await Request("quit");
+                    if (!child.WaitForExit(5000) && !child.HasExited)
+                    {
+                        child.Kill();
+                        _ = child.WaitForExit(5000);
+                    }
+                }
+            }
+            Session.Receipt(Path.Combine(scratch, "desktop-failed.json"), new
+            {
+                phase = test.phase, frames = test.observations, guestShutdown = test.shutdown,
+                emergencyStop = forced, exitObserved = child.HasExited, accepted = false
+            });
+            throw;
+        }
+    }
+}

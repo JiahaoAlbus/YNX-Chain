@@ -1,0 +1,179 @@
+"""Check the actual installed ZIP payload in a fresh local directory.
+
+Default checks use only the launcher itself. The optional desktop run needs
+all explicit, verified runtime and 81.16 inputs and never captures the host.
+"""
+import argparse
+import ctypes
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import zipfile
+
+spec = importlib.util.spec_from_file_location("ynx_prepare", Path(__file__).resolve().parents[1] / "prepare.py")
+kit = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(kit)
+
+
+def metadata(folder, rid, approved):
+    kit.plain(folder, True)
+    kit.require(re.fullmatch("[0-9a-f]{64}", approved), "Supply the SHA-256 from the approved build.")
+    receipt = kit.plain(folder / "PACKAGE.json")
+    kit.require(receipt.stat().st_size <= (1 << 20), "Oversize package record.")
+    info = json.loads(receipt.read_bytes())
+    filename = f"YNX-Browser-VM-{kit.VERSION}-{rid}.zip"
+    kit.require(info["launcher"] == kit.VERSION and info["rid"] == rid and info["filename"] == filename and
+                info["sha256"] == approved and info["qemuIncluded"] is False and info["sealedGuestIncluded"] is False,
+                "Unexpected release metadata.")
+    package = kit.plain(folder / filename)
+    if os.name == "nt":
+        # This harness is for a known local build. Never strip a download
+        # zone by automatically unpacking a marked archive.
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        read_stream = kernel.CreateFileW
+        read_stream.argtypes = [ctypes.c_wchar_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p,
+                                ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p]
+        read_stream.restype = ctypes.c_void_p
+        handle = read_stream(str(package) + ":Zone.Identifier", 0, 7, None, 3, 0, None)
+        if handle != ctypes.c_void_p(-1).value:
+            kernel.CloseHandle(ctypes.c_void_p(handle))
+            raise ValueError("Use the normal Windows approval path for a marked archive.")
+        kit.require(ctypes.get_last_error() == 2, "The archive zone could not be verified.")
+    kit.require(package.stat().st_size <= 200 << 20 and kit.sha(package) == approved, "Installer ZIP changed.")
+    return package, info["files"]
+
+
+def entry_names(archive, expected):
+    files = archive.infolist()
+    required = {"YNXBrowser.VM.exe", "YNXBrowser.VM.dll", "YNXBrowser.VM.deps.json",
+                "YNXBrowser.VM.runtimeconfig.json", "createdump.exe", "hostfxr.dll", "hostpolicy.dll", "coreclr.dll",
+                "LICENSE.TXT", "THIRD-PARTY-NOTICES.TXT", *kit.EXTRAS}
+    kit.require(isinstance(expected, dict) and len(files) == len(expected) == 191 and
+                required <= set(expected) and {f.filename for f in files} == set(expected) and
+                len(set(name.lower() for name in expected)) == len(files), "Payload list mismatch.")
+    kit.require(sum(f.file_size for f in files) <= 240 << 20, "Unexpected launcher payload size.")
+    reserved = {"CON", "PRN", "AUX", "NUL", *[f"{stem}{n}" for stem in ("COM", "LPT") for n in range(10)]}
+    for item in files:
+        name = item.filename
+        kit.require(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,170}", name) and ".." not in name and
+                    name.split(".")[0].upper() not in reserved and
+                    (name in required or name.lower().endswith(".dll")) and not item.is_dir() and
+                    not stat.S_ISLNK(item.external_attr >> 16) and not item.flag_bits & 1 and
+                    re.fullmatch("[0-9a-f]{64}", expected[name]), "Unsupported entry.")
+    return files
+
+
+def install(package, expected, approved, dest, rid):
+    with package.open("rb") as raw:
+        digest = hashlib.sha256()
+        for part in iter(lambda: raw.read(1 << 20), b""):
+            digest.update(part)
+        kit.require(digest.hexdigest() == approved, "Changed ZIP before extraction.")
+        raw.seek(0)
+        with zipfile.ZipFile(raw) as archive:
+            files = entry_names(archive, expected)
+            kit.fresh(dest)
+            for item in files:
+                path = dest / item.filename
+                with archive.open(item) as source, path.open("xb") as out:
+                    shutil.copyfileobj(source, out)
+                kit.require(kit.sha(path) == expected[item.filename], "Installed payload mismatch.")
+    launcher = dest / "YNXBrowser.VM.exe"
+    kit.require(kit.pe_arch(launcher) == kit.MACHINE[rid] == kit.pe_arch(dest / "coreclr.dll"),
+                "Incorrect runtime architecture.")
+    return launcher
+
+
+def clean_env(work):
+    buf = ctypes.create_unicode_buffer(32768)
+    length = ctypes.windll.kernel32.GetWindowsDirectoryW(buf, len(buf))
+    kit.require(0 < length < len(buf), "Cannot locate Windows.")
+    windows = kit.plain(Path(buf.value), True)
+    return {"SystemRoot": str(windows), "WINDIR": str(windows), "PATH": str(windows / "System32"),
+            "TEMP": str(work), "TMP": str(work), "USERPROFILE": str(work), "APPDATA": str(work),
+            "LOCALAPPDATA": str(work), "DOTNET_EnableDiagnostics": "0", "DOTNET_CLI_TELEMETRY_OPTOUT": "1"}
+
+
+def invoke(exe, work, args, expected=0, timeout=45):
+    proc = subprocess.run([exe, *args], cwd=exe.parent, shell=False, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
+                          creationflags=subprocess.CREATE_NO_WINDOW, env=clean_env(work))
+    kit.require(proc.returncode == expected, "Installed launcher failed during " + args[0] + ".")
+    return proc
+
+
+def self_check(exe, work, rid, approved, expected):
+    result = json.loads(invoke(exe, work, ["self-check"]).stdout)
+    arch = "Arm64" if rid == "win-arm64" else "X64"
+    kit.require(result == dict(schema="ynx-windows-vm-self-v1", guest="81.16", architecture=arch,
+                               launcherSHA256=expected["YNXBrowser.VM.exe"], nativePathObservation=True,
+                               launchedQemu=False, networkRequested=False), "Invalid self-check receipt.")
+    bad = work / "wrong media, 资料.json"
+    bad.write_bytes(b"{}")
+    failure = invoke(exe, work, ["verify", "--record", bad, "--image", bad, "--template", bad], expected=1)
+    kit.require(b"sealed input verification" in failure.stderr, "Invalid input was not rejected at the expected stage.")
+    kit.write(work / "installed.json", dict(packageSHA256=approved, rid=rid, installedFiles=len(expected),
+                                           nativeCheck=result, invalidReceiptRejected=True, desktopTested=False))
+    print("PASS installed ZIP native launcher, path observer and invalid media refusal", rid, flush=True)
+
+
+def desktop(exe, work, options):
+    output = work / "offline-guest"
+    # The owned diagnostic has internal deadlines and a guest shutdown path.
+    # Do not terminate its supervisor at an arbitrary outer timeout.
+    invoke(exe, work, ["desktop", "--output", output, "--allow-tcg",
+                       "--qemu-dir", options.qemu_dir, "--firmware-code", options.firmware_code,
+                       "--firmware-vars", options.firmware_vars, "--record", options.record,
+                       "--image", options.image, "--template", options.template], timeout=None)
+    receipt = json.loads(kit.plain(output / "desktop.json").read_bytes())
+    kit.require(receipt["schema"] == "ynx-vm-guest-desktop-v1" and receipt["guest"] == "81.16" and
+                receipt["exitCode"] == 0 and receipt["shutdownObserved"] is True and
+                all(receipt[name] is False for name in ("hostDisplay", "guestNetwork", "productionProfile",
+                                                        "torTested", "nymTested")), "Invalid guest result.")
+    last = 0
+    for name in ("first-standard", "window-picker", "returned-standard"):
+        item = receipt["frames"][name]
+        kit.require(0 <= last <= item["firstObservedMs"] < item["confirmedMs"] and
+                    kit.sha(output / (name + ".ppm")) == item["guestPpmSHA256"], "Missing or invalid guest frame.")
+        last = item["confirmedMs"]
+    print("PASS detached guest first standard frame, picker, returned standard and guest shutdown.",
+          "First observed ms", receipt["frames"]["first-standard"]["firstObservedMs"])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--kit", required=True, type=Path)
+    parser.add_argument("--sha256", required=True, type=str.lower)
+    parser.add_argument("--rid", required=True, choices=kit.MACHINE)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--desktop", action="store_true")
+    parser.add_argument("--allow-tcg", action="store_true")
+    for name in ("record", "image", "template", "qemu-dir", "firmware-code", "firmware-vars"):
+        parser.add_argument("--" + name, type=Path)
+    args = parser.parse_args()
+    if sys.platform != "win32":
+        parser.error("Use the native Windows host.")
+    supplies = [args.record, args.image, args.template, args.qemu_dir, args.firmware_code, args.firmware_vars]
+    if args.desktop != args.allow_tcg or any((p is not None) != args.desktop for p in supplies):
+        parser.error("Desktop verification requires all explicit inputs and --allow-tcg.")
+    package, files = metadata(args.kit, args.rid, args.sha256)
+    work = kit.fresh(args.output)
+    exe = install(package, files, args.sha256, work / "YNX VM, 本机检查", args.rid)
+    self_check(exe, work, args.rid, args.sha256, files)
+    if args.desktop:
+        desktop(exe, work, args)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, KeyError, ValueError, TypeError, subprocess.TimeoutExpired, zipfile.BadZipFile) as error:
+        detail = str(error) if isinstance(error, ValueError) else type(error).__name__
+        sys.exit("Installed kit check failed. " + detail)

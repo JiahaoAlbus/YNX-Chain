@@ -1,0 +1,74 @@
+{
+  "schema": "ynx-windows-vm-public-inputs-v1",
+  "guest": "81.16",
+  "winget": {
+    "version": "11.1.0",
+    "manifest": "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/s/SoftwareFreedomConservancy/QEMU/11.1.0/SoftwareFreedomConservancy.QEMU.installer.yaml",
+    "licenseManifest": "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/s/SoftwareFreedomConservancy/QEMU/11.1.0/SoftwareFreedomConservancy.QEMU.locale.en-US.yaml",
+    "license": "GPL-2.0",
+    "packages": {
+      "win-x64": [
+        {
+          "name": "qemu-w64-setup-20260811.exe",
+          "url": "https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20260811.exe",
+          "sha256": "f98a8aeb5f7faea9765b6dee28316c266cd179d80354a2fed8e50176f9a2e59f",
+          "sha512": "5bcf9eed634e8575a37b74f445af41a2fe4106da512d0c30c368301d4c105037fdfab40a5287367a28a957624cddebbc8c07e16c88ab6634f554cdf3d16bf543",
+          "digestUrl": "https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20260811.sha512"
+        }
+      ],
+      "win-arm64": [
+        {
+          "name": "qemu-arm-setup-20260811.exe",
+          "url": "https://qemu.weilnetz.de/aarch64/2026/qemu-arm-setup-20260811.exe",
+          "sha256": "58bf65887e4d3af1eef705bdecdcb1fa25dead950fc970c20e6094662afc957f",
+          "sha512": "51db3e9f8afe9e3046ecab114d5c4718f6f8844e956dd1cb60591a903eb99b74feaf7cf7eb295cc2faacc0b2befd19a646a58a86db980be4dbf1b4a7d9d8d6a7",
+          "digestUrl": "https://qemu.weilnetz.de/aarch64/2026/qemu-arm-setup-20260811.sha512"
+        }
+      ]
+    }
+  },
+  "msys2": {
+    "version": "11.2.0-1",
+    "license": "GPL-2.0-or-later AND LGPL-2.1-or-later AND BSD-2-Clause AND BSD-3-Clause AND MIT",
+    "source": "https://packages.msys2.org/base/mingw-w64-qemu",
+    "packages": {
+      "win-x64": [
+        {
+          "name": "mingw-w64-ucrt-x86_64-qemu-11.2.0-1-any.pkg.tar.zst",
+          "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-qemu-11.2.0-1-any.pkg.tar.zst",
+          "sha256": "caee131308d9d18c943088ba883c34a86aadd06414e96c1ffc27c1c0dc4af885",
+          "manifest": "https://packages.msys2.org/packages/mingw-w64-ucrt-x86_64-qemu?repo=ucrt64"
+        },
+        {
+          "name": "mingw-w64-ucrt-x86_64-qemu-image-util-11.2.0-1-any.pkg.tar.zst",
+          "url": "https://mirror.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-qemu-image-util-11.2.0-1-any.pkg.tar.zst",
+          "sha256": "310e9ca84d22f90e8b47e43ed8c7e8eb9977955d15affdfbb99a9fad3269f8f2",
+          "manifest": "https://packages.msys2.org/packages/mingw-w64-ucrt-x86_64-qemu-image-util?repo=ucrt64"
+        }
+      ],
+      "win-arm64": [
+        {
+          "name": "mingw-w64-clang-aarch64-qemu-11.2.0-1-any.pkg.tar.zst",
+          "url": "https://mirror.msys2.org/mingw/clangarm64/mingw-w64-clang-aarch64-qemu-11.2.0-1-any.pkg.tar.zst",
+          "sha256": "51a685e9c113f34bee96b6a58658ec9bf0f811294ba4d8722e1732fdf92043f4",
+          "manifest": "https://packages.msys2.org/packages/mingw-w64-clang-aarch64-qemu?repo=clangarm64"
+        },
+        {
+          "name": "mingw-w64-clang-aarch64-qemu-image-util-11.2.0-1-any.pkg.tar.zst",
+          "url": "https://mirror.msys2.org/mingw/clangarm64/mingw-w64-clang-aarch64-qemu-image-util-11.2.0-1-any.pkg.tar.zst",
+          "sha256": "d0010ebbfaf599134b2ac13cd9ee023e61b50daa8cb83d0c960fa38cd25d2e10",
+          "manifest": "https://packages.msys2.org/packages/mingw-w64-clang-aarch64-qemu-image-util?repo=clangarm64"
+        }
+      ]
+    }
+  },
+  "debian": {
+    "version": "2025.02-8+deb13u1",
+    "manifest": "https://packages.debian.org/trixie/all/qemu-efi-aarch64/download",
+    "files": "https://packages.debian.org/trixie/all/qemu-efi-aarch64/filelist",
+    "package": {
+      "name": "qemu-efi-aarch64_2025.02-8+deb13u1_all.deb",
+      "sha256": "a00b2411a79c8aeafd95a7c868ac3cd1aab592f1af9fff965f02d81a625276ed"
+    }
+  }
+}

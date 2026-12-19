@@ -32,10 +32,12 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /apps/browser/windows/
+            /apps/browser/linux/guest/host_link.py
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '8.0.428'
       - name: Build and seal from pinned inputs, then read back the ZIP
+        id: windows_qa_build
         env:
           TARGET_RID: ${{ matrix.rid }}
         run: |
@@ -56,6 +58,42 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'ynx-win'
           dotnet "$root/test/NativeUi.dll" --bundle "$root/extracted" --output "$root/observations" --timeout-seconds 360
           exit $LASTEXITCODE
+      - name: Check Windows VM launcher and private pipe without a guest or network service
+        if: "!cancelled() && steps.windows_qa_build.outcome == 'success' && runner.environment == 'github-hosted'"
+        timeout-minutes: 3
+        env:
+          TARGET_RID: ${{ matrix.rid }}
+          DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+          DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'ynx-win'
+          $stage = Join-Path $env:RUNNER_TEMP ('ynx-vm-' + [Guid]::NewGuid().ToString('N'))
+          $vm = 'apps/browser/windows/vm'
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          python -I -B "$vm/tests/check_prepare.py" "$stage/preparation" "$root/feed" $env:TARGET_RID
+          if ($LASTEXITCODE -ne 0) { throw 'Windows VM local input checks failed' }
+          dotnet build "$vm/tests/Checks.csproj" -c Release --configfile "$root/NuGet.Config" --disable-build-servers -m:1 -nr:false -p:UseAppHost=false
+          if ($LASTEXITCODE -ne 0) { throw 'Windows VM checks did not compile' }
+          dotnet "$vm/tests/bin/Release/net8.0/YNXBrowser.VM.Checks.dll" "$stage/check" --windows-pipe
+          if ($LASTEXITCODE -ne 0) { throw 'Windows VM native pipe or protocol checks failed' }
+          python -I -B "$vm/tests/check_guest.py" "$stage/check/frames.json" apps/browser/linux/guest/host_link.py
+          if ($LASTEXITCODE -ne 0) { throw 'Debian guest rejected Windows heartbeat samples' }
+          python -I -B "$vm/prepare.py" package --feed "$root/feed" --rid $env:TARGET_RID --output "$stage/launcher"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows VM launcher-only package failed' }
+          $kit = Join-Path $stage 'launcher/kit'
+          $digest = (Get-Content "$kit/PACKAGE.json" -Raw | ConvertFrom-Json).sha256
+          python -I -B "$vm/tests/installed.py" --kit $kit --sha256 $digest --rid $env:TARGET_RID --output "$stage/installed"
+          if ($LASTEXITCODE -ne 0) { throw 'Installed VM ZIP, native observation or media refusal failed' }
+          # Only validated, redistributable launcher files belong in this QA artifact.
+          # Do not export guest storage, telemetry, snapshots, host firmware or logs.
+          $output = Join-Path $root 'vm-launcher'
+          New-Item -ItemType Directory -Path $output | Out-Null
+          $archive = Get-Item -LiteralPath (Join-Path $kit "YNX-Browser-VM-0.4.3-windows-vm-qa1-$($env:TARGET_RID).zip")
+          if ((Get-FileHash $archive.FullName -Algorithm SHA256).Hash -ne $digest) { throw 'VM package changed after verification' }
+          Copy-Item -LiteralPath $archive.FullName -Destination $output
+          Copy-Item -LiteralPath "$kit/PACKAGE.json" -Destination $output
+          Write-Output 'QEMU TCG / guest boot / Tor / Nym NOT RUN. Supply validated local runtime and guest separately.'
       - name: Preserve this exact QA candidate and the privacy-limited report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -70,3 +108,5 @@ jobs:
             ${{ runner.temp }}/ynx-win/seal/SOURCE.json
             ${{ runner.temp }}/ynx-win/observations/result.json
             ${{ runner.temp }}/ynx-win/observations/local-tab.png
+            ${{ runner.temp }}/ynx-win/vm-launcher/YNX-Browser-VM-*.zip
+            ${{ runner.temp }}/ynx-win/vm-launcher/PACKAGE.json

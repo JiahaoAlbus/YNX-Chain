@@ -1,0 +1,64 @@
+using System.Reflection.PortableExecutable;
+using System.Runtime.InteropServices;
+
+namespace YNXBrowser.VM;
+
+internal static class RuntimeInputs
+{
+    static bool Same(string? left, string? right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+
+    // Display-less QMP and the real anonymous HostPulse both require the
+    // console build, never qemu-system-aarch64w.exe or a shell wrapper.
+    internal static void NativeTool(Stream input, Architecture host)
+    {
+        input.Position = 0;
+        using var pe = new PEReader(input, PEStreamOptions.LeaveOpen);
+        var headers = pe.PEHeaders;
+        var expected = host switch
+        {
+            Architecture.Arm64 => Machine.Arm64,
+            Architecture.X64 => Machine.Amd64,
+            _ => throw new PlatformNotSupportedException()
+        };
+        Guest.Require(headers.CoffHeader.Machine == expected &&
+                      (headers.CoffHeader.Characteristics & Characteristics.Dll) == 0 &&
+                      headers.PEHeader?.Magic == PEMagic.PE32Plus && headers.PEHeader.Subsystem == Subsystem.WindowsCui,
+                      "Use the console QEMU tools built for this Windows host architecture.");
+        input.Position = 0;
+    }
+
+    internal static string Firmware(string bin, string code, string variables, long codeLength, long varsLength)
+    {
+        const long flash = 64L << 20;
+        string folder = Path.GetDirectoryName(code)!;
+        Guest.Require(codeLength == flash && varsLength == flash &&
+                      Same(folder, Path.GetDirectoryName(variables)),
+                      "Select two matching 64 MiB Arm pflash files in the same directory.");
+        var bootName = Path.GetFileName(code);
+        var varsName = Path.GetFileName(variables);
+        bool inInstall = Same(folder, bin) ||
+                         folder.StartsWith(bin + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        // MSYS2 installs the binaries and firmware into sibling trees of a
+        // single prefix. Do not search other prefixes or either host PATH.
+        if (Same(Path.GetFileName(bin), "bin") && Path.GetDirectoryName(bin) is string prefix)
+            inInstall |= Same(folder, Path.Combine(prefix, "share", "qemu"));
+        if (inInstall && Same(bootName, "edk2-aarch64-code.fd"))
+        {
+            if (Same(varsName, "edk2-arm-vars.fd")) return "edk2-arm";
+            if (Same(varsName, "edk2-aarch64-vars.fd")) return "edk2-aarch64";
+        }
+        // Only an explicit, independently approved public AAVMF pair is
+        // supported. Never select enrolled or vendor-specific variables.
+        if (Same(bootName, "AAVMF_CODE.fd") && Same(varsName, "AAVMF_VARS.fd"))
+            return "AAVMF";
+        throw new InvalidDataException("Unsupported firmware names or QEMU installation layout.");
+    }
+
+    internal static void NativeArchitecture()
+    {
+        if (RuntimeInformation.OSArchitecture != RuntimeInformation.ProcessArchitecture ||
+            (RuntimeInformation.OSArchitecture == Architecture.Arm64 &&
+             !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)))
+            throw new InvalidDataException("Use a native x64 launcher on x64 Windows or native ARM64 on Windows 11 ARM64.");
+    }
+}
