@@ -1,11 +1,11 @@
-YNX Browser Windows QA 5   0.4.3-windows-qa5
+YNX Browser Windows QA 6   0.4.3-windows-qa6
 适用于 Windows 10 版本 2004（内部版本 19041）及更高版本。请使用与你的电脑架构相符的包。
 这是未经正式签名的测试版本。请遵守 Windows 和组织的应用控制要求。
 
 使用方法
 1. 先核对收到的压缩包 SHA-256，再将整个 ZIP 解压到新文件夹。请保留所有子目录。
 2. 便携运行时打开 YNXBrowser.exe。若需安装，打开 Install-YNXBrowserQA.exe 并确认。
-3. 安装只复制当前用户需要的文件，并在开始菜单创建 YNX Browser Windows QA 5 快捷方式。
+3. 安装只复制当前用户需要的文件，并在开始菜单创建 YNX Browser Windows QA 6 快捷方式。
    已有同名目录或快捷方式会阻止覆盖。本包不修改系统默认浏览器或注册钱包协议。
 4. 浏览器已经包含 .NET 和 WPF。Windows 还需安装 Microsoft Edge WebView2 Evergreen Runtime。
    如缺少该组件，请通过微软官方渠道获取并遵守系统权限要求。
@@ -22,7 +22,7 @@ YNX Browser Windows QA 5   0.4.3-windows-qa5
    私密下载会留下普通文件。关闭标签或清除浏览数据不会删除这些文件。
 
 当前用户路径
-程序安装到 %LOCALAPPDATA%\Programs\YNXBrowserQA\0.4.3-windows-qa5-<架构>。
+程序安装到 %LOCALAPPDATA%\Programs\YNXBrowserQA\0.4.3-windows-qa6-<架构>。
 便携和安装方式共享 %LOCALAPPDATA%\YNXBrowser\WindowsQA 下的测试资料。
 卸载时先退出程序，只移除对应版本的安装目录和开始菜单快捷方式。保留资料目录即可保留普通会话和偏好。
 

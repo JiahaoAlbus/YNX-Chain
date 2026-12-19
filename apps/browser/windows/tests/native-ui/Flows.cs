@@ -687,7 +687,9 @@ sealed partial class Probe
         Require(ExactIana(Address()) && Label("Identity") == "Standard · www.iana.org", "WrongForegroundAfterRestart");
         var combo = Field("Tabs");
         var dropdown = Pattern<ExpandCollapsePattern>(combo, ExpandCollapsePattern.Pattern);
+        long began = watch.ElapsedMilliseconds;
         if (dropdown.Current.ExpandCollapseState == ExpandCollapseState.Collapsed) dropdown.Expand();
+        long expanded = watch.ElapsedMilliseconds;
         long chosen;
         try
         {
@@ -705,7 +707,11 @@ sealed partial class Probe
         finally { if (dropdown.Current.ExpandCollapseState == ExpandCollapseState.Expanded) dropdown.Collapse(); }
         Wait(() => StartLink(false, origin) != null && Selected("Tabs") == origin.Title,
             "SelectedSecondaryTabNotRendered", 13000);
-        Metric("secondarySelectToRenderedMs", watch.ElapsedMilliseconds - chosen);
+        long rendered = watch.ElapsedMilliseconds;
+        Metric("secondarySelectToRenderedMs", rendered - chosen);
+        Metric("secondaryOpenPickerToRenderedMs", rendered - began);
+        Metric("secondaryExpandCallMs", expanded - began);
+        Metric("secondaryPickerToSelectMs", chosen - began);
         Metric("secondaryRequestsAfterSelection", origin.ExactRequests);
         Require(origin.Healthy && origin.ExactRequests == 2, "MissingOrRepeatedSecondaryNavigation");
         long closeStart = watch.ElapsedMilliseconds;

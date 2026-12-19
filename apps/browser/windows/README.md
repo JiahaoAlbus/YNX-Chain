@@ -4,7 +4,11 @@ This Windows shell uses WPF on .NET 8 and the Microsoft WebView2 runtime. The or
 
 On a fresh launch or Ctrl+T, the Standard address field accepts input while WebView2 starts. Pressing Enter before the controller is ready holds one destination in that tab's memory. Another submission replaces it. Editing the draft, choosing a different search provider, pressing Stop, switching or closing the tab, or clearing data cancels it. Startup failure preserves the draft and requires a new submission. A pending tab cannot stand in for a validated private profile or a saved recovery record.
 
-The first eligible saved Standard tab opens on restart. Other tabs marked “Saved” keep their addresses and order without creating a WebView2 controller or visiting their sites. Selecting one loads it once. A saved address is identified as such until WebView2 supplies the live source. Editing the address or pressing Stop before startup finishes cancels that pending visit. A failed page keeps its previous recovery record. Closing a tab removes that record. Blocked addresses stay in the recovery file and never become a search.
+Typing while recovery is still being read opens a separate Standard tab as soon as the saved search choice is known. A submitted visit can proceed without waiting for saved tabs. Once the file is available the browser merges completed visits and keeps the other tabs dormant. If the first InPrivate tab is still being verified, a submission cannot create a Standard request. Text entered before that first tab is ready stays in the window until a verified InPrivate tab can display it. The user must explicitly submit it again.
+
+Without an intervening user action, the first eligible saved Standard tab opens on restart. Other tabs marked “Saved” keep their addresses and order without creating a WebView2 controller or visiting their sites. Selecting one loads it once. A saved address is identified as such until WebView2 supplies the live source. Editing the address or pressing Stop before startup finishes cancels that pending visit. A failed page keeps its previous recovery record. Closing a tab removes that record. Blocked addresses stay in the recovery file and never become a search.
+
+Opening the tab picker from a verified Standard tab can initialize one blank WebView2 controller when saved addresses remain. It receives no destination or site data from the saved session. Selection can adopt that controller while initialization is still in progress. Only a verified matching profile can navigate. Closing the picker without selecting, pressing Stop, switching profiles, clearing data or closing the window releases the unused controller.
 
 New InPrivate tabs and their popups use named, isolated WebView2 profiles. The host checks the runtime's InPrivate flag before navigating. Activity in these tabs does not enter YNX history, recovery, bookmarks, download records, or ordinary search preferences. Downloaded files remain on disk. InPrivate uses the ordinary network and supplies no Tor or Nym protection. The app refuses .onion input, top-level destinations, popups and redirects in this browser. It does not assert whole-window network isolation.
 
@@ -16,7 +20,7 @@ Startup reads and validates recovery data while WPF creates the window. All WebV
 
 The Downloads button opens the current page's WebView2 transfer panel. Menu > Download history lists completed ordinary downloads. A transfer interrupted before completion is not recorded as successful. Clearing site data removes the ordinary recovery snapshot and requests a WebView2 site-data clear. The command preserves the separate bookmark, history, download and search preference files as well as downloaded files.
 
-## Windows QA 5
+## Windows QA 6
 
 Use the .NET 8 SDK with WebView2 SDK 1.0.3537.50. The two supported build targets for this candidate are win-arm64 and win-x64. Run this from the Windows source directory, substituting the selected architecture in both places.
 

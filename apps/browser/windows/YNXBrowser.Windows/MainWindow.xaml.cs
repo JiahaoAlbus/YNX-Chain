@@ -33,6 +33,7 @@ public partial class MainWindow : Window
         public readonly HashSet<Action> PendingWindows = [];
         // One explicitly submitted target, held only while a local Standard tab starts.
         public string? WaitingTarget;
+        public string? PickerProfile;
         public TabState? Recovery;
         public bool CanRecordNavigation = true, ExplicitNavigationRequested, NavigationCanRecord;
         public ulong? NavigationId;
@@ -60,6 +61,10 @@ public partial class MainWindow : Window
     Task<CoreWebView2Environment>? ordinaryEnvironment;
     Task<List<TabState>?>? initialRecovery;
     RuntimeTab? active;
+    sealed record PickerSlot(RuntimeTab Owner, RuntimeTab Tab, long Generation);
+    PickerSlot? picker;
+    int openingPrivate;
+    string? firstPrivateDraft;
     bool refreshing, sessionStarted, restoring, recoverySnapshotReady, clearing, closedWindow, preserveUnreadRecovery;
     bool updatingAddress, updatingEngine;
     long lifecycleGeneration, focusGeneration;
@@ -72,7 +77,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 5 · WebView2";
+        Title = "YNX Browser · Windows QA 6 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -183,6 +188,32 @@ public partial class MainWindow : Window
         }
     }
 
+    RuntimeTab StartStandardTab()
+    {
+        // Publish the editable tab synchronously. Address edits received while
+        // reading the old session own a new tab, never a saved address.
+        var tab = new RuntimeTab(new(Guid.NewGuid(), AddressPolicy.Blank, "New tab", false))
+        {
+            Status = Starting,
+            Draft = active == null && all.Count == 0 && firstPrivateDraft == null && Address.Text.Length != 0 ? Address.Text : null
+        };
+        all.Add(tab);
+        Show(tab.State.Id);
+        if (tab.Draft == null) FocusAddress(this, new());
+        tab.Startup = StartLocalTab(tab);
+        return tab;
+    }
+
+    void ClaimEarlyInput()
+    {
+        // Restore starts only after the persisted search selection has been
+        // resolved. Never route input through an assumed default provider.
+        if (active == null && all.Count == 0 && openingPrivate == 0 && firstPrivateDraft == null &&
+            restoring && !recoverySnapshotReady &&
+            !clearing && !closedWindow && Address.Text.Length != 0)
+            StartStandardTab();
+    }
+
     async Task Open(string url, bool privacy)
     {
         if (closedWindow || clearing)
@@ -192,27 +223,19 @@ public partial class MainWindow : Window
             Security.Text = AddressPolicy.HasOnion(url) ? AddressPolicy.OnionWarning : "This address is unavailable in the ordinary browser.";
             return;
         }
+        if (!privacy && url == AddressPolicy.Blank)
+        {
+            await StartStandardTab().Startup;
+            return;
+        }
         var id = Guid.NewGuid();
         var runtime = new RuntimeTab(new(id, AddressPolicy.Blank, privacy ? "Private tab" : "New tab", privacy))
         {
             PrivateSearch = privacy ? ordinarySearch : null,
             Status = privacy ? "InPrivate · separate local profile, ordinary Internet connection" : "Ready"
         };
-        if (!privacy && url == AddressPolicy.Blank)
-        {
-            // Publish a real, editable local tab before WebView2's first awaited call.
-            // Never attach web content before validating its profile.
-            if (active == null && all.Count == 0 && Address.Text.Length != 0)
-                runtime.Draft = Address.Text;
-            all.Add(runtime);
-            runtime.Status = Starting;
-            Show(id);
-            if (runtime.Draft == null) FocusAddress(this, new());
-            runtime.Startup = StartLocalTab(runtime);
-            await runtime.Startup;
-            return;
-        }
         var generation = lifecycleGeneration;
+        if (privacy) openingPrivate++;
         try
         {
             await Attach(runtime, () => !closedWindow && !clearing && generation == lifecycleGeneration);
@@ -226,6 +249,12 @@ public partial class MainWindow : Window
         {
             Retire(runtime);
             throw;
+        }
+        finally { if (privacy) openingPrivate--; }
+        if (privacy && url == AddressPolicy.Blank && firstPrivateDraft != null)
+        {
+            runtime.Draft = firstPrivateDraft;
+            firstPrivateDraft = null;
         }
         all.Add(runtime);
         Show(id);
@@ -242,7 +271,7 @@ public partial class MainWindow : Window
                 throw;
             }
         }
-        else if (active == runtime)
+        else if (active == runtime && runtime.Draft == null)
             FocusAddress(this, new());
     }
 
@@ -289,7 +318,7 @@ public partial class MainWindow : Window
     async Task StartLocalTab(RuntimeTab tab)
     {
         // A clear cancels the target but leaves a never-navigated controller usable.
-        bool Live() => !closedWindow && all.Contains(tab);
+        bool Live() => !closedWindow && (all.Contains(tab) || picker?.Tab == tab);
         // Give WPF a paint/input turn before the synchronous part of the
         // runtime loader. Both creation and callbacks stay on its UI thread.
         await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
@@ -401,31 +430,37 @@ public partial class MainWindow : Window
         if (!live()) return;
         if (view.CoreWebView2.Profile.IsInPrivateModeEnabled != privacy)
             throw new InvalidOperationException("The requested WebView2 privacy mode is unavailable.");
+        if (runtime.PickerProfile != null && !PristinePicker(runtime))
+            throw new InvalidOperationException("The prepared controller no longer matches its profile.");
         view.CoreWebView2.Settings.AreDefaultScriptDialogsEnabled = false;
         view.CoreWebView2.NavigationStarting += (_, e) =>
         {
             if (closedWindow || clearing || !all.Contains(runtime))
             {
+                // An unassigned picker controller cannot open any document.
+                if (picker?.Tab == runtime) runtime.RendererStopped = true;
                 e.Cancel = true;
                 return;
             }
-            if (!AddressPolicy.CanOpen(e.Uri))
+            var requested = e.Uri;
+            if (!AddressPolicy.CanOpen(requested))
             {
                 e.Cancel = true;
                 runtime.ExplicitNavigationRequested = false;
-                SetStatus(runtime, AddressPolicy.HasOnion(e.Uri) ? AddressPolicy.OnionWarning : "Only HTTP and HTTPS navigation is available.");
+                SetStatus(runtime, AddressPolicy.HasOnion(requested) ? AddressPolicy.OnionWarning : "Only HTTP and HTTPS navigation is available.");
                 return;
             }
-            if (runtime.PendingNavigationGenerations.TryGetValue(e.NavigationId, out var startedGeneration) && startedGeneration != lifecycleGeneration)
+            var navigation = e.NavigationId;
+            if (runtime.PendingNavigationGenerations.TryGetValue(navigation, out var startedGeneration) && startedGeneration != lifecycleGeneration)
             {
                 e.Cancel = true;
                 return;
             }
-            runtime.PendingNavigationGenerations[e.NavigationId] = lifecycleGeneration;
-            if (!e.IsRedirected || runtime.NavigationId != e.NavigationId)
+            runtime.PendingNavigationGenerations[navigation] = lifecycleGeneration;
+            if (!e.IsRedirected || runtime.NavigationId != navigation)
             {
                 CancelPopups(runtime);
-                runtime.NavigationId = e.NavigationId;
+                runtime.NavigationId = navigation;
                 runtime.NavigationGeneration = lifecycleGeneration;
                 runtime.NavigationCanRecord = runtime.CanRecordNavigation || runtime.ExplicitNavigationRequested || e.IsUserInitiated;
                 runtime.ExplicitNavigationRequested = false;
@@ -443,21 +478,23 @@ public partial class MainWindow : Window
         };
         view.CoreWebView2.NavigationCompleted += (_, e) =>
         {
-            runtime.PendingNavigationGenerations.Remove(e.NavigationId);
-            if (closedWindow || clearing || !all.Contains(runtime) || runtime.NavigationId != e.NavigationId ||
+            var navigation = e.NavigationId;
+            runtime.PendingNavigationGenerations.Remove(navigation);
+            if (closedWindow || clearing || !all.Contains(runtime) || runtime.NavigationId != navigation ||
                 runtime.NavigationGeneration != lifecycleGeneration)
                 return;
             var source = view.CoreWebView2.Source;
             if (!ObserveSource(runtime, source)) return;
-            if (e.IsSuccess) runtime.RendererStopped = false;
+            bool success = e.IsSuccess;
+            if (success) runtime.RendererStopped = false;
             var page = runtime.LivePage;
             string title = page == null ? (runtime.State.Private ? "Private tab" : "New tab") : view.CoreWebView2.DocumentTitle;
             if (string.IsNullOrWhiteSpace(title)) title = page!.IdnHost;
             if (runtime.State.Title != title) runtime.State = runtime.State with { Title = title };
-            SetStatus(runtime, !e.IsSuccess ? "Navigation did not complete. Check the address before retrying."
+            SetStatus(runtime, !success ? "Navigation did not complete. Check the address before retrying."
                 : page == null ? "Ready" : page.Scheme == "https"
                 ? "HTTPS · certificate checks by WebView2" : "HTTP · unencrypted connection");
-            if (e.IsSuccess && source != AddressPolicy.Blank && runtime.NavigationCanRecord)
+            if (success && source != AddressPolicy.Blank && runtime.NavigationCanRecord)
             {
                 if (!runtime.State.Private)
                 {
@@ -531,11 +568,13 @@ public partial class MainWindow : Window
         runtime.Engine = EngineState.Available;
         // The controller needed a measured host during initialization. It can
         // now leave layout while inactive, without detaching or suspending it.
-        if (active != runtime && all.Contains(runtime)) view.Visibility = Visibility.Collapsed;
+        if (active != runtime && (all.Contains(runtime) || picker?.Tab == runtime))
+            view.Visibility = Visibility.Collapsed;
     }
 
     static void CancelPopups(RuntimeTab tab)
     {
+        if (tab.PendingWindows.Count == 0) return;
         foreach (var cancel in tab.PendingWindows.ToArray()) cancel();
     }
 
@@ -655,11 +694,97 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException) { }
     }
 
+    // An explicit open of the tab picker is the only preparation trigger.
+    // The slot belongs to no saved tab, has no URL and is never persisted.
+    void PickerOpened(object? sender, EventArgs args)
+    {
+        if (closedWindow || clearing || picker != null || active is not { } owner ||
+            owner.Engine != EngineState.Available || owner.RendererStopped || owner.State.Private ||
+            ordinaryEnvironment is not { IsCompletedSuccessfully: true } ||
+            !all.Any(t => t.Engine == EngineState.Deferred && t.ResumeOnSelection && t.Saved != null))
+            return;
+        try
+        {
+            var profile = owner.View.CoreWebView2?.Profile;
+            if (profile == null || profile.IsInPrivateModeEnabled) return;
+            var name = profile.ProfileName;
+            if (string.IsNullOrEmpty(name)) return;
+            var blank = new RuntimeTab(new(Guid.NewGuid(), AddressPolicy.Blank, "New tab", false))
+            {
+                Status = Starting, PickerProfile = name
+            };
+            picker = new(owner, blank, lifecycleGeneration);
+            blank.Startup = StartLocalTab(blank);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException or NotImplementedException)
+        { DiscardPicker(); }
+    }
+
+    void PickerClosed(object? sender, EventArgs args) => DiscardPicker();
+
+    void DiscardPicker()
+    {
+        if (picker is not { } old) return;
+        picker = null;
+        Retire(old.Tab);
+    }
+
+    static bool PristinePicker(RuntimeTab tab)
+    {
+        if (tab.RendererStopped || tab.State.Private || tab.NavigationId != null || tab.LivePage != null ||
+            tab.CreatedView == null || string.IsNullOrEmpty(tab.PickerProfile)) return false;
+        var core = tab.View.CoreWebView2;
+        return core != null && core.Profile is { } profile && !profile.IsInPrivateModeEnabled &&
+            profile.ProfileName == tab.PickerProfile && core.Source is "" or AddressPolicy.Blank;
+    }
+
+    RuntimeTab SelectFromPicker(RuntimeTab selected)
+    {
+        if (picker is not { } slot) return selected;
+        if (closedWindow || clearing || selected.Engine != EngineState.Deferred || selected.State.Private ||
+            !selected.ResumeOnSelection || selected.Saved == null || selected.CreatedView != null ||
+            selected.Draft != null || slot.Owner != active || slot.Generation != lifecycleGeneration)
+        {
+            DiscardPicker();
+            return selected;
+        }
+        var tab = slot.Tab;
+        bool valid = false;
+        try
+        {
+            var ownerProfile = slot.Owner.View.CoreWebView2?.Profile;
+            valid = ownerProfile != null && !slot.Owner.RendererStopped && !slot.Owner.State.Private && !ownerProfile.IsInPrivateModeEnabled &&
+                ownerProfile.ProfileName == tab.PickerProfile && !tab.RendererStopped &&
+                (tab.Engine == EngineState.Starting || (tab.Engine == EngineState.Available && PristinePicker(tab)));
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException or NotImplementedException)
+        { }
+        if (!valid)
+        {
+            DiscardPicker();
+            selected.Engine = EngineState.Failed;
+            selected.ResumeOnSelection = false;
+            selected.Status = "Could not verify the prepared tab. Review the saved address and press Enter to retry.";
+            return selected;
+        }
+
+        // Claim an already-started controller, including one still in flight.
+        // Attach verifies its expected profile before publishing Available.
+        // The normal ResumeIfSelected checks still own the only saved request.
+        picker = null;
+        tab.State = selected.State;
+        tab.Saved = selected.Saved;
+        tab.ResumeOnSelection = selected.ResumeOnSelection;
+        all[all.IndexOf(selected)] = tab;
+        return tab;
+    }
+
     void Show(Guid id)
     {
         var item = all.First(x => x.State.Id == id);
         if (active != item)
         {
+            item = SelectFromPicker(item);
             focusGeneration++;
             CancelCustom(this, new());
             CancelWaiting(active, cancelRestore: false);
@@ -710,7 +835,16 @@ public partial class MainWindow : Window
 
     void AddressEdited(object s, System.Windows.Controls.TextChangedEventArgs e)
     {
-        if (updatingAddress || active == null) return;
+        if (updatingAddress) return;
+        // Input before the first private profile is verified is never a
+        // Standard draft. A failed request leaves it only in this window.
+        if (active == null && (openingPrivate > 0 || firstPrivateDraft != null))
+        {
+            firstPrivateDraft = Address.Text.Length == 0 ? null : Address.Text;
+            return;
+        }
+        ClaimEarlyInput();
+        if (active == null) return;
         CancelWaiting(active);
         focusGeneration++;
         string original = active.Saved?.Url ?? (active.State.Url == AddressPolicy.Blank ? "" : active.State.Url);
@@ -840,7 +974,7 @@ public partial class MainWindow : Window
                 });
             }
             recoverySnapshotReady = true;
-            if (active == null && all.Count > 0)
+            if (active == null && openingPrivate == 0 && firstPrivateDraft == null && all.Count > 0)
             {
                 var first = all[0];
                 // A user may type while the existing session is still being read.
@@ -852,7 +986,15 @@ public partial class MainWindow : Window
                 Show(first.State.Id);
                 await first.Startup;
             }
-            else if (all.Count > 0) Refresh();
+            else if (all.Count > 0)
+            {
+                Refresh();
+                // A user-initiated visit may have committed before the old
+                // file arrived. History is already queued once. Persist only
+                // the merged snapshot now that the original records are known.
+                if (all.Any(t => !t.State.Private && t.Recovery != null))
+                    QueueWrite(null, Snapshot());
+            }
         }
         catch (Exception)
         {
@@ -865,7 +1007,7 @@ public partial class MainWindow : Window
         finally { if (generation == lifecycleGeneration) restoring = false; }
         if (closedWindow || clearing || generation != lifecycleGeneration)
             return;
-        if (all.Count == 0)
+        if (all.Count == 0 && openingPrivate == 0 && firstPrivateDraft == null)
         {
             try
             {
@@ -927,7 +1069,7 @@ public partial class MainWindow : Window
 
     void QueueWrite(RuntimeTab? source, List<TabState>? records)
     {
-        // A null entry is a recovery-only update after a tab is closed.
+        // A null entry updates recovery without appending a history visit.
         // Capture values here. The worker never reads a mutable tab object.
         var entry = source?.State;
         if (entry == null && records == null) return;
@@ -1008,6 +1150,7 @@ public partial class MainWindow : Window
 
     void Stop(object s, RoutedEventArgs e)
     {
+        DiscardPicker();
         if (active == null) return;
         CancelWaiting(active);
         if (active.Engine != EngineState.Available) return;
@@ -1019,11 +1162,14 @@ public partial class MainWindow : Window
 
     async Task BlankTab(bool privacy)
     {
+        DiscardPicker();
         CancelWaiting(active, cancelRestore: privacy);
         try { await Open(AddressPolicy.Blank, privacy); }
         catch
         {
-            Security.Text = privacy ? "WebView2 could not confirm InPrivate mode. The tab stayed closed."
+            Security.Text = privacy && firstPrivateDraft != null
+                ? "InPrivate could not start. Your draft is held for the next InPrivate tab in this window."
+                : privacy ? "WebView2 could not confirm InPrivate mode. The tab stayed closed."
                 : "WebView2 Runtime is required. Install or update it through Microsoft, then retry.";
             if (active == null) WelcomeText.Text = Security.Text;
         }
@@ -1035,6 +1181,7 @@ public partial class MainWindow : Window
     async Task CloseActive()
     {
         if (active == null || clearing || closedWindow) return;
+        DiscardPicker();
         var tab = active;
         var index = all.IndexOf(tab);
         CancelWaiting(tab);
@@ -1231,6 +1378,12 @@ public partial class MainWindow : Window
     Task SubmitAddress()
     {
         if (closedWindow || clearing) return Task.CompletedTask;
+        if (openingPrivate > 0 && active?.State.Private != true)
+        {
+            Security.Text = "InPrivate is still being verified. Review the tab and press Enter when ready.";
+            return Task.CompletedTask;
+        }
+        ClaimEarlyInput();
         CancelWaiting(active);
         if (!AddressPolicy.TryResolve(Address.Text, Selection, out var target, out var problem))
         {
@@ -1273,6 +1426,7 @@ public partial class MainWindow : Window
     {
         if (closedWindow || clearing)
             return;
+        DiscardPicker();
         CancelWaiting(active); // The confirmation dialog can pump pending UI callbacks.
         if (MessageBox.Show("Clear cookies, cache, normal recovery and site permissions? Downloaded files remain.", "Clear local data", MessageBoxButton.YesNo) != MessageBoxResult.Yes)
             return;
@@ -1353,6 +1507,7 @@ public partial class MainWindow : Window
     {
         if (e.Cancel) return;
         closedWindow = true;
+        DiscardPicker();
         lifecycleGeneration++;
         DetachDownloadObservers();
         Save();

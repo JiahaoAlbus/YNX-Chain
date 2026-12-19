@@ -46,6 +46,15 @@ using Microsoft.Web.WebView2.Core;
 namespace YNXBrowser.Windows;
 public partial class MainWindow {
  public MainWindow(string isolatedStateFile){state=isolatedStateFile;InitializeComponent();LoadSearch();}
+ public void TestDelayRecovery(Task signal){
+  async Task<System.Collections.Generic.List<TabState>?> Read(){
+   await signal;return await BeginRecoveryRead(state);
+  }
+  initialRecovery=Read();
+ }
+ public Task TestOpenPicker(){PickerOpened(this,EventArgs.Empty);return TestHost.Track(picker?.Tab.Startup??Task.CompletedTask);}
+ public void TestDismissPicker()=>PickerClosed(this,EventArgs.Empty);
+ public CoreWebView2? TestUnassigned()=>picker?.Tab.CreatedView?.CoreWebView2;
  public string TestAddressText=>Address.Text;
  public string TestIdentity=>Identity.Text;
  public int TestSelected=>Tabs.SelectedIndex;

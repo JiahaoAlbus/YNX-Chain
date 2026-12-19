@@ -32,7 +32,8 @@
           </MenuItem>
         </Menu>
         <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="Downloads" Click="Downloads" AutomationProperties.Name="Current downloads" ToolTip="Open WebView2 downloads for this tab">Downloads</Button>
-        <ComboBox x:Name="Tabs" AutomationProperties.AutomationId="Tabs" SelectionChanged="TabChanged" Margin="6,1" Padding="7,4"
+        <ComboBox x:Name="Tabs" AutomationProperties.AutomationId="Tabs" DropDownOpened="PickerOpened" DropDownClosed="PickerClosed"
+                  SelectionChanged="TabChanged" Margin="6,1" Padding="7,4"
                   VerticalContentAlignment="Center" AutomationProperties.Name="Open tabs"/>
       </DockPanel>
       <DockPanel Margin="0,6,0,0">

@@ -120,11 +120,16 @@ namespace Microsoft.Web.WebView2.Core
     public class CoreWebView2NavigationStartingEventArgs : EventArgs
     {
         public string Uri = "";
-        public ulong NavigationId; public bool IsRedirected, IsUserInitiated, Cancel;
+        ulong id;
+        public ulong NavigationId { get { TestHost.NavigationIdReads++; return id; } set { id = value; } }
+        public bool IsRedirected, IsUserInitiated, Cancel;
     }
     public class CoreWebView2NavigationCompletedEventArgs : EventArgs
     {
-        public ulong NavigationId; public bool IsSuccess;
+        ulong id;
+        bool success;
+        public ulong NavigationId { get { TestHost.NavigationIdReads++; return id; } set { id = value; } }
+        public bool IsSuccess { get { TestHost.SuccessReads++; return success; } set { success = value; } }
     }
     public sealed class Deferral(Action complete) : IDisposable
     {
@@ -328,12 +333,14 @@ public static class TestHost
     public static bool RefusePrivacy;
     public static string OrdinaryProfile = "Default";
     public static Queue<Func<Task>> ControllerSteps = new();
+    public static int NavigationIdReads, SuccessReads;
     public static int EnvironmentCalls, ControllerCalls, ProfileClearCalls, RetiredControllers;
     public static void Reset(string root)
     {
         Root = root;
         RefusePrivacy = false;
         OrdinaryProfile = "Default";
+        NavigationIdReads = SuccessReads = 0;
         ControllerCalls = RetiredControllers = 0;
         ControllerSteps.Clear();
         EnvironmentSteps.Clear();

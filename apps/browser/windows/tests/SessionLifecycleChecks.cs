@@ -100,6 +100,234 @@ static class Checks
     {
         root = Path.GetFullPath(Environment.GetCommandLineArgs()[1]);
         Directory.CreateDirectory(root);
+        await Case("enter-before-recovery-arrives-uses-confirmed-provider-once", async file =>
+        {
+            Seed(file, "https://qa.invalid/first", "https://qa.invalid/last");
+            var initial = File.ReadAllText(file);
+            var recovery = Gate();
+            var w = new MainWindow(file);
+            w.TestChoose("Google");
+            w.TestDelayRecovery(recovery.Task);
+            var reading = w.TestRestore();
+            try
+            {
+                w.TestDraft("中文浏览");
+                await w.TestSubmit();
+                Assert(w.TestCount == 1 && w.TestIdentity.StartsWith("Standard · "),
+                    "the first Enter was declined because the previous session was still being read");
+                await Wait(() => TestHost.NavigatedUrls.Count == 1);
+                await w.TestWrites();
+                var target = "https://www.google.com/search?q=" + Uri.EscapeDataString("中文浏览");
+                Assert(w.TestCore(0).Source == target && File.ReadAllText(file) == initial,
+                    "wrong provider or unmerged state replaced the original");
+                w.TestDraft("此处正在编辑");
+                recovery.SetResult();
+                await reading;
+                await w.TestWrites();
+                Assert(w.TestCount == 3 && w.TestSelected == 0 && w.TestViewCount == 1 &&
+                    w.TestAddressText == "此处正在编辑" && TestHost.NavigatedUrls.Count == 1,
+                    "late file replaced the foreground or initiated a saved request");
+                Assert(Urls(file).SequenceEqual(new[] { "https://qa.invalid/first", "https://qa.invalid/last", target }) &&
+                    File.ReadAllLines(Path.Combine(Path.GetDirectoryName(file)!, "history.jsonl")).Length == 1 &&
+                    !File.ReadAllText(file).Contains("此处正在编辑"), "merge lost a saved record or repeated the visit");
+            }
+            finally { recovery.TrySetResult(); await reading; w.TestClose(); }
+        });
+        await Case("webview-callback-reads-one-snapshot-of-navigation-and-success", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen("https://qa.invalid/start");
+            Assert(TestHost.NavigationIdReads == 2 && TestHost.SuccessReads == 1,
+                "repeated reads of the same native navigation event");
+            w.TestClose();
+        });
+        foreach (var cause in new[] { "edit", "stop", "engine", "private", "clear", "onion", "exit" })
+        {
+            await Case("pending-recovery-entry-cancel-" + cause, async file =>
+            {
+                Seed(file, "https://qa.invalid/retained");
+                var recovery = Gate();
+                var engine = Gate();
+                TestHost.ControllerSteps.Enqueue(() => engine.Task);
+                var w = new MainWindow(file);
+                w.TestDelayRecovery(recovery.Task);
+                var reading = w.TestRestore();
+                w.TestDraft("never submit this");
+                await w.TestSubmit();
+                var init = w.TestSelect(0);
+                await Wait(() => TestHost.ControllerCalls == 1);
+                switch (cause)
+                {
+                    case "edit": w.TestDraft("修改后的草稿"); break;
+                    case "stop": w.TestStop(); break;
+                    case "engine": w.TestChoose("Yandex"); break;
+                    case "private": await w.TestOpen(AddressPolicy.Blank, true); break;
+                    case "clear": await w.TestClear(); break;
+                    case "onion": w.TestDraft("blocked.onion"); await w.TestSubmit(); break;
+                    case "exit": w.TestClose(); break;
+                }
+                recovery.SetResult();
+                await reading;
+                engine.SetResult();
+                await init;
+                Assert(TestHost.NavigatedUrls.Count == 0 && !File.Exists(Path.Combine(Path.GetDirectoryName(file)!, "history.jsonl")),
+                    "cancelled early request or an old tab issued a request");
+                if (cause == "edit") Assert(w.TestAddressText == "修改后的草稿", "late input erased the draft");
+                if (cause == "private") Assert(w.TestIdentity.StartsWith("InPrivate"), "reading the file switched away from InPrivate");
+                if (cause != "exit") w.TestClose();
+                Assert(cause == "clear" ? !File.Exists(file) : Urls(file).SequenceEqual(new[] { "https://qa.invalid/retained" }),
+                    "cancelled early entry damaged previous records");
+            });
+        }
+        await Case("entry-during-inprivate-start-cannot-create-a-standard-request", async file =>
+        {
+            Seed(file, "https://qa.invalid/saved");
+            var w = new MainWindow(file);
+            var recovery = Gate();
+            var engine = Gate();
+            w.TestDelayRecovery(recovery.Task);
+            var reading = w.TestRestore();
+            TestHost.ControllerSteps.Enqueue(() => engine.Task);
+            var opening = w.TestOpen(AddressPolicy.Blank, true);
+            await Wait(() => TestHost.ControllerCalls == 1);
+            w.TestDraft("pending private draft");
+            await w.TestSubmit();
+            Assert(w.TestCount == 0 && TestHost.NavigatedUrls.Count == 0 && w.TestStatus.Contains("verified"),
+                "unconfirmed private input created an ordinary tab");
+            engine.SetResult();
+            await opening;
+            recovery.SetResult();
+            await reading;
+            Assert(w.TestIdentity.StartsWith("InPrivate") && w.TestAddressText == "pending private draft" &&
+                TestHost.NavigatedUrls.Count == 0, "late startup replayed or erased ambiguous input");
+            w.TestClose();
+            Assert(Urls(file).SequenceEqual(new[] { "https://qa.invalid/saved" }) &&
+                !File.Exists(Path.Combine(Path.GetDirectoryName(file)!, "history.jsonl")), "unconfirmed input left records");
+        });
+        foreach (bool refused in new[] { false, true })
+        {
+            await Case("recovery-beats-private-confirmation-" + (refused ? "refused" : "verified"), async file =>
+            {
+                Seed(file, "https://qa.invalid/ordinary");
+                var recovery = Gate();
+                var engine = Gate();
+                TestHost.ControllerSteps.Enqueue(() => engine.Task);
+                var w = new MainWindow(file);
+                w.TestDelayRecovery(recovery.Task);
+                var reading = w.TestRestore();
+                var opening = w.TestOpen(AddressPolicy.Blank, true);
+                await Wait(() => TestHost.ControllerCalls == 1);
+                w.TestDraft("private input");
+                recovery.SetResult();
+                await reading;
+                Assert(w.TestSelected == -1 && w.TestViewCount == 0 && w.TestAddressText == "private input",
+                    "ordinary recovery claimed the pending private draft");
+                TestHost.RefusePrivacy = refused;
+                engine.SetResult();
+                try { await opening; }
+                catch (InvalidOperationException) when (refused) { }
+                if (refused)
+                {
+                    TestHost.RefusePrivacy = false;
+                    await w.TestOpen(AddressPolicy.Blank);
+                    Assert(w.TestAddressText == "", "a failed private draft was visible in Standard");
+                    await w.TestOpen(AddressPolicy.Blank, true);
+                }
+                Assert(w.TestAddressText == "private input" && w.TestIdentity.StartsWith("InPrivate") &&
+                    TestHost.NavigatedUrls.Count == 0, "private draft lost or sent on late initialization");
+                w.TestClose();
+                Assert(Urls(file).SequenceEqual(new[] { "https://qa.invalid/ordinary" }) &&
+                    !File.ReadAllText(file).Contains("private input"), "private draft persisted into Standard recovery");
+            });
+        }
+        await Case("picker-prepares-at-most-one-blank-controller", async file =>
+        {
+            Seed(file, "https://qa.invalid/first", "https://qa.invalid/second", "https://qa.invalid/third");
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            await w.TestOpenPicker();
+            await w.TestOpenPicker();
+            var blank = w.TestUnassigned();
+            Assert(blank != null && blank.Latest == 0 && !blank.Profile.IsInPrivateModeEnabled &&
+                TestHost.ControllerCalls == 2 && w.TestViewCount == 1 && w.TestCount == 3 &&
+                TestHost.NavigatedUrls.SequenceEqual(new[] {"https://qa.invalid/first"}), "picker prepared a saved site or duplicate control");
+            await w.TestSelect(2);
+            w.TestDismissPicker();
+            Assert(TestHost.ControllerCalls == 2 && ReferenceEquals(blank, w.TestCore(2)) &&
+                TestHost.NavigatedUrls.SequenceEqual(new[] {"https://qa.invalid/first", "https://qa.invalid/third"}),
+                "selection did not reuse the verified blank target");
+            w.TestClose();
+            Assert(Urls(file).Length == 3, "picker activity changed the saved count");
+        });
+        foreach (var action in new[] { "select", "dismiss", "stop", "private", "clear", "exit", "edit", "mismatch" })
+        {
+            await Case("picker-in-flight-" + action, async file =>
+            {
+                Seed(file, "https://qa.invalid/one", "https://qa.invalid/two");
+                var w = new MainWindow(file);
+                await w.TestRestore();
+                var pending = Gate();
+                TestHost.ControllerSteps.Enqueue(() => pending.Task);
+                var preparing = w.TestOpenPicker();
+                await Wait(() => TestHost.ControllerCalls == 2);
+                Task selected = Task.CompletedTask;
+                switch (action)
+                {
+                    case "dismiss": w.TestDismissPicker(); break;
+                    case "stop": w.TestStop(); break;
+                    case "private": await w.TestOpen(AddressPolicy.Blank, true); break;
+                    case "clear": await w.TestClear(); break;
+                    case "exit": w.TestClose(); break;
+                    default:
+                        selected = w.TestSelect(1);
+                        w.TestDismissPicker();
+                        if (action == "edit") w.TestDraft("unsubmitted");
+                        if (action == "mismatch") TestHost.OrdinaryProfile = "changed";
+                        break;
+                }
+                Assert(TestHost.NavigatedUrls.Count == 1, "navigation started before controller validation");
+                pending.SetResult();
+                await Task.WhenAll(preparing, selected);
+                Assert(TestHost.ControllerCalls == (action == "private" ? 3 : 2), "picker duplicated the native call");
+                Assert(TestHost.NavigatedUrls.Count == (action == "select" ? 2 : 1), "late picker navigated a cancelled target");
+                if (action == "select") Assert(w.TestCore(1).Source == "https://qa.invalid/two", "wrong selected address");
+                if (action == "edit") Assert(w.TestAddressText == "unsubmitted", "late picker erased the draft");
+                if (action == "mismatch") Assert(w.TestStatus.Contains("retry"), "wrong profile was not visible to the user");
+                if (action == "private")
+                {
+                    await w.TestOpenPicker();
+                    Assert(w.TestIdentity.StartsWith("InPrivate") && w.TestUnassigned() == null &&
+                        TestHost.ControllerCalls == 3, "private picker prepared a Standard controller");
+                }
+                Assert(w.TestUnassigned() == null && w.ViewHost.Children.Count == w.TestViewCount, "unowned controller leaked");
+                if (action != "exit") w.TestClose();
+                Assert(action == "clear" ? !File.Exists(file) : Urls(file).Length == 2, "picker lost recovery records");
+            });
+        }
+        foreach (var reason in new[] { "source", "owner", "target", "process", "unexpected-navigation" })
+        {
+            await Case("picker-rejects-changed-" + reason, async file =>
+            {
+                Seed(file, "https://qa.invalid/one", "https://qa.invalid/two");
+                var w = new MainWindow(file);
+                await w.TestRestore();
+                await w.TestOpenPicker();
+                var blank = w.TestUnassigned()!;
+                switch (reason)
+                {
+                    case "source": blank.CurrentUri = new Uri("https://qa.invalid/stale"); break;
+                    case "owner": w.TestCore(0).Profile.IsInPrivateModeEnabled = true; break;
+                    case "target": blank.Profile.ProfileName = "changed"; break;
+                    case "process": blank.FailRenderer(); break;
+                    default: blank.NavigateFromPage("https://qa.invalid/unrequested", false); break;
+                }
+                await w.TestSelect(1);
+                Assert(TestHost.NavigatedUrls.Count == 1 && w.TestStatus.Contains("retry") &&
+                    w.TestViewCount == 1 && w.TestUnassigned() == null, "invalid picker target was accepted or retried");
+                w.TestClose();
+                Assert(Urls(file).Length == 2, "picker failure destroyed saved addresses");
+            });
+        }
         await Case("queued-removal-does-not-stall-visible-tab", async file =>
         {
             var w = new MainWindow(file);
