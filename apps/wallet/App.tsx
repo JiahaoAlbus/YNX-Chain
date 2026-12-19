@@ -38,6 +38,7 @@ import type { WalletScanResult } from "./src/state/walletScan";
 import { WalletConnectButton, walletConnectRuntime, localWalletConnectPermissions } from "./src/walletConnect/WalletConnectModal";
 import type { LocalReviewOutcome } from "./src/walletConnect/pendingReviewRecovery";
 import type { LocalGrant } from "./src/walletConnect/securityStore";
+import {localDAppCopy,localDAppPermissionView} from "./src/state/localDAppPermissionView";
 import { walletConnectPermissionLabel } from "./src/walletConnect/permissionPresentation";
 import { walletConnectAddressOnlyCopy } from "./src/walletConnect/addressOnlyPresentation";
 import { offerWalletConnectDeepLink } from "./src/walletConnect/inbox";
@@ -564,7 +565,7 @@ function Dashboard({localCode,pickCode,clearCode,openSettings,locale,manifest,se
       {section==="account"?<>
         <InfoCard title={translate(locale,"accountSafety")} body={walletCopy(locale,selected.backupConfirmed?"Offline backup confirmed. System biometrics protect unlock, authorization, recovery viewing and deletion.":"Backup is not confirmed. Do not receive assets until the recovery key is stored offline.")}/>
         <NativeCustodyStatus locale={locale}/><DeviceApprovalCheck locale={locale}/>
-        {custodyPreview&&!isolatedLab?<LocalPermissions key={selected.account} account={selected.account} locale={locale}/>:null}
+        {custodyPreview?isolatedLab?<LocalDAppRecords key={selected.account} account={selected.account} locale={locale}/>:<LocalPermissions key={selected.account} account={selected.account} locale={locale}/>:null}
         {(!offlineQA||custodyPreview)?<LocalReviewHistory key={selected.account+"-requests"} account={selected.account} locale={locale}/>:null}
         {!isolatedLab && Platform.OS==="android" && NativeModules.YNXApprovalSetup?.available===true
           ? <SecondaryButton label={locale==="zh-Hans"?"准备设备审批证明":"Prepare device approval proof"}
@@ -857,16 +858,66 @@ function LocalReviewHistory({account,locale}:{account:string;locale:WalletLocale
   </>;
 }
 
+function LocalDAppRecords({account,locale}:{account:string;locale:WalletLocale}){
+  const operations=useWalletOperations(),scope=useOperationScope(true,account);
+  const [result,setResult]=useState<{account:string;generation:number;rows:readonly LocalGrant[];readAt:number}|null>(null);
+  const [status,setStatus]=useState<"idle"|"reading"|"failed">("idle");
+  const pending=useRef(false),mounted=useRef(true),current=useRef(account);current.current=account;
+  const viewGeneration=operations.capture();
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;scope.cancel()}},[scope]);
+  useEffect(()=>operations.subscribe(()=>{setResult(null);setStatus("idle")}),[operations]);
+  useEffect(()=>{setResult(null);setStatus("idle");scope.cancel()},[account,scope]);
+  const read=async()=>{
+    if(pending.current||!mounted.current||current.current!==account||operations.capture()!==viewGeneration||operations.selectedAccount()!==account||
+      !operations.isUnlocked()||!operations.isActive()||AppState.currentState!=="active")return;
+    let lease:WalletOperationLease;try{lease=scope.begin({account})}catch{return}
+    const generation=viewGeneration;
+    pending.current=true;setResult(null);setStatus("reading");
+    try{
+      const rows=await localWalletConnectPermissions.read(evmAddressFromYNX(account),lease.assert);
+      lease.assert();
+      if(mounted.current&&current.current===account){setResult({account,generation,rows,readAt:Date.now()});setStatus("idle")}
+    }catch{if(mounted.current&&current.current===account&&lease.isCurrent())setStatus("failed")}
+    finally{pending.current=false;lease.finish()}
+  };
+  const visible=result?.account===account&&result.generation===operations.capture()&&operations.selectedAccount()===account&&
+    operations.isUnlocked()&&operations.isActive()&&AppState.currentState==="active"?result:null;
+  const c=(en:string,zh:string)=>locale.startsWith("zh")?zh:en;
+  return <>
+    <SecondaryButton label={localDAppCopy(locale,status==="reading"?"loading":"title")} disabled={status==="reading"} onPress={()=>void read()}/>
+    {status==="failed"?<Text accessibilityRole="alert" style={styles.error}>{localDAppCopy(locale,"failed")}</Text>:null}
+    {visible?<View style={styles.auditRow}>
+      <ReviewRow label={translate(locale,"account")} value={account}/>
+      <Text style={styles.infoBody}>{localDAppCopy(locale,"help")}</Text>
+      <Text style={styles.infoBody}>{localDAppCopy(locale,"noRemote")}</Text>
+      <Text style={styles.footnote}>{c("Local records read at ","本机记录读取于 ")+formatDateTime(locale,new Date(visible.readAt))}</Text>
+      {!visible.rows.length?<Text style={styles.infoBody}>{localDAppCopy(locale,"empty")}</Text>:null}
+      {visible.rows.map((row,i)=>{const view=localDAppPermissionView(row,visible.readAt);return <View key={row.shortId+"-"+i} style={styles.auditRow}>
+        <Text selectable style={styles.infoTitle}>{row.origin}</Text>
+        <Text style={styles.footnote}>{row.shortId+" · YNX Testnet"}</Text>
+        <Text style={styles.infoBody}>{localDAppCopy(locale,view.scope==="address-network"?"address":"review")}</Text>
+        <Text style={styles.infoBody}>{row.methods.map(method=>walletConnectPermissionLabel(method,locale,true)).join(" · ")}</Text>
+        <Text style={styles.footnote}>{localDAppCopy(locale,view.expiry)}</Text>
+        <ReviewRow label={c("Saved expiry","原保存期限")} value={view.expiry==="unknown"?localDAppCopy(locale,"unknown"):formatDateTime(locale,row.expiresAt)}/>
+      </View>})}
+    </View>:null}
+  </>;
+}
+
 function LocalPermissions({account,locale}:{account:string;locale:WalletLocale}){
   const operations=useWalletOperations(),scope=useOperationScope(true,account);
   const [rows,setRows]=useState<readonly LocalGrant[]|null>(null);
   const [selected,setSelected]=useState<LocalGrant|null>(null);
   const [status,setStatus]=useState<"idle"|"busy"|"unavailable"|"revoked"|"unknown">("idle");
-  const pending=useRef(false);
+  const pending=useRef(false),mounted=useRef(true),current=useRef(account),rowsGeneration=useRef<number|null>(null);current.current=account;
+  const generation=operations.capture();
+  const viewCurrent=()=>mounted.current&&current.current===account&&operations.capture()===generation&&operations.selectedAccount()===account&&
+    operations.isUnlocked()&&operations.isActive()&&AppState.currentState==="active";
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;rowsGeneration.current=null;scope.cancel()}},[scope]);
   const custodyCopy=(en:string,zh:string)=>locale.startsWith("zh")?zh:en;
-  useEffect(()=>operations.subscribe(()=>{setRows(null);setSelected(null);setStatus("idle")}),[operations]);
+  useEffect(()=>operations.subscribe(()=>{rowsGeneration.current=null;setRows(null);setSelected(null);setStatus("idle")}),[operations]);
   const run=async(row?:LocalGrant)=>{
-    if(pending.current||AppState.currentState!=="active"||!operations.isUnlocked()||
+    if(pending.current||!viewCurrent()||
        (row&&(row!==selected||!rows?.includes(row))))return;
     let lease:WalletOperationLease;
     try{lease=scope.begin({account})}catch{return}
@@ -874,27 +925,29 @@ function LocalPermissions({account,locale}:{account:string;locale:WalletLocale})
     try{
       const address=evmAddressFromYNX(account);
       if(row){
-        await localWalletConnectPermissions.revoke(row,address,lease.assert);lease.assert();
+        await localWalletConnectPermissions.revoke(row,address,lease.assert);lease.assert();if(!viewCurrent())return;
         setRows(null);setStatus("revoked");
       }else{
-        const list=await localWalletConnectPermissions.read(address,lease.assert);lease.assert();
+        const list=await localWalletConnectPermissions.read(address,lease.assert);lease.assert();if(!viewCurrent())return;
+        rowsGeneration.current=generation;
         setRows(list);setStatus("idle");
       }
-    }catch{if(lease.isCurrent()){setRows(null);setStatus(row?"unknown":"unavailable")}}
+    }catch{if(lease.isCurrent()&&viewCurrent()){setRows(null);setStatus(row?"unknown":"unavailable")}}
     finally{
-      if(lease.ownsScope()&&!lease.isCurrent()){setRows(null);setStatus(row?"unknown":"unavailable")}
+      if(viewCurrent()&&lease.ownsScope()&&!lease.isCurrent()){setRows(null);setStatus(row?"unknown":"unavailable")}
       pending.current=false;lease.finish();
     }
   };
+  const visibleRows=viewCurrent()&&rowsGeneration.current===generation?rows:null;
   return <>
     <SecondaryButton disabled={status==="busy"} label={status==="busy"?custodyCopy("Checking…","正在核对…"):custodyCopy("App permissions on this device","本机应用授权")} onPress={()=>void run()}/>
     {status==="revoked"?<Text accessibilityRole="alert" style={styles.sheetText}>{custodyCopy("Local permission removed. This does not confirm a remote disconnect.","已撤销本机授权。远端连接状态仍需单独核对。")}</Text>:null}
     {status==="unknown"||status==="unavailable"?<Text accessibilityRole="alert" style={styles.error}>{status==="unknown"?
       custodyCopy("Revocation unconfirmed. Check this account again.","撤销结果未知，请重新检查该账户。"):custodyCopy("Unable to read local permissions.","无法读取本机授权。")}</Text>:null}
-    {rows?<View style={styles.auditRow}>
-      <Text style={styles.infoBody}>{rows.length?custodyCopy("YNX Testnet · WalletConnect permissions for this account. Removing one keeps payment records and does not contact the app.","YNX 测试网 · 当前账户的 WalletConnect 授权。撤销仅在本机生效，保留付款记录，不联系应用。"):
+    {visibleRows?<View style={styles.auditRow}>
+      <Text style={styles.infoBody}>{visibleRows.length?custodyCopy("YNX Testnet · WalletConnect permissions for this account. Removing one keeps payment records and does not contact the app.","YNX 测试网 · 当前账户的 WalletConnect 授权。撤销仅在本机生效，保留付款记录，不联系应用。"):
         custodyCopy("No saved permissions found for this account. Remote connections are not checked.","未找到此账户的本机授权。未查询远端连接。")}</Text>
-      {rows.map((row,i)=><View key={row.shortId+"-"+i} style={styles.auditRow}>
+      {visibleRows.map((row,i)=><View key={row.shortId+"-"+i} style={styles.auditRow}>
         <Text selectable style={styles.infoTitle}>{row.origin}</Text>
         <Text style={styles.footnote}>{row.shortId} · {formatDateTime(locale,row.approvedAt)}</Text>
         <Text style={styles.infoBody}>{row.methods.length?row.methods.map(m=>walletConnectPermissionLabel(m,locale,true)).join(" · "):walletConnectAddressOnlyCopy(locale)}</Text>
