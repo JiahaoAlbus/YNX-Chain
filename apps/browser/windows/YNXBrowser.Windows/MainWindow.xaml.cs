@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
@@ -21,6 +22,8 @@ public partial class MainWindow : Window
         public TabState State = state;
         public WebView2 View = view;
         public EngineState Engine;
+        public bool RendererStopped;
+        public readonly HashSet<Action> PendingWindows = [];
         // One explicitly submitted target, held only while a local Standard tab starts.
         public string? WaitingTarget;
         public TabState? Recovery;
@@ -51,14 +54,14 @@ public partial class MainWindow : Window
     RuntimeTab? active;
     bool refreshing, restoring, recoverySnapshotReady, clearing, closedWindow, preserveUnreadRecovery;
     bool updatingAddress, updatingEngine;
-    long lifecycleGeneration;
+    long lifecycleGeneration, focusGeneration;
     readonly HashSet<Action> downloadObservers = [];
 
     public MainWindow()
     {
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 2 · WebView2";
+        Title = "YNX Browser · Windows QA 3 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -151,6 +154,8 @@ public partial class MainWindow : Window
     {
         // Coalesce simultaneous tab opens without retaining a failed environment.
         // Never use this environment for a private tab or its popup.
+        if (ordinaryEnvironment is { IsCompletedSuccessfully: true } ready)
+            return ready.Result;
 #if YNX_WINDOWS_QA
         var folder = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(state)!, "WebView2")).FullName;
 #else
@@ -280,13 +285,14 @@ public partial class MainWindow : Window
             NavigateSubmitted(tab, target);
     }
 
-    async Task Attach(RuntimeTab runtime, Func<bool> live)
+    async Task Attach(RuntimeTab runtime, Func<bool> live, CoreWebView2Environment? popupEnvironment = null)
     {
         var privacy = runtime.State.Private;
         var id = runtime.State.Id;
         var view = runtime.View;
         var folder = privacy ? Path.Combine(Path.GetTempPath(), "ynx-private", id.ToString("N")) : null;
-        var env = privacy ? await CoreWebView2Environment.CreateAsync(userDataFolder: folder) : await GetStandardEnvironment();
+        var env = privacy ? await CoreWebView2Environment.CreateAsync(userDataFolder: folder)
+            : popupEnvironment ?? await GetStandardEnvironment();
         if (!live()) return;
         ViewHost.Children.Add(view);
         if (privacy)
@@ -324,6 +330,7 @@ public partial class MainWindow : Window
             runtime.PendingNavigationGenerations[e.NavigationId] = lifecycleGeneration;
             if (!e.IsRedirected || runtime.NavigationId != e.NavigationId)
             {
+                CancelPopups(runtime);
                 runtime.NavigationId = e.NavigationId;
                 runtime.NavigationGeneration = lifecycleGeneration;
                 runtime.NavigationCanRecord = runtime.CanRecordNavigation || runtime.ExplicitNavigationRequested || e.IsUserInitiated;
@@ -353,6 +360,7 @@ public partial class MainWindow : Window
             var source = view.CoreWebView2.Source;
             if (!AddressPolicy.CanOpen(source))
                 return;
+            if (e.IsSuccess) runtime.RendererStopped = false;
             string title = view.CoreWebView2.DocumentTitle;
             runtime.State = runtime.State with
             {
@@ -366,23 +374,24 @@ public partial class MainWindow : Window
             if (e.IsSuccess && source != AddressPolicy.Blank && runtime.NavigationCanRecord)
             {
                 if (!runtime.State.Private)
-                    AppendRecord("history.jsonl", runtime.State);
-                if (!runtime.State.Private)
                 {
                     runtime.Recovery = runtime.State;
                     pendingRestore.Remove(runtime.State.Id);
                     if (!recoveryOrder.Contains(runtime.State.Id))
                         recoveryOrder.Add(runtime.State.Id);
+                    SaveNavigation(runtime);
                 }
                 runtime.CanRecordNavigation = true;
             }
-            Refresh();
+            UpdateTitle(runtime);
             if (active == runtime) Present(runtime);
-            Save();
         };
         view.CoreWebView2.ProcessFailed += (_, _) =>
         {
+            runtime.RendererStopped = true;
             if (closedWindow || !all.Contains(runtime)) return;
+            runtime.NavigationId = null;
+            CancelPopups(runtime);
             SetStatus(runtime, "WebView2 stopped. Reopen this tab or reload after reviewing the address.");
         };
         view.CoreWebView2.PermissionRequested += async (_, e) =>
@@ -430,20 +439,108 @@ public partial class MainWindow : Window
         };
         view.CoreWebView2.NewWindowRequested += (_, e) =>
         {
-            e.Handled = true;
-            if (runtime.CanRecordNavigation || e.IsUserInitiated) _ = OpenPopup(runtime, e.Uri);
+            e.Handled = true; // never let WebView2 open an unmanaged fallback window
+            if (runtime.CanRecordNavigation || e.IsUserInitiated) _ = OpenPopup(runtime, e);
         };
         runtime.Engine = EngineState.Available;
     }
 
-    async Task OpenPopup(RuntimeTab runtime, string url)
+    static void CancelPopups(RuntimeTab tab)
     {
-        var generation = lifecycleGeneration;
-        await Task.Yield();
-        if (closedWindow || clearing || generation != lifecycleGeneration || !all.Contains(runtime))
-            return;
-        try { await Open(url, runtime.State.Private); }
-        catch { SetStatus(runtime, "The requested popup could not be opened in this profile."); }
+        foreach (var cancel in tab.PendingWindows.ToArray()) cancel();
+    }
+
+    async Task OpenPopup(RuntimeTab source, CoreWebView2NewWindowRequestedEventArgs request)
+    {
+        long generation = lifecycleGeneration, focus = focusGeneration;
+        bool privacy = source.State.Private;
+        using var cancelled = new CancellationTokenSource();
+        CoreWebView2Deferral? held = null;
+        RuntimeTab? preparing = null;
+        bool Live() => !cancelled.IsCancellationRequested && !closedWindow && !clearing &&
+            generation == lifecycleGeneration && all.Contains(source) && !source.RendererStopped &&
+            source.Engine == EngineState.Available;
+        void Finish()
+        {
+            source.PendingWindows.Remove(Abort);
+            var deferral = held;
+            held = null;
+            try { deferral?.Dispose(); }
+            catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
+            { if (Live()) SetStatus(source, "The page could not finish opening its window."); }
+            var abandoned = preparing;
+            preparing = null;
+            if (abandoned != null) RetireView(abandoned.View, privacy);
+        }
+        void Abort()
+        {
+            cancelled.Cancel();
+            Finish();
+        }
+
+        try
+        {
+            if (!Live()) return;
+            string url = request.Uri;
+            if (!AddressPolicy.CanOpen(url))
+            {
+                SetStatus(source, AddressPolicy.HasOnion(url) ? AddressPolicy.OnionWarning : "The popup address is unavailable.");
+                return;
+            }
+            held = request.GetDeferral();
+            source.PendingWindows.Add(Abort);
+            await Task.Yield();
+            if (!Live()) return;
+            var opener = source.View.CoreWebView2;
+            if (opener.Profile.IsInPrivateModeEnabled != privacy)
+                throw new InvalidOperationException("The opening tab's profile changed.");
+            var tab = preparing = new RuntimeTab(new(Guid.NewGuid(), AddressPolicy.Blank,
+                privacy ? "Private tab" : "New tab", privacy), NewView())
+            {
+                PrivateSearch = privacy ? source.PrivateSearch : null,
+                Status = privacy ? "InPrivate · separate local profile, ordinary Internet connection" : "Ready"
+            };
+            async Task Prepare()
+            {
+                try { await Attach(tab, Live, privacy ? null : opener.Environment); }
+                catch when (!Live()) { } // initialization finished after its owner retired the view
+            }
+            await Prepare().WaitAsync(TimeSpan.FromSeconds(20), cancelled.Token);
+            if (!Live() || tab.Engine != EngineState.Available || tab.RendererStopped) return;
+            var next = tab.View.CoreWebView2;
+            if (opener.Profile.IsInPrivateModeEnabled != privacy || next.Profile.IsInPrivateModeEnabled != privacy)
+                throw new InvalidOperationException("The linked window's profile changed.");
+            if (!privacy)
+            {
+                // Preserve the actual target=_blank/window.open request, opener
+                // proxy and redirect chain. Never reconstruct it from request.Uri.
+                if (next.Profile.ProfileName != opener.Profile.ProfileName)
+                    throw new InvalidOperationException("The linked window has a different profile.");
+                request.NewWindow = next;
+            }
+            all.Add(tab);
+            try
+            {
+                // Private popups retain their dedicated, separately disposable
+                // profile. WebView2 forbids assigning it to another profile.
+                if (privacy && url != AddressPolicy.Blank) next.Navigate(url);
+            }
+            catch { all.Remove(tab); throw; }
+            preparing = null;
+            if (active == source && focusGeneration == focus && source.Draft == null)
+                Show(tab.State.Id);
+            else Refresh();
+        }
+        catch (Exception)
+        {
+            if (Live()) SetStatus(source, "The requested popup could not be opened in this profile.");
+        }
+        finally
+        {
+            bool published = preparing == null && held != null;
+            if (!published) cancelled.Cancel();
+            Finish();
+        }
     }
 
     void RetireView(WebView2 view, bool privacy)
@@ -468,6 +565,7 @@ public partial class MainWindow : Window
         var item = all.First(x => x.State.Id == id);
         if (active != item)
         {
+            focusGeneration++;
             CancelCustom(this, new());
             CancelWaiting(active);
             if (active != null && active.Engine != EngineState.Failed) active.View.Visibility = Visibility.Hidden;
@@ -502,6 +600,7 @@ public partial class MainWindow : Window
     {
         if (updatingAddress || active == null) return;
         CancelWaiting(active);
+        focusGeneration++;
         string original = active.State.Url == AddressPolicy.Blank ? "" : active.State.Url;
         active.Draft = Address.Text == original ? null : Address.Text;
     }
@@ -532,6 +631,22 @@ public partial class MainWindow : Window
         }
         finally { refreshing = false; }
     }
+    void UpdateTitle(RuntimeTab tab)
+    {
+        int index = all.IndexOf(tab);
+        if (index < 0 || index >= tabTitles.Count) return;
+        string title = tab.State.Private ? "InPrivate · " + tab.State.Title : tab.State.Title;
+        if (tabTitles[index] == title) return;
+        refreshing = true;
+        try
+        {
+            tabTitles[index] = title;
+            int selected = active == null ? -1 : all.IndexOf(active);
+            if (Tabs.SelectedIndex != selected) Tabs.SelectedIndex = selected;
+        }
+        finally { refreshing = false; }
+    }
+
     static List<TabState> ReadRecoveryRecords(string data)
     {
         using var document = JsonDocument.Parse(data);
@@ -607,28 +722,83 @@ public partial class MainWindow : Window
         }
         Save();
     }
-    void Save(bool allowEmpty = false)
+    Task navigationWrites = Task.CompletedTask;
+    int queuedWrites;
+
+    // Capture immutable ordinary records on the UI thread. A single ordered
+    // writer owns the history and recovery paths while pages become interactive.
+    // Clear, close and explicit saves drain it before changing the same files.
+    List<TabState>? Snapshot(bool allowEmpty = false)
     {
         if ((restoring && !recoverySnapshotReady) || clearing || preserveUnreadRecovery)
-            return;
+            return null;
         var records = new Dictionary<Guid, TabState>(pendingRestore);
         foreach (var item in all.Where(x => !x.State.Private))
             if (item.Recovery is { } value)
                 records[value.Id] = value;
-        if (records.Count == 0 && !allowEmpty)
-            return;
+        if (records.Count == 0 && !allowEmpty) return null;
         var ordered = recoveryOrder.Where(records.ContainsKey).Select(id => records[id]).ToList();
         ordered.AddRange(records.Where(x => !recoveryOrder.Contains(x.Key)).Select(x => x.Value));
+        return ordered;
+    }
+
+    static bool WriteSnapshot(string path, List<TabState> records)
+    {
         string? temporary = null;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(state)!);
-            temporary = state + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(ordered));
-            File.Move(temporary, state, true);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllText(temporary, JsonSerializer.Serialize(records));
+            File.Move(temporary, path, true);
+            return true;
         }
-        catch { if (!closedWindow) Security.Text = "The recovery snapshot could not be saved."; }
+        catch { return false; }
         finally { if (temporary is not null) { try { File.Delete(temporary); } catch { } } }
+    }
+
+    void DrainNavigationWrites() => navigationWrites.GetAwaiter().GetResult();
+
+    void SaveNavigation(RuntimeTab tab)
+    {
+        var entry = tab.State;
+        if (entry.Private || entry.Url == AddressPolicy.Blank || clearing || closedWindow) return;
+        var records = Snapshot();
+        string path = state;
+        if (Volatile.Read(ref queuedWrites) >= 16) DrainNavigationWrites();
+        var prior = navigationWrites;
+        Interlocked.Increment(ref queuedWrites);
+        var next = Task.Run(async () =>
+        {
+            try
+            {
+                // Never await the UI dispatcher from a writer. The UI can
+                // synchronously drain this chain if the user closes or clears.
+                await prior.ConfigureAwait(false);
+                bool historySaved = WriteRecord(path, "history.jsonl", entry);
+                bool snapshotSaved = records == null || WriteSnapshot(path, records);
+                return !snapshotSaved ? "The recovery snapshot could not be saved."
+                    : !historySaved ? "This activity could not be recorded." : null;
+            }
+            catch (Exception) { return "This activity could not be saved."; }
+            finally { Interlocked.Decrement(ref queuedWrites); }
+        });
+        navigationWrites = next;
+        _ = ReportFailure(next, tab, lifecycleGeneration);
+    }
+
+    async Task ReportFailure(Task<string?> result, RuntimeTab source, long generation)
+    {
+        string? problem = await result;
+        if (problem != null && !closedWindow && !clearing && generation == lifecycleGeneration && all.Contains(source))
+            SetStatus(source, problem);
+    }
+
+    void Save(bool allowEmpty = false)
+    {
+        DrainNavigationWrites();
+        if (Snapshot(allowEmpty) is { } records && !WriteSnapshot(state, records) && !closedWindow)
+            Security.Text = "The recovery snapshot could not be saved.";
     }
     RuntimeTab Current => active ?? throw new InvalidOperationException("No active tab.");
 
@@ -671,6 +841,7 @@ public partial class MainWindow : Window
         if (active == null) return;
         CancelWaiting(active);
         if (active.Engine != EngineState.Available) return;
+        CancelPopups(active);
         try { active.View.CoreWebView2.Stop(); }
         catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
         { SetStatus(active, "WebView2 is unavailable."); }
@@ -697,6 +868,7 @@ public partial class MainWindow : Window
         var tab = active;
         var index = all.IndexOf(tab);
         CancelWaiting(tab);
+        CancelPopups(tab);
         all.Remove(tab);
         active = null;
         pendingRestore.Remove(tab.State.Id);
@@ -777,16 +949,24 @@ public partial class MainWindow : Window
     {
         foreach (var detach in downloadObservers.ToArray()) detach();
     }
-    void AppendRecord(string file, TabState value)
+    static bool WriteRecord(string path, string file, TabState value)
     {
-        if (value.Private || value.Url == AddressPolicy.Blank) return;
+        if (value.Private || value.Url == AddressPolicy.Blank) return false;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(state)!);
-            File.AppendAllText(Path.Combine(Path.GetDirectoryName(state)!, file), JsonSerializer.Serialize(value) + Environment.NewLine);
+            var folder = Path.GetDirectoryName(path)!;
+            Directory.CreateDirectory(folder);
+            File.AppendAllText(Path.Combine(folder, file), JsonSerializer.Serialize(value) + Environment.NewLine);
+            return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        { Security.Text = "This activity could not be recorded."; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
+            System.Security.SecurityException or NotSupportedException or JsonException) { return false; }
+    }
+
+    void AppendRecord(string file, TabState value)
+    {
+        if (!value.Private && value.Url != AddressPolicy.Blank && !WriteRecord(state, file, value))
+            Security.Text = "This activity could not be recorded.";
     }
 
     void Bookmark(object s, RoutedEventArgs e)
@@ -813,6 +993,7 @@ public partial class MainWindow : Window
         }
         try
         {
+            if (file == "history.jsonl") DrainNavigationWrites();
             var path = Path.Combine(Path.GetDirectoryName(state)!, file);
             var rows = File.Exists(path) ? File.ReadLines(path).TakeLast(30).Reverse() : [];
             var entries = new List<string>();
@@ -932,6 +1113,7 @@ public partial class MainWindow : Window
         foreach (var item in all)
         {
             CancelWaiting(item);
+            CancelPopups(item);
             item.Recovery = null;
             item.CanRecordNavigation = false;
             item.ExplicitNavigationRequested = false;
@@ -949,6 +1131,7 @@ public partial class MainWindow : Window
         {
             try
             {
+                DrainNavigationWrites();
                 File.Delete(state);
                 preserveUnreadRecovery = false;
             }
@@ -991,6 +1174,7 @@ public partial class MainWindow : Window
         foreach (var item in all)
         {
             CancelWaiting(item);
+            CancelPopups(item);
             if (item.Engine != EngineState.Failed) RetireView(item.View, item.State.Private);
         }
     }

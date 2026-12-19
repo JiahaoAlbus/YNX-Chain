@@ -61,6 +61,8 @@ public partial class MainWindow {
  public Task TestClear()=>TestHost.Track(ClearData(this,new RoutedEventArgs()));
  public void TestClose(bool cancel=false)=>OnClosing(this,new CancelEventArgs(cancel));
  public void TestSave()=>Save();
+ public Task TestWrites()=>navigationWrites;
+ public void TestHoldWriter(Task task) { if (!navigationWrites.IsCompleted) throw new InvalidOperationException(); navigationWrites=task; }
  public int TestCount=>all.Count;
  public int TestPrivateCount=>all.FindAll(x=>x.State.Private).Count;
  public string TestStatus=>Security.Text;

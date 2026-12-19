@@ -107,6 +107,7 @@ namespace Microsoft.Web.WebView2.Core
     public class CoreWebView2Profile
     {
         public bool IsInPrivateModeEnabled;
+        public string ProfileName = "Default";
         public bool Deleted;
         public void Delete() => Deleted = true;
         public async Task ClearBrowsingDataAsync()
@@ -158,9 +159,20 @@ namespace Microsoft.Web.WebView2.Core
     {
         public string ResultFilePath = ""; public bool Cancel; public CoreWebView2DownloadOperation DownloadOperation = new();
     }
-    public class PopupArgs : EventArgs
+    public sealed class CoreWebView2Deferral(Action release) : IDisposable
+    {
+        public void Dispose() => release();
+    }
+    public class CoreWebView2NewWindowRequestedEventArgs : EventArgs
     {
         public string Uri = ""; public bool Handled, IsUserInitiated;
+        public CoreWebView2? NewWindow;
+        public int Deferred, Completed;
+        public CoreWebView2Deferral GetDeferral()
+        {
+            Deferred++;
+            return new(() => Completed++);
+        }
     }
     public class CoreWebView2
     {
@@ -193,7 +205,7 @@ namespace Microsoft.Web.WebView2.Core
             DownloadStarting?.Invoke(this, e);
             return e;
         }
-        public event EventHandler<PopupArgs>? NewWindowRequested;
+        public event EventHandler<CoreWebView2NewWindowRequestedEventArgs>? NewWindowRequested;
         public void Navigate(string url) => NavigateFromPage(url, false);
         public void NavigateFromPage(string url, bool userInitiated)
         {
@@ -219,11 +231,13 @@ namespace Microsoft.Web.WebView2.Core
         public void Stop()
         {
         } // No claim about native cancellation timing; old callbacks remain injectable.
-        public void Popup(string url, bool user = true)
+        public CoreWebView2NewWindowRequestedEventArgs Popup(string url, bool user = true)
         {
-            var args = new PopupArgs { Uri = url, IsUserInitiated = user };
+            var args = new CoreWebView2NewWindowRequestedEventArgs { Uri = url, IsUserInitiated = user };
             NewWindowRequested?.Invoke(this, args);
+            return args;
         }
+        public void FailRenderer() => ProcessFailed?.Invoke(this, EventArgs.Empty);
     }
 }
 namespace Microsoft.Web.WebView2.Wpf
@@ -240,18 +254,23 @@ namespace Microsoft.Web.WebView2.Wpf
             TestHost.ControllerCalls++;
             if (TestHost.ControllerSteps.TryDequeue(out var step))
                 await step();
+            if (disposed)
+            {
+                TestHost.RetiredControllers++;
+                throw new InvalidOperationException("Retired controller");
+            }
             CoreWebView2 = new()
             {
                 Environment = environment,
-                Profile = new() { IsInPrivateModeEnabled = options?.IsInPrivateModeEnabled == true && !TestHost.RefusePrivacy }
+                Profile = new() { IsInPrivateModeEnabled = options?.IsInPrivateModeEnabled == true && !TestHost.RefusePrivacy,
+                    ProfileName = options?.ProfileName ?? TestHost.OrdinaryProfile }
             };
         }
         public void Reload() => CoreWebView2.Navigate(Source!.AbsoluteUri);
         public void GoBack() => Reload();
         public void GoForward() => Reload();
-        public void Dispose()
-        {
-        }
+        bool disposed;
+        public void Dispose() => disposed = true;
     }
 }
 namespace YNXBrowser.Windows
@@ -304,13 +323,15 @@ public static class TestHost
         return task;
     }
     public static bool RefusePrivacy;
+    public static string OrdinaryProfile = "Default";
     public static Queue<Func<Task>> ControllerSteps = new();
-    public static int EnvironmentCalls, ControllerCalls, ProfileClearCalls;
+    public static int EnvironmentCalls, ControllerCalls, ProfileClearCalls, RetiredControllers;
     public static void Reset(string root)
     {
         Root = root;
         RefusePrivacy = false;
-        ControllerCalls = 0;
+        OrdinaryProfile = "Default";
+        ControllerCalls = RetiredControllers = 0;
         ControllerSteps.Clear();
         EnvironmentSteps.Clear();
         ClearSteps.Clear();

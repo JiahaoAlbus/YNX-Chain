@@ -349,11 +349,43 @@ sealed partial class Probe
     void ClickResult()
     {
         InvokePattern? invoke = null;
+        int[]? previous = null;
+        System.Windows.Rect priorBounds = System.Windows.Rect.Empty;
+        string priorKind = "";
+        bool focusRequested = false;
+        int settled = 0;
+        long before = watch.ElapsedMilliseconds;
         Wait(() =>
         {
             var match = Result();
-            if (match == null || match.DestinationKind is not ("direct" or "bingWrapped")) return false;
+            if (match == null || match.DestinationKind is not ("direct" or "bingWrapped"))
+            {
+                previous = null;
+                return false;
+            }
             var anchor = match.Link;
+            var bounds = anchor.Current.BoundingRectangle;
+            // A live result can reflow or be replaced while Bing attaches its
+            // handlers. Never invoke a cached element after scrolling or focus.
+            var id = anchor.GetRuntimeId();
+            bool stable = previous != null && previous.SequenceEqual(id) && priorKind == match.DestinationKind &&
+                Math.Abs(bounds.Left - priorBounds.Left) < 2 && Math.Abs(bounds.Top - priorBounds.Top) < 2 &&
+                Math.Abs(bounds.Height - priorBounds.Height) < 2 && Math.Abs(bounds.Width - priorBounds.Width) < 2;
+            settled = stable ? settled + 1 : 0;
+            previous = id;
+            priorBounds = bounds;
+            priorKind = match.DestinationKind;
+            if (!focusRequested && anchor.Current.IsKeyboardFocusable)
+            {
+                focusRequested = true;
+                Metric("bingFocusRequested", true);
+                anchor.SetFocus();
+                return false;
+            }
+            bool committed = Label("Security").StartsWith("HTTPS", StringComparison.Ordinal);
+            Metric("bingCommittedBeforeClick", committed);
+            Metric("bingConsecutiveStableSamples", settled + 1);
+            if (!committed || settled == 0) return false;
             if (!anchor.TryGetCurrentPattern(InvokePattern.Pattern, out var raw))
             {
                 Metric("bingInvokePattern", false);
@@ -362,16 +394,26 @@ sealed partial class Probe
             Metric("bingInvokePattern", true);
             if (!IsBing() || !Embedded(anchor) || !Visible(match.Document, anchor) ||
                 Destination(anchor) != match.DestinationKind) return false;
+            Metric("bingResultFocused", anchor.Current.HasKeyboardFocus);
+            Metric("bingClickForeground", GetForegroundWindow() == main);
+            Metric("bingClickTitleMatched", Plain(Name(anchor)).Contains("iana managed reserved domains", StringComparison.Ordinal));
+            Metric("bingReadyToClickMs", watch.ElapsedMilliseconds - before);
             invoke = (InvokePattern)raw;
             return true;
-        }, "IanaLinkOrDestinationNotConfirmed", 7500);
+        }, "IanaLinkOrDestinationNotConfirmed", 9000);
         // Invoke once. No typed replacement, no redirect replay and no
         // alternative site if the provider declines the navigation.
         Metric("bingLinkAction", "invokeRequested");
         long start = watch.ElapsedMilliseconds;
         invoke!.Invoke();
         Metric("bingLinkAction", "invokeReturned");
-        WaitForIana("resultLanding", start);
+        try { WaitForIana("resultLanding", start); }
+        catch (Rejected error)
+        {
+            if (error.Message == "SiteVerificationOrRefusal") searchChallenge = true;
+            RecordFailedLanding();
+            throw;
+        }
         string path = Path.Combine(profile, "state.json");
         Regular(path, false);
         Require(new FileInfo(path).Length < 512 * 1024, "StateFileTooLarge");
@@ -379,6 +421,41 @@ sealed partial class Probe
         bool hasSearchTab = tabs.RootElement.EnumerateArray().Any(tab =>
             Uri.TryCreate(tab.GetProperty("Url").GetString(), UriKind.Absolute, out var uri) && BingQuery(uri));
         Metric("resultLandingTab", hasSearchTab ? "ianaAndBingRetained" : "ianaOnly");
+    }
+
+    static string LandingKind(string value)
+    {
+        if (value == "" || value == "about:blank") return "blank";
+        if (ExactIana(value)) return "iana";
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var url) || !IsBingHost(url)) return "other";
+        if (BingQuery(url)) return "bingQuery";
+        if (url.AbsolutePath.TrimEnd('/') == "/ck/a") return "bingRedirect";
+        if (url.AbsolutePath.Contains("/challenge", StringComparison.OrdinalIgnoreCase) ||
+            url.AbsolutePath.Contains("/captcha", StringComparison.OrdinalIgnoreCase) ||
+            url.AbsolutePath.Contains("/turing/", StringComparison.OrdinalIgnoreCase)) return "verification";
+        return "bingOther";
+    }
+
+    void RecordFailedLanding()
+    {
+        // Only coarse flags and counts. Neither provider URLs nor page text,
+        // process details or the private test draft go into the evidence.
+        try
+        {
+            string path = Path.Combine(profile, "state.json");
+            if (!File.Exists(path)) { Metric("failedLandingSnapshot", "absent"); return; }
+            Regular(path, false);
+            if (new FileInfo(path).Length > 512 * 1024) return;
+            using var tabs = JsonDocument.Parse(File.ReadAllBytes(path));
+            var classes = tabs.RootElement.EnumerateArray()
+                .Where(t => !t.GetProperty("Private").GetBoolean())
+                .Select(t => LandingKind(t.GetProperty("Url").GetString() ?? "")).ToArray();
+            Metric("failedLandingSavedTabs", classes.Length);
+            Metric("failedLandingSavedBing", classes.Contains("bingQuery"));
+            Metric("failedLandingSavedRedirect", classes.Contains("bingRedirect"));
+            Metric("failedLandingSavedIana", classes.Contains("iana"));
+        }
+        catch { Metric("failedLandingSnapshot", "unavailable"); }
     }
 
     void WaitForIana(string metric, long? actionStart = null)
@@ -390,12 +467,38 @@ sealed partial class Probe
             bool expected = ExactIana(address) && Label("Identity") == "Standard · www.iana.org";
             Metric(metric + "Address", expected ? "iana" :
                 Uri.TryCreate(address, UriKind.Absolute, out var site) && IsBingHost(site) ? "bing" : "pendingOrUnexpected");
-            var documents = Documents();
+            bool clicked = metric == "resultLanding";
+            if (clicked)
+            {
+                string kind = LandingKind(address);
+                Metric("resultLandingSaw_" + kind, true);
+                Metric("resultLandingLast", kind);
+                if (kind == "verification") throw new Rejected("SiteVerificationOrRefusal");
+                string status = Label("Security");
+                Metric("resultLandingState", status.StartsWith("Loading", StringComparison.Ordinal) ? "loading" :
+                    status.StartsWith("HTTPS", StringComparison.Ordinal) ? "https" :
+                    status.Contains("popup", StringComparison.OrdinalIgnoreCase) ? "popupFailure" :
+                    status.Contains("could not finish", StringComparison.Ordinal) ? "windowFailure" :
+                    status.StartsWith("Navigation did not", StringComparison.Ordinal) ? "navigationFailure" :
+                    status.StartsWith("WebView2 stopped", StringComparison.Ordinal) ? "engineStopped" : "other");
+            }
+            var documents = clicked ? Content(Root()) : Documents();
             Metric(metric + "DocumentCount", documents.Length);
             foreach (A document in documents)
             {
                 string text = Body(document);
                 RejectChallenge(Name(document) + "\n" + text);
+                if (clicked)
+                {
+                    string exposed = ExposedUrl(document) ?? "";
+                    if (Uri.TryCreate(exposed, UriKind.Absolute, out _))
+                    {
+                        string category = LandingKind(exposed);
+                        Metric("resultLandingDocument", category);
+                        if (category == "verification") throw new Rejected("SiteVerificationOrRefusal");
+                        if (category != "iana") continue;
+                    }
+                }
                 if (!expected) continue;
                 if ((Name(document) + "\n" + text).Contains("IANA-managed Reserved Domains", StringComparison.OrdinalIgnoreCase) &&
                     text.Contains("example.org", StringComparison.OrdinalIgnoreCase) &&

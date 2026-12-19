@@ -248,20 +248,37 @@ sealed partial class Probe
         Metric(key + "Foreground", focused);
         long start = Stopwatch.GetTimestamp();
         invoke.Invoke(); // One action only. Wait probes below are read-only.
+        long returned = Stopwatch.GetTimestamp();
         int observations = 0;
+        long probeTicks = 0, treeTicks = 0, lastProbe = 0;
         Wait(() =>
         {
             observations++;
-            var docs = Content(ComparisonRoot(baseline));
-            if (docs.Length != 1) return false;
-            string body = Body(docs[0]);
-            string text = Name(docs[0]) + "\n" + body;
-            RejectChallenge(text);
-            return text.Contains("IANA-managed Reserved Domains", StringComparison.OrdinalIgnoreCase) &&
-                body.Contains("example.org", StringComparison.OrdinalIgnoreCase) &&
-                body.Contains("RFC 2606", StringComparison.OrdinalIgnoreCase);
+            lastProbe = Stopwatch.GetTimestamp();
+            try
+            {
+                var docs = Content(ComparisonRoot(baseline));
+                treeTicks += Stopwatch.GetTimestamp() - lastProbe;
+                if (docs.Length != 1) return false;
+                string body = Body(docs[0]);
+                string text = Name(docs[0]) + "\n" + body;
+                RejectChallenge(text);
+                return text.Contains("IANA-managed Reserved Domains", StringComparison.OrdinalIgnoreCase) &&
+                    body.Contains("example.org", StringComparison.OrdinalIgnoreCase) &&
+                    body.Contains("RFC 2606", StringComparison.OrdinalIgnoreCase);
+            }
+            finally { probeTicks += Stopwatch.GetTimestamp() - lastProbe; }
         }, "ComparisonDocumentNotObserved", 13000, ComparePollMs);
-        long elapsed = (long)Math.Round(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+        long finished = Stopwatch.GetTimestamp();
+        long elapsed = (long)Math.Round(Stopwatch.GetElapsedTime(start, finished).TotalMilliseconds);
+        // These include accessibility IPC and may overlap rendering. Do not
+        // subtract them from the paired observation to manufacture a speedup.
+        static double Ms(long ticks) => Math.Round(Stopwatch.GetElapsedTime(0, ticks).TotalMilliseconds, 1);
+        Metric(key + "InvokeMs", Ms(returned - start));
+        Metric(key + "ProbeWorkMs", Ms(probeTicks));
+        Metric(key + "TreeWorkMs", Ms(treeTicks));
+        Metric(key + "FinalProbeBeginMs", Ms(lastProbe - start));
+        Metric(key + "FinalProbeWorkMs", Ms(finished - lastProbe));
         bool stayedFocused = focused && GetForegroundWindow() == window;
         Metric(key + "FocusAtBothEndpoints", stayedFocused);
         if (!baseline)

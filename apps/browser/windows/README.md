@@ -6,9 +6,13 @@ On a fresh launch or Ctrl+T, the Standard address field accepts input while WebV
 
 New InPrivate tabs and their popups use named, isolated WebView2 profiles. The host checks the runtime's InPrivate flag before navigating. Activity in these tabs does not enter YNX history, recovery, bookmarks, download records, or ordinary search preferences. Downloaded files remain on disk. InPrivate uses the ordinary network and supplies no Tor or Nym protection. The app refuses .onion input, top-level destinations, popups and redirects in this browser. It does not assert whole-window network isolation.
 
+A Standard link that requests another window uses an unvisited WebView2 controller with the opener's validated environment and profile. WebView2 handles the original request and redirects. Cancelling the popup, closing its source, clearing data, losing the renderer or waiting 20 seconds without a controller releases the request. A late target cannot replace an active draft. InPrivate popups continue to open a validated address in an independent private profile. They cannot share the opener window object across profiles.
+
+Successful ordinary visits queue immutable history and recovery records on one ordered writer. Clearing data and closing the tab or app drain pending writes before touching recovery. Private visits and unsuccessful navigation do not enqueue a record.
+
 The Downloads button opens the current page's WebView2 transfer panel. Menu > Download history lists completed ordinary downloads. A transfer interrupted before completion is not recorded as successful. Clearing site data removes the ordinary recovery snapshot and requests a WebView2 site-data clear. The command preserves the separate bookmark, history, download and search preference files as well as downloaded files.
 
-## Windows QA 2
+## Windows QA 3
 
 Use the .NET 8 SDK with WebView2 SDK 1.0.3537.50. The two supported build targets for this candidate are win-arm64 and win-x64. Run this from the Windows source directory, substituting the selected architecture in both places.
 
@@ -27,7 +31,7 @@ Only the separate native UI test host on a disposable GitHub-hosted Windows runn
 - `firstUiReadyMs` records when the local tab has a Standard identity. `firstInputAcceptedMs` requires an actual draft read back from the native address field. `firstEngineReadyObservedMs` separately measures when a validated controller is ready. The draft must survive that transition without a history or recovery entry.
 - The opt-in stage follows a verified restart. It starts the installed Edge Stable executable with a fresh, disposable profile under the runner's temporary directory. It operates only on a verified process and a window bearing this run's unique start-page title. Keep that temporary profile out of artifacts.
 - A private loopback page serves a single script-free link with no referrer. Both browsers invoke the same link to the live IANA reserved-domains page. The timer stops on a visible UI Automation document containing the expected title and body markers. The result is accepted only after a separate HTTPS destination check. A verification prompt or unconfirmed destination prevents success.
-- Exclude both warmups. Record two warm visits per browser in Standard, Edge, Edge, Standard order. Poll every 40 ms plus UI Automation work. The means are available only when each measured window was in the foreground at both endpoints. These samples measure observed link-to-content latency on this runner. They cannot establish first paint, a cold-cache comparison or general browser speed parity.
+- Exclude both warmups. Record two warm visits per browser in Standard, Edge, Edge, Standard order. Poll every 40 ms plus UI Automation work. Separate action-return and document-observation measurements include automation overhead and can overlap rendering. They are never subtracted from the observed times. The means are available only when each measured window was in the foreground at both endpoints. These samples measure observed link-to-content latency on this runner. They cannot establish first paint, a cold-cache comparison or general browser speed parity.
 
 ## Production boundary
 

@@ -124,6 +124,7 @@ static class Checks
             await startup;
             var expected = "https://www.bing.com/search?q=" + Uri.EscapeDataString("中文搜索");
             Assert(TestHost.NavigatedUrls.SequenceEqual(new[] { expected }), "stale or duplicate pending search");
+            await w.TestWrites();
             Assert(Urls(file).SequenceEqual(new[] { expected }), "approved address did not become recoverable");
             w.TestClose();
         });
@@ -174,6 +175,7 @@ static class Checks
                     Assert(TestHost.ProfileClearCalls == 1, "newly available profile cannot be cleared");
                     w.TestDraft("https://qa.invalid/fresh");
                     await w.TestSubmit();
+                    await w.TestWrites();
                     Assert(Urls(file).SequenceEqual(new[] { "https://qa.invalid/fresh" }), "fresh post-clear submit blocked");
                 }
                 w.TestClose();
@@ -213,6 +215,133 @@ static class Checks
                 "verified private controller unavailable");
             w.TestClose();
         });
+        await Case("standard-window-is-an-unnavigated-same-profile-engine-target", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen("https://qa.invalid/search");
+            var parent = w.TestCore(0);
+            var request = parent.Popup("https://qa.invalid/redirect");
+            Assert(request.Handled && request.Deferred == 1 && request.Completed == 0, "popup not deferred on the event thread");
+            await Wait(() => request.Completed == 1);
+            Assert(w.TestCount == 2 && w.TestSelected == 1 && w.TestPrivateCount == 0, "target tab unavailable");
+            var child = w.TestCore(1);
+            Assert(ReferenceEquals(child, request.NewWindow) && child.Latest == 0 &&
+                ReferenceEquals(parent.Environment, child.Environment) && !child.Profile.IsInPrivateModeEnabled &&
+                parent.Profile.ProfileName == child.Profile.ProfileName, "provided a pre-navigated or unrelated WebView");
+            Assert(TestHost.NavigatedUrls.SequenceEqual(new[] { "https://qa.invalid/search" }), "host replayed redirect URL");
+            // Model WebView2 delivering the real request after Complete. The
+            // target already has the same navigation policy as any other tab.
+            child.NavigateFromPage("https://blocked.onion/", true);
+            Assert(child.CurrentUri == null && TestHost.NavigatedUrls.Count == 1, "target policy installed too late");
+            child.NavigateFromPage("https://qa.invalid/landing", true);
+            w.TestClose();
+            Assert(Urls(file).SequenceEqual(new[] { "https://qa.invalid/search", "https://qa.invalid/landing" }),
+                   "redirect target or opener did not survive");
+        });
+        foreach (var cause in new[] { "close", "clear", "stop", "exit", "failed-renderer", "navigate", "private-close", "private-failure" })
+        {
+            await Case("deferred-popup-cancel-" + cause, async file =>
+            {
+                var w = new MainWindow(file);
+                bool privacy = cause.StartsWith("private-");
+                await w.TestOpen("https://qa.invalid/opener", privacy);
+                var gate = Gate();
+                TestHost.ControllerSteps.Enqueue(() => gate.Task);
+                var parent = w.TestCore(0);
+                var request = parent.Popup("https://qa.invalid/stale");
+                await Wait(() => TestHost.ControllerCalls == 2);
+                Assert(request.Handled && request.Deferred == 1 && request.Completed == 0, "no managed deferral");
+                switch (cause)
+                {
+                    case "close": case "private-close": await w.TestCloseTab(); break;
+                    case "clear": await w.TestClear(); break;
+                    case "stop": w.TestStop(); break;
+                    case "exit": w.TestClose(); break;
+                    case "failed-renderer": case "private-failure": parent.FailRenderer(); break;
+                    case "navigate": parent.Navigate("https://qa.invalid/new"); break;
+                }
+                Assert(request.Completed == 1 && request.NewWindow == null, "deferral kept opener blocked");
+                gate.SetResult();
+                await Wait(() => TestHost.RetiredControllers == 1);
+                await Task.Yield();
+                Assert(request.Completed == 1 && request.NewWindow == null && w.TestCount == 1 &&
+                    !TestHost.NavigatedUrls.Contains("https://qa.invalid/stale"), "late task delivered or reopened stale target");
+                if (cause != "exit") w.TestClose();
+                if (cause == "clear" || privacy) Assert(Urls(file).Length == 0, "retired navigation entered recovery");
+            });
+        }
+        foreach (var cause in new[] { "profile", "source", "private-source", "private-denied", "engine" })
+        {
+            await Case("deferred-popup-identity-" + cause, async file =>
+            {
+                var w = new MainWindow(file);
+                bool privacy = cause.StartsWith("private-");
+                await w.TestOpen("https://qa.invalid/search", privacy);
+                var gate = Gate();
+                TestHost.ControllerSteps.Enqueue(() => gate.Task);
+                var parent = w.TestCore(0);
+                var request = parent.Popup("https://qa.invalid/denied");
+                await Wait(() => TestHost.ControllerCalls == 2);
+                if (cause == "profile") TestHost.OrdinaryProfile = "Unexpected";
+                if (cause == "source" || cause == "private-source") parent.Profile.IsInPrivateModeEnabled = !privacy;
+                if (cause == "private-denied") TestHost.RefusePrivacy = true;
+                if (cause == "engine") gate.SetException(new InvalidOperationException("controller unavailable"));
+                else gate.SetResult();
+                await Wait(() => request.Completed == 1);
+                Assert(request.Handled && request.NewWindow == null && w.TestCount == 1 &&
+                    !TestHost.NavigatedUrls.Contains("https://qa.invalid/denied"), "untrusted popup reached a target");
+                w.TestClose();
+            });
+        }
+        await Case("popup-never-claims-input-from-another-tab", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen("https://qa.invalid/opener");
+            var gate = Gate();
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
+            var request = w.TestCore(0).Popup(AddressPolicy.Blank);
+            await Wait(() => TestHost.ControllerCalls == 2);
+            await w.TestOpen(AddressPolicy.Blank, true);
+            w.TestDraft("private input");
+            gate.SetResult();
+            await Wait(() => request.Completed == 1);
+            Assert(w.TestSelected == 1 && w.TestIdentity.StartsWith("InPrivate") && w.TestAddressText == "private input" &&
+                ReferenceEquals(request.NewWindow, w.TestCore(2)) && !w.TestCore(2).Profile.IsInPrivateModeEnabled,
+                "late popup crossed the active context");
+            w.TestClose();
+            Assert(!File.ReadAllText(file).Contains("private input"), "draft leaked to disk");
+        });
+        await Case("slow-storage-retains-order-without-blocking-navigation", async file =>
+        {
+            var w = new MainWindow(file);
+            var gate = Gate();
+            w.TestHoldWriter(gate.Task);
+            await w.TestOpen("https://qa.invalid/a");
+            await w.TestAddress(0, "https://qa.invalid/b");
+            w.TestDraft("unsent words");
+            Assert(!w.TestWrites().IsCompleted && w.TestAddressText == "unsent words" &&
+                w.TestCore(0).Source == "https://qa.invalid/b" && !File.Exists(file), "UI waited for the old write");
+            await w.TestOpen("https://qa.invalid/private", true);
+            gate.SetResult();
+            w.TestClose();
+            var history = File.ReadAllLines(Path.Combine(Path.GetDirectoryName(file)!, "history.jsonl"))
+                .Select(x => JsonDocument.Parse(x).RootElement.GetProperty("Url").GetString());
+            Assert(history.SequenceEqual(new[] { "https://qa.invalid/a", "https://qa.invalid/b" }) &&
+                Urls(file).SequenceEqual(new[] { "https://qa.invalid/b" }), "lost ordering or recorded a private visit");
+        });
+        await Case("history-failure-does-not-poison-the-recovery-writer", async file =>
+        {
+            Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(file)!, "history.jsonl"));
+            var w = new MainWindow(file);
+            await w.TestOpen("https://qa.invalid/one");
+            await Wait(() => w.TestStatus.Contains("could not be recorded"));
+            await w.TestAddress(0, "https://qa.invalid/two");
+            await w.TestWrites();
+            Assert(Urls(file).SequenceEqual(new[] { "https://qa.invalid/two" }), "history error prevented recovery save");
+            await w.TestClear();
+            w.TestClose();
+            Assert(!File.Exists(file), "queued save undid clear");
+        });
         await Case("clear-close-restart", async file =>
         {
             var w = new MainWindow(file);
@@ -237,6 +366,7 @@ static class Checks
             w.TestCore(0).NavigateFromPage("https://qa.invalid/passive", false);
             Assert(Urls(file).Length == 0, "passive cleared page revived recovery");
             await w.TestAddress(0, "https://qa.invalid/new");
+            await w.TestWrites();
             Assert(Urls(file).SequenceEqual(new[] { "https://qa.invalid/new" }), "fresh navigation revived other old tabs");
             await w.TestOpen("https://qa.invalid/new-tab");
             w.TestClose();
@@ -265,6 +395,7 @@ static class Checks
             core.AutoComplete = true;
             await w.TestAddress(0, "https://qa.invalid/new");
             core.Complete(oldId);
+            await w.TestWrites();
             Assert(Urls(file).SequenceEqual(new[] { "https://qa.invalid/new" }), "old callback contaminated fresh navigation");
         });
         await Case("restore-pending-order-close", async file =>
@@ -594,6 +725,8 @@ static class Checks
             background.Popup("https://qa.invalid/child");
             await Wait(() => w.TestCount == 3);
             Assert(w.TestPrivateCount == 2 && w.TestCore(2).Profile.IsInPrivateModeEnabled, "popup learned privacy from the active tab");
+            Assert(w.TestSelected == 1 && w.TestIdentity.StartsWith("Standard"), "background private popup stole address focus");
+            w.TestShow(2);
             var permission = w.TestCore(2).AskPermission();
             Assert(!permission.Completed, "permission review re-entered the callback");
             await Wait(() => permission.Completed);

@@ -341,9 +341,13 @@ sealed partial class Probe
         Require(!value.Current.IsReadOnly, "ColdAddressUnavailable");
         long before = watch.ElapsedMilliseconds;
         value.SetValue(Query);
+        long returned = watch.ElapsedMilliseconds;
         Wait(() => Address() == Query, "ColdDraftNotAccepted", 2500, 30);
-        Metric("firstInputAcceptedMs", watch.ElapsedMilliseconds - firstLaunch);
-        Metric("firstInputRoundTripMs", watch.ElapsedMilliseconds - before);
+        long checkedAt = watch.ElapsedMilliseconds;
+        Metric("firstInputSetValueMs", returned - before);
+        Metric("firstInputRecheckMs", checkedAt - returned);
+        Metric("firstInputAcceptedMs", checkedAt - firstLaunch);
+        Metric("firstInputRoundTripMs", checkedAt - before);
         Metric("draftObservedWhileStarting", Label("Security").StartsWith("Starting WebView2", StringComparison.Ordinal));
         Wait(() => Label("Security") == "Ready", "ColdWebView2NotReady", 24000, 50);
         Metric("firstEngineReadyObservedMs", watch.ElapsedMilliseconds - firstLaunch);
