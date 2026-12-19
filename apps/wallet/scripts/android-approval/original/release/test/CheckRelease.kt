@@ -63,12 +63,15 @@ fun main(args: Array<String>) {
     println("PASS independent archive comparison rejects absent, withdrawn or changed bytes")
 
     if (args.isNotEmpty()) {
-        require(args.size == 1)
-        val apk = ApprovalApk.read(Path.of(args.single()))
-        require(apk.hash == "de18d715595c1f10538c64fb865a10ced5b00d58e427bbe1917201669d49b234")
-        check(apk.version == 52L && apk.asset == null)
-        val sameSigner = ReleasePins(line.replace(signer,apk.signer))
-        reject { sameSigner.verifyPackage(apk,public,apk.hash) }
-        println("PASS actual Build 52 rejected with matching signer/version/hash and absent issuer asset")
+        require(args.size == 1 || args.size == 3)
+        val expectedVersion = if (args.size == 3) decimal(args[1]) else 52L
+        val expectedHash = if (args.size == 3) originalHash(args[2]) else
+            "de18d715595c1f10538c64fb865a10ced5b00d58e427bbe1917201669d49b234"
+        val apk = ApprovalApk.read(Path.of(args.first()))
+        require(apk.hash == expectedHash)
+        check(apk.version == expectedVersion && apk.asset == null)
+        val sameIdentity = ReleasePins(line.replace(signer,apk.signer).replace(" 52 "," $expectedVersion "))
+        reject { sameIdentity.verifyPackage(apk,public,expectedHash) }
+        println("PASS actual Build $expectedVersion rejected with matching signer/version/hash and absent issuer asset")
     }
 }

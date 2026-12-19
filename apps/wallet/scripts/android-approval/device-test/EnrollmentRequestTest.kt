@@ -71,4 +71,20 @@ fun main() {
     denied { requireNewRequestDevice(36, true, false, 2, true, false) }
     check(upgraded.inquiry() == fresh.inquiry())
     println("PASS first request requires live secure lock, strong enrollment and exact hardware minimum; retained inquiry stays read-only")
+    for (mask in 0 until 16) {
+        val seen = mutableListOf<EnrollmentArtifact>()
+        val status = enrollmentRecordsPresence { artifact ->
+            seen.add(artifact); mask and (1 shl artifact.ordinal) != 0
+        }
+        check(seen == EnrollmentArtifact.entries)
+        check(status == if (mask == 0) "not-observed" else "present")
+    }
+    for (failed in EnrollmentArtifact.entries) {
+        check(enrollmentRecordsPresence { artifact ->
+            if (artifact == failed) throw java.io.IOException("isolated failure")
+            true
+        } == "unknown")
+    }
+    println("PASS fixed metadata observation checks all artifacts and retains UNKNOWN on an unreadable sibling")
+
 }

@@ -30,3 +30,18 @@ test("retained original inquiry stays independent of enrollment and exposes only
   assert.match(body, /check\(originalRequest\(true\)\.contentEquals\(bytes\)\)/);
   assert.doesNotMatch(body, /requireRequestDevice|requireCreationDevice|reserve\(|keyStore\(/);
 });
+
+test("unconfigured upgrades observe only fixed owner-held file metadata, without issuer or key access",()=>{
+  const store=read("EnrollmentStore.kt");
+  const start=store.indexOf("fun recordPresence(");
+  const body=store.slice(start,store.indexOf("fun open(ctx:",start));
+  assert.match(body,/synchronized\(guard\)/);
+  assert.match(body,/enrollmentRecordsPresence/);
+  assert.match(body,/Os\.lstat/);
+  assert.match(body,/st_uid == ctx\.applicationInfo\.uid/);
+  assert.match(body,/S_ISREG/);
+  assert.match(body,/st_nlink == 1L/);
+  assert.match(body,/e\.errno != OsConstants\.ENOENT/);
+  assert.doesNotMatch(body,/keyStore\(|inputStream\(|openInputStream|readAllBytes|reserve\(|Os\.open|Os\.write|\.delete\(/);
+  assert.match(read("ApprovalReadiness.kt"),/putString\("enrollmentRecords", EnrollmentStore\.recordPresence\(host\)\)/);
+});

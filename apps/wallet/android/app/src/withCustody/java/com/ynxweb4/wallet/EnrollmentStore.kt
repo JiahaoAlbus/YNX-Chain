@@ -78,6 +78,29 @@ internal class EnrollmentStore private constructor(
             } finally { Os.close(fd) }
         }
 
+        // No issuer, credential, alias lookup or original-byte read is needed
+        // to warn an upgraded installation that local files must be retained.
+        // This projection is not a result lookup or an enrollment decision.
+        fun recordPresence(ctx: Context): String = synchronized(guard) {
+            try {
+                requirePackage(ctx)
+                val directory = ctx.noBackupFilesDir
+                val root = Os.lstat(directory.path)
+                check(OsConstants.S_ISDIR(root.st_mode) && root.st_uid == ctx.applicationInfo.uid)
+                enrollmentRecordsPresence { artifact ->
+                    try {
+                        val stat = Os.lstat(File(directory, ALIAS + artifact.suffix).path)
+                        check(OsConstants.S_ISREG(stat.st_mode) && stat.st_nlink == 1L &&
+                            stat.st_uid == ctx.applicationInfo.uid)
+                        true
+                    } catch (e: ErrnoException) {
+                        if (e.errno != OsConstants.ENOENT) throw e
+                        false
+                    }
+                }
+            } catch (_: Exception) { "unknown" }
+        }
+
         fun open(ctx: Context): EnrollmentStore {
             requirePackage(ctx)
             val assets = checkNotNull(ctx.assets.list(""))
@@ -89,13 +112,14 @@ internal class EnrollmentStore private constructor(
         }
     }
 
-    private val claim = File(ctx.noBackupFilesDir, "$ALIAS.claim")
-    private val request = File(ctx.noBackupFilesDir, "$ALIAS.request.v2")
+    private fun artifact(kind: EnrollmentArtifact) = File(ctx.noBackupFilesDir, ALIAS + kind.suffix)
+    private val claim = artifact(EnrollmentArtifact.CLAIM)
+    private val request = artifact(EnrollmentArtifact.REQUEST)
     // This is a verified import, never a generation claim or authorization.
     // Do not use the legacy challenge file as a preview. Its existence can
     // mean a previous key generation was interrupted.
-    private val reply = File(ctx.noBackupFilesDir, "$ALIAS.reply.v2")
-    private val challenge = File(ctx.noBackupFilesDir, "$ALIAS.challenge.v2")
+    private val reply = artifact(EnrollmentArtifact.REPLY)
+    private val challenge = artifact(EnrollmentArtifact.CHALLENGE)
 
     private fun present(file: File): Boolean = try {
         check(OsConstants.S_ISREG(Os.lstat(file.path).st_mode))

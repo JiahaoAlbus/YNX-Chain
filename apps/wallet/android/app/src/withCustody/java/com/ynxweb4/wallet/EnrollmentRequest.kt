@@ -86,3 +86,15 @@ internal fun checkedReply(issuer: IssuerChallenge, version: Long, signer: String
     if (at != null) require(ticket.live(at))
     return ticket
 }
+
+// Fixed local artifacts only. Presence never establishes a valid request,
+// durable result, registered key or authorization. Inspect every entry: an
+// unreadable sibling must not be hidden by an earlier observed file.
+internal enum class EnrollmentArtifact(val suffix: String) {
+    CLAIM(".claim"), REQUEST(".request.v2"), REPLY(".reply.v2"), CHALLENGE(".challenge.v2")
+}
+
+internal fun enrollmentRecordsPresence(exists: (EnrollmentArtifact) -> Boolean): String = try {
+    val observed = EnrollmentArtifact.entries.map(exists)
+    if (observed.any { it }) "present" else "not-observed"
+} catch (_: Exception) { "unknown" }

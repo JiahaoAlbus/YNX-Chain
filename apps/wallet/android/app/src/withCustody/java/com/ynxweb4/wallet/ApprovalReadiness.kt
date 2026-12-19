@@ -9,7 +9,8 @@ import androidx.biometric.BiometricManager
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.WritableMap
 
-// A point-in-time device check. No access to aliases, claims or the selected account.
+// Point-in-time device conditions and fixed local file metadata only.
+// No alias access, original file contents, credential or selected account.
 // The native approval code always performs its own checks when the user proceeds.
 internal fun approvalReadiness(host: Activity): WritableMap {
     val api = Build.VERSION.SDK_INT
@@ -48,6 +49,7 @@ internal fun approvalReadiness(host: Activity): WritableMap {
         runCatching { if (check()) "yes" else "no" }.getOrDefault("unknown")
     return Arguments.createMap().apply {
         putInt("api", api)
+        putString("enrollmentRecords", EnrollmentStore.recordPresence(host))
         putString("lock", probe { checkNotNull(host.getSystemService(KeyguardManager::class.java)).isDeviceSecure })
         putString("strong", strong)
         putString("confirmation", probe { api >= 28 && ConfirmationPrompt.isSupported(host) })

@@ -79,3 +79,27 @@ test("only report the exact installed APK digest, never use it as issuer authori
     assert.match(explainInstallation({...installed,apkSha256},false)!,/Full APK digest unavailable/);
   }
 });
+
+test("missing issuer or biometrics still distinguishes observed local files without granting a new request",()=>{
+  for(const issuer of ["missing","invalid","present"]) for(const strong of ["setup","unknown"]){
+    const row={...facts,minimum:2,issuer,strong,enrollmentRecords:"present"};
+    assert.match(explainDeviceCheck(row,true),/发现登记相关文件.*尚未核实/);
+    assert.match(explainDeviceCheck(row,true),/不要重新申请或重置/);
+    assert.match(explainDeviceCheck(row,false),/contents and current status are unverified/);
+    assert.equal(canOfferInstallationRequest(row),false);
+  }
+});
+test("absence and failed local observations cannot imply no enrollment or an empty original journal",()=>{
+  assert.match(explainDeviceCheck({...facts,enrollmentRecords:"not-observed"},false),/does not prove no prior enrollment or operation/);
+  for(const enrollmentRecords of [undefined,"unknown","present\nUNTRUSTED",{},0]){
+    const text=explainDeviceCheck({...facts,enrollmentRecords},false);
+    assert.match(text,/could not be checked/);
+    assert.doesNotMatch(text,/UNTRUSTED|No enrollment files were observed/);
+  }
+});
+test("device check explains independent issuer prerequisites without offering a software or test replacement",()=>{
+  for(const issuer of ["missing","present"]){
+    assert.match(explainDeviceCheck({...facts,issuer},true),/不能完成自助登记/);
+    assert.match(explainDeviceCheck({...facts,issuer},false),/Software keys or test credentials cannot replace/);
+  }
+});

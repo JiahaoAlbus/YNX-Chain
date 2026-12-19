@@ -32,15 +32,27 @@ export function explainDeviceCheck(value:unknown,zh:boolean):string {
     (row.minimum===3&&(row.api as number)>=31&&row.strongBox==="yes");
   const inspect=hasMinimum&&levelPossible&&(row.api as number)>=30&&
     row.lock==="yes"&&row.strong==="enrolled"&&row.confirmation==="yes";
+  const retained=row.enrollmentRecords==="present"
+    ?pick("本机发现登记相关文件，内容与当前状态尚未核实。请保留数据，向原签发方核对同一原申请；不要重新申请或重置。",
+      "Local enrollment files were observed. Their contents and current status are unverified. Preserve Wallet data and check the same original request with its issuer. Do not reapply or reset.")
+    :row.enrollmentRecords==="not-observed"
+      ?pick("本次未观察到登记文件。这不能证明从未登记、没有原操作或可以重新申请。",
+        "No enrollment files were observed in this check. This does not prove no prior enrollment or operation, or permission to reapply.")
+      :pick("无法核对本机登记文件。原申请和结果仍可能存在，请保留数据。",
+        "Local enrollment files could not be checked. Original requests or outcomes may remain. Preserve Wallet data.");
   const next=row.issuer==="missing"
     ?pick("请使用保留原签名且含签发配置的更新包。不要卸载或清除数据。",
       "Update with a build signed by the same publisher that includes issuer configuration. Do not uninstall or clear Wallet data.")
     :inspect?pick("进入账户页，选择“准备设备审批证明”核对原申请。登记不会批准交易。",
       "In Account, open “Prepare device approval proof” to check for an existing request. Enrollment does not approve transfers."):"";
+  const independent=pick("设备检查不能完成自助登记。完成设备登记仍需获授权的独立签发方、其受保护签发设备及原审批；本次检查不能批准交易。没有这些条件时，不能用软件密钥或测试凭据替代。",
+    "This check cannot self-enroll the device. Device enrollment requires an authorized independent issuer, its protected signing hardware and the original approval. This check cannot approve transfers. Software keys or test credentials cannot replace them.");
   const yes=pick("可用","Available");
   return [
     issuer,
     next,
+    retained,
+    independent,
     floor,
     api,
     pick("屏幕锁 · ","Screen lock · ")+check("lock",pick("已设置","Set up"),pick("请开启屏幕锁","Set up a screen lock")),

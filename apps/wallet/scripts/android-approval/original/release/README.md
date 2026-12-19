@@ -145,3 +145,23 @@ This check reports approval at the time of handoff only. Registration still
 requires independent verification of the returned hardware proof and a
 current authorization at the time of use. A challenge or a saved device
 certificate alone never permits signing or sending a transaction.
+
+### Control a newer unconfigured APK without introducing an issuer
+
+`CheckReleaseKt` accepts `APK EXPECTED_VERSION EXPECTED_SHA256` as optional
+arguments. Use the independently recorded release manifest values. The
+legacy single-APK invocation keeps its original Build 52 pins. These controls
+require an unconfigured APK and verify rejection by the actual package
+consumer after matching its signer, version and hash. They never accept test
+public keys as an installed issuer or create an approved row.
+
+~~~sh
+java -cp "$CP:$PRIVATE/handoff.jar:$PRIVATE/controls.jar" \
+  com.ynxweb4.wallet.CheckReleaseKt "$APK" "$EXPECTED_VERSION" "$EXPECTED_SHA256"
+~~~
+
+This positive control proves that the actual APK parser and missing-issuer
+refusal execute. It does not validate a configured production deployment,
+protected hardware, issuance, registration or a user approval. Without the
+real independent roles and original protected service, keep those steps
+unavailable rather than installing the public test material.

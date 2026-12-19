@@ -12,7 +12,8 @@ private fun ref(name: String) = fingerprint(name.toByteArray())
 private fun binding(id: String, request: String = id, nonce: String = id) =
     OriginalLedger.Binding(ref(id), ref("request-$request"), ref("nonce-$nonce"), "PUBLIC $id".toByteArray())
 private fun child(directory: Path, stage: String): Process = ProcessBuilder(
-    Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx48m", "-cp",
+    Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx48m",
+    "-Djava.io.tmpdir=" + System.getProperty("java.io.tmpdir"), "-cp",
     System.getProperty("java.class.path"), "com.ynxweb4.wallet.CheckOriginalLedgerKt",
     directory.toString(), stage
 ).inheritIO().start()
