@@ -8,10 +8,14 @@ import {check,file,inventory,sha,verifiedWalletReview} from '../../commissioning
 import {reader,absolute} from '../installer-1219/graph.mjs';
 import {applicationRef} from '../activation-1219/lookup.mjs';
 import {reviewed} from '../../client-scope/v4-service/prepare.mjs';
+import {outputSDK,verifyOutput} from './build.mjs';
 
 const identity=['productId','clientId','platform','applicationId','bundleId','packageId','origin','callback','deviceId'];
 const fields=['applicationReference','reviewReference','packet','requestOriginal','requestDigest','sessionBinding'];
 const storedFields=fields.map(k=>k==='requestOriginal'?'completionOperationId':k);
+// A live operation ID must come from the current issuer's own ledger.
+// Only offline comparisons may be given an independently retained ID.
+const liveFields=storedFields.filter(k=>k!=='completionOperationId');
 const pin=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const boundary=Object.freeze({dataOnly:true,queryOnly:true,authorized:false,registered:false,
   identityVerified:false,sourceAdmission:false,nativeAdmission:false,transactionAuthorized:false,
@@ -42,8 +46,10 @@ export async function prepareIntakeRequestReview(receivingRoot,gatewayRoot){
   const desktop='apps/wallet-desktop',issuer=absolute(gatewayRoot);
   const sdk=join(issuer,'packages/wallet-auth'),stamp=inventory(sdk);
   const adapter=join(issuer,desktop,'scripts/auth-service/client-scope/wallet-current.mjs');
-  check(stamp.count===10428&&stamp.digest===reviewed&&sha(file(adapter))===c.inputs.walletCurrentReaderSHA256,
-    'INTAKE_V4_GATEWAY');
+  const linked=stamp.count===10433&&stamp.digest===outputSDK;
+  if(linked)verifyOutput(issuer);
+  check((linked||(stamp.count===10428&&stamp.digest===reviewed))&&
+    sha(file(adapter))===c.inputs.walletCurrentReaderSHA256,'INTAKE_V4_GATEWAY');
   for(const [kind,digest] of Object.entries(c.inputs.journals))
     check(sha(file(join(issuer,desktop,'native/original-source-'+kind+'-dirfd.node')))===digest,'INTAKE_V4_GRAPH');
   const fromGateway=name=>load(join(sdk,'src',name));
@@ -118,10 +124,8 @@ export async function prepareIntakeRequestReview(receivingRoot,gatewayRoot){
     compare(query,data(raw,['session','registration','actor']),null);
     return Object.freeze({...boundary,state:'original-bytes-correlated',currentObserved:false});
   }
-  // Live reads accept the original COMPLETE locator from Wallet's existing
-  // completionOperationId, never a caller's substitute request. recover() is
-  // the issuer's read-only operation lookup. Only its own confirmed input and
-  // result may identify the request for the live provider's history checks.
+  // Only the issuer's committed input and result identify the request.
+  // Offline comparisons receive both originals as DATA and cannot go live.
   function completionRequest(query,row,recovered){
     check(recovered,'INTAKE_V4_COMPLETION_UNKNOWN');
     const saved=data(recovered,['phase','input','original']);
@@ -148,7 +152,8 @@ export async function prepareIntakeRequestReview(receivingRoot,gatewayRoot){
     owned(owner,resources);
     const source=host(reference).deviceCurrent;
     check(source,'WALLET_CURRENT_NOT_SUPPLIED');
-    const query=snapshot(link,storedFields),{signal}=data(abortContext,['signal']);
+    check(linked,'INTAKE_V4_ORIGINAL_LOCATOR_REQUIRED');
+    const query=snapshot(link,liveFields),{signal}=data(abortContext,['signal']);
     check(Object.isFrozen(abortContext)&&!types.isProxy(signal)&&signal instanceof AbortSignal,
       'INTAKE_V4_CONTEXT');
     const live=()=>{
@@ -158,9 +163,22 @@ export async function prepareIntakeRequestReview(receivingRoot,gatewayRoot){
       return Date.now();
     };
     const start=live(),row=resources.store.walletSessionLocator(query.sessionBinding,start);
-    const recover=()=>resources.store.recover({actor:row.actor,operation:query.completionOperationId});
-    const saved=recover(),requestOriginal=completionRequest(query,row,saved);
-    const {expectedRaw,expires}=compare({...query,requestOriginal},row,new Date(start));
+    const locate=(row,at)=>{
+      const {record}=registration(Buffer.from(row.registration));
+      const result=resources.store.walletCompletionLocator({actor:row.actor,at,
+        sessionBinding:query.sessionBinding,requestDigest:query.requestDigest,registrationId:record.registrationId,
+        sessionOriginal:row.session,registrationOriginal:row.registration});
+      check(result.dataOnly===true&&result.authorized===false&&result.retryAuthorized===false&&
+        pin(result.completionOperationId)&&result.sessionSHA256===sha(row.session)&&
+        result.registrationDigest===sha(row.registration),'INTAKE_V4_COMPLETION_CHANGED');
+      return result;
+    };
+    const chosen=locate(row,start);
+    const resolved={...query,completionOperationId:chosen.completionOperationId};
+    const recover=()=>resources.store.recover({actor:row.actor,operation:chosen.completionOperationId});
+    const saved=recover(),requestOriginal=completionRequest(resolved,row,saved);
+    check(sha(saved.input)===chosen.inputSHA256,'INTAKE_V4_COMPLETION_CHANGED');
+    const {expectedRaw,expires}=compare({...resolved,requestOriginal},row,new Date(start));
     live();
     const observed=await readWalletRequestCurrentDATA(reference,expectedRaw,requestOriginal,
       query.requestDigest,abortContext);
@@ -170,11 +188,12 @@ export async function prepareIntakeRequestReview(receivingRoot,gatewayRoot){
     const after=resources.store.walletSessionLocator(query.sessionBinding,end);
     check(row.actor===after.actor&&row.session===after.session&&row.registration===after.registration,
       'INTAKE_V4_ORIGINAL_CHANGED');
+    check(c.canonical(locate(after,end))===c.canonical(chosen),'INTAKE_V4_COMPLETION_CHANGED');
     const again=recover();
     check(again?.phase===saved.phase&&again.input===saved.input&&again.original===saved.original,
       'INTAKE_V4_COMPLETION_CHANGED');
-    const latest=snapshot(link,storedFields);
-    check(storedFields.every(k=>k==='packet'?query.packet.equals(latest.packet):query[k]===latest[k]),
+    const latest=snapshot(link,liveFields);
+    check(liveFields.every(k=>k==='packet'?query.packet.equals(latest.packet):query[k]===latest[k]),
       'INTAKE_V4_SELECTION_CHANGED');
     const final=live();
     check(final>=end&&final<expires,'INTAKE_V4_OBSERVATION');
