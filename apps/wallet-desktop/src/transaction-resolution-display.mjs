@@ -53,7 +53,9 @@ export function projectPendingTransactions(response,account){
       if(hasIntent&&hasTypedIntent)throw Error('Ambiguous original signing intent');
       const hasUnverified=Object.hasOwn(source,'unverifiedResultInMemory'),hasOperation=Object.hasOwn(source,'signingOperation');
       if(hasOperation&&(hasIntent||hasTypedIntent))throw Error('Ambiguous original signing operation');
-      const row=values(source,["hash","account","status","canRetryExact","to","amount","signingUnknown",...(hasIntent?['signingIntent']:[]),...(hasTypedIntent?['typedSigningIntent']:[]),...(hasUnverified?['unverifiedResultInMemory']:[]),...(hasOperation?['signingOperation']:[]),...(Object.hasOwn(source,'originalQuery')?['originalQuery']:[])]);
+      const held=Object.hasOwn(source,'originalReadHeld');
+      const row=values(source,["hash","account","status","canRetryExact","to","amount","signingUnknown",...(held?['originalReadHeld']:[]),...(hasIntent?['signingIntent']:[]),...(hasTypedIntent?['typedSigningIntent']:[]),...(hasUnverified?['unverifiedResultInMemory']:[]),...(hasOperation?['signingOperation']:[]),...(Object.hasOwn(source,'originalQuery')?['originalQuery']:[])]);
+      if(held&&(!hasIntent||row.originalReadHeld!==true||Object.hasOwn(row,'originalQuery')))throw Error('Invalid held transfer');
       if(Object.hasOwn(row,'originalQuery')&&!hasIntent)throw Error('Missing original transfer');
       if(row.account!==account||row.hash!==null||row.to!==null||row.amount!==null||row.status!=="signing_unknown"||row.canRetryExact!==false||row.signingUnknown!==true)throw Error("Invalid unknown signing display");
       if(hasUnverified&&row.unverifiedResultInMemory!==true)throw Error('Invalid original memory retention display');

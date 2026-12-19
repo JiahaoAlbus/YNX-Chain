@@ -236,9 +236,13 @@ async function build(destination,archive,authInputs,nativeInputs,dependencies,cu
     const data=readFileSync(archive);
     if(sha256(data)!==electronSha256)throw Error('Electron archive mismatch');
     const zip=path.join(scratch,electronFile);
-    writeFileSync(zip,data,{flag:'wx'});
-    if(dependencies)restoreLockedDependencies(dependencies,scratch,sdk,runtime);
-    else {
+    if(dependencies){
+      // Release only this build's temporary dependency extraction before
+      // expanding Electron. Keep the source archive and all previous builds.
+      const locked=mkdtempSync(path.join(scratch,'locked-'));
+      try{restoreLockedDependencies(dependencies,locked,sdk,runtime);}
+      finally{rmSync(locked,{recursive:true,force:true});}
+    }else {
       ci(sdk);
       installPeers(sdk,scratch,lock);
       ci(runtime);
@@ -252,6 +256,7 @@ async function build(destination,archive,authInputs,nativeInputs,dependencies,cu
         if(existsSync(path.join(root,'node_modules',dep)))throw Error('Unexpected non-YNX dependency: '+dep);
     }
     if(realpathSync(path.join(runtime,'node_modules/@ynx-chain/wallet-auth'))!==realpathSync(sdk))throw Error('QA SDK link mismatch');
+    writeFileSync(zip,data,{flag:'wx'});
     execFileSync('/usr/bin/ditto',['-x','-k',zip,engine]);
   }finally{rmSync(scratch,{recursive:true,force:true});}
   checkQaLinks(resources);
@@ -277,6 +282,7 @@ async function build(destination,archive,authInputs,nativeInputs,dependencies,cu
       throw Error('QA_OBSERVATION_BUILD_MISMATCH');
     // Exercise the shipped engine as well as the source runtime. No device
     // material or deployment credentials are passed into this local check.
+    console.log('Local observation self-check via packaged Electron. No signing operation.');
     execFileSync(path.join(engine,'Electron.app/Contents/MacOS/Electron'),
       ['--no-addons',path.join(source,'test/isolated-loopback-read.test.mjs')],{
         cwd:runtime,stdio:'inherit',timeout:30000,

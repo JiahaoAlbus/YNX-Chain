@@ -7,7 +7,16 @@ import {dirname,join,resolve} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {assertNativeOnlyPackageProfile,isNativeOnlyExcludedRuntime} from '../../../release-provenance.mjs';
 
-export const productName='YNX Wallet Device Lab',version='0.6.11-testnet.16',id='com.ynxweb4.wallet.devicelab';
+// Use the same reviewed version as the guard that actually runs at startup.
+// Never import staged JavaScript to discover a version or infer one from the app.
+const guardName='src/packaged-device-lab.mjs';
+const expectedGuard='14d4b3d0b707a8c7f51c97e0c650e7b78c388a2dbd3bec34c1b74d445fcd11bb';
+const guard=readFileSync(new URL('../../../../src/packaged-device-lab.mjs',import.meta.url));
+if(createHash('sha256').update(guard).digest('hex')!==expectedGuard)throw Error('DEVICE_LAB_GUARD_SOURCE');
+const match=/^export const deviceLabVersion='((\d+\.\d+\.\d+)-testnet\.([1-9]\d{0,5}))';$/m.exec(guard.toString('utf8'));
+if(!match)throw Error('DEVICE_LAB_GUARD_VERSION');
+export const [,version,shortVersion,buildNumber]=match;
+export const productName='YNX Wallet Device Lab',id='com.ynxweb4.wallet.devicelab';
 const metadata={name:'ynx-wallet-device-lab',productName,private:true,version,type:'module',main:'main.mjs'};
 const status={publisherSignatureVerified:false,admitted:false,authority:false};
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -28,8 +37,10 @@ function file(path){
 }
 function assets(){
  const main=file(join(import.meta.dirname,'bootstrap.mjs'));
- check(sha(main)==='cf887d4ec7dd1386666951af69254f0655bdaec4f583a162f928078c2d5d76a2','DEVICE_LAB_UNREVIEWED_BOOTSTRAP');
- return {'package.json':Buffer.from(JSON.stringify(metadata)+'\n'),'main.mjs':main};
+ check(sha(main)==='dd54897af4038a6832bf03384b33b1fc1cfc9bf5fe4a1da3055a76fc10cf0c54','DEVICE_LAB_UNREVIEWED_BOOTSTRAP');
+ const template=main.toString('utf8'),token='__WALLET_DEVICE_LAB_VERSION__';
+ check(template.split(token).length===2,'DEVICE_LAB_VERSION_TEMPLATE');
+ return {'package.json':Buffer.from(JSON.stringify(metadata)+'\n'),'main.mjs':Buffer.from(template.replace(token,version))};
 }
 function inputs(r){
  stable(r,true);
@@ -57,7 +68,8 @@ function inputs(r){
   }
  }
  walk(source,appDir+'/src');
- const appFiles=['src/main.mjs','src/preload-native.cjs','src/wallet-main-runtime.mjs','src/wallet-client-session.mjs',
+ check(file(join(desktop,guardName)).equals(guard),'DEVICE_LAB_RUNTIME_VERSION_MISMATCH');
+ const appFiles=[guardName,'src/main.mjs','src/preload-native.cjs','src/wallet-main-runtime.mjs','src/wallet-client-session.mjs',
    'src/wallet-client-application.mjs','src/wallet-client-intake.mjs','src/wallet-client-ledger.mjs',
    'src/features/cross-chain/cctp-history.mjs','src/features/cross-chain/cctp-readonly-recovery.mjs',
    'src/features/cross-chain/cctp-readonly-journal.mjs','native/original-auth-identity.node'];
@@ -97,7 +109,7 @@ export function verifyBundle(appRoot){
  const actual=JSON.parse(execFileSync('/usr/bin/plutil',['-convert','json','-o','-','--','-'],{
   input:plist,cwd:'/',env:{PATH:'/usr/bin:/bin',LC_ALL:'C',HOME:'/var/empty'},timeout:5000}));
  check(actual.CFBundleIdentifier===id&&actual.CFBundleExecutable===productName&&actual.CFBundleName===productName&&
-  actual.CFBundleShortVersionString==='0.6.11'&&actual.CFBundleVersion==='16'&&
+  actual.CFBundleShortVersionString===shortVersion&&actual.CFBundleVersion===buildNumber&&
   actual.CFBundlePackageType==='APPL'&&!actual.LSUIElement&&!actual.LSBackgroundOnly,'DEVICE_LAB_IDENTITY');
  const report=verifyEntry(resources);
  check(file(path).equals(plist)&&file(exe).equals(proc),'DEVICE_LAB_BUNDLE_CHANGED');

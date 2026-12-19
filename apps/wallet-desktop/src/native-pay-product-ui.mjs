@@ -177,7 +177,8 @@ export function mountNativePayProductUI({document:doc,window:win,api,getContext,
  const history=make('div');history.setAttribute('aria-live','polite');
  const cancel=make('button','Cancel held review / 取消待审核请求');cancel.type='button';const close=make('button','Close / 关闭');close.type='button';form.append(select,fields,submit);root.append(title,intro,status,form,history,facts,recoveries,review,cancel,close);doc.body.append(root);
  let epoch=0,opened=false,busy=false,ready=false,held=false,unknown=false,debt=false,touched=false,cancelFlight=null,signSelection=null,flight=null;const inputs=new Map(),unknownAccounts=new Map();
- let historyPage=null;
+ let historyPage=null,recoveryPage=null,hashInputSequence=0;
+ function clearRecoveries(){recoveryPage=null;recoveries.replaceChildren();}
  function clearFacts(){historyPage=null;history.replaceChildren();facts.replaceChildren();}
  function showFacts(reply,view,before,token,page=0,receivedAt=Date.now()){
   clearFacts();
@@ -237,7 +238,7 @@ export function mountNativePayProductUI({document:doc,window:win,api,getContext,
  function paint(){submit.disabled=!ready||busy||held||unknown||debt;select.disabled=busy||held||unknown||debt;for(const input of inputs.values())input.disabled=select.disabled;cancel.disabled=!!cancelFlight;close.disabled=!!cancelFlight;}
  function fieldForm(){fields.replaceChildren();inputs.clear();for(const name of NATIVE_PAY_UI_ACTIONS[select.value]){const label=make('label',fieldLabels[name]),input=make('input');input.id='native-pay-'+name;input.maxLength=256;input.autocomplete='off';input.spellcheck=false;input.required=true;label.setAttribute('for',input.id);fields.append(label,input);inputs.set(name,input);}if(select.value==='order-reconcile-operation')fields.append(make('p','Use the retained original native hash. Reconciliation does not create or resend a Member. A lost reply permits only original queries, never an automatic repeat. / 仅使用已保留的原生哈希；对账不创建或重发 Member。回执丢失后仅查询原件，不自动重复对账。'));submit.textContent=labels[select.value];paint();}
  function showRecoveries(items,before,token){
-  recoveries.replaceChildren();
+  clearRecoveries();const page={};recoveryPage=page;
   for(const item of items){
    if(isOriginalRead(item.action)){
     const reference=make('p',NATIVE_PAY_UI_ACTIONS[item.action].map(key=>fieldLabels[key]+' · '+item[key]).join(' · '));
@@ -246,37 +247,70 @@ export function mountNativePayProductUI({document:doc,window:win,api,getContext,
    const button=make('button',labels[item.action]);button.type='button';
    button.addEventListener('click',()=>{if(live(before,token))void run(item,true);});
    recoveries.append(button);
+   if(item.action==='reconcile-archive'){
+    let original;try{original=nativePayUIRequest('reconcile-archive',item);}catch{continue;}
+    const form=make('form'),id='native-pay-known-hash-'+(++hashInputSequence),label=make('label','Existing original native hash (not ABCI hash) / 已有原生哈希（非 ABCI 哈希）');
+    const input=make('input');input.id=id;input.maxLength=66;input.autocomplete='off';input.spellcheck=false;input.required=true;label.setAttribute('for',id);
+    const read=make('button','Read receipt for this original hash / 用此原生哈希读取回执');read.type='submit';
+    const note=make('p','Use only a hash you already hold for this same order. Only the original receipt is read; UNKNOWN is unchanged. / 仅填写你已持有的同一订单原生哈希。只读原回执，不改变未知状态。');
+    const error=make('p');error.setAttribute('role','status');form.setAttribute('aria-label','Read a known original receipt / 读取已知原回执');
+    let revision=0,consumed=false;const enteredAt=Date.now();
+    input.addEventListener('input',()=>{revision++;if(!consumed&&recoveryPage===page)error.textContent='';});
+    form.addEventListener('submit',event=>{
+     event.preventDefault();
+     if(consumed||recoveryPage!==page||busy||debt||held||!ready||!live(before,token))return;
+     const now=Date.now();
+     if(now<enteredAt||now-enteredAt>=receiptReadMs){read.disabled=true;error.textContent='Hash entry expired. Read the original archive again above. / 输入页已过期，请使用上方入口重新核对原归档。';return;}
+     let request;const nativeHash=input.value,selectedRevision=revision;
+     try{request=nativePayUIRequest('recover-archive',{...original,nativeHash});}catch{error.textContent='Enter the exact original native hash: 0x and 64 lowercase hexadecimal characters. / 请填写原生哈希：0x 加 64 位小写十六进制字符。';return;}
+     consumed=true;input.disabled=true;read.disabled=true;
+     // The input is a public selector only. Main must validate this exact hash
+     // against the same original product/order/invoice under a fresh Source.
+     const binding=Object.freeze({current:()=>revision===selectedRevision&&input.value===nativeHash});
+     void run(request,true,null,binding);
+    });
+    form.append(note,label,input,read,error);recoveries.append(form);
+   }
   }
  }
  select.addEventListener('change',fieldForm);fieldForm();
  async function invalidate(reason='Pay context changed. Original results are retained. / Pay 上下文已变更，原结果保留。'){
-  if(busy&&flight){retainUnknown(flight.account,flight.retainedReads??flight.reads);unknown=true;}epoch++;ready=false;busy=false;held=false;signSelection=null;review.hidden=true;clearFacts();recoveries.replaceChildren();for(const input of inputs.values())input.value='';status.textContent=reason;
+  if(busy&&flight){retainUnknown(flight.account,flight.retainedReads??flight.reads);unknown=true;}epoch++;ready=false;busy=false;held=false;signSelection=null;review.hidden=true;clearFacts();clearRecoveries();for(const input of inputs.values())input.value='';status.textContent=reason;
   if(cancelFlight)return cancelFlight;
   if(!touched){paint();return true;}
   if(typeof api.nativePayCancel!=='function'){debt=true;status.textContent='Cancel unavailable; cleanup is unconfirmed. / 无取消接口，清理未确认。';paint();return false;}
   cancelFlight=(async()=>{try{const reply=await api.nativePayCancel();if(reply?.ok!==true||reply.value?.cancelled!==true||reply.value?.originalRetained!==true)throw Error();debt=false;touched=false;return true;}catch{debt=true;status.textContent='Cancellation failed or is unconfirmed. Keep original records; do not retry the operation. / 取消失败或未确认，请保留原记录，勿重试业务。';return false;}finally{cancelFlight=null;paint();}})();paint();return cancelFlight;
  }
- async function run(request,recovery=false,receiptSelection=null){
+ async function run(request,recovery=false,receiptSelection=null,hashEntry=null){
   if(busy||debt||!ready||held||(!recovery&&unknown))return;
   const before=context(),token=epoch;
   if(!live(before,token))return;
   // This is an immutable renderer selector, not a receipt, Source or journal.
   // Main must obtain the current account's Source again for each explicit click.
   let reads=isOriginalRead(request.action)?[request]:[],retainedReads=null;
-  if(receiptSelection){
+  if(receiptSelection||hashEntry){
    const prior=unknownAccounts.get(before.account)??[];
    retainedReads=[...new Map([...prior,...reads].map(item=>[JSON.stringify(item),item])).values()];
    reads=retainedReads.filter(item=>isOriginalRead(item.action));
    if(retainedReads.length>8){status.textContent='Keep the existing recovery references. Read an original recovery below first. / 请保留已有恢复标识，先使用下方原件查询。';return;}
   }
   const owner={account:before.account,reads,retainedReads};
-  flight=owner;busy=true;touched=true;clearFacts();recoveries.replaceChildren();review.hidden=true;paint();status.textContent='Reading original Pay result… / 正在读取原 Pay 结果…';
+  flight=owner;busy=true;touched=true;clearFacts();clearRecoveries();review.hidden=true;paint();status.textContent='Reading original Pay result… / 正在读取原 Pay 结果…';
   try{const reply=await api.nativePayInvoke(request);if(!live(before,token))return;
+   if(hashEntry&&!hashEntry.current()){
+    unknown=true;retainUnknown(before.account,owner.retainedReads??owner.reads);
+    showRecoveries(owner.reads,before,token);status.textContent='Hash input changed. The original reply was not displayed. Use only the retained original queries. / 哈希输入已变化，本次回复未显示；请仅使用保留的原件查询。';return;
+   }
+   if(hashEntry&&reply?.ok===true&&reply.value?.ok===true){
+    const value=reply.value,row=value.archiveReceipt;
+    if(value.queryOnly!==true||value.approvalRequired!==false||value.walletRequest||!row||
+       ['productId','sourceOrder','merchant','invoiceId','nativeHash'].some(key=>value.reference?.[key]!==request[key]||row[key]!==request[key]))throw Error('Original hash receipt response changed.');
+   }
    if(receiptSelection&&reply?.ok===true&&reply.value?.ok===true){
     const value=reply.value,row=value.archiveReceipt;
     if(value.queryOnly!==true||value.approvalRequired!==false||value.walletRequest||!row||Object.keys(receiptSelection).some(key=>row[key]!==receiptSelection[key]))throw Error('Original receipt response changed.');
    }
-   const view=nativePayUIDisplay(reply);unknown=unknown||view.unknown;held=view.review;signSelection=view.review&&reply.value.walletRequest.method==='ynx_signPQNativeAction'&&Object.hasOwn(signingKinds,request.action)?{reviewId:reply.value.walletRequest.id,request,context:before,token,consumed:false,orderBinding:request.action.startsWith('order-')?orderReviewBinding(request,reply.value):null}:null;showFacts(reply,view,before,token);recoveries.replaceChildren();review.hidden=!view.review;
+   const view=nativePayUIDisplay(reply);unknown=unknown||view.unknown;held=view.review;signSelection=view.review&&reply.value.walletRequest.method==='ynx_signPQNativeAction'&&Object.hasOwn(signingKinds,request.action)?{reviewId:reply.value.walletRequest.id,request,context:before,token,consumed:false,orderBinding:request.action.startsWith('order-')?orderReviewBinding(request,reply.value):null}:null;showFacts(reply,view,before,token);clearRecoveries();review.hidden=!view.review;
    status.textContent=(view.failed||view.unknown)?'Pay failed or outcome UNKNOWN. No automatic retry; use only original recovery below. / Pay 失败或结果未知，不自动重试；仅用下列原件恢复。':view.review?'Original Main review requested; nothing is approved by this screen. / 已请求主进程原审核，本页面未批准任何操作。':'Original Pay query completed. This is not payment or consensus finality. / 原 Pay 查询已返回，不代表付款或共识最终性。';
    const reads=owner.reads.length?owner.reads:view.recoveries;
    if(view.unknown)retainUnknown(before.account,owner.retainedReads??reads);
@@ -285,7 +319,7 @@ export function mountNativePayProductUI({document:doc,window:win,api,getContext,
   }catch(error){
    if(live(before,token)){
     clearFacts();unknown=true;retainUnknown(before.account,owner.retainedReads??owner.reads);
-    showRecoveries(receiptSelection?owner.reads:unknownAccounts.get(before.account),before,token);
+    showRecoveries(receiptSelection||hashEntry?owner.reads:unknownAccounts.get(before.account),before,token);
     status.textContent=(error.code?error.code+' · ':'')+'Original result is unconfirmed. Preserve references; no automatic retry or new signature. / 原结果未确认，请保留标识；不自动重试或重新签名。';
    }
   }
@@ -307,7 +341,7 @@ export function mountNativePayProductUI({document:doc,window:win,api,getContext,
    try{
     if(typeof api.pendingTransactions!=='function')throw Object.assign(Error(),{code:'NATIVE_PAY_UI_ORIGINAL_SELECTOR_UNAVAILABLE'});
     const pending=await api.pendingTransactions();if(!live(selected.context,selected.token))return false;
-    const request=selectNativePayBroadcastReview(selected,originalReview,reply,pending);held=false;review.hidden=true;recoveries.replaceChildren();
+    const request=selectNativePayBroadcastReview(selected,originalReview,reply,pending);held=false;review.hidden=true;clearRecoveries();
     const original=make('p',request.kind+' · ABCI '+request.originalHash);original.dir='ltr';const button=make('button','Request separate original broadcast review / 请求独立原广播审核');button.type='button';
     button.addEventListener('click',()=>{if(live(selected.context,selected.token)){button.disabled=true;void run(request);}});recoveries.append(original,button);
     status.textContent='Original signed result is retained and unsubmitted. This only requests a separate Main broadcast review; nothing is sent automatically. / 原签名结果已保留且未提交；下一步仅请求独立主进程广播审核，不自动发送。';paint();

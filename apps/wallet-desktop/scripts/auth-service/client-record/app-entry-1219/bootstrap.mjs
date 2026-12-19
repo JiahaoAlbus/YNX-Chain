@@ -16,10 +16,24 @@ function refuse(){
 }
 try{
  if(process.platform!=='darwin'||process.arch!=='arm64'||!app.isPackaged||process.defaultApp||
-    app.getName()!==product||app.getVersion()!=='0.6.11-testnet.16'||
+    app.getName()!==product||app.getVersion()!=='__WALLET_DEVICE_LAB_VERSION__'||
     app.getPath('userData')!==join(app.getPath('appData'),product)||
     app.getAppPath()!==expected||fileURLToPath(import.meta.url)!==join(expected,'main.mjs')||
     realpathSync.native(expected)!==expected||join(dirname(process.execPath),'../Resources')!==r||
     variables.some(k=>Object.hasOwn(process.env,k))||app.commandLine.hasSwitch('user-data-dir'))refuse();
 }catch{refuse();}
-await import('../apps/wallet-desktop/src/main.mjs');
+// An uncaught ESM import error opens a blocking Electron exception dialog,
+// exposing local paths and leaving the caller without a usable exit status.
+// Report just an enumerated error class. Nothing here retries or grants access.
+try{
+ await import('../apps/wallet-desktop/src/main.mjs');
+}catch(error){
+ const known=['DEVICE_LAB_PACKAGE_INVALID','ISOLATED_OBSERVATION_PROFILE_INVALID',
+  'YNX_WALLET_SANDBOX_REQUIRED','YNX_WALLET_BRAND_ICON_UNAVAILABLE','QA_SOURCE_UNAVAILABLE'];
+ const category=known.includes(error?.message)?error.message:
+   ['ERR_MODULE_NOT_FOUND','ERR_DLOPEN_FAILED','ERR_PACKAGE_PATH_NOT_EXPORTED','ERR_PACKAGE_IMPORT_NOT_DEFINED',
+    'ERR_UNKNOWN_FILE_EXTENSION','ENOSPC','ENFILE','EMFILE','EACCES','ENOENT'].includes(error?.code)?
+   error.code:'DEVICE_LAB_START_FAILED';
+ try{writeSync(2,category+'\n');}catch{}
+ process.exit(78);
+}

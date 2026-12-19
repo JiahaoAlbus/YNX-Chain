@@ -29,17 +29,29 @@ for(const operand of ['apps/wallet-desktop/src','apps/wallet-desktop/package.jso
  mkdirSync(join(target,'..'),{recursive:true});
  execFileSync('/bin/cp',['-cRP',join(src,operand),target],{cwd:'/',env:{PATH:'/usr/bin:/bin'}});
 }
+const runtime=join(dest,'src/packaged-device-lab.mjs');
+const reviewed=f(new URL('../../../../src/packaged-device-lab.mjs',import.meta.url));
+const old=join(output,'previous-version.mjs');
+renameSync(runtime,old);
+const previous=reviewed.toString('utf8').replace(version,'0.6.11-testnet.16');
+assert.notEqual(previous,reviewed.toString('utf8'));
+writeFileSync(runtime,previous,{flag:'wx'});
+assert.throws(()=>createEntry(r),{code:'DEVICE_LAB_RUNTIME_VERSION_MISMATCH'});
+assert.equal(lstatSync(join(r,'app'),{throwIfNoEntry:false}),undefined);
+renameSync(runtime,join(output,'mismatched-guard.mjs'));
+writeFileSync(runtime,reviewed,{flag:'wx'});
 const report=createEntry(r);
 assert.equal(report.admitted,false);
 assert.equal(report.authority,false);
 assert.deepEqual(report,verifyEntry(r));
-assert.equal(f(main,'utf8'),f(new URL('./bootstrap.mjs',import.meta.url),'utf8'));
+assert.equal(f(main,'utf8'),f(new URL('./bootstrap.mjs',import.meta.url),'utf8').replace('__WALLET_DEVICE_LAB_VERSION__',version));
+assert.ok(f(main,'utf8').includes(`app.getVersion()!=='${version}'`));
 assert.match(f(main,'utf8'),/await import\('\.\.\/apps\/wallet-desktop\/src\/main\.mjs'\)/);
 const metadata=JSON.parse(f(join(r,'app/package.json')));
 assert.equal(metadata.version,version);
 assert.equal(metadata.productName,productName);
 assert.throws(()=>createEntry(r),{code:'DEVICE_LAB_FRESH_STAGE'});
-let failures=1;
+let failures=2;
 for(const [rel,code] of [
  ['app.asar','DEVICE_LAB_OTHER_ENTRY'],['default_app.asar','DEVICE_LAB_OTHER_ENTRY'],
  ['app.asar.unpacked','DEVICE_LAB_OTHER_ENTRY'],['app.code','DEVICE_LAB_OTHER_ENTRY'],

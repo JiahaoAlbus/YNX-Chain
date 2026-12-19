@@ -251,6 +251,7 @@ async function openAggregate({lost=false,refunds=2,pending=0,receiptFault=null,f
   if(match&&waitForReceipt)await waitForReceipt();
   if(match&&receiptFault==='lost')throw Error('PUBLIC_RECEIPT_LOST');
   if(match&&receiptFault==='amount')value={...value,principalAtoms:'2'};
+  if(match&&receiptFault==='wrong-hash')value=receipts[0];
   return {method:req.method,requestPath:req.path,status:200,contentType:'application/json',body:Buffer.from(JSON.stringify(value))};
  }});
  const entry=createNativePayMainEntry({getContext:()=>({account,revision:1,locked:false,focused:true}),getMain:()=>null});
@@ -397,4 +398,73 @@ test('a late original receipt after close and same-account reopen cannot publish
  await receiptButtons(f)[0].fire('click');await tick();assert.equal(reads.length,2);
  await f.ui.close();await f.ui.open();assert.ok(archiveQuery(f));assert.ok(archiveButton(f));assert(node(f,'select').disabled);
  release();await tick();assert(!text(f.ui.element).includes('archiveReceipt.principalAtoms'));assert.equal(reads.length,2);assert.equal(f.reviews(),0);
+});
+
+const knownHashForm=f=>all(f.ui.element,n=>n.tagName==='form'&&all(n,c=>c.tagName==='input'&&c.id?.startsWith('native-pay-known-hash-')).length)[0];
+const knownHashInput=form=>all(form,n=>n.tagName==='input')[0];
+async function enterKnownHash(form,value){knownHashInput(form).value=value;await knownHashInput(form).fire('input');}
+test('lost original aggregate response can read an already held native hash through exact same-order Main GET',async()=>{
+ const {f,reads,projection}=await openAggregate({lost:true,pending:1});assert(node(f,'select').disabled);assert.ok(archiveQuery(f));
+ const form=knownHashForm(f);assert.ok(form);await enterKnownHash(form,projection.receipts[1].nativeHash);await form.fire('submit');await tick();
+ assert.equal(reads.length,2);assert.deepEqual(reads[1],['GET','/v5/pay/products/shop.order/order%3Apublic/invoices/'+account+'/public-invoice/originals/'+projection.receipts[1].nativeHash+'/receipt',undefined]);
+ assert.match(text(f.ui.element),/Refund 1/);assert.match(text(f.ui.element),/Original outcome remains UNKNOWN/);assert.ok(archiveQuery(f));assert(node(f,'select').disabled);assert.equal(f.reviews(),0);
+});
+test('invalid edited hashes stay in the bounded entry, never query and never unlock create/review or replace original selectors',async()=>{
+ const {f,reads}=await openAggregate({lost:true}),form=knownHashForm(f),input=knownHashInput(form);assert.equal(input.maxLength,66);
+ for(const value of ['',hash.toUpperCase(),' '+hash,hash+'0','https://public.invalid']){await enterKnownHash(form,value);await form.fire('submit');await tick();assert.equal(reads.length,1);assert.equal(input.value,value)}
+ assert.match(text(f.ui.element),/64 lowercase/);assert.ok(archiveQuery(f));assert(node(f,'select').disabled);assert.equal(f.reviews(),0);
+});
+test('known-hash request is single-flight and changing the detached input A-B-A rejects its late original response',async()=>{
+ let release;const {f,reads,projection}=await openAggregate({lost:true,waitForReceipt:()=>new Promise(resolve=>{release=resolve})});
+ const form=knownHashForm(f),value=projection.receipts[1].nativeHash;await enterKnownHash(form,value);await form.fire('submit');await form.fire('submit');await tick();assert.equal(reads.length,2);
+ await enterKnownHash(form,hash);await enterKnownHash(form,value);release();await tick();
+ assert.match(text(f.ui.element),/Hash input changed/);assert(!text(f.ui.element).includes('archiveReceipt.principalAtoms'));assert.ok(archiveQuery(f));assert.ok(archiveButton(f));assert.equal(reads.length,2);assert.equal(f.reviews(),0);
+});
+test('account/revision/lock/focus and closed old hash entries cannot issue a request',async()=>{
+ for(const change of ['account','ABA','revision','lock','focus','close']){
+  const {f,reads,projection}=await openAggregate({lost:true}),form=knownHashForm(f);await enterKnownHash(form,projection.receipts[1].nativeHash);
+  if(change==='account')f.set({account:'0x'+'b'.repeat(40)});else if(change==='ABA'){f.set({account:'0x'+'b'.repeat(40),keyRevision:2});f.set({account,keyRevision:3})}
+  else if(change==='revision')f.set({keyRevision:2});else if(change==='lock')f.set({locked:true});else if(change==='focus')f.set({focused:false});else await f.ui.close();
+  await form.fire('submit');await tick();assert.equal(reads.length,1,change);
+ }
+});
+test('a superseded recovery form is retired even in the same account, while its new form retains the exact original tuple',async()=>{
+ const {f,reads,projection}=await openAggregate({lost:true}),old=knownHashForm(f);await enterKnownHash(old,projection.receipts[1].nativeHash);
+ await archiveQuery(f).fire('click');await tick();assert.equal(reads.length,2);await old.fire('submit');assert.equal(reads.length,2);
+ const fresh=knownHashForm(f);assert.notEqual(fresh,old);await enterKnownHash(fresh,projection.receipts[1].nativeHash);await fresh.fire('submit');await tick();assert.equal(reads.length,3);assert(reads.every(row=>row[0]==='GET'&&row[2]===undefined));
+});
+test('an expired hash form cannot query until a fresh explicit original aggregate read renews the UI entry',async t=>{
+ let now=1000;t.mock.method(Date,'now',()=>now);const {f,reads,projection}=await openAggregate({lost:true}),form=knownHashForm(f);await enterKnownHash(form,projection.receipts[1].nativeHash);
+ now+=120000;await form.fire('submit');await tick();assert.equal(reads.length,1);assert.match(text(f.ui.element),/Hash entry expired/);assert.ok(archiveQuery(f));
+ await archiveQuery(f).fire('click');await tick();assert.equal(reads.length,2);const fresh=knownHashForm(f);await enterKnownHash(fresh,projection.receipts[1].nativeHash);await fresh.fire('submit');await tick();assert.equal(reads.length,3);assert(node(f,'select').disabled);
+});
+test('lost exact receipt GET preserves both original aggregate and hash recovery and never submits an operation',async()=>{
+ const {f,reads,projection}=await openAggregate({lost:true,receiptFault:'lost'}),form=knownHashForm(f);await enterKnownHash(form,projection.receipts[1].nativeHash);await form.fire('submit');await tick();
+ assert.equal(reads.length,2);assert.ok(archiveQuery(f));assert.ok(archiveButton(f));assert(node(f,'select').disabled);assert(reads.every(row=>row[0]==='GET'&&row[2]===undefined));assert.equal(f.reviews(),0);
+});
+test('close/reopen keeps a pending exact-hash reference under its original account and rejects a late success',async()=>{
+ let release;const {f,reads,projection}=await openAggregate({lost:true,waitForReceipt:()=>new Promise(resolve=>{release=resolve})}),form=knownHashForm(f);
+ await enterKnownHash(form,projection.receipts[1].nativeHash);await form.fire('submit');await tick();await f.ui.close();await f.ui.open();assert.ok(archiveQuery(f));assert.ok(archiveButton(f));assert(node(f,'select').disabled);
+ release();await tick();assert(!text(f.ui.element).includes('archiveReceipt.principalAtoms'));assert.equal(reads.length,2);await form.fire('submit');assert.equal(reads.length,2);
+});
+
+test('an ABCI or foreign hash remains only the requested selector: Main rejects a different receipt instead of substituting a native hash',async()=>{
+ const {f,reads,projection}=await openAggregate({lost:true,receiptFault:'wrong-hash'}),form=knownHashForm(f),abci=projection.receipts[1].abciHash;
+ await enterKnownHash(form,abci);await form.fire('submit');await tick();
+ assert.equal(reads.length,2);assert.ok(reads[1][1].endsWith('/originals/'+abci+'/receipt'));assert.match(text(f.ui.element),/unconfirmed/);
+ assert(!text(f.ui.element).includes('archiveReceipt.nativeHash'));assert.ok(archiveQuery(f));assert.ok(archiveButton(f));assert(reads.every(row=>row[0]==='GET'&&row[2]===undefined));assert.equal(f.reviews(),0);
+});
+
+test('known-hash UI rejects inconsistent IPC reference/receipt or a substituted review before displaying facts',async()=>{
+ for(const fault of ['order','invoice','hash','review']){
+  const f=fixture({nativePayInvoke:async request=>{
+   if(request.action==='reconcile-archive')throw Error('PUBLIC_LOST');
+   const reference={...aggregateRef,nativeHash:hash},receipt={...reference,kind:'invoice_refund',status:'confirmed',principalAtoms:'1',paidAtoms:'100',refundedAtoms:'1',netPaidAtoms:'99'};
+   const extra={queryOnly:true,approvalRequired:false,reference,archiveReceipt:receipt};
+   if(fault==='order')receipt.sourceOrder='foreign-order';else if(fault==='invoice')reference.invoiceId='foreign-invoice';else if(fault==='hash')receipt.nativeHash='0x'+'9'.repeat(64);else{extra.approvalRequired=true;extra.walletRequest={id:'PUBLIC_UNEXPECTED',method:'ynx_signPQNativeAction'}}
+   return result(extra);
+  }});
+  await f.ui.open();await send(f,'reconcile-archive',aggregateRef);const form=knownHashForm(f);await enterKnownHash(form,hash);await form.fire('submit');await tick();
+  assert.match(text(f.ui.element),/unconfirmed/);assert(!text(f.ui.element).includes('archiveReceipt.principalAtoms'));assert.ok(archiveQuery(f));assert.equal(f.reviews(),0);assert(node(f,'select').disabled);
+ }
 });

@@ -11,7 +11,7 @@ import tempfile
 
 ELECTRON = '89713813621bfcc60fdb8eaba13b6ca42ea859721f65273370228174146f546c'
 NAME = 'YNX Wallet Device Lab'
-PACKAGE = '0.6.11-testnet.16'
+PACKAGE = '0.6.11-testnet.19'
 ENV = {'PATH':'/usr/bin:/bin', 'LC_ALL':'C', 'HOME':'/var/empty'}
 POLICY = """
 (version 1)
@@ -70,7 +70,7 @@ def main(source, parent):
           'ENTRY_DISTRIBUTION')
     doc.update(CFBundleExecutable=NAME,CFBundleIdentifier='com.ynxweb4.wallet.layoutobservation',
                CFBundleDisplayName=NAME, CFBundleName=NAME, CFBundleShortVersionString='0.6.11',
-               CFBundleVersion='16', LSUIElement=True, LSBackgroundOnly=True)
+               CFBundleVersion=PACKAGE.rsplit('.',1)[1], LSUIElement=True, LSBackgroundOnly=True)
     info.write_bytes(plistlib.dumps(doc))
     resources=contents/'Resources'
     (resources/'default_app.asar').rename(root/'pristine-default_app.asar')
@@ -81,8 +81,9 @@ def main(source, parent):
               'private':True,'type':'module','version':PACKAGE}
     (entry/'package.json').write_text(json.dumps(metadata))
     boot=pathlib.Path(__file__).with_name('bootstrap.mjs').read_bytes()
-    check(hashlib.sha256(boot).hexdigest()=='cf887d4ec7dd1386666951af69254f0655bdaec4f583a162f928078c2d5d76a2', 'ENTRY_SOURCE')
-    (entry/'main.mjs').write_bytes(boot)
+    check(hashlib.sha256(boot).hexdigest()=='dd54897af4038a6832bf03384b33b1fc1cfc9bf5fe4a1da3055a76fc10cf0c54', 'ENTRY_SOURCE')
+    check(boot.count(b'__WALLET_DEVICE_LAB_VERSION__') == 1, 'ENTRY_VERSION')
+    (entry/'main.mjs').write_bytes(boot.replace(b'__WALLET_DEVICE_LAB_VERSION__', PACKAGE.encode('ascii')))
     (target/'main.mjs').write_text(MAIN)
     home,tmp=root/'Home',root/'Temp'
     home.mkdir()

@@ -24,14 +24,17 @@ function originalRpcFailureData(error){
   return Object.fromEntries(entries);
 }
 const failure = (code, message, data = {}) => Object.assign(capabilityError(code, message), { data: { code, ...data } });
-function unknownSigning(account,marker){
+function unknownSigning(account,marker,heldLocally=false){
   const row={hash:null,account,status:'signing_unknown',canRetryExact:false,to:null,amount:null,signingUnknown:true};
   if(['pq-revocation','pq-migration','pq-account-initial'].includes(marker?.kind)&&marker.operationId)row.signingOperation=Object.freeze({kind:marker.kind,operationId:marker.operationId});
   if(marker&&(Object.hasOwn(marker,'pqMemberUnverified')||Object.hasOwn(marker,'pqRequestUnverified')||marker.pqMigrationParts&&Object.keys(marker.pqMigrationParts).length))row.unverifiedResultInMemory=true;
   if(marker?.kind==='pq-transfer'&&marker.intent){
     const intent=parsePQTransferPreviewIntent(marker.intent,account);
     if(marker.v2Original&&marker.operationId===intent.id){
-      row.originalQuery=Object.freeze({operationId:intent.id,queryOnly:true,hash:marker.originalReadHash??null});
+      // readInterruptedTransfer refuses while this store holds the original.
+      // Only an unresolved disk marker without a local owner is queryable.
+      if(heldLocally)row.originalReadHeld=true;
+      else row.originalQuery=Object.freeze({operationId:intent.id,queryOnly:true,hash:marker.originalReadHash??null});
     }
     // The saved pre-sign preview does not prove that signing failed or never
     // occurred. Expose only original intent DATA, never its old signed:false
@@ -47,7 +50,7 @@ function unknownSigning(account,marker){
   return Object.freeze(row);
 }
 function localPendingRow(account,local){
-  if(PQ_ORIGINAL_KINDS.includes(local?.kind)&&!local.pq)return unknownSigning(account,local);
+  if(PQ_ORIGINAL_KINDS.includes(local?.kind)&&!local.pq)return unknownSigning(account,local,true);
   if(PQ_ORIGINAL_KINDS.includes(local?.kind)&&local.pq)return {hash:local.pq.hash,account,kind:local.kind,operationId:local.pq.operationId,...(local.kind==='pq-ethereum-value'?{ethereumIntent:pqEthereumOriginalFacts(local.pq)}:{}),status:'pq-save-unconfirmed',canRetryExact:false};
   if(local?.kind==='native'&&local.native){const record=local.native;return {hash:record.hash,account,status:'signed_unpersisted',canRetryExact:false,to:record.transaction.to,amount:formatEther(record.transaction.value),localRetention:originalRetention(local)};}
   if(local?.kind==='native')return unknownSigning(account,null);

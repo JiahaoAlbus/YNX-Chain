@@ -37,7 +37,27 @@ const isV4Session=row=>row?.version===2||row?.version===3;
 // before dispatch. Filling the file with lost responses must not prevent the
 // original query needed to recover them. No truncation or UNKNOWN eviction.
 const pqCoreResponseReservedBytes=state=>(state.pqProgress??[]).filter(row=>row.version===1&&row.status==='submission-unknown'&&row.result===null).length*(PQ_PROGRESS_RESPONSE_BYTES+4096);
-const pqPreparationReservedBytes=state=>(state.preparations??[]).filter(row=>PQ_ORIGINAL_KINDS.includes(row.kind)).reduce((sum,row)=>sum+(row.kind==='pq-typed-action'?(row.maxBytes??PRIVATE_FILE_MAX_BYTES):PQ_ORIGINAL_RESERVE_BYTES),0);
+// A recovered V2 signature occupies its original reservation. Its marker
+// stays pending to prevent replay. parseState verifies each member against
+// the exact marker before a write, so debit only that record's encoded bytes
+// and its separator. Other accounts and the unused reservation stay intact.
+function pqPreparationReservedBytes(state){
+  let total=0;
+  for(const row of state.preparations??[]){
+    if(!PQ_ORIGINAL_KINDS.includes(row.kind))continue;
+    if(row.kind==='pq-typed-action'){total+=row.maxBytes??PRIVATE_FILE_MAX_BYTES;continue;}
+    let remaining=PQ_ORIGINAL_RESERVE_BYTES;
+    if(row.kind==='pq-transfer'&&row.v2Original&&state.schemaVersion===15){
+      const index=state.v2Reads.findIndex(read=>v2Identity(read)===v2Identity(row));
+      if(index>=0){
+        const used=Buffer.byteLength(JSON.stringify(state.v2Reads[index]))+(index===0?0:1);
+        remaining=Math.max(0,remaining-used);
+      }
+    }
+    total+=remaining;
+  }
+  return total;
+}
 const pqPayReservedBytes=state=>(state.pqProgress??[]).filter(row=>row.version===2&&row.status==='submission-unknown').reduce((sum,row)=>sum+(row.result===null?PQ_PAY_PROGRESS_RESERVE_BYTES:0)+(row.queryResult==null?PQ_PAY_QUERY_RESERVE_BYTES:0),0);
 const HASH = /^0x[0-9a-f]{64}$/, ACCOUNT = /^0x[0-9a-f]{40}$/;
 const quantity = value => typeof value === "string" && value.length <= 128 && /^0x(?:0|[1-9a-f][0-9a-f]*)$/.test(value);
@@ -660,7 +680,7 @@ export class FileTransactionIntentStore {
         state={...state,schemaVersion:15,v2Transfers:state.v2Transfers??[],v2Reads:state.v2Reads??[]};
       }
       const pq=PQ_ORIGINAL_KINDS.includes(kind);
-      const outstanding=(state.preparations??[]).filter(x=>PQ_ORIGINAL_KINDS.includes(x.kind)).reduce((sum,x)=>sum+(x.kind==='pq-typed-action'?(x.maxBytes??PRIVATE_FILE_MAX_BYTES):PQ_ORIGINAL_RESERVE_BYTES),0);
+      const outstanding=pqPreparationReservedBytes(state);
       if(pq&&Buffer.byteLength(JSON.stringify(state))+reserveBytes+outstanding+pqCoreResponseReservedBytes(state)+pqPayReservedBytes(state)+(operationId?Buffer.byteLength(JSON.stringify(operationId))+40:0)+(['pq-ethereum-value','pq-typed-action'].includes(kind)&&intent?Buffer.byteLength(JSON.stringify(intent))+256:0)>PRIVATE_FILE_MAX_BYTES)throw invalid();
       await this.#write({...state,schemaVersion:pq?Math.max(6,state.schemaVersion):Math.max(5,state.schemaVersion),...(pq?{pqOriginals:state.pqOriginals??[]}:{}),preparations:[...(state.preparations??[]),v2??{account,kind,...(intent?{intent}:{}),...(operationId?{operationId}:{}),...(kind==='pq-typed-action'?{maxBytes:reserveBytes}:{})}]});
     });return slot}catch(error){if(slots.delete(account))advanceOwnerRevision(this,account);throw error}
@@ -905,7 +925,7 @@ export class FileTransactionIntentStore {
         const next={...state,pqOriginals:[...state.pqOriginals,original],preparations:state.preparations.filter(x=>x.account!==account),
           ...(marker.v2Original?{v2Transfers:[...state.v2Transfers,{hash,marker}]}:{})};
         const budget=slot.kind==='pq-typed-action'?(marker.maxBytes??PRIVATE_FILE_MAX_BYTES):PQ_ORIGINAL_RESERVE_BYTES;
-        const remaining=next.preparations.filter(x=>PQ_ORIGINAL_KINDS.includes(x.kind)).reduce((sum,x)=>sum+(x.kind==='pq-typed-action'?(x.maxBytes??PRIVATE_FILE_MAX_BYTES):PQ_ORIGINAL_RESERVE_BYTES),0);
+        const remaining=pqPreparationReservedBytes(next);
         // A successful save must not consume space promised to another original
         // signer. Refuse before the first write and keep this captured result.
         if(Buffer.byteLength(JSON.stringify(original))>budget||Buffer.byteLength(JSON.stringify(next))+remaining>PRIVATE_FILE_MAX_BYTES)throw capabilityError('PQ_ORIGINAL_STORAGE_CAPACITY','Keep the signed original; protected output capacity cannot be verified.');
@@ -1246,7 +1266,7 @@ export class FileTransactionIntentStore {
       slot.best=parsePQProgress({...next,firstCause:prior?.firstCause??next.firstCause??(slot.firstRawPresent?pqProgressCause(slot.firstRaw):null),storageCause:prior?.storageCause??next.storageCause??(slot.storageRawPresent?pqProgressCause(slot.storageRaw):null)},original);
       if(prior&&pqProgressCoreEqual(prior,slot.best))return Object.freeze({stored:true,status:prior.status,changed:false});
       const successor=pqProgressSuccessor(state);successor.pqProgress=prior?successor.pqProgress.map(r=>r===prior?slot.best:r):[...successor.pqProgress,slot.best];
-      const reserved=(state.preparations??[]).filter(x=>PQ_ORIGINAL_KINDS.includes(x.kind)).reduce((sum,x)=>sum+(x.kind==='pq-typed-action'?(x.maxBytes??PRIVATE_FILE_MAX_BYTES):PQ_ORIGINAL_RESERVE_BYTES),0);
+      const reserved=pqPreparationReservedBytes(state);
       try{if(Buffer.byteLength(JSON.stringify(successor))+reserved>PRIVATE_FILE_MAX_BYTES)throw capabilityError('PQ_SUBMISSION_STORAGE_CAPACITY','Keep the original response; its protected progress cannot fit.');await this.#writePQProgress(account,successor);return Object.freeze({stored:true,status:slot.best.status,changed:true});}
       catch(cause){this.#pqProgressStorageFailure(slot,cause);throw cause;}
     });
@@ -1274,7 +1294,7 @@ export class FileTransactionIntentStore {
       let best=slot.best??prior;if(slot.unparsedResult){best=mergePQProgressResult(best,slot.unparsedResult,original);slot.unparsedResult=null;}if(prior?.result)best=mergePQProgressResult(best,prior.result,original);
       if(slot.unparsedPayQueryResult){best=mergePQPayQueryPacket(best,slot.unparsedPayQueryResult,original);slot.unparsedPayQueryResult=null;}if(prior?.queryResult)best=mergePQPayQueryPacket(best,prior.queryResult,original);
       best=parsePQProgress({...best,firstCause:prior?.firstCause??best.firstCause??(slot.firstRawPresent?pqProgressCause(slot.firstRaw):null),storageCause:prior?.storageCause??best.storageCause??(slot.storageRawPresent?pqProgressCause(slot.storageRaw):null)},original);slot.best=best;
-      if(!prior||canonicalJSON(prior)!==canonicalJSON(best)){guard();try{const next=pqProgressSuccessor(state);next.pqProgress=prior?next.pqProgress.map(r=>r===prior?best:r):[...next.pqProgress,best];if(original.kind==='pq-typed-action'){const reserved=(state.preparations??[]).filter(x=>PQ_ORIGINAL_KINDS.includes(x.kind)).reduce((sum,x)=>sum+(x.kind==='pq-typed-action'?(x.maxBytes??PRIVATE_FILE_MAX_BYTES):PQ_ORIGINAL_RESERVE_BYTES),0);if(Buffer.byteLength(JSON.stringify(next))+reserved>PRIVATE_FILE_MAX_BYTES)throw capabilityError('PQ_SUBMISSION_STORAGE_CAPACITY','Keep the same result; protected progress capacity is unavailable.');}await this.#writePQProgress(account,next);}catch(cause){this.#pqProgressStorageFailure(slot,cause);throw cause;}}
+      if(!prior||canonicalJSON(prior)!==canonicalJSON(best)){guard();try{const next=pqProgressSuccessor(state);next.pqProgress=prior?next.pqProgress.map(r=>r===prior?best:r):[...next.pqProgress,best];if(original.kind==='pq-typed-action'){const reserved=pqPreparationReservedBytes(state);if(Buffer.byteLength(JSON.stringify(next))+reserved>PRIVATE_FILE_MAX_BYTES)throw capabilityError('PQ_SUBMISSION_STORAGE_CAPACITY','Keep the same result; protected progress capacity is unavailable.');}await this.#writePQProgress(account,next);}catch(cause){this.#pqProgressStorageFailure(slot,cause);throw cause;}}
       guard();return Object.freeze({account,hash,status:best.status,stored:true,retryAuthorized:false,clearsOriginal:false,consensusFinality:false});
     });
   }
@@ -1360,7 +1380,7 @@ export class FileTransactionIntentStore {
           if(!slot.history||slot.firstPresent&&slot.history.storageCause===null){const core={version:1,original:slot.original,progress,finality:effectiveFinality,storageCause:slot.firstPresent?pqTerminalStorageCause(slot.first):null,previousSeal:null};if(typeof this.finalityProtection?.seal!=='function'||typeof this.finalityProtection?.verify!=='function')throw capabilityError('PQ_FINALITY_HISTORY_PROTECTION_UNAVAILABLE','Original OS-protected terminal storage is unavailable.');slot.history=parsePQFinalityHistoryEntry({...core,seal:this.finalityProtection.seal(core)});}
           else if(canonicalJSON(slot.history.progress)!==canonicalJSON(progress))throw capabilityError('PQ_FINALITY_TARGET_CONFLICT','Pending progress changed; preserve the same terminal archive without replacement.');
           const next={...state,schemaVersion:Math.max(11,state.schemaVersion),pqOriginals:state.pqOriginals.filter(r=>r!==active),pqProgress:(state.pqProgress??[]).filter(r=>r.account!==original.account||r.hash!==original.hash),pqHistory:[...(state.pqHistory??[]),slot.history]};
-          const reserved=(state.preparations??[]).filter(x=>PQ_ORIGINAL_KINDS.includes(x.kind)).reduce((n,x)=>n+(x.maxBytes??PQ_ORIGINAL_RESERVE_BYTES),0);
+          const reserved=pqPreparationReservedBytes(state);
           if(Buffer.byteLength(JSON.stringify(next))+reserved+1>PRIVATE_FILE_MAX_BYTES)throw capabilityError('PQ_FINALITY_STORAGE_CAPACITY','Preserve original evidence; terminal history cannot fit.');
           guard();await this.#writePQProgress(original.account,next);
         }

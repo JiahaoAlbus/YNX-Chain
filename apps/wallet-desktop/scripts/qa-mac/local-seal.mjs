@@ -5,8 +5,19 @@ import {join} from 'node:path';
 import {existsSync,lstatSync,realpathSync} from 'node:fs';
 const ensure=ok=>{if(!ok)throw Error('QA_LOCAL_SEAL_INPUT');};
 const opt={env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},encoding:'utf8',timeout:120000};
+// This lab distribution only uses a local ad-hoc seal. Never contact a
+// timestamp server, prompt for a key, or retry a stalled signing subprocess.
+const sealOptions={...opt,timeout:12000,killSignal:'SIGKILL',stdio:'pipe'};
+function localSeal(args){
+ const out=spawnSync('/usr/bin/codesign',args,sealOptions);
+ if(out.error?.code==='ETIMEDOUT')throw Error('LOCAL_CODESIGN_STALLED_STOP');
+ if(out.error||out.status!==0)throw Error('LOCAL_CODESIGN_FAILED_STOP');
+ return out;
+}
+export const verifyLocalSeal=(file,deep=true)=>localSeal(['--verify','--strict',...(deep?['--deep']:[]),file]);
+export const sealLocalCopy=file=>localSeal(['--force','--timestamp=none','--sign','-',file]);
 export function adhocOnly(file){
- const out=spawnSync('/usr/bin/codesign',['-dvv',file],opt);
+ const out=localSeal(['-dvv',file]);
  ensure(out.status===0&&/^Signature=adhoc$/m.test(out.stderr)&&
      /^TeamIdentifier=not set$/m.test(out.stderr)&&!/^Authority=/m.test(out.stderr));
 }
@@ -34,10 +45,10 @@ export function sealDevelopmentLauncher(contents,profile){
  execFileSync('/usr/bin/xcrun',['clang','-arch','arm64','-Os','-Wall','-Wextra','-Werror',
    '-mmacosx-version-min=13.0','-fstack-protector-strong',...observation,join(import.meta.dirname,'WalletLocal.c'),'-o',launcher],opt);
  for(const p of [...nested,bundle]){
-   execFileSync('/usr/bin/codesign',['--force','--timestamp=none','--sign','-',p],{...opt,stdio:'pipe'});
+   sealLocalCopy(p);
    adhocOnly(p);
  }
  for(const p of [engine,bundle])
-   execFileSync('/usr/bin/codesign',['--verify','--strict','--deep',p],opt);
+   verifyLocalSeal(p);
  return Object.freeze({localAdHoc:true,publisherSignature:false,notarized:false,admitted:false});
 }

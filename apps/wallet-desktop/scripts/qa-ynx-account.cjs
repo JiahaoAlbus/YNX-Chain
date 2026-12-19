@@ -9,6 +9,7 @@ const jsqr=require('jsqr');
 // executable with its own debug flags, not the user's installed launcher.
 const bundle=process.argv[2]==='--bundle'?fs.realpathSync(process.argv[3]):null;
 const resources=bundle&&path.join(bundle,'Contents/Resources');
+let deviceLabVersion;
 const packagedLab=process.argv.includes('--packaged-device-lab');
 if(packagedLab)assert.ok(resources&&process.argv.includes('--sealed-observation')&&
   !process.argv.includes('--upgrade-from')&&process.env.YNX_QA_REQUIRE_NATIVE==='1'&&process.env.YNX_QA_REQUIRE_MANIFEST==='1');
@@ -38,6 +39,40 @@ const retired='https://retired.invalid';
 const compareRegistration=process.argv.includes('--verify-registration');
 const sealedIndex=process.argv.indexOf('--sealed-observation');
 const fromThirteen=process.argv.includes('--from-build-thirteen');
+// An actual installed Device Lab upgrade uses a different bundle on each
+// side of the cold restart, with the same disposable home. Never open an
+// existing profile or accept a caller's account-QA bundle in its place.
+const devicePriorIndex=process.argv.indexOf('--previous-device-lab');
+const devicePrior=devicePriorIndex<0?null:fs.realpathSync(process.argv[devicePriorIndex+1]);
+if(devicePrior){
+  assert.ok(packagedLab&&devicePrior!==bundle&&devicePriorIndex===process.argv.lastIndexOf('--previous-device-lab')&&
+    embeddedInbox&&pairRun&&compareRegistration&&intakeRun&&verifyRemoval&&reviewExport&&
+    !process.argv.some(v=>v.startsWith('--from-build-')||['--bind-pq','--run-bound','--lab'].includes(v)));
+}
+async function verifyPriorLab(config){
+  const {verifyLocalSeal,adhocOnly}=await import('./qa-mac/local-seal.mjs');
+  const {verifyInstalledDevNative}=await import('./install-dev-native-component.mjs');
+  const {auditBase,clientNodePath}=await import('./auth-service/client-record/compiled-release-1219/graph.mjs');
+  const c=path.join(devicePrior,'Contents'),r=path.join(c,'Resources');
+  const expected={
+    'MacOS/YNX Wallet Device Lab':'5cd9e44d661e842cd579387452cfb825824ed942cdcc843bfcef9ab8dd4ba587',
+    'Info.plist':'0863e73ff719512919ad41431fd794a01fc63f516619f686403e21d7640378a0',
+    '_CodeSignature/CodeResources':'f60097af0e764ea422b15b5d6f49a5659177de6548a07cca94b38267cba5c69b',
+    'Resources/app/main.mjs':'cf887d4ec7dd1386666951af69254f0655bdaec4f583a162f928078c2d5d76a2',
+    'Resources/app/package.json':'07fe29f58af6153c1b7f1e3196492878d2891d3717701d2d6f4b09c2af6c9613',
+    'Resources/apps/wallet-desktop/src/main.mjs':'fa8827c5b9da3069e2c75df2fc5adbe333c7a6bb34c17713047e73fa33c6c8e8'
+  };
+  for(const [file,hash] of Object.entries(expected)){
+    const p=path.join(c,file);
+    assert.equal(fs.realpathSync.native(p),p);
+    assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(p)).digest('hex'),hash);
+  }
+  verifyLocalSeal(devicePrior);adhocOnly(devicePrior);
+  assert.equal(fs.readFileSync(path.join(r,'device-lab.observation'),'utf8'),config);
+  assert.equal(verifyInstalledDevNative(path.join(r,'apps/wallet-desktop/native')).admitted,false);
+  assert.equal(auditBase(r,path.join(r,clientNodePath)).approvalEnabled,false);
+  console.log('Verified installed build 16 code seal, SDK, observation and native bytes');
+}
 const previousIndex=process.argv.indexOf('--upgrade-from');
 const previous=previousIndex===-1?null:fs.realpathSync(process.argv[previousIndex+1]);
 if(previous){
@@ -74,9 +109,12 @@ async function exercise(mode){
   const home=homes[index];
   step=mode+' startup';
   const upgrading=previous&&mode==='create';
-  const appRoot=upgrading?path.join(previous,'Contents/Resources'):resources;
+  const priorLab=Boolean(devicePrior&&(mode==='create'||(mode==='cold'&&!checkOnly)));
+  const runningBundle=priorLab?devicePrior:bundle;
+  const appRoot=priorLab?path.join(devicePrior,'Contents/Resources'):
+    upgrading?path.join(previous,'Contents/Resources'):resources;
   const cwd=appRoot?path.join(appRoot,'apps/wallet-desktop'):path.resolve(process.argv[2]||path.join(__dirname,'..'));
-  const executablePath=packagedLab?path.join(bundle,'Contents/MacOS/YNX Wallet Device Lab'):
+  const executablePath=packagedLab?path.join(runningBundle,'Contents/MacOS/YNX Wallet Device Lab'):
     appRoot?path.join(appRoot,'engine/Electron.app/Contents/MacOS/Electron'):process.argv[3]||require('electron');
   const app=await electron.launch({
     cwd:packagedLab?'/':cwd,executablePath,args:packagedLab?[]:['.','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost'],
@@ -170,11 +208,11 @@ async function exercise(mode){
       // Bootstrap checks productName before import. The actual main sets the shared
       // menu name in configureWalletRuntimeBranding. Profile and executable must
       // still be those of Device Lab after rendering and on every cold start.
-      assert.deepEqual(direct,{packaged:true,name:'YNX Wallet',version:'0.6.11-testnet.16',external:false});
+      assert.deepEqual(direct,{packaged:true,name:'YNX Wallet',version:priorLab?'0.6.11-testnet.16':deviceLabVersion,external:false});
       assert.match(await page.title(),/YNX Wallet/);
       console.log(mode,'installed Electron main, standalone metadata and original lab profile verified');
     }
-    for(const [actual,expected] of [[observed.profile,profiles[index]],[observed.home,home],[observed.appPath,packagedLab?path.join(resources,'app'):cwd],[observed.engine,executablePath]]){
+    for(const [actual,expected] of [[observed.profile,profiles[index]],[observed.home,home],[observed.appPath,packagedLab?path.join(appRoot,'app'):cwd],[observed.engine,executablePath]]){
       assert.equal(fs.realpathSync(actual),fs.realpathSync(expected));
     }
     assert.deepEqual(await page.evaluate(()=>Object.keys(window.ynxWallet).filter(k=>/^(?:family|multichain)|^crossChain$/.test(k))),[]);
@@ -413,7 +451,7 @@ async function exercise(mode){
               const packet=fs.readFileSync(file);
               const saved=require('node:crypto').createHash('sha256').update(packet).digest('hex');
               assert.deepEqual(await page.locator('#client-details dd').allTextContents(),[...facts,saved]);
-              const verifier=path.join(resources,'apps/wallet-desktop/scripts/auth-service/client-intake/review.mjs');
+              const verifier=path.join(appRoot,'apps/wallet-desktop/scripts/auth-service/client-intake/review.mjs');
               const result=require('node:child_process').spawnSync(process.execPath,['--no-addons','--no-global-search-paths',verifier,
                 'isolated',fs.realpathSync(profiles[index]),op,file],{encoding:'utf8',env:{},timeout:10000});
               assert.equal(result.status,0);
@@ -661,7 +699,8 @@ async function exercise(mode){
     }
   }
   if(packagedLab) {
-    const {verifyBundle}=await import('./auth-service/client-record/app-entry-1219/entry.mjs');
+    const {verifyBundle,version}=await import('./auth-service/client-record/app-entry-1219/entry.mjs');
+    deviceLabVersion=version;
     const {auditBase,clientNodePath}=await import('./auth-service/client-record/compiled-release-1219/graph.mjs');
     const {loopbackProfile}=await import('./build-local-account-qa.mjs');
     assert.equal(verifyBundle(bundle).admitted,false);
@@ -669,6 +708,7 @@ async function exercise(mode){
     assert.equal(runtime.approvalEnabled,false);
     const config=loopbackProfile(process.argv.slice(sealedIndex+1,sealedIndex+5));
     assert.equal(fs.readFileSync(path.join(resources,'device-lab.observation'),'utf8'),config);
+    if(devicePrior)await verifyPriorLab(config);
     console.log('Matched standalone observation and original verifier',runtime.runtime.sha256);
     lab=Object.freeze({config,sealed:true,stop:async()=>{}});
   }
@@ -711,7 +751,7 @@ async function exercise(mode){
     if(intakeRun){
       assert.ok(pairRun&&(previous||packagedLab)&&originalApplication);
       checkOnly=true;
-      try{await exercise('cold');}finally{checkOnly=false;}
+      try{await exercise('cold');if(devicePrior)console.log(`16 to ${deviceLabVersion} upgrade:`+' original account, key binding, single identical inbox receipt and removed permission retained');}finally{checkOnly=false;}
     }
     await exercise('restore');
     if(pairRun)await exercise('reopened');

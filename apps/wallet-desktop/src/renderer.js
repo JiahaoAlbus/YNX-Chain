@@ -1090,6 +1090,10 @@ async function refreshTransactions() {
           const facts=document.createElement('p');
           facts.textContent=`原操作 / Original operation: ${intent.operationId}\n收款地址 / Recipient: ${intent.recipient}\n金额（原子单位） / Amount (atoms): ${intent.amountAtoms}\n最高费用（原子单位） / Maximum fee (atoms): ${intent.feeAtoms}\nNonce: ${intent.nonce}\nNetwork: ${intent.networkId} · ${intent.nativeChainId}`;
           facts.style.whiteSpace='pre-wrap';row.append(facts);
+          const heldNotice='本次运行仍保留着原转账，签名结果未知。请保持钱包开启，稍后刷新记录，不要重复付款。 / Wallet still holds this transfer. The signature is unconfirmed. Keep Wallet open and refresh later. Do not pay again.';
+          if(record.originalReadHeld&&!record.unverifiedResultInMemory){
+            description.textContent=heldNotice;
+          }
           if(record.originalQuery){
             const recovered=hash=>{
               description.textContent='已找到原签名。提交和到账仍未确认，请勿重复付款。';
@@ -1104,15 +1108,34 @@ async function refreshTransactions() {
                 if(!readCurrent()||read.disabled||security.locked||security.authenticating)return;
                 read.disabled=true;
                 try{
-                  const outcome=await window.ynxWallet.readOriginalSignature(intent.operationId);
+                  const outcome=await checkNativeOriginalBounded(account,'v2:'+intent.operationId,
+                    ()=>window.ynxWallet.readOriginalSignature(intent.operationId));
                   if(!readCurrent())return;
+                  if(outcome?.ok===false){
+                    // Only a local explanation. No returned text, signature or
+                    // claim of submission is trusted on the error path.
+                    const code=outcome.error?.code;
+                    if(code==='PQ_NATIVE_OWNER_STILL_HELD'){
+                      description.textContent=heldNotice;read.remove();return;
+                    }
+                    if(code==='PQ_NATIVE_V2_ORIGINAL_OWNER_NOT_SUPPLIED'){
+                      description.textContent='本版本暂不支持查询原签名。请保留原设备和记录，更新钱包后再查。勿重新签名或付款。 / This version cannot look up the original signature. Keep this device and record. Update Wallet and check again without signing or paying again.';
+                      read.remove();return;
+                    }
+                    if(code==='AUTH_RUNTIME_IMAGE_ADMISSION_NOT_SUPPLIED'){
+                      description.textContent='本机的钱包组件尚未获准查询原签名。原结果仍未知，请保留记录，勿重复付款。 / This Wallet installation is not approved to read the original signature. Keep the record. The outcome is unknown. Do not pay again.';
+                      return;
+                    }
+                  }
                   const view=projectOriginalSignatureRead(outcome,account,intent);
                   if(view.hash){read.remove();recovered(view.hash);return;}
                   description.textContent=view.observation==='recorded-failure'
                     ?'原签名器记录了失败。请保留原操作，未发起新的转账。'
                     :'尚未取得原签名结果。保留原操作，稍后再查，请勿重复付款。';
-                }catch{
-                  if(readCurrent())description.textContent='暂时无法查询原签名。请使用已登记的原设备，勿重新签名或付款。';
+                }catch(error){
+                  if(readCurrent())description.textContent=originalReadUnavailableErrors.has(error)
+                    ?'先前的查询仍未结束。请稍后刷新记录，勿重新签名或付款。 / A read is still pending. Refresh later. Do not sign or pay again.'
+                    :'暂时无法查询原签名。请使用已登记的原设备，勿重新签名或付款。';
                 }finally{if(readCurrent())read.disabled=false;}
               });
               row.append(read);

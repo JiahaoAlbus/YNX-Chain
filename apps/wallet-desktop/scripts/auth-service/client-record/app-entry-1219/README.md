@@ -4,7 +4,7 @@
 
 ## 装配
 
-此目录由主构建脚本导入 entry.mjs。新包标识 com.ynxweb4.wallet.devicelab，名称和可执行文件名均为 YNX Wallet Device Lab。CFBundleShortVersionString 为 0.6.11，CFBundleVersion 为字符串 16。Electron 读取的主包版本为 0.6.11-testnet.16。依赖子包保留其独立版本。不得沿用正式 Wallet 的资料目录。
+此目录由主构建脚本导入 entry.mjs。新包标识 com.ynxweb4.wallet.devicelab，名称和可执行文件名均为 YNX Wallet Device Lab。CFBundleShortVersionString 为 0.6.11，CFBundleVersion 为字符串 19。Electron 读取的主包版本为 0.6.11-testnet.19。主进程启动守卫给出唯一版本，入口模板、包清单和 Info.plist 均从同一受核源码生成。运行时脚本与该源码不一致时，在创建入口及本地签名前停止。依赖子包保留其独立版本。不得沿用正式 Wallet 的资料目录。
 
 1. 由主构建脚本独占创建新的内部包目录。使用原始 electron-v42.10.0-darwin-arm64.zip，SHA256 为 89713813621bfcc60fdb8eaba13b6ca42ea859721f65273370228174146f546c。保留原始存档和默认程序的证据，不改原始引擎或已签发的包，不更改 fuse。
 2. 在新包 Contents/Resources 下准备真实 apps/wallet-desktop、packages/wallet-auth、锁定的依赖及原 Native 图。保留 apps/wallet-desktop/node_modules/@ynx-chain/wallet-auth 到 ../../../../packages/wallet-auth 的相对链接。不得混入旧入口、跨链执行文件或嵌套引擎。保留原记录读取模块。

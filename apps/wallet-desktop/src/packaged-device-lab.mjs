@@ -7,7 +7,7 @@ import {homedir} from 'node:os';
 import {createHash} from 'node:crypto';
 
 const title='YNX Wallet Device Lab';
-const version='0.6.11-testnet.16';
+export const deviceLabVersion='0.6.11-testnet.19';
 const fail=()=>{throw Error('DEVICE_LAB_PACKAGE_INVALID');};
 function ensure(test){if(!test)fail();}
 function controlled(p,directory,max=0){
@@ -27,7 +27,7 @@ export function packagedDeviceLab(app,directory){
  if(app.getName()!==title&&basename(process.execPath)!==title&&
     !lstatSync(join(root,'device-lab.observation'),{throwIfNoEntry:false}))return null;
  ensure(process.arch==='arm64'&&process.getuid()>0&&process.getuid()===process.geteuid()&&
-    process.getgid()===process.getegid()&&app.getName()===title&&app.getVersion()===version&&
+    process.getgid()===process.getegid()&&app.getName()===title&&app.getVersion()===deviceLabVersion&&
     app.getAppPath()===join(root,'app')&&directory===join(root,'apps/wallet-desktop/src')&&
     process.execPath===join(root,'../MacOS',title)&&app.getPath('userData')===profile&&
     profile===join(homedir(),'Library/Application Support',title)&&

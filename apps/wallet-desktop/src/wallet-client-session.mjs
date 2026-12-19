@@ -221,13 +221,24 @@ export function walletClientSession({vault,store,finalization,profilePath,safe,c
     const check=()=>{
       assertSelection(existing,guard);assertCurrent();
     };
-    check();
-    const proof=await processSession('current',existing.requestDigest,{marker,check});
-    check();return proof;
+    try{
+      check();
+      const proof=await processSession('current',existing.requestDigest,{marker,check});
+      check();return proof;
+    }catch(error){
+      // A failed device observation must not leave the earlier read selected.
+      // Never erase a newer selection if this operation finished late.
+      if(selectedSession===existing)selectedSession=null;
+      throw error;
+    }
   }
   async function processSession(action,requestDigest,stage){
     const guard=checked(),key=digest(requestDigest);
     if(!['finish','current','stop','status'].includes(action))fail('WALLET_CLIENT_BAD_ACTION');
+    // Choosing another original invalidates the last observation before
+    // disk access, including missing, unreadable or locally stopped records.
+    // A transfer rechecks its own selection and must keep it until cleanup.
+    if(action==='current'&&!stage)selectedSession=null;
     if(action==='stop'){
       if(selectedSession?.requestDigest===key)selectedSession=null;
       stopped.add(key);busy.get(key)?.abort();
@@ -246,7 +257,6 @@ export function walletClientSession({vault,store,finalization,profilePath,safe,c
       if(saved.row.phase==='stopped')return view('stopped');
       if(action==='status')return view(saved.row.phase);
       live();
-      if(action==='current'&&!stage)selectedSession=null;
       const original=await store.readSessionOriginal(guard.account,key,live);
       const request=match(saved.row,await selected(guard));live();
       check(original&&canonicalJSON(original.request)===saved.row.requestOriginal&&

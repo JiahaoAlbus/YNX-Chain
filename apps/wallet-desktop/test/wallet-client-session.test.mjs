@@ -166,6 +166,16 @@ test('separate Main IPCs borrow a current selection, never a completed guard or 
     client.assertTransferDevice();
     await assert.rejects(client.prepareTransfer({account},g.assert),/reached independent device check/);
   });
+  await t.test('failed fresh device observation removes the previous session selection',async ()=>{
+    await assert.rejects(lifecycle.run(()=>client.assertTransferDevice()),{code:'WALLET_CLIENT_CHECK_CURRENT_FIRST'});
+  });
+  await t.test('a missing second original cannot leave the first selected for this account',async ()=>{
+    await lifecycle.run(()=>client.manage('current',key));
+    const missing=(key[0]==='a'?'b':'a')+key.slice(1);
+    await assert.rejects(lifecycle.run(()=>client.manage('current',missing)));
+    await assert.rejects(lifecycle.run(()=>client.assertTransferDevice()),{code:'WALLET_CLIENT_CHECK_CURRENT_FIRST'});
+  });
+  await lifecycle.run(()=>client.manage('current',key));
   lifecycle.lock();await lifecycle.unlock();
   await assert.rejects(lifecycle.run(()=>client.assertTransferDevice()));
   await lifecycle.run(()=>client.manage('current',key));

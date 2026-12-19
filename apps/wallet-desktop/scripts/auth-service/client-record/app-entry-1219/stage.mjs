@@ -5,9 +5,9 @@ import {execFileSync} from 'node:child_process';
 import {join} from 'node:path';
 import {lstatSync,realpathSync,renameSync,readFileSync,writeFileSync,readdirSync} from 'node:fs';
 import {isDeepStrictEqual} from 'node:util';
-import {createEntry,verifyBundle,productName,id} from './entry.mjs';
+import {createEntry,verifyBundle,productName,id,shortVersion,buildNumber} from './entry.mjs';
 import {copyVerifier,auditBase,clientNodePath} from '../compiled-release-1219/graph.mjs';
-import {adhocOnly} from '../../../qa-mac/local-seal.mjs';
+import {adhocOnly,sealLocalCopy,verifyLocalSeal} from '../../../qa-mac/local-seal.mjs';
 import {verifyInstalledDevNative} from '../../../install-dev-native-component.mjs';
 import {isolatedLoopbackRead} from '../../../../src/isolated-loopback-read.mjs';
 
@@ -25,7 +25,7 @@ function plistFromFile(source,path){
  check(obj.CFBundleIdentifier==='com.github.Electron'&&obj.CFBundleShortVersionString==='42.10.0'&&
        obj.CFBundleExecutable==='Electron'&&!obj.CFBundleURLTypes,'PLIST_BASE');
  Object.assign(obj,{CFBundleName:productName,CFBundleDisplayName:productName,CFBundleIdentifier:id,
-  CFBundleExecutable:productName,CFBundleShortVersionString:'0.6.11',CFBundleVersion:'16',
+  CFBundleExecutable:productName,CFBundleShortVersionString:shortVersion,CFBundleVersion:buildNumber,
   NSCameraUsageDescription:'仅在你选择扫码时读取 YNX 收款码。Scan a YNX receive code only when you choose Scan.'});
  for(const k of ['NSAudioCaptureUsageDescription','NSBluetoothAlwaysUsageDescription',
    'NSBluetoothPeripheralUsageDescription','NSMicrophoneUsageDescription'])delete obj[k];
@@ -66,11 +66,11 @@ export function buildDeviceLab(destination,staged,observation,node){
  // signing of helpers, original native libraries, or the verifier executable.
  for(const p of [...nested.map(n=>join(c,'Frameworks',n)),bundle]){
    adhocOnly(p);
-   run('codesign',['--force','--timestamp=none','--sign','-',p]);
+   sealLocalCopy(p);
    adhocOnly(p);
  }
- run('codesign',['--verify','--strict','--deep',bundle]);
- run('codesign',['--verify','--strict',join(r,clientNodePath)]);
+ verifyLocalSeal(bundle);
+ verifyLocalSeal(join(r,clientNodePath),false);
  const after=verifyBundle(bundle);
  for(const k of Object.keys(before))check(isDeepStrictEqual(before[k],after[k]),'ENTRY_DRIFT');
  check(isDeepStrictEqual(graph,auditBase(r,join(r,clientNodePath)))&&
