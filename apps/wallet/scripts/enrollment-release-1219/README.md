@@ -54,7 +54,7 @@ signing configuration. Add the pair `ynxEnrollmentAndroidBuild` and
 `ynxEnrollmentAndroidSignerSHA256` together, mutually exclusive with both
 `ynxReviewedAndroid*` properties. Only release may use this selection.
 Reject missing inputs. Keep debug, lab and ordinary transaction checks
-unchanged. The APK must have package com.ynxweb4.wallet, version code 74
+unchanged. The APK must have package com.ynxweb4.wallet, version code 78
 through 2100000000, version name `1.0.BUILD-testnet-preview-custody`
 with BUILD replaced by that exact code and one arm64 ABI. Reserve a later
 version for the independently reviewed transaction upgrade.
@@ -92,7 +92,7 @@ node --no-addons --no-global-search-paths "$SCRIPT" verify "$DIR" "$ARCHIVE" "$C
   link record, input or APK requires independent review again. Reject AAB
   and split delivery. Do not cache a prior time-dependent decision.
 
-Expect ENROLLMENT_BUILD below 74, DEBUG_SIGNER for the known 68/69 signer
+Expect ENROLLMENT_BUILD below 78, DEBUG_SIGNER for the known 68/69 signer
 or an observed Android Debug subject, NO_INDEPENDENT_ENROLLMENT_RELEASE
 without reviewed input, and ENROLLMENT_RECEIPT_MISMATCH on changed receipt
 or evidence. Every nonzero exit blocks that step. No fallback to an

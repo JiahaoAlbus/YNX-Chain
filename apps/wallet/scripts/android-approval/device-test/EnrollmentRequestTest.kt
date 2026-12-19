@@ -86,6 +86,7 @@ fun main() {
     check(values.contains("Challenge input\n" + fingerprint(body) + "\n"))
     check(values.endsWith("Challenge fingerprint\n" + fingerprint(digest(body))))
     println("PASS issuer input vs fingerprint and rejection of unrelated historical replies")
+    savedCopyControls()
     println("PASS exact request resume, changed installation, read-only upgrade and invalid request")
     for (api in 27..36) for (confirmation in listOf(false,true)) for (box in listOf(false,true)) {
         check(supportsRequest(2, api, confirmation, box) == (api >= 28 && confirmation))
@@ -118,4 +119,66 @@ fun main() {
     }
     println("PASS fixed metadata observation checks all artifacts and retains UNKNOWN on an unreadable sibling")
 
+}
+
+// Plain public bytes exercise equality only. They are not certificates,
+// enrolled keys or a valid issuer reply and never enter a trust decision.
+private fun savedCopyControls() {
+    val marker = "public comparison only\n".toByteArray()
+    val reply = fingerprint("signed envelope placeholder".toByteArray())
+    val spki = fingerprint("public bytes".toByteArray())
+    val value = digest("challenge bytes".toByteArray())
+    fun snapshot(body: ByteArray = value, level: Int = 2, start: Long = 1000, end: Long = 1060,
+                 envelope: String? = reply, leaf: String = spki, pem: ByteArray = marker) =
+        EnrollmentProof(DeviceChallenge(body, level, start, end), envelope, leaf, pem)
+    val initial = marker.copyOf()
+    val ticket = value.copyOf()
+    val expected = snapshot(body = ticket, pem = initial)
+    initial.fill(0)
+    ticket.fill(0)
+    expected.exportBytes().fill(0)
+    expected.ticket().value.fill(0)
+    check(!expected.ticket().live(1060) && expected.ticket().value.contentEquals(value))
+    check(expected.summary().contains("Approval SPKI SHA-256\n$spki") &&
+        expected.summary().contains("Signed reply SHA-256\n$reply") &&
+        expected.summary().endsWith("PEM SHA-256\n" + fingerprint(marker)) &&
+        !expected.summary().contains("public comparison only"))
+    check(!snapshot(envelope = null).summary().contains("Signed reply"))
+    val reads = mutableListOf<String>()
+    expected.compare({ true }, { reads.add("open"); marker.copyOf() },
+        { reads.add("original"); snapshot() }, { reads.add("reopen"); marker.copyOf() })
+    check(reads == listOf("open", "original", "reopen"))
+    println("PASS immutable original, distinct exact file hashes, retained read after expiry")
+
+    for (bad in listOf(marker + 0, marker.dropLast(1).toByteArray(), byteArrayOf(),
+            "public comparison only\r\n".toByteArray(), marker.copyOf().also { it[0]++ })) {
+        check(runCatching { expected.compare({ true }, { bad }, { snapshot() }, { marker }) }.isFailure)
+        check(runCatching { expected.compare({ true }, { marker }, { snapshot() }, { bad }) }.isFailure)
+    }
+    for (different in listOf(snapshot(body = marker), snapshot(level = 3), snapshot(start = 999),
+            snapshot(end = 1100), snapshot(envelope = null), snapshot(envelope = fingerprint(value)),
+            snapshot(leaf = reply), snapshot(pem = marker + 0))) {
+        check(runCatching { expected.compare({ true }, { marker }, { different }, { marker }) }.isFailure)
+    }
+    for (blocked in listOf(snapshot(envelope = null), snapshot(pem = byteArrayOf()),
+            snapshot(pem = ByteArray(EnrollmentProof.MAX_PEM + 1)))) {
+        var opened = false
+        check(runCatching { blocked.compare({ true }, { opened = true; marker }, { blocked }, { marker }) }.isFailure)
+        check(!opened)
+    }
+    for (stopAt in 0..3) {
+        var count = 0
+        check(runCatching {
+            expected.compare({ count < stopAt }, { count++; marker }, { count++; snapshot() }, { count++; marker })
+        }.isFailure)
+        check(count == stopAt)
+    }
+    println("PASS changed file, key, challenge, reply, legacy, size and interrupted foreground reads rejected")
+    EnrollmentProof.requirePrimaryDocument("primary:Download/我的证明 (1).pem")
+    for (invalid in listOf("primary:", "primary:/a", "primary:a//b", "primary:../p", "primary:a/./b",
+            "primary:a/..", "primary:dir/", "primary:a:b", "primary:a\\b", "primary:a\nb",
+            "raw:/sdcard/a", "home:a", "secondary:a", "content://provider/a", "primary:" + "a".repeat(4096))) {
+        check(runCatching { EnrollmentProof.requirePrimaryDocument(invalid) }.isFailure)
+    }
+    println("PASS primary storage document ID only, no path traversal, aliases or external IDs")
 }

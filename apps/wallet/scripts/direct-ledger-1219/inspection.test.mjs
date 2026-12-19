@@ -36,13 +36,13 @@ function render(version,modules){
   const button = entry.DeviceApprovalCheck({firstLaunch:true,locale:"en"});
   return {...entry,button,alerts,background:()=>change("background")};
 }
-const lab="1.0.66-testnet-preview-custody-lab";
+const lab="1.0.70-testnet-preview-custody-lab";
 const settle = ()=>new Promise(resolve=>setImmediate(resolve));
 
 test("lab never selects the release enrollment module, including stale or unavailable metadata",async()=>{
   const forbidden=()=>assert.fail("Must not open device enrollment");
   const release={available:true,inspectDevice:forbidden,openRequest:forbidden};
-  for(const version of [lab,"1.0.37-testnet-preview-custody-lab"]){
+  for(const version of [lab,"1.0.68-testnet-preview-custody-lab","1.0.37-testnet-preview-custody-lab"]){
     const missing=render(version,{YNXApprovalSetup:release});
     assert(missing.custodyLab && missing.offlineQA);
     assert.equal(missing.registeredNetwork(),null);

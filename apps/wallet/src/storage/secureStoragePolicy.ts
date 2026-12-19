@@ -1,8 +1,9 @@
+import {localPrompt} from "../security/localPrompt";
 import type { SecureStorageAdapter } from "./walletRepository";
 import { SecureStorageHealth } from "./secureStorageHealth";
 
 export const AUTHENTICATED_SECRET_SERVICE = "com.ynxweb4.wallet.account-secrets.v3";
-export const SECRET_AUTHENTICATION_PROMPT = "Confirm biometrics to protect or use this YNX Wallet account key";
+export const SECRET_AUTHENTICATION_PROMPT = localPrompt("account-key","en");
 
 type NativeOptions = {keychainAccessible?:number;keychainService?:string;requireAuthentication?:boolean;authenticationPrompt?:string};
 export type NativeSecureStore = {
@@ -40,10 +41,10 @@ export function createPlatformSecureStorage(native:NativeSecureStore, health = n
       throw caught;
     }
   };
-  const secretOptions = Object.freeze({
+  const secretOptions = () => Object.freeze({
     keychainService:AUTHENTICATED_SECRET_SERVICE,
     requireAuthentication:true,
-    authenticationPrompt:SECRET_AUTHENTICATION_PROMPT,
+    authenticationPrompt:localPrompt("account-key"),
     keychainAccessible:native.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
   });
   const assertSecretKey = (key:string) => {
@@ -60,15 +61,15 @@ export function createPlatformSecureStorage(native:NativeSecureStore, health = n
     authenticatedSecrets:{
       createImport:imports ? (key,value)=>{
         assertSecretKey(key);
-        return invoke(()=>imports.create(key,value,secretOptions),true);
+        return invoke(()=>imports.create(key,value,secretOptions()),true);
       }:undefined,
       readInterruptedImport:imports ? key=>{
         assertSecretKey(key);
-        return invoke(()=>imports.read(key,secretOptions));
+        return invoke(()=>imports.read(key,secretOptions()));
       }:undefined,
-      getItem:(key)=>{assertSecretKey(key);return invoke(()=>native.getItemAsync(key,secretOptions))},
-      setItem:(key,value)=>{assertSecretKey(key);return invoke(()=>native.setItemAsync(key,value,secretOptions),true)},
-      deleteItem:(key)=>{assertSecretKey(key);return invoke(()=>native.deleteItemAsync(key,secretOptions),true)},
+      getItem:(key)=>{assertSecretKey(key);return invoke(()=>native.getItemAsync(key,secretOptions()))},
+      setItem:(key,value)=>{assertSecretKey(key);return invoke(()=>native.setItemAsync(key,value,secretOptions()),true)},
+      deleteItem:(key)=>{assertSecretKey(key);return invoke(()=>native.deleteItemAsync(key,secretOptions()),true)},
     },
   };
 }

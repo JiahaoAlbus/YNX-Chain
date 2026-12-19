@@ -72,6 +72,51 @@ internal fun challengeComparison(ticket: DeviceChallenge): String =
     "签发输入摘要 / Challenge input\n" + ticket.value.hex() +
         "\n\n挑战摘要 / Challenge fingerprint\n" + fingerprint(ticket.value)
 
+// The issuer compares the literal signed reply and PEM bytes, not the
+// challenge body or the leaf public key. Only the already checked device
+// chain may supply this snapshot. A picked document is never imported.
+internal class EnrollmentProof(ticket: DeviceChallenge, val replyHash: String?,
+                               private val spki: String, pem: ByteArray) {
+    private val challenge = ticket.value.copyOf()
+    private val level = ticket.level
+    private val issued = ticket.issued
+    private val expires = ticket.expires
+    private val bytes = pem.copyOf()
+    val fileHash = fingerprint(bytes)
+    val size get() = bytes.size
+    fun ticket() = DeviceChallenge(challenge.copyOf(), level, issued, expires)
+    fun exportBytes() = bytes.copyOf()
+
+    fun summary(): String =
+        "审批公钥 / Approval SPKI SHA-256\n$spki" +
+            (replyHash?.let { "\n\n签发回复全文 / Signed reply SHA-256\n$it" } ?: "") +
+            "\n\n证书文件 / PEM SHA-256\n$fileHash"
+
+    // Only a read-back comparison, including after the challenge window.
+    // Check foreground generation at each external read and before accepting.
+    fun compare(currentScreen: () -> Boolean, first: () -> ByteArray,
+                original: () -> EnrollmentProof, second: () -> ByteArray) {
+        check(replyHash != null && size in 1..MAX_PEM && currentScreen())
+        check(bytes.contentEquals(first()) && currentScreen())
+        val current = original()
+        check(currentScreen() && replyHash == current.replyHash && spki == current.spki)
+        check(level == current.level && issued == current.issued && expires == current.expires &&
+            challenge.contentEquals(current.challenge) && bytes.contentEquals(current.bytes))
+        check(bytes.contentEquals(second()) && currentScreen())
+    }
+
+    companion object {
+        const val MAX_PEM = 256 * 1024 // EvidenceReview.file limit
+
+        fun requirePrimaryDocument(id: String) {
+            require(id.startsWith("primary:") && id.length <= 4096)
+            val path = id.removePrefix("primary:")
+            require(path.none { it == '\\' || it == ':' || it.isISOControl() } &&
+                path.split('/').all { it.isNotEmpty() && it != "." && it != ".." })
+        }
+    }
+}
+
 // A historical reply returns only display text. No ticket, key-generation
 // handle or mutable state leaves this read-only path, even inside its window.
 internal fun historicalReply(

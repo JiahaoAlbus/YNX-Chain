@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.security.ConfirmationPrompt
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
@@ -59,6 +60,7 @@ private const val SAVE_CHAIN = 401
 private const val SAVE_REQUEST = 402
 private const val IMPORT_CHALLENGE = 403
 private const val CHECK_HISTORY = 404
+private const val CHECK_CHAIN = 405
 
 class ApprovalEnrollmentActivity : Activity() {
     // First launch may save the public installation request only. Never
@@ -69,16 +71,22 @@ class ApprovalEnrollmentActivity : Activity() {
     private lateinit var action: Button
     private lateinit var alternate: Button
     private lateinit var inquiry: Button
-    private var proof: ByteArray? = null
+    private var copyCheck: CancellationSignal? = null
     // A result delivered to a recreated activity cannot start enrollment.
-    private data class Picker(val code: Int, val expected: String?)
+    private data class Picker(val code: Int, val expected: String?, val proof: EnrollmentProof?)
     private var picker: Picker? = null
     private var revision = 0L
     @Volatile private var epoch = 0L
     @Volatile private var active = false
 
     override fun onResume() { super.onResume(); active = true }
-    override fun onPause() { active = false; epoch++; super.onPause() }
+    override fun onPause() {
+        active = false
+        epoch++
+        copyCheck?.cancel()
+        copyCheck = null
+        super.onPause()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -173,7 +181,7 @@ class ApprovalEnrollmentActivity : Activity() {
             val original = state.selection
             if (original != null) {
                 if (requestOnly) show("请解锁钱包，在账户页核对原证明。\nUnlock Wallet to check the original proof in Account.")
-                else review(original.ticket, null, original.existing)
+                else review(original.ticket, null, original.existing, original.replyHash)
                 return@runTask
             }
             val issuer = checkNotNull(store.issuer)
@@ -220,7 +228,8 @@ class ApprovalEnrollmentActivity : Activity() {
         }
     }
 
-    private fun review(ticket: DeviceChallenge, envelope: ByteArray?, existing: Boolean) {
+    private fun review(ticket: DeviceChallenge, envelope: ByteArray?, existing: Boolean,
+                       replyHash: String? = envelope?.let(::fingerprint)) {
         val description = if (existing) {
             "仅查看原设备证明，不会生成新密钥。\nRead original evidence without replacing the device key."
         } else {
@@ -230,6 +239,7 @@ class ApprovalEnrollmentActivity : Activity() {
         val comparison = if (store.issuer != null) challengeComparison(ticket)
             else "挑战摘要 / Challenge fingerprint\n" + fingerprint(ticket.value)
         show("$description\n\n$protection\n" + comparison +
+            (replyHash?.let { "\n\n签发回复全文 / Signed reply SHA-256\n$it" } ?: "") +
             "\n\n有效期至 / Expires\n" + java.time.Instant.ofEpochSecond(ticket.expires))
         if (!existing && !ticket.live(now())) {
             message.append("\n\n请求未生效或已过期 / Request not active or expired")
@@ -247,21 +257,27 @@ class ApprovalEnrollmentActivity : Activity() {
             val failure = if (existing) conflict else
                 "设备条件或原申请无法核实，准备结果未知。请保留资料，联系原签发方，勿重置或重办。\nDevice or request could not be verified. Outcome unknown. Keep the records and contact the issuer. Do not reset or reapply."
             runTask(failure, { prepare(ticket, envelope, existing) { active && epoch == startEpoch } }) { result ->
-                if (!active || epoch != startEpoch || !hasWindowFocus()) {
+                if (!active || epoch != startEpoch || !hasWindowFocus() || result.replyHash != replyHash) {
                     show(failure)
                     return@runTask
                 }
-                proof = result.second
-                show("原审批公钥摘要。证书包含设备信息，仅交独立签发方核验，尚未授予权限。\nApproval key fingerprint. Certificates contain device information. Share only with the issuer. No authority granted.\n\n" + result.first)
-                button(action, "保存公开证明 / Save certificate chain") { choose(SAVE_CHAIN) }
+                show("证书包含设备信息，仅交独立签发方核验。以下摘要不授予权限。\nCertificates contain device information. Share only with the issuer. These hashes grant no permission.\n\n" + result.summary())
+                button(action, "保存公开证明 / Save certificate chain") { choose(SAVE_CHAIN, proof = result) }
+                offerComparison(result)
             }
         }
     }
 
-    private fun choose(code: Int, expected: String? = null) {
+    private fun offerComparison(proof: EnrollmentProof) {
+        if (requestOnly || proof.replyHash == null) return
+        message.append("\n\n核对副本时请从「内部存储」选择 PEM 文件。\nSelect the PEM file under Internal storage to compare.")
+        button(alternate, "核对已保存证书 / Compare saved PEM") { choose(CHECK_CHAIN, proof = proof) }
+    }
+
+    private fun choose(code: Int, expected: String? = null, proof: EnrollmentProof? = null) {
         check(!requestOnly || code == SAVE_REQUEST)
-        picker = Picker(code, expected)
-        val importing = code == IMPORT_CHALLENGE || code == CHECK_HISTORY
+        picker = Picker(code, expected, proof)
+        val importing = code == IMPORT_CHALLENGE || code == CHECK_HISTORY || code == CHECK_CHAIN
         runCatching {
             startActivityForResult(Intent(if (importing) Intent.ACTION_OPEN_DOCUMENT else Intent.ACTION_CREATE_DOCUMENT).apply {
                 type = when (code) {
@@ -280,7 +296,7 @@ class ApprovalEnrollmentActivity : Activity() {
     @Deprecated("Android activity result")
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
-        if (!::store.isInitialized || code !in SAVE_CHAIN..CHECK_HISTORY) return
+        if (!::store.isInitialized || code !in SAVE_CHAIN..CHECK_CHAIN) return
         revision++
         val selected = picker
         picker = null
@@ -290,6 +306,36 @@ class ApprovalEnrollmentActivity : Activity() {
             it.scheme == "content" && !it.authority.isNullOrBlank() &&
                 it.authority != packageName && !it.authority!!.startsWith("$packageName.")
         } ?: return show("请选择本地文档 / Select a local document")
+        if (code == CHECK_CHAIN) {
+            val expected = selected.proof ?: return show(conflict)
+            // onActivityResult can arrive before resume. Never start this read
+            // from the callback or let it fall through to the export path.
+            show("只读比对已选文件与本机原证明，不会导入文件或改变登记。\nCompare with the original on this device. No import or registration change.\n\n" + expected.summary())
+            button(action, "开始核对 / Compare now") {
+                val start = epoch
+                val signal = CancellationSignal()
+                copyCheck = signal
+                val failure = "未能确认一致。请保留原资料，从内部存储选择原 PEM，勿重置或重新申请。\nComparison inconclusive. Keep the records and select the original PEM from Internal storage. Do not reset or reapply."
+                runTask(failure, {
+                    runCatching {
+                        store.checkLocalCopy(target, expected, signal) {
+                            check(active && epoch == start)
+                            originalProof(expected.ticket(), keyStore())
+                        }
+                    }.isSuccess
+                }) { matches ->
+                    if (copyCheck !== signal || signal.isCanceled || !active || epoch != start || !hasWindowFocus()) {
+                        show(failure)
+                        return@runTask
+                    }
+                    copyCheck = null
+                    if (matches) show("核对时文件与本机原证明逐字节一致。不能据此确认登记、有效性或交易权限。\nExact copy at comparison time only. Registration, validity and payment permission remain unverified.\n\n" + expected.summary())
+                    else show(failure)
+                    offerComparison(expected)
+                }
+            }
+            return
+        }
         if (code == CHECK_HISTORY) {
             runTask("无法核实原回复。请联系原签发方查询，勿重新申请。\nCannot verify the original reply. Contact the issuer. Do not reapply.", {
                 val bytes = checkNotNull(contentResolver.openInputStream(target)).use { it.bounded(384) }
@@ -305,7 +351,7 @@ class ApprovalEnrollmentActivity : Activity() {
             return
         }
         runTask("未能核实文件，请检查保存位置 / Could not verify file", {
-            val bytes = if (code == SAVE_CHAIN) checkNotNull(proof) else {
+            val bytes = if (code == SAVE_CHAIN) checkNotNull(selected.proof).exportBytes() else {
                 check(supported(checkNotNull(store.issuer).minimum))
                 if (requestOnly) requireRequestDevice(this, checkNotNull(store.issuer))
                 store.exportRequest(selected.expected) { requireRequestDevice(this, checkNotNull(store.issuer)) }
@@ -316,7 +362,10 @@ class ApprovalEnrollmentActivity : Activity() {
             }
             fingerprint(bytes)
         }) { hash ->
-            if (code == SAVE_CHAIN) show("证书已保存，等待独立核验 / Saved. Verification still required.")
+            if (code == SAVE_CHAIN) {
+                show("证书已保存，等待独立核验 / Saved. Verification still required.\n\nPEM SHA-256\n$hash")
+                offerComparison(checkNotNull(selected.proof))
+            }
             else {
                 if (requestOnly) {
                     show("设备请求已保存。请核对下方摘要，收到原签发回复后，在账户页选择准备设备审批证明。\nRequest saved. Check this fingerprint and open Account to import the issuer reply.\n\n$hash")
@@ -329,7 +378,7 @@ class ApprovalEnrollmentActivity : Activity() {
     }
 
     private fun prepare(ticket: DeviceChallenge, envelope: ByteArray?, existing: Boolean,
-                        foreground: () -> Boolean): Pair<String, ByteArray> {
+                        foreground: () -> Boolean): EnrollmentProof {
         check(!requestOnly && Build.VERSION.SDK_INT >= 28 && foreground())
         val ks = keyStore()
         if (!existing) {
@@ -355,8 +404,14 @@ class ApprovalEnrollmentActivity : Activity() {
             generator.generateKeyPair()
             generation.requireCurrent()
         }
+        return originalProof(ticket, ks)
+    }
+
+    private fun originalProof(ticket: DeviceChallenge, ks: java.security.KeyStore): EnrollmentProof {
+        check(!requestOnly && Build.VERSION.SDK_INT >= 28)
         val original = checkNotNull(store.selection())
         check(original.existing && original.ticket.level == ticket.level &&
+              original.ticket.issued == ticket.issued && original.ticket.expires == ticket.expires &&
               original.ticket.value.contentEquals(ticket.value))
         val key = ks.getKey(ALIAS, null) as PrivateKey
         val info = KeyFactory.getInstance("EC", "AndroidKeyStore").getKeySpec(key, KeyInfo::class.java)
@@ -381,6 +436,7 @@ class ApprovalEnrollmentActivity : Activity() {
             val base64 = android.util.Base64.encodeToString(cert.encoded, android.util.Base64.NO_WRAP)
             "-----BEGIN CERTIFICATE-----\n" + base64.chunked(64).joinToString("\n") + "\n-----END CERTIFICATE-----\n"
         }
-        return fingerprint(chain.first().publicKey.encoded) to pem.toByteArray(Charsets.US_ASCII)
+        return EnrollmentProof(ticket, original.replyHash, fingerprint(chain.first().publicKey.encoded),
+            pem.toByteArray(Charsets.US_ASCII))
     }
 }

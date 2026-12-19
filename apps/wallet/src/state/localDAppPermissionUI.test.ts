@@ -1,3 +1,4 @@
+import {labReviewCopy} from "../i18n/labReviewCopy";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -24,7 +25,7 @@ function fixture(){
     useRef(value:unknown){const n=cursor++;return slots[n]??(slots[n]={current:value})},
     useEffect(fn:()=>unknown,deps:unknown[]){const n=cursor++,s=slots[n];if(!s||!same(s.deps,deps))effects.push(()=>{s?.cleanup?.();slots[n]={deps,cleanup:fn()}})},
   };
-  const context={...hooks,useWalletOperations:()=>life,useOperationScope:()=>scope,evmAddressFromYNX,localDAppCopy,localDAppPermissionView,walletConnectPermissionLabel,
+  const context={...hooks,labReviewCopy,useWalletOperations:()=>life,useOperationScope:()=>scope,evmAddressFromYNX,localDAppCopy,localDAppPermissionView,walletConnectPermissionLabel,
     localWalletConnectPermissions:{read:(account:string,guard:()=>void)=>{assert.equal(account,evmAddressFromYNX(props.account));guard();calls++;return new Promise((a,b)=>{complete=a;reject=b}).then(v=>{guard();return v})}},
     AppState:{currentState:'active'},SecondaryButton:'button',View:'View',Text:'Text',ReviewRow:'row',styles:{},translate:()=> 'Account',
     formatDateTime:(_locale:string,value:string|Date)=>new Date(value).toISOString(),React:{createElement:(type:unknown,props:unknown,...children:unknown[])=>({type,props,children})}};

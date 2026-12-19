@@ -1,8 +1,18 @@
-# Android Wallet 62 · isolated HTTPS account reads and draft estimates
+# Android Wallet 76/77 · isolated HTTPS account reads and draft estimates
 
-This update targets the existing com.ynxweb4.wallet installation on a disposable
-Android emulator. A physical device has no reviewed endpoint. No balance, nonce,
-height, package signature or successful TLS check grants approval to transact.
+The current read-only checks for `com.ynxweb4.wallet` require these exact pairs.
+
+| Variant | Code | Version name | Transport |
+| --- | --- | --- | --- |
+| custodyLab | 76 | `1.0.70-testnet-preview-custody-lab` | `tlsLab` |
+| deviceLab | 77 | `1.0.71-testnet-preview-device-lab` | `tlsPhoneLab` |
+
+The instructions below target a disposable Android emulator. Phones require
+the [dedicated device inputs](../direct-device-1219/README.md). The current
+entry checks reject 74/75, including mixed metadata and stale bundle markers.
+The [static package inventory](../wallet-scope-1219/README.md) retains the
+older pairs for inspection. No balance, nonce, height, package signature or
+successful TLS check grants approval to transact.
 
 ## Targeted checks
 
@@ -11,13 +21,14 @@ Run from apps/wallet.
 ```sh
 node --import tsx --test scripts/direct-ledger-1219/*.test.mjs \
   scripts/check-custody-runtime-apk.test.mjs src/secureLedger.test.ts \
+  src/chain/isolatedLabAdmission.test.ts src/ledgerObservationUI.test.ts \
   src/state/isolatedTransferPreview*.test.ts \
   src/directLedger.test.ts src/chain/isolatedAccount.test.ts \
   src/state/dashboardNavigation.test.ts src/security/androidRequestCreation.test.ts \
   src/i18n/approvalReadiness.test.ts src/state/historyModalUI.test.ts
 ```
 
-Build 62 checks the selected account again from an open draft only after the user
+As in Build 62, the draft checks the selected account again only after the user
 explicitly requests an estimate. It reports what would be needed to cover the
 amount plus fee. The next nonce is advisory and never reserved. The check is
 discarded after 30 seconds, an edit, a lifecycle transition or a new selection.

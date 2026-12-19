@@ -50,16 +50,49 @@ function inspect(raw:unknown,owner:string):Snapshot {
     balance:absent?null:decimal(account.balance),nonce:absent?null:decimal(account.nonce,U64)});
 }
 
+// Start before dispatch so a delayed reply never gets a new display window.
+// A suspended monotonic clock cannot extend the wall-clock limit. Clock
+// rollback or invalid samples permanently retire this particular read.
+export class LabReadWindow {
+  private lastWall:number;
+  private lastMono:number;
+  private readonly wallEnd:number;
+  private readonly monoEnd:number;
+  private expired=false;
+  private sample(read:()=>number){
+    try{return read()}catch{return NaN}
+  }
+  constructor(duration:number,private readonly wall:()=>number,private readonly mono:()=>number){
+    this.lastWall=this.sample(wall);this.lastMono=this.sample(mono);
+    this.wallEnd=this.lastWall+duration;
+    this.monoEnd=this.lastMono+duration;
+  }
+  remaining():number{
+    if(this.expired)return 0;
+    const wall=this.sample(this.wall),mono=this.sample(this.mono);
+    const left=Math.min(this.wallEnd-wall,this.monoEnd-mono);
+    if(!Number.isFinite(left)||left<=0||wall<this.lastWall||mono<this.lastMono){
+      this.expired=true;
+      return 0;
+    }
+    this.lastWall=wall;this.lastMono=mono;
+    return left;
+  }
+}
+
 export class LabObservations {
   // In-process rollback check only. Never cache the observed balance or nonce.
   private highest?:Pick<Snapshot,"pins"|"height"|"appHash">;
-  async read(bridge:LabBridge,lease:WalletOperationLease){
+  async read(bridge:LabBridge,lease:WalletOperationLease,isCurrent:()=>boolean=()=>true){
     lease.assert();
     if(!lease.account)invalid();
     const owner=evmAddressFromYNX(lease.account);
     if(!/^0x[0-9a-f]{40}$/.test(owner))invalid();
     const observation=inspect(await lease.step(()=>bridge.observe(owner)),owner);
     lease.assert();
+    // A timed-out or replaced transport must not move the high water mark
+    // for a later user request (including a separate draft estimate).
+    if(!isCurrent())invalid();
     const {height,pins,appHash}=observation;
     if(this.highest && (pins!==this.highest.pins || BigInt(height)<BigInt(this.highest.height) ||
       (height===this.highest.height && appHash!==this.highest.appHash)))invalid();

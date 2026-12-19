@@ -3,7 +3,10 @@ package com.ynxweb4.wallet
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.os.CancellationSignal
+import android.provider.DocumentsContract
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
@@ -275,7 +278,7 @@ internal class EnrollmentStore private constructor(
         return checkNotNull(issuer).verify(original, bytes).also { check(it.live(now())) }
     }
 
-    data class Selection(val ticket: DeviceChallenge, val existing: Boolean)
+    data class Selection(val ticket: DeviceChallenge, val existing: Boolean, val replyHash: String? = null)
 
     data class Inspection(val selection: Selection?, val pending: EnrollmentRequest?,
                           val receipt: DeviceChallenge? = null)
@@ -287,6 +290,7 @@ internal class EnrollmentStore private constructor(
     fun inspect(): Inspection = synchronized(guard) {
         val hasKey = keyStore().containsAlias(ALIAS)
         check(present(claim) == hasKey)
+        var originalReplyHash: String? = null
         val ticket = if (legacy != null) {
             check(!present(request) && !present(challenge) && !present(reply) && !present(requestApk))
             legacy
@@ -306,13 +310,59 @@ internal class EnrollmentStore private constructor(
             val used = challenge.inputStream().use { it.bounded(384) }
             // Installations enrolled before this feature have no reply file.
             if (present(reply)) check(savedReply().contentEquals(used))
-            checkNotNull(issuer).verify(originalRequest(true), used)
+            checkNotNull(issuer).verify(originalRequest(true), used).also {
+                originalReplyHash = fingerprint(used)
+            }
         }
         if (hasKey) {
             val saved = claim.inputStream().use { it.bounded(32) }
             check(MessageDigest.isEqual(saved, digest(ticket.value)))
         }
-        Inspection(Selection(ticket, hasKey), null)
+        Inspection(Selection(ticket, hasKey, originalReplyHash), null)
+    }
+
+    // EXTRA_LOCAL_ONLY is a picker hint. Accept only a single primary-volume
+    // document from Android's built-in external storage provider. Never use
+    // the document ID as a path or keep the grant. Do not hold the enrollment
+    // monitor across provider calls.
+    fun checkLocalCopy(uri: Uri, expected: EnrollmentProof, cancel: CancellationSignal,
+                       readOriginal: () -> EnrollmentProof) {
+        cancel.throwIfCanceled()
+        check(issuer != null && expected.replyHash != null && expected.size in 1..EnrollmentProof.MAX_PEM)
+        val authority = "com.android.externalstorage.documents"
+        val id = DocumentsContract.getDocumentId(uri)
+        EnrollmentProof.requirePrimaryDocument(id)
+        require(uri == DocumentsContract.buildDocumentUri(authority, id))
+        val provider = checkNotNull(ctx.packageManager.resolveContentProvider(authority, 0))
+        check(provider.packageName == "com.android.externalstorage" &&
+            provider.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM != 0)
+        fun open() = checkNotNull(ctx.contentResolver.openFileDescriptor(uri, "r", cancel))
+        open().use { first ->
+            val before = Os.fstat(first.fileDescriptor)
+            check(OsConstants.S_ISREG(before.st_mode) && before.st_nlink == 1L &&
+                before.st_size == expected.size.toLong())
+            fun read(fd: java.io.FileDescriptor): ByteArray {
+                cancel.throwIfCanceled()
+                check(before.same(Os.fstat(fd)))
+                val bytes = ByteArray(expected.size)
+                var offset = 0
+                while (offset < bytes.size) {
+                    cancel.throwIfCanceled()
+                    val count = Os.read(fd, bytes, offset, bytes.size - offset)
+                    check(count > 0)
+                    offset += count
+                }
+                check(Os.read(fd, ByteArray(1), 0, 1) == 0 && before.same(Os.fstat(fd)))
+                return bytes
+            }
+            // Hold the first inode through the independent second open. Reject
+            // replacements, short reads, append races and changed device data.
+            expected.compare({ !cancel.isCanceled }, { read(first.fileDescriptor) }, readOriginal,
+                { open().use { second -> read(second.fileDescriptor) } })
+            val after = Os.fstat(first.fileDescriptor)
+            check(after.st_nlink == 1L && before.same(after))
+            cancel.throwIfCanceled()
+        }
     }
 
     fun reserveGeneration(ticket: DeviceChallenge, envelope: ByteArray?, requireCurrent: () -> Unit) {

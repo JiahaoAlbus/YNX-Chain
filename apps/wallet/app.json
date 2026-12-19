@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "YNX Wallet",
+    "name": "Yank",
     "slug": "ynx-wallet",
     "version": "1.0.15",
     "orientation": "portrait",
@@ -13,12 +13,13 @@
       "buildNumber": "22",
       "bundleIdentifier": "com.ynxweb4.wallet",
       "infoPlist": {
-        "NSFaceIDUsageDescription": "YNX Wallet uses Face ID to unlock local account keys and approve exact requests.",
+        "NSFaceIDUsageDescription": "Yank uses Face ID to unlock local account keys and approve exact requests.",
         "CFBundleURLTypes": [{"CFBundleURLSchemes": ["ynxwallet"]}]
       }
     },
     "android": {
       "package": "com.ynxweb4.wallet",
+      "icon": "./assets/ynx-original-square-1024.png",
       "versionCode": 36,
       "permissions": ["USE_BIOMETRIC", "CAMERA"],
       "blockedPermissions": [
@@ -36,8 +37,8 @@
     },
     "plugins": [
       ["expo-secure-store", {"configureAndroidBackup": true}],
-      ["expo-local-authentication", {"faceIDPermission": "YNX Wallet uses Face ID to unlock keys and approve exact requests."}],
-      ["expo-camera", {"cameraPermission": "YNX Wallet uses the camera only when you choose to scan a receiving, invoice or connection code.", "microphonePermission": false, "recordAudioAndroid": false}],
+      ["expo-local-authentication", {"faceIDPermission": "Yank uses Face ID to unlock keys and approve exact requests."}],
+      ["expo-camera", {"cameraPermission": "Yank uses the camera only when you choose to scan a receiving, invoice or connection code.", "microphonePermission": false, "recordAudioAndroid": false}],
       "./plugins/withYnxAndroidReleaseSigning",
       "./plugins/withYnxSecureStoreWriteBarrier",
       "./plugins/withYnxPQCustody"
