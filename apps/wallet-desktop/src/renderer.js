@@ -1261,12 +1261,27 @@ function retainAssetBalanceForRefresh(){
 let balanceFlight = null, lastBalanceCheckedAt = null;
 const balanceFlights = new Map(), balanceUnderlying = new Set();
 const BALANCE_WAIT_MS = 75000, BALANCE_MAX_UNDERLYING = 2;
+// For the explicit isolated test profile, disclose a public address only for
+// the selected account. Other accounts and later unlocks start unqueried.
+let localReadRevision=-1;
+function requestBalanceFromHome(){
+  if(window.ynxWallet?.localAccountQA===true&&window.ynxWallet.localLedger&&!keyState.locked&&!keyState.authenticating&&activeAccount){
+    localReadRevision=balanceRevision;
+  }
+  return refreshAssets();
+}
 async function refreshAssets() {
   const revision = balanceRevision, account = activeAccount;
   if (!account) { balanceFlight = null; return; }
   if(window.ynxWallet?.localAccountQA===true&&!window.ynxWallet.localLedger){
     clearAssetBalance();
     document.querySelector('#balance-status').textContent=document.documentElement.lang.startsWith('zh')?'离线测试版无法查询余额。可查看地址、导出收款码或核对转账草稿。':'Balance unavailable offline. View your address, save a QR code, or check a draft.';
+    return;
+  }
+  if(window.ynxWallet?.localAccountQA===true&&window.ynxWallet.localLedger&&
+     (revision!==localReadRevision||keyState.locked||keyState.authenticating)){
+    document.querySelector('#balance-status').textContent=document.documentElement.lang.startsWith('zh')?
+      '点刷新，向本机测试链查询此地址。余额仅供核对。':'Refresh to check this address on the local test network. Read only.';
     return;
   }
   // Keep one outstanding read per account, even if the view switches away
@@ -1311,8 +1326,9 @@ async function refreshAssets() {
       lastBalanceCheckedAt = null;
       document.querySelector("#balance-value").textContent = "—";
       document.querySelector("#asset-balance").textContent = "—";
-      const amount = row.accountAbsent ? '未收录该账户 / Account absent' : row.balance+' YNXT · nonce '+row.nonce;
-      document.querySelector("#balance-status").textContent = '本机隔离链 · 只读，不能支付 / Local test only · '+amount+' · 区块 / Block '+row.stateHeight+' · '+new Date().toLocaleTimeString();
+      const zh=document.documentElement.lang.startsWith('zh');
+      const amount = row.accountAbsent ? (zh?'该高度未收录此账户，余额未知':'Account absent at this height. Balance unknown') : row.balance+' YNXT · nonce '+row.nonce;
+      document.querySelector("#balance-status").textContent = (zh?'本机测试链 · 只读':'Local test only · Read only')+' · '+amount+(zh?' · 区块 ':' · Block ')+row.stateHeight+' · '+new Date().toLocaleTimeString();
       return;
     }
     if(value?.account!==account||typeof value.formatted!=="string"||value.formatted.length>80||!/^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,18})?$/.test(value.formatted)||typeof value.transferEnabled!=="boolean"||!["wei","whole-YNXT"].includes(value.unit)||value.unit==="whole-YNXT"&&(value.transferEnabled||value.formatted.includes("."))||typeof value.checkedAt!=="string"||!Number.isFinite(Date.parse(value.checkedAt))||![new Date(value.checkedAt).toISOString(),new Date(value.checkedAt).toISOString().replace(/\.000Z$/,"Z")].includes(value.checkedAt))throw new Error("Invalid balance projection");
@@ -1334,8 +1350,8 @@ async function refreshAssets() {
   }})();
   return flight.promise;
 }
-setInterval(() => { if (!balanceFlight && activeAccount) void refreshAssets(); }, 3000);
-document.querySelector("#refresh-balance").addEventListener("click", refreshAssets);
+setInterval(() => { if (!balanceFlight && activeAccount && window.ynxWallet?.localAccountQA!==true) void refreshAssets(); }, 3000);
+document.querySelector("#refresh-balance").addEventListener("click", requestBalanceFromHome);
 document.querySelector("#copy-receiving-link").addEventListener("click",()=>void receiveShareUI.copyLink());
 document.querySelector("#copy-address").addEventListener("click",()=>void receiveShareUI.copyAddress());
 document.querySelector("#import-kind").addEventListener("change", event => {

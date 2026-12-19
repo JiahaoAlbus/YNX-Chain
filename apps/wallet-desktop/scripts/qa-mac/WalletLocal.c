@@ -52,7 +52,11 @@ int main(void) {
   join(envTemp,"TMPDIR=",temp);
   char *argv[]={executable,".","--host-resolver-rules=MAP * ~NOTFOUND",NULL};
   char *env[]={envHome,envProfile,envTemp,"PATH=/usr/bin:/bin","LANG=en_US.UTF-8",
-               "YNX_WALLET_LOCAL_ACCOUNT_QA=1",NULL};
+               "YNX_WALLET_LOCAL_ACCOUNT_QA=1",
+#ifdef YNX_QA_TEST_OBSERVATION
+               "YNX_WALLET_LOCAL_LEDGER=" YNX_QA_TEST_OBSERVATION,
+#endif
+               NULL};
   execve(executable,argv,env);
   return 78;
 }

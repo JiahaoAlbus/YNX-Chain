@@ -1,6 +1,7 @@
 // macOS development launcher. Preserve upstream archives and signed products.
 // Only a new current-device local QA copy receives an ad-hoc resource seal.
 import {sealDevelopmentLauncher} from './qa-mac/local-seal.mjs';
+import {encodeObservationProfile} from '../src/isolated-loopback-read.mjs';
 // No publisher identity, provider, release receipt, notarization or update.
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -148,7 +149,7 @@ export function verifyQaScope(runtime){
     'native-recipient-camera-ui.mjs','native-recipient-scan-ui.mjs','original-network-fields.mjs',
     'original-journal-validation.mjs','evm-original-read.mjs','legacy-records-ui.mjs','local-transfer-draft.mjs',
     'wallet-client-application.mjs','wallet-client-intake.mjs','wallet-client-intake-ui.mjs','wallet-client-ledger.mjs',
-    'wallet-client-review.mjs','wallet-confirmation-key.mjs','wallet-confirmation-proof.mjs','wallet-main-runtime.mjs','wallet-client-session.mjs',
+    'isolated-loopback-read.mjs','isolated-ledger.mjs','wallet-client-review.mjs','wallet-confirmation-key.mjs','wallet-confirmation-proof.mjs','wallet-main-runtime.mjs','wallet-client-session.mjs',
     'wallet-v4-management.mjs','wallet-v4-management-ui.mjs','wallet-local-inbox.mjs',
     'pq-local-recovery-ui.mjs','pq-local-recovery.mjs','local-wallet-records-ui.mjs','wallet-local-records.mjs','wallet-runtime-readiness.mjs',
     'features/cross-chain/cctp-history.mjs','features/cross-chain/cctp-readonly-recovery.mjs',
@@ -178,7 +179,18 @@ function restoreLockedDependencies(file,scratch,sdk,runtime){
   }
   checkQaSdkBytes(sdk);
 }
-function build(destination,archive,authInputs,nativeInputs,dependencies,currentSDK){
+export function loopbackProfile([config,digest,leaf,leafDigest,...extra]){
+  function original(file,max){
+    if(typeof file!=='string'||!path.isAbsolute(file)||realpathSync.native(file)!==file)throw Error('QA_PUBLIC_INPUT_PATH');
+    const info=lstatSync(file);
+    if(!info.isFile()||info.size>max||info.nlink!==1)throw Error('QA_PUBLIC_INPUT_SIZE');
+    return readFileSync(file);
+  }
+  if(extra.length)throw Error('QA_PUBLIC_INPUT_COUNT');
+  return encodeObservationProfile(original(config,1024),digest,original(leaf,4096),leafDigest);
+}
+
+function build(destination,archive,authInputs,nativeInputs,dependencies,currentSDK,observation){
   const metadata=json(path.join(source,'package.json'));
   assertNativeOnlyPackageProfile(metadata,json(path.join(source,'src/native-only-release-profile.json')));
   const app=path.join(destination,'YNX Wallet Account QA.app','Contents');
@@ -255,10 +267,11 @@ function build(destination,archive,authInputs,nativeInputs,dependencies,currentS
 <key>CFBundleIdentifier</key><string>com.ynxweb4.wallet.accountqa</string>
 <key>CFBundleExecutable</key><string>WalletLocal</string>
 <key>CFBundleShortVersionString</key><string>${metadata.version}</string>
-<key>CFBundleVersion</key><string>${currentSDK?13:nativeInputs?10:2}</string>
+<key>CFBundleVersion</key><string>${currentSDK?14:nativeInputs?10:2}</string>
 </dict></plist>`);
   if(currentSDK){
-    const facts=sealDevelopmentLauncher(app);
+    const facts=sealDevelopmentLauncher(app,observation);
+    console.log('Bound public observation',observation?sha256(observation):'offline');
     verifyQaScope(runtime);checkQaLinks(resources);
     console.log('Local account QA resource seal only',facts);
     return;
@@ -281,6 +294,8 @@ exec "$base/engine/Electron.app/Contents/MacOS/Electron" . '--host-resolver-rule
 if(import.meta.main){
   if(process.platform!=='darwin'||process.arch!=='arm64'||!process.argv[2])throw Error('Expected macOS arm64 and a new output directory');
   const args=process.argv.slice(3);
+  let observation;
+  if(args.at(-5)==='--isolated-observation')observation=loopbackProfile(args.splice(-5).slice(1));
   let dependencies;
   if(args.at(-2)==='--locked-dependencies'){
     dependencies=args.pop();args.pop();
@@ -291,11 +306,12 @@ if(import.meta.main){
     currentSDK=args.pop();args.pop();
     if(!path.isAbsolute(currentSDK))throw Error('Expected the matching Wallet V4 SDK');
   }
+  if(observation&&!currentSDK)throw Error('QA_OBSERVATION_REQUIRES_CURRENT_SDK');
   const archive=args[0]&&!args[0].startsWith('--')?args.shift():electronArchive();
   if(currentSDK&&args.length!==4)throw Error('Wallet current SDK requires a matching base SDK and native inputs');
   if(args.length&&((args.length!==2&&!(args.length===4&&args[2]==='--verified-native'&&path.isAbsolute(args[3])))||args[0]!=='--verified-sdk'||!path.isAbsolute(args[1])))throw Error('Expected --verified-sdk <absolute normal SDK directory> [--verified-native <absolute cohort directory>]');
   // Resolve the existing output parent once, before creating anything.
   // Darwin maps /tmp to /private/tmp. Reject any alias inside the new tree.
   const output=path.resolve(process.argv[2]);
-  build(path.join(realpathSync.native(path.dirname(output)),path.basename(output)),archive,args[1],args[3],dependencies,currentSDK);
+  build(path.join(realpathSync.native(path.dirname(output)),path.basename(output)),archive,args[1],args[3],dependencies,currentSDK,observation);
 }

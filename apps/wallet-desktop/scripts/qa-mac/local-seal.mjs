@@ -10,7 +10,12 @@ function adhocOnly(file){
  ensure(out.status===0&&/^Signature=adhoc$/m.test(out.stderr)&&
      /^TeamIdentifier=not set$/m.test(out.stderr)&&!/^Authority=/m.test(out.stderr));
 }
-export function sealDevelopmentLauncher(contents){
+export function sealDevelopmentLauncher(contents,profile){
+ const observation=[];
+ if(profile!==undefined){
+   ensure(typeof profile==='string'&&profile.length<=7400&&/^YLO1\.[A-Za-z0-9+/=.]+$/.test(profile));
+   observation.push('-DYNX_QA_TEST_OBSERVATION='+JSON.stringify(profile));
+ }
  const bundle=join(contents,'..'),launcher=join(contents,'MacOS/WalletLocal');
  const id=execFileSync('/usr/bin/plutil',['-extract','CFBundleIdentifier','raw','-o','-',join(contents,'Info.plist')],opt).trim();
  ensure(id==='com.ynxweb4.wallet.accountqa'&&process.getuid()>0&&
@@ -27,7 +32,7 @@ export function sealDevelopmentLauncher(contents){
  // Only seal the local copy of verified, linker-ad-hoc Electron input.
  // Deliberately never touch a publisher-signed image or any Wallet addon.
  execFileSync('/usr/bin/xcrun',['clang','-arch','arm64','-Os','-Wall','-Wextra','-Werror',
-   '-mmacosx-version-min=13.0','-fstack-protector-strong',join(import.meta.dirname,'WalletLocal.c'),'-o',launcher],opt);
+   '-mmacosx-version-min=13.0','-fstack-protector-strong',...observation,join(import.meta.dirname,'WalletLocal.c'),'-o',launcher],opt);
  for(const p of [...nested,bundle]){
    execFileSync('/usr/bin/codesign',['--force','--timestamp=none','--sign','-',p],{...opt,stdio:'pipe'});
    adhocOnly(p);

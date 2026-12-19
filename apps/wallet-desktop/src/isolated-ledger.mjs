@@ -1,6 +1,7 @@
 // Explicit local development mode only. Never feeds the spending balance,
 // authorization, signing or submission services.
 import { get } from 'node:http';
+import { isolatedLoopbackRead } from './isolated-loopback-read.mjs';
 import {captureAuthorizationHTTPOriginal} from './original-policy-supplier/operator-policy-original.mjs';
 import {inspectCometOperatorProjection} from './original-policy-supplier/comet-projection.mjs';
 import { inspectCommittedAccountDATA } from './wallet-committed-account-data.mjs';
@@ -36,7 +37,8 @@ function read(port, path) {
 }
 
 export function isolatedLedger(config) {
-  const {port,...pins} = JSON.parse(config);
+  const secure=typeof config==='string'&&config.startsWith('YLO1.')?isolatedLoopbackRead(config):null;
+  const {port,...pins} = JSON.parse(secure?secure.config:config);
   if (!Number.isInteger(port) || port < 38000 || port > 48000 ||
       Object.keys(pins).length !== 3 ||
       !['nativeGenesisHash','cometGenesisSHA256','migrationStateHash'].every(k =>
@@ -57,14 +59,14 @@ export function isolatedLedger(config) {
     // Preserve the independent balance path. Never treat a policy observation
     // as device/current authority. Discard it unless both reads agree exactly.
     const [balance,policy] = await Promise.allSettled([
-      read(port, '/accounts/'+account+'/committed-observation?'+query),
-      review ? read(port, '/accounts/'+account+'/authorization') : null
+      secure ? secure.read(account) : read(port, '/accounts/'+account+'/committed-observation?'+query),
+      review && !secure ? read(port, '/accounts/'+account+'/authorization') : null
     ]);
     current();
     if(balance.status!=='fulfilled')throw unavailable();
     const result = inspectCommittedAccountDATA(balance.value, {owner:account,...pins});
     let registration='unknown';
-    if(review && policy.status==='fulfilled'){
+    if(review && !secure && policy.status==='fulfilled'){
       try{
         const body=captureAuthorizationHTTPOriginal(policy.value.text).body;
         const view=inspectCometOperatorProjection(body,account,pins.nativeGenesisHash);

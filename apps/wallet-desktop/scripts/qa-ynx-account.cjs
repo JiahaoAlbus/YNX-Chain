@@ -33,6 +33,8 @@ const verifyRemoval=process.argv.includes('--verify-removal');
 let savedPermission,selectedAccount;
 const retired='https://retired.invalid';
 const compareRegistration=process.argv.includes('--verify-registration');
+const sealedIndex=process.argv.indexOf('--sealed-observation');
+const fromThirteen=process.argv.includes('--from-build-thirteen');
 const previousIndex=process.argv.indexOf('--upgrade-from');
 const previous=previousIndex===-1?null:fs.realpathSync(process.argv[previousIndex+1]);
 if(previous){
@@ -41,6 +43,8 @@ if(previous){
   const fromTen=process.argv.includes('--from-build-ten');
   const fromEleven=process.argv.includes('--from-build-eleven');
   const fromTwelve=process.argv.includes('--from-build-twelve');
+  if(fromThirteen)assert.ok(!fromTwelve&&!fromNine&&!fromTen&&!fromEleven&&!process.argv.includes('--from-build-eight')&&
+    embeddedInbox&&pairRun&&compareRegistration&&intakeRun&&verifyRemoval&&reviewExport&&process.env.YNX_QA_REQUIRE_NATIVE==='1');
   if(fromTwelve)assert.ok(!fromNine&&!fromTen&&!fromEleven&&!process.argv.includes('--from-build-eight')&&embeddedInbox&&
     pairRun&&compareRegistration&&intakeRun&&verifyRemoval&&reviewExport&&process.env.YNX_QA_REQUIRE_NATIVE==='1');
   if(fromEleven)assert.ok(!fromNine&&!fromTen&&embeddedInbox&&pairRun&&compareRegistration&&process.env.YNX_QA_REQUIRE_NATIVE==='1');
@@ -49,7 +53,7 @@ if(previous){
   const fromEight=process.argv.includes('--from-build-eight');
   if(fromEight)assert.ok(pairRun&&compareRegistration&&verifyRemoval&&process.env.YNX_QA_REQUIRE_NATIVE==='1');
   const oldMain=path.join(previous,'Contents/Resources/apps/wallet-desktop/src/main.mjs');
-  assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(oldMain)).digest('hex'),fromTwelve?'99f441aaf134faa95c28c3b0164846f6b2fd0755680f448bcd898c8f8747f7e0':fromEleven?'0d59819fbad35b0e68908af07543f82fcb3cfcfd8be32b70e13b5fd23a3c745b':fromTen?'52384e1f3985fd30caee3a7778bcb66ecca7a6653b9b9c6395ec08fef32c2ed3':fromNine?'ae519d67c5eb6762e8cc33582bad488e00219880956096fbbcad6bcd6edc210f':fromEight?'34f09a64e07a50e9d225582f1731e31b790d7f28d20df2b6eeb2040f21dae40a':process.env.YNX_QA_REQUIRE_NATIVE==='1'?
+  assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(oldMain)).digest('hex'),fromThirteen?'096897c43e4d3e4783b3029c3364a6115c000c68c6dc4d22a03556734b7caa93':fromTwelve?'99f441aaf134faa95c28c3b0164846f6b2fd0755680f448bcd898c8f8747f7e0':fromEleven?'0d59819fbad35b0e68908af07543f82fcb3cfcfd8be32b70e13b5fd23a3c745b':fromTen?'52384e1f3985fd30caee3a7778bcb66ecca7a6653b9b9c6395ec08fef32c2ed3':fromNine?'ae519d67c5eb6762e8cc33582bad488e00219880956096fbbcad6bcd6edc210f':fromEight?'34f09a64e07a50e9d225582f1731e31b790d7f28d20df2b6eeb2040f21dae40a':process.env.YNX_QA_REQUIRE_NATIVE==='1'?
     (pairRun&&compareRegistration?'15049b007931a49bebbc82d466eae7b72d02f4704d1bb0516a450eaf00dc18a8':pairRun?'8b9a242f4f38f924296bbc2306fd4bdbc0ee33ac8c9e12ecf37ca3ac45537886':'f7821696603647e323fead3747fba7fb1e3522196175cd281891fcb4dbf18cf5'):'5a410335cee1335052a264f47975466608cbd8d75053219d742f04fb660ea7d2');
 }
 const homes=[0,1].map(()=>fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'ynx-local-account-')));
@@ -212,18 +216,27 @@ async function exercise(mode){
       await click('[data-close="local-payments-sheet"]');
     };
     const receive=async(absent=false)=>{
-    await click('[data-view="overview"]');if(lab)await click('#refresh-balance');
+    await click('[data-view="overview"]');
+    if(lab?.sealed){
+      const label=await page.locator('#balance-status').textContent();
+      assert.ok(!label.includes('1000 YNXT'));
+    }
+    if(lab)await click('#refresh-balance');
     const checkIsolated=async()=>{
       await page.waitForFunction(absent=>{
         const label=document.getElementById('balance-status').textContent;
-        return /Local test only/.test(label) && (absent ? label.includes('Account absent') && !label.includes('YNXT') : label.includes('1000 YNXT · nonce 0')) &&
+        return /Local test only|本机测试链 · 只读/.test(label) && (absent ? /Account absent|该高度未收录此账户/.test(label) && !label.includes('YNXT') : label.includes('1000 YNXT · nonce 0')) &&
           ['balance-value','asset-balance'].every(id=>document.getElementById(id).textContent==='—');
       },absent,{timeout:12000});
       console.log(mode,absent?'absent (not zero)':'1000 test YNXT, nonce 0', 'non-spendable observation');
     };
     if(lab){
+      if(lab.sealed)absent=true; // new desktop identities were never funded on this pre-existing Android ledger
       await checkIsolated();
-      if(mode==='restore'){
+      if(lab.sealed&&process.env.YNX_OBSERVATION_EVIDENCE&&mode==='cold'&&!checkOnly){
+        await page.screenshot({path:process.env.YNX_OBSERVATION_EVIDENCE});
+      }
+      if(mode==='restore'&&!lab.sealed){
         await lab.offline();
         await click('#refresh-balance');
         await page.waitForFunction(()=>/unavailable|不可用|无法|暂时|失败/.test(document.getElementById('balance-status').textContent));
@@ -386,7 +399,7 @@ async function exercise(mode){
               assert.ok(await page.locator('#client-action').isHidden());
               assert.equal(fs.readdirSync(path.join(profiles[index],'isolated-received-v1')).length,1);
               console.log('Stopped only the embedded inbox, original retained.');
-              if(process.argv.includes('--from-build-twelve')){
+              if(fromThirteen||process.argv.includes('--from-build-twelve')){
                 step='cold offline registration comparison';
                 const source=path.join(home,'application.ynxreview');
                 assert.ok(fs.readFileSync(source).equals(originalPacket));
@@ -532,7 +545,24 @@ async function exercise(mode){
       await click('#desktop-unlock');await password(false);
       assert.ok((await receive())===first);
       console.log('account switch A -> B -> A: distinct decoded QR, restored original, no offline zero');
-      if(lab){
+      if(lab?.sealed){
+        step='Android receipt QR in installed desktop';
+        const file=process.argv[sealedIndex+5],expected=process.argv[sealedIndex+6];
+        assert.match(expected,/^ynx1[a-z0-9]{38}$/);
+        await click('#open-send');await click('#scan-recipient');
+        await page.locator('#recipient-qr-file').setInputFiles({name:'android.png',mimeType:'image/png',buffer:fs.readFileSync(file)});
+        await page.waitForFunction(expected=>document.querySelector('#transfer-to').value===expected,expected,{timeout:7000});
+        assert.equal(await page.locator('#transfer-amount').inputValue(),'');
+        assert.equal(await page.locator('#confirm-transfer').isVisible(),false);
+        await fill('#transfer-amount','5');await click('#prepare-transfer');
+        await page.waitForFunction(expected=>{
+          const text=document.querySelector('#transfer-result').textContent;
+          return text.includes(expected)&&/Sender absent|没有该付款账户/.test(text)&&/Not signed or sent|未签名，未发送/.test(text);
+        },expected,{timeout:8000});
+        if(process.env.YNX_SCAN_EVIDENCE)await page.screenshot({path:process.env.YNX_SCAN_EVIDENCE});
+        await click('[data-close="send-sheet"]');
+        console.log('Read Android YNX QR on original app, exact recipient and empty amount. Sender absent, no authorization.');
+      }else if(lab){
         step='selected A actual balance review';
         await click('#open-send');
         await click('#scan-recipient');
@@ -594,7 +624,7 @@ async function exercise(mode){
     }
     if(process.env.YNX_QA_REQUIRE_MANIFEST==='1'){
       const {verifyInstalledAuthClosure,verifyWalletClientAuthClosure}=await import('./install-wallet-auth-closure.mjs');
-      const verify=reviewExport?(await import('./auth-service/delta/current-device/closure.mjs')).verifyWalletCurrentAuthClosure:
+      const verify=reviewExport||sealedIndex!==-1?(await import('./auth-service/delta/current-device/closure.mjs')).verifyWalletCurrentAuthClosure:
         intakeRun?verifyWalletClientAuthClosure:verifyInstalledAuthClosure;
       console.log('Installed Auth runtime',verify(sdk));
     }
@@ -608,6 +638,17 @@ async function exercise(mode){
     savedPermission=new FilePermissionStore(path.join(profiles[0],'wallet-permissions-v1.json'));
     assert.deepEqual(await savedPermission.localAccountGrants(selectedAccount,()=>{}),[]);
     await savedPermission.grantAccount(retired,selectedAccount,new Date().toISOString());
+  }
+  if(sealedIndex!==-1){
+    assert.ok(bundle&&!lab&&bind===-1&&process.argv[4]!=='--lab'&&!process.argv.includes('--run-bound'));
+    const {loopbackProfile}=await import('./build-local-account-qa.mjs');
+    const config=loopbackProfile(process.argv.slice(sealedIndex+1,sealedIndex+5));
+    const prefix=Buffer.from('YNX_WALLET_LOCAL_LEDGER=');
+    const launch=fs.readFileSync(path.join(bundle,'Contents/MacOS/WalletLocal'));
+    assert.ok(launch.indexOf(prefix)>=0&&launch.indexOf(prefix)===launch.lastIndexOf(prefix));
+    assert.ok(launch.includes(Buffer.from('YNX_WALLET_LOCAL_LEDGER='+config+'\0')));
+    console.log('Matched sealed observation and independent ledger/leaf. No operator credentials.');
+    lab=Object.freeze({config,sealed:true,stop:async()=>{}});
   }
   if(process.argv[4]==='--lab'){
     step='lab startup';

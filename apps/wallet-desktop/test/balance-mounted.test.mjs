@@ -10,6 +10,37 @@ const source=await readFile(process.env.YNX_BALANCE_SOURCE??new URL("../src/rend
 const html=await readFile(new URL("../src/index.html",import.meta.url),"utf8");
 const account="0x"+"1".repeat(40),other="0x"+"2".repeat(40);
 const good=(selected=account,formatted="25")=>({ok:true,value:{account:selected,formatted,unit:formatted.includes(".")?"wei":"whole-YNXT",checkedAt:"2026-10-03T00:00:00Z",transferEnabled:false}});
+test('sealed Wallet observation is opted into for each account, never a spendable amount',async()=>{
+  const h=harness(),c=h.context;
+  c.window.ynxWallet.localAccountQA=true;
+  c.window.ynxWallet.localLedger=true;
+  c.document.documentElement={lang:"zh-Hans"};
+  c.keyState={locked:false,authenticating:false};
+  await c.refreshAssets();
+  assert.equal(h.requests.length,0);
+  assert.match(h.get('#balance-status').textContent,/点刷新/);
+  const result={ok:true,value:{kind:'isolated-ledger',account,transferEnabled:false,observation:{
+    owner:account,stateHeight:'41',balance:'1000',nonce:'0',accountAbsent:false,accountAuthorized:false,
+    independentFinality:false,sourceAdmission:false}}};
+  const read=c.requestBalanceFromHome(); h.requests[0].resolve(result); await read;
+  assert.match(h.get('#balance-status').textContent,/1000 YNXT · nonce 0/);
+  for(const k of ['#balance-value','#asset-balance'])assert.equal(h.get(k).textContent,'—');
+  const old=c.requestBalanceFromHome();
+  c.clearAssetBalance();c.activeAccount='0x'+'3'.repeat(40);
+  h.requests[1].resolve(result);await old;
+  await c.refreshAssets();
+  assert.equal(h.requests.length,2);
+  assert.doesNotMatch(h.get('#balance-status').textContent,/1000/);
+  c.keyState.locked=true;
+  await c.requestBalanceFromHome();assert.equal(h.requests.length,2);
+  c.keyState.locked=false;c.activeAccount=account;c.clearAssetBalance();c.document.documentElement.lang='en';
+  await c.refreshAssets();assert.equal(h.requests.length,2);
+  const absent=c.requestBalanceFromHome();
+  h.requests[2].resolve({ok:true,value:{...result.value,observation:{...result.value.observation,accountAbsent:true,balance:null,nonce:null}}});
+  await absent;
+  assert.match(h.get('#balance-status').textContent,/Account absent/);
+  assert.doesNotMatch(h.get('#balance-status').textContent,/YNXT/);
+});
 function harness(){
   const ids=new Set([...html.matchAll(/id="([^"]+)"/g)].map(m=>m[1])),nodes=new Map(),requests=[];
   const get=selector=>{assert.ok(ids.has(selector.slice(1)),selector);if(!nodes.has(selector))nodes.set(selector,{textContent:["#balance-value","#asset-balance"].includes(selector)?"—":"",value:"",hidden:false,disabled:false,open:false,close(){this.open=false},replaceChildren(){},addEventListener(){}});return nodes.get(selector)};

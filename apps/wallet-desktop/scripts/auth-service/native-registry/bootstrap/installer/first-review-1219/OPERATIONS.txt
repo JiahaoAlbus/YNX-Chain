@@ -1,0 +1,42 @@
+YNX Wallet　首次托管复核单
+仅供 macOS 隔离测试的操作人现场核对。请勿填写密码、密钥、身份号码或客户资料。此表不能用于签发，也不生成授权文件。
+
+一、本次只做公开核对
+
+□ 机主确认使用独立隔离环境和无价值测试资产。确认是否为已有部署的恢复或升级。
+□ 明确经授权的管理角色，先核本人是否具备适用的权限与独立性。由登记责任方独立确认信任根和原四方公钥来源。由系统管理员核机器、程序完整性、账户隔离和系统钥匙串权限。两者均不得由申请程序代选。原业务审批人仍须另行审阅每次真实业务。
+□ 核原计划所需的密钥保护等级。系统钥匙串中原 AES 包裹密钥及原双签私钥状态未查询。产品要求的批准和不可导出条件不能凭账户数量、候选包签名或测试图满足。第一次受控托管须按原方案创建首份密文，恢复只许使用原密文和原包裹密钥。
+□ 无法核清旧历史、权限控制、申请人与审核方的独立性或原材料来源时，保持待核。将差异交给原管理者，本工具不批准首用，不分配服务账号，不申请权限。
+
+二、可复核的输入
+
+公开 PLAN 的两个摘要见 OBSERVATION.json 中 finalPlan、devicePlan，分别来自 first-operator/plan.mjs 的 review 和 isolated-operator/device.mjs 的 sourcePlan。宿主使用独立 arm64 Node 26.7.0 / OpenSSL 3.6.4，候选源基于 macOS 27.2。须从可信渠道独立取得 SHA256SUMS 的 SHA-256，再在本目录运行 /usr/bin/shasum -a 256 -c SHA256SUMS。文件一致仅说明副本完整。不要直接把清单当作授信依据。
+
+第一组使用原 12d9920c… SDK 与 4e306d5c… 发布树进行首次托管，原授权用途 product-session-device-registered-finalization-source-v4。该历史材料中 Build 10 的 accountqa 应用标识与所需 com.ynxweb4.wallet.macos 不一致。此项不判断当前安装版，必须另核其真实包、最终路径及准入。第二组使用独立的 ed7c601f… 服务树，授权用途 product-session-device-source-v4，不能替代第一组。旧 developer/macOS 发布者 Ed25519 角色也不能签发这些 Wallet 客户端角色。
+
+三、如何只启动第一次合法核对
+
+在已核实的原 installer 目录，用同版、独立核实的 N 运行以下只读核对。JOINT 为已审联合输出。REQUEST 为原负责人提供的 SDK 规范 JSON，未创建原申请时不要执行 layout。PIN 必须是另行取得的 REQUEST 原始字节摘要。OUT 为普通审核员独占 0700 目录中从未存在的新路径。不填写生产凭据，不在 shell 传密钥，不使用提权。以下命令不启动密钥托管、签发或交易。
+
+    review_wallet() {
+      env -i HOME=/var/empty PATH=/usr/bin:/bin "$N" --no-addons --no-global-search-paths --disable-sigusr1 "$@"
+    }
+    review_wallet first-review.mjs layout "$JOINT" "$REQUEST" "$PIN" "$OUT"
+
+REQUEST 的正式字段见 FIRST-REVIEW.md。原 root、profile、current 每一项都需要独立的公开 owner、已有原 operation 和 keyVersion，设备 subject 提供其公开 owner、pkA 和 pkB。四个 owner 不能相同，三个原操作不得复用。仅使用原窗口，过期不延长。不要根据本表编造账号或操作号。layout 输出仅供核对，不代表用户已批准。
+
+四、在公开核对之后
+
+原管理员核验并完成首组三个非登录账户和各自同名组的隔离。用户 ID 与组 ID 依次为 481、482、483，确认真实系统生成的全部 GeneratedUID、无附属组、系统目录、ACL、口令策略和签封程序。先审齐三组原审批与选择，不要拆成逐次临时配置。原保护管理程序只在独立批准后按原对应身份完成一次 seal-first-pair，不能在 Wallet 或终端手工启动。后续另核 484、485，专用于日常设备的 profile 和 current，共用同一个原登记根。部署要求见 first-operator/README.md 与 isolated-operator/README.md。首次密文托管、对外签发、四方链上登记、应用准入及交易授权是分开的核对项。
+
+五、中断后怎样查原结果
+
+保留 FIRST-USE、原始申请与审批、同一目录的 intent、A/B 密文、公开 proposal 和原服务输出。不要替换、移动、补写或清空。正常令牌、私钥、密文、输出和现场记录均不得发回聊天。
+
+1. 已留存首组某一角色的原输出时，原复核人在上述环境下按 first-operator/README.md 的原件要求运行如下命令。CUSTODY、Q 是同版托管包和运行包的审核目录，RECORD 与 RECORD_PIN 为原安装审核材料及其独立摘要。ROLE 为原 root、profile、current 中的一项，ANSWER 与 ANSWER_PIN 为原始输出（包括末尾换行）及其独立摘要，RESULT 应为新的私有输出文件。
+
+    review_wallet first-operator/status.mjs "$JOINT" "$CUSTODY" "$Q" "$REQUEST" "$RECORD" "$RECORD_PIN" "$ROLE" "$ANSWER" "$ANSWER_PIN" "$RESULT"
+
+2. status 只核原报告。原受权角色按原流程使用 export-original.mjs 核首次提案。若已另行部署并核准 original.mjs，可由原身份使用 recover 及原独立审批摘要和 proposalSHA256 只读核对。到期历史不能恢复当前授权。
+3. 若已进入 Device 签发阶段，使用原选择的 read-issuer 路径按同一 marker 查原终态，见 delta/current-device/issuer-install/README.md。不要把首次提案与已签原件混用。签名原件也不能证明已经付款。
+4. 无原输出或缺独立摘要、旧目录损坏、领取后无终态、角色不符、任何不确定均保留 UNKNOWN。不得从现存文件抄取自报摘要作为独立批准，不删 FIRST-USE，不换操作号，不再申请签名。
