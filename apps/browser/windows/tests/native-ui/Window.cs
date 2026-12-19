@@ -330,9 +330,10 @@ sealed partial class Probe
             MustBeAbsent(Path.Combine(profile, "state.json"));
             firstLaunch = start;
         }
+        else restartLaunch = start;
     }
 
-    long firstLaunch;
+    long firstLaunch, restartLaunch;
 
     void ColdEntry()
     {
@@ -349,7 +350,18 @@ sealed partial class Probe
         Metric("firstInputAcceptedMs", checkedAt - firstLaunch);
         Metric("firstInputRoundTripMs", checkedAt - before);
         Metric("draftObservedWhileStarting", Label("Security").StartsWith("Starting WebView2", StringComparison.Ordinal));
-        Wait(() => Label("Security") == "Ready", "ColdWebView2NotReady", 24000, 50);
+        bool preparing = false;
+        Wait(() =>
+        {
+            string status = Label("Security");
+            if (!preparing && status == "Starting WebView2… Preparing the tab.")
+            {
+                preparing = true;
+                Metric("firstControllerPhaseObservedMs", watch.ElapsedMilliseconds - firstLaunch);
+            }
+            return status == "Ready";
+        }, "ColdWebView2NotReady", 24000, 50);
+        Metric("controllerPhaseObserved", preparing);
         Metric("firstEngineReadyObservedMs", watch.ElapsedMilliseconds - firstLaunch);
         Require(Address() == Query && Label("Identity") == "Standard · New tab", "ColdDraftLost");
         MustBeAbsent(Path.Combine(profile, "state.json"));

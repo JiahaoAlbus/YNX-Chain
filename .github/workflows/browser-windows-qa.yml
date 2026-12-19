@@ -51,6 +51,7 @@ jobs:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
           YNX_WINDOWS_QA_DISPOSABLE: '1'
           YNX_WINDOWS_QA_EDGE_COMPARE: '1'
+          YNX_WINDOWS_QA_DEFERRED_RESTORE: '1'
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'ynx-win'
           dotnet "$root/test/NativeUi.dll" --bundle "$root/extracted" --output "$root/observations" --timeout-seconds 360

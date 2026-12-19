@@ -16,11 +16,17 @@ namespace YNXBrowser.Windows;
 public partial class MainWindow : Window
 {
     record TabState(Guid Id, string Url, string Title, bool Private);
-    enum EngineState { Starting, Available, Failed }
-    sealed class RuntimeTab(TabState state, WebView2 view)
+    enum EngineState { Starting, Available, Failed, Deferred }
+    sealed class RuntimeTab(TabState state)
     {
         public TabState State = state;
-        public WebView2 View = view;
+        public WebView2? CreatedView;
+        public WebView2 View => CreatedView ?? throw new InvalidOperationException("No attached WebView.");
+        public Task Startup = Task.CompletedTask;
+        // Stored addresses are never live page identity or an instruction
+        // to create a background controller for every tab in the session.
+        public TabState? Saved;
+        public bool ResumeOnSelection;
         public EngineState Engine;
         public bool RendererStopped;
         public readonly HashSet<Action> PendingWindows = [];
@@ -52,7 +58,7 @@ public partial class MainWindow : Window
     SearchChoice? Selection => active?.State.Private == true ? active.PrivateSearch : ordinarySearch;
     Task<CoreWebView2Environment>? ordinaryEnvironment;
     RuntimeTab? active;
-    bool refreshing, restoring, recoverySnapshotReady, clearing, closedWindow, preserveUnreadRecovery;
+    bool refreshing, sessionStarted, restoring, recoverySnapshotReady, clearing, closedWindow, preserveUnreadRecovery;
     bool updatingAddress, updatingEngine;
     long lifecycleGeneration, focusGeneration;
     readonly HashSet<Action> downloadObservers = [];
@@ -61,7 +67,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 3 · WebView2";
+        Title = "YNX Browser · Windows QA 4 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -171,7 +177,7 @@ public partial class MainWindow : Window
         }
     }
 
-    async Task Open(string url, bool privacy, TabState? restored = null)
+    async Task Open(string url, bool privacy)
     {
         if (closedWindow || clearing)
             return;
@@ -180,51 +186,50 @@ public partial class MainWindow : Window
             Security.Text = AddressPolicy.HasOnion(url) ? AddressPolicy.OnionWarning : "This address is unavailable in the ordinary browser.";
             return;
         }
-        var id = restored?.Id ?? Guid.NewGuid();
-        var runtime = new RuntimeTab(restored ?? new(id, AddressPolicy.Blank, privacy ? "Private tab" : "New tab", privacy), NewView())
+        var id = Guid.NewGuid();
+        var runtime = new RuntimeTab(new(id, AddressPolicy.Blank, privacy ? "Private tab" : "New tab", privacy))
         {
             PrivateSearch = privacy ? ordinarySearch : null,
             Status = privacy ? "InPrivate · separate local profile, ordinary Internet connection" : "Ready"
         };
-        if (!privacy && restored == null && url == AddressPolicy.Blank)
+        if (!privacy && url == AddressPolicy.Blank)
         {
             // Publish a real, editable local tab before WebView2's first awaited call.
-            // Never show a private tab or a restored page before validating its profile.
+            // Never attach web content before validating its profile.
+            if (active == null && all.Count == 0 && Address.Text.Length != 0)
+                runtime.Draft = Address.Text;
             all.Add(runtime);
             runtime.Status = Starting;
             Show(id);
-            FocusAddress(this, new());
-            await StartLocalTab(runtime);
+            if (runtime.Draft == null) FocusAddress(this, new());
+            runtime.Startup = StartLocalTab(runtime);
+            await runtime.Startup;
             return;
         }
         var generation = lifecycleGeneration;
-        var view = runtime.View;
         try
         {
             await Attach(runtime, () => !closedWindow && !clearing && generation == lifecycleGeneration);
             if (runtime.Engine != EngineState.Available)
             {
-                RetireView(view, privacy);
+                Retire(runtime);
                 return;
             }
         }
         catch
         {
-            RetireView(view, privacy);
+            Retire(runtime);
             throw;
         }
         all.Add(runtime);
-        // A delayed restore must never take focus from a draft or a private
-        // tab the user has already opened. Keep later restored views attached.
-        if (restored != null && active != null) Refresh();
-        else Show(id);
+        Show(id);
         if (url != AddressPolicy.Blank)
         {
-            try { view.CoreWebView2.Navigate(url); }
+            try { runtime.View.CoreWebView2.Navigate(url); }
             catch
             {
                 all.Remove(runtime);
-                RetireView(view, privacy);
+                Retire(runtime);
                 if (active == runtime) active = null;
                 if (all.Count > 0) Show((active ?? all[^1]).State.Id);
                 else Refresh();
@@ -236,6 +241,8 @@ public partial class MainWindow : Window
     }
 
     const string Starting = "Starting WebView2… You can type now.";
+    const string Preparing = "Starting WebView2… Preparing the tab.";
+    const string Paused = "Saved address paused. Press Enter to open it.";
     const string Waiting = "Opening when WebView2 is ready… Edit or press Stop to cancel.";
 
     static WebView2 NewView()
@@ -245,11 +252,32 @@ public partial class MainWindow : Window
         return view;
     }
 
-    void CancelWaiting(RuntimeTab? tab)
+    void CancelWaiting(RuntimeTab? tab, bool cancelRestore = true)
     {
-        if (tab?.WaitingTarget == null) return;
+        if (tab == null) return;
+        if (cancelRestore && tab.ResumeOnSelection)
+        {
+            tab.ResumeOnSelection = false;
+            SetStatus(tab, Paused);
+        }
+        if (tab.WaitingTarget == null) return;
         tab.WaitingTarget = null;
-        if (tab.Status == Waiting) SetStatus(tab, Starting);
+        if (tab.Status == Waiting) SetStatus(tab, tab.Saved == null ? Starting : Paused);
+    }
+
+    void ResumeIfSelected(RuntimeTab tab)
+    {
+        if (!tab.ResumeOnSelection || tab.Saved is not { } saved || tab.Engine != EngineState.Available ||
+            tab.State.Private || saved.Private || tab != active || closedWindow || clearing || tab.Draft != null ||
+            !pendingRestore.TryGetValue(tab.State.Id, out var pending) || pending != saved) return;
+        tab.ResumeOnSelection = false; // consume before callbacks, even if Navigate throws
+        if (!AddressPolicy.IsWeb(saved.Url))
+        {
+            SetStatus(tab, "This saved address is unavailable in the ordinary browser.");
+            return;
+        }
+        SetStatus(tab, "Loading saved page…");
+        ExplicitNavigation(tab, () => tab.View.CoreWebView2.Navigate(saved.Url));
     }
 
     async Task StartLocalTab(RuntimeTab tab)
@@ -260,6 +288,11 @@ public partial class MainWindow : Window
         // runtime loader. Both creation and callbacks stay on its UI thread.
         await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
         if (!Live()) return;
+        if (active != tab && tab.ResumeOnSelection)
+        {
+            tab.Engine = EngineState.Deferred;
+            return;
+        }
         try { await Attach(tab, Live); }
         catch
         {
@@ -268,33 +301,52 @@ public partial class MainWindow : Window
             if (!Live()) return;
             tab.WaitingTarget = null;
             tab.Engine = EngineState.Failed;
-            RetireView(tab.View, false);
+            tab.ResumeOnSelection = false;
+            Retire(tab);
             SetStatus(tab, "WebView2 could not start. Check the runtime and press Enter to retry.");
             return;
         }
         if (!Live()) return;
         var target = tab.WaitingTarget;
         tab.WaitingTarget = null;
-        if (tab.Status is Starting or Waiting)
+        if (tab.Status is Starting or Preparing or Waiting)
         {
             tab.Status = "Ready";
-            if (active == tab && Selection != null && (Security.Text is Starting or Waiting))
+            if (active == tab && Selection != null && (Security.Text is Starting or Preparing or Waiting))
                 Security.Text = tab.Status;
         }
         if (target != null && active == tab && !clearing)
             NavigateSubmitted(tab, target);
+        else ResumeIfSelected(tab);
     }
 
     async Task Attach(RuntimeTab runtime, Func<bool> live, CoreWebView2Environment? popupEnvironment = null)
     {
         var privacy = runtime.State.Private;
         var id = runtime.State.Id;
-        var view = runtime.View;
         var folder = privacy ? Path.Combine(Path.GetTempPath(), "ynx-private", id.ToString("N")) : null;
-        var env = privacy ? await CoreWebView2Environment.CreateAsync(userDataFolder: folder)
-            : popupEnvironment ?? await GetStandardEnvironment();
+        // Start the runtime first. Build its WPF host while the async environment
+        // request is in flight, after the local UI has had a chance to paint.
+        var environment = privacy ? CoreWebView2Environment.CreateAsync(userDataFolder: folder)
+            : popupEnvironment == null ? GetStandardEnvironment() : Task.FromResult(popupEnvironment);
+        WebView2 view;
+        try
+        {
+            view = runtime.CreatedView = NewView();
+            ViewHost.Children.Add(view);
+        }
+        catch
+        {
+            try { await environment; } catch { }
+            throw;
+        }
+        var env = await environment;
         if (!live()) return;
-        ViewHost.Children.Add(view);
+        if (!privacy && runtime.Status == Starting)
+        {
+            runtime.Status = Preparing;
+            if (active == runtime && Security.Text == Starting) Security.Text = Preparing;
+        }
         if (privacy)
         {
             var options = env.CreateCoreWebView2ControllerOptions();
@@ -347,6 +399,7 @@ public partial class MainWindow : Window
             var source = view.CoreWebView2.Source;
             if (!AddressPolicy.CanOpen(source))
                 return;
+            if (source != AddressPolicy.Blank) runtime.Saved = null;
             runtime.State = runtime.State with { Url = source };
             if (active == runtime)
                 Present(runtime);
@@ -360,6 +413,7 @@ public partial class MainWindow : Window
             var source = view.CoreWebView2.Source;
             if (!AddressPolicy.CanOpen(source))
                 return;
+            if (source != AddressPolicy.Blank) runtime.Saved = null;
             if (e.IsSuccess) runtime.RendererStopped = false;
             string title = view.CoreWebView2.DocumentTitle;
             runtime.State = runtime.State with
@@ -470,7 +524,7 @@ public partial class MainWindow : Window
             { if (Live()) SetStatus(source, "The page could not finish opening its window."); }
             var abandoned = preparing;
             preparing = null;
-            if (abandoned != null) RetireView(abandoned.View, privacy);
+            if (abandoned != null) Retire(abandoned);
         }
         void Abort()
         {
@@ -495,7 +549,7 @@ public partial class MainWindow : Window
             if (opener.Profile.IsInPrivateModeEnabled != privacy)
                 throw new InvalidOperationException("The opening tab's profile changed.");
             var tab = preparing = new RuntimeTab(new(Guid.NewGuid(), AddressPolicy.Blank,
-                privacy ? "Private tab" : "New tab", privacy), NewView())
+                privacy ? "Private tab" : "New tab", privacy))
             {
                 PrivateSearch = privacy ? source.PrivateSearch : null,
                 Status = privacy ? "InPrivate · separate local profile, ordinary Internet connection" : "Ready"
@@ -543,10 +597,12 @@ public partial class MainWindow : Window
         }
     }
 
-    void RetireView(WebView2 view, bool privacy)
+    void Retire(RuntimeTab tab)
     {
+        if (tab.CreatedView is not { } view) return;
+        tab.CreatedView = null;
         ViewHost.Children.Remove(view);
-        if (privacy)
+        if (tab.State.Private)
         {
             try
             {
@@ -567,13 +623,21 @@ public partial class MainWindow : Window
         {
             focusGeneration++;
             CancelCustom(this, new());
-            CancelWaiting(active);
-            if (active != null && active.Engine != EngineState.Failed) active.View.Visibility = Visibility.Hidden;
+            CancelWaiting(active, cancelRestore: false);
+            if (active?.Engine == EngineState.Available) active.View.Visibility = Visibility.Hidden;
             active = item;
+        }
+        bool start = item.Engine == EngineState.Deferred && !closedWindow && !clearing;
+        if (start)
+        {
+            item.Engine = EngineState.Starting;
+            item.Status = Starting;
         }
         Refresh();
         SelectEngine();
         Present(item);
+        if (start) item.Startup = StartLocalTab(item);
+        else ResumeIfSelected(item);
     }
 
     void Present(RuntimeTab item)
@@ -585,11 +649,12 @@ public partial class MainWindow : Window
         Welcome.Visibility = blank ? Visibility.Visible : Visibility.Collapsed;
         WelcomeText.Text = item.State.Private
             ? "InPrivate uses a separate local profile. It does not route traffic through Tor or Nym."
+            : item.Saved != null ? "This is a saved address. Press Stop to cancel a pending page or Enter to open the address."
             : "Type a web address or search phrase above. A new tab sends no search request.";
-        string site = blank ? "New tab" : new Uri(item.State.Url).IdnHost;
+        string site = !blank ? new Uri(item.State.Url).IdnHost : item.Saved != null ? "Saved tab" : "New tab";
         Identity.Text = (item.State.Private ? "InPrivate · " : "Standard · ") + site;
         Security.Text = Selection is null ? "Unknown search setting. Choose a provider before searching." : item.Status;
-        string text = item.Draft ?? (blank ? "" : item.State.Url);
+        string text = item.Draft ?? item.Saved?.Url ?? (blank ? "" : item.State.Url);
         if (Address.Text == text) return;
         updatingAddress = true;
         try { Address.Text = text; }
@@ -601,7 +666,7 @@ public partial class MainWindow : Window
         if (updatingAddress || active == null) return;
         CancelWaiting(active);
         focusGeneration++;
-        string original = active.State.Url == AddressPolicy.Blank ? "" : active.State.Url;
+        string original = active.Saved?.Url ?? (active.State.Url == AddressPolicy.Blank ? "" : active.State.Url);
         active.Draft = Address.Text == original ? null : Address.Text;
     }
 
@@ -621,8 +686,7 @@ public partial class MainWindow : Window
             while (tabTitles.Count > all.Count) tabTitles.RemoveAt(tabTitles.Count - 1);
             for (int i = 0; i < all.Count; i++)
             {
-                var state = all[i].State;
-                string title = state.Private ? "InPrivate · " + state.Title : state.Title;
+                string title = TabTitle(all[i]);
                 if (i == tabTitles.Count) tabTitles.Add(title);
                 else if (tabTitles[i] != title) tabTitles[i] = title;
             }
@@ -631,11 +695,14 @@ public partial class MainWindow : Window
         }
         finally { refreshing = false; }
     }
+    static string TabTitle(RuntimeTab tab) => tab.State.Private ? "InPrivate · " + tab.State.Title
+        : tab.Saved != null ? "Saved · " + tab.State.Title : tab.State.Title;
+
     void UpdateTitle(RuntimeTab tab)
     {
         int index = all.IndexOf(tab);
         if (index < 0 || index >= tabTitles.Count) return;
-        string title = tab.State.Private ? "InPrivate · " + tab.State.Title : tab.State.Title;
+        string title = TabTitle(tab);
         if (tabTitles[index] == title) return;
         refreshing = true;
         try
@@ -666,10 +733,21 @@ public partial class MainWindow : Window
         }
         return JsonSerializer.Deserialize<List<TabState>>(data, new JsonSerializerOptions { UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow }) ?? throw new JsonException("Unknown recovery format");
     }
+    static async Task<List<TabState>> ReadSavedSession(string path)
+    {
+        string text = await File.ReadAllTextAsync(path).ConfigureAwait(false);
+        var values = ReadRecoveryRecords(text);
+        if (values.Any(x => x is null || x.Id == Guid.Empty || string.IsNullOrWhiteSpace(x.Url) || x.Title is null) ||
+            values.Select(x => x.Id).Distinct().Count() != values.Count)
+            throw new JsonException("Unknown recovery records");
+        return values;
+    }
+
     async Task Restore()
     {
-        if (restoring || clearing || closedWindow)
+        if (sessionStarted || clearing || closedWindow)
             return;
+        sessionStarted = true;
         var generation = lifecycleGeneration;
         restoring = true;
         recoverySnapshotReady = false;
@@ -678,28 +756,42 @@ public partial class MainWindow : Window
             List<TabState> values;
             try
             {
-                values = ReadRecoveryRecords(await File.ReadAllTextAsync(state));
+                values = await ReadSavedSession(state);
             }
             catch (FileNotFoundException) { values = []; }
             catch (DirectoryNotFoundException) { values = []; }
-            if (closedWindow || clearing || generation != lifecycleGeneration)
-                return;
-            if (values.Any(x => x is null || x.Id == Guid.Empty || string.IsNullOrWhiteSpace(x.Url) || x.Title is null) || values.Select(x => x.Id).Distinct().Count() != values.Count)
-                throw new JsonException("Unknown recovery records");
-            foreach (var value in values.Where(x => !x.Private))
-                pendingRestore[value.Id] = value;
-            recoveryOrder.InsertRange(0, values.Where(x => !x.Private && !recoveryOrder.Contains(x.Id)).Select(x => x.Id));
-            recoverySnapshotReady = true;
-            foreach (var value in values.Where(x => !x.Private))
+            if (closedWindow || clearing || generation != lifecycleGeneration) return;
+            var saved = values.Where(x => !x.Private).ToArray();
+            var existing = recoveryOrder.ToHashSet();
+            recoveryOrder.InsertRange(0, saved.Where(x => !existing.Contains(x.Id)).Select(x => x.Id));
+            foreach (var value in saved)
             {
-                if (closedWindow || clearing || generation != lifecycleGeneration)
-                    return;
-                try
+                pendingRestore[value.Id] = value;
+                // Keep blocked/unknown addresses in the recovery file. They
+                // never become a startup navigation or a search phrase.
+                if (!AddressPolicy.CanOpen(value.Url)) continue;
+                bool hasAddress = value.Url != AddressPolicy.Blank;
+                all.Add(new RuntimeTab(value with { Url = AddressPolicy.Blank })
                 {
-                    await Open(value.Url, false, value);
-                }
-                catch (Exception) { if (!closedWindow) Security.Text = "Some saved tabs could not open. Their recovery records were kept."; }
+                    Engine = EngineState.Deferred,
+                    Saved = hasAddress ? value : null,
+                    ResumeOnSelection = hasAddress
+                });
             }
+            recoverySnapshotReady = true;
+            if (active == null && all.Count > 0)
+            {
+                var first = all[0];
+                // A user may type while the existing session is still being read.
+                if (Address.Text.Length > 0)
+                {
+                    first.Draft = Address.Text;
+                    first.ResumeOnSelection = false;
+                }
+                Show(first.State.Id);
+                await first.Startup;
+            }
+            else if (all.Count > 0) Refresh();
         }
         catch (Exception)
         {
@@ -720,7 +812,7 @@ public partial class MainWindow : Window
             }
             catch { Security.Text = "The browser engine could not start. Saved recovery records were kept."; }
         }
-        Save();
+        // Restoring alone does not rewrite the original recovery file.
     }
     Task navigationWrites = Task.CompletedTask;
     int queuedWrites;
@@ -738,7 +830,11 @@ public partial class MainWindow : Window
                 records[value.Id] = value;
         if (records.Count == 0 && !allowEmpty) return null;
         var ordered = recoveryOrder.Where(records.ContainsKey).Select(id => records[id]).ToList();
-        ordered.AddRange(records.Where(x => !recoveryOrder.Contains(x.Key)).Select(x => x.Value));
+        if (ordered.Count < records.Count)
+        {
+            var included = recoveryOrder.ToHashSet();
+            ordered.AddRange(records.Where(x => !included.Contains(x.Key)).Select(x => x.Value));
+        }
         return ordered;
     }
 
@@ -849,7 +945,7 @@ public partial class MainWindow : Window
 
     async Task BlankTab(bool privacy)
     {
-        CancelWaiting(active);
+        CancelWaiting(active, cancelRestore: privacy);
         try { await Open(AddressPolicy.Blank, privacy); }
         catch
         {
@@ -878,7 +974,7 @@ public partial class MainWindow : Window
         try { Address.Text = ""; }
         finally { updatingAddress = false; }
         if (!tab.State.Private) Save(allowEmpty: true);
-        if (tab.Engine != EngineState.Failed) RetireView(tab.View, tab.State.Private);
+        Retire(tab);
         if (all.Count > 0) Show(all[Math.Min(index, all.Count - 1)].State.Id);
         else
         {
@@ -1077,9 +1173,8 @@ public partial class MainWindow : Window
             SetStatus(tab, Waiting);
             if (tab.Engine == EngineState.Failed)
             {
-                tab.View = NewView();
                 tab.Engine = EngineState.Starting;
-                return StartLocalTab(tab);
+                return tab.Startup = StartLocalTab(tab);
             }
         }
         return Task.CompletedTask;
@@ -1103,6 +1198,7 @@ public partial class MainWindow : Window
         CancelWaiting(active); // The confirmation dialog can pump pending UI callbacks.
         if (MessageBox.Show("Clear cookies, cache, normal recovery and site permissions? Downloaded files remain.", "Clear local data", MessageBoxButton.YesNo) != MessageBoxResult.Yes)
             return;
+        bool ordinaryPresent = restoring || all.Any(x => !x.State.Private);
         clearing = true;
         lifecycleGeneration++;
         DetachDownloadObservers();
@@ -1110,11 +1206,18 @@ public partial class MainWindow : Window
         recoverySnapshotReady = false;
         pendingRestore.Clear();
         recoveryOrder.Clear();
+        all.RemoveAll(item => item.Engine == EngineState.Deferred);
         foreach (var item in all)
         {
             CancelWaiting(item);
             CancelPopups(item);
             item.Recovery = null;
+            if (item.Saved != null)
+            {
+                item.Saved = null;
+                item.State = item.State with { Title = "New tab" };
+                item.Status = item.Engine == EngineState.Starting ? Starting : "Ready";
+            }
             item.CanRecordNavigation = false;
             item.ExplicitNavigationRequested = false;
             item.NavigationCanRecord = false;
@@ -1126,6 +1229,8 @@ public partial class MainWindow : Window
             }
             catch { }
         }
+        Refresh();
+        if (active != null) Present(active);
         preserveUnreadRecovery = true;
         try
         {
@@ -1140,7 +1245,7 @@ public partial class MainWindow : Window
             var profiles = available.Select(x => x.View.CoreWebView2.Profile).Distinct().ToArray();
             // All ordinary tabs use one profile. If it is still starting and no
             // ordinary controller can clear it yet, do not claim a complete clear.
-            var incomplete = all.Any(x => !x.State.Private) && !available.Any(x => !x.State.Private);
+            var incomplete = ordinaryPresent && !available.Any(x => !x.State.Private);
             foreach (var profile in profiles)
             {
                 try
@@ -1175,7 +1280,7 @@ public partial class MainWindow : Window
         {
             CancelWaiting(item);
             CancelPopups(item);
-            if (item.Engine != EngineState.Failed) RetireView(item.View, item.State.Private);
+            Retire(item);
         }
     }
 }

@@ -26,3 +26,9 @@ On a Windows QA machine, launch YNXBrowser.exe from the published folder and che
 In the handler harness, the supplied WebView2 stand-ins record how many times the window request was deferred or completed. They cannot prove that Windows followed a live redirect. The Standard popup test checks that the original request receives an unvisited controller in the same profile and that the host does not replay the URI. Cancellation cases release the controller after source retirement. Storage cases hold a previous write while navigating and check the files after closure.
 
 On the disposable Windows runner the Bing stage requires a verified destination, completed search navigation, and a stable, visible link before its only activation. A failure reports finite host/path classes, status flags and recovery counts. It must never retry that click or substitute an address-bar visit. Keep the independent direct navigation and same-machine Edge comparison separate from the search result.
+
+## QA4 deferred recovery
+
+With YNX_WINDOWS_QA_DEFERRED_RESTORE=1 on the existing disposable Windows runner, saveOwnedSecondaryTab and deferredTabActivation cover restoration of a controlled second tab. They reuse the test-only loopback page. The expected absolute counts for secondaryInitialRequests, secondaryRequestsBeforeSelection and secondaryRequestsAfterSelection are 1, 1 and 2. The test does not edit the browser profile or submit the local page to a search engine. Keep the IANA direct navigation, search, transfer, restart and optional Edge observations separate.
+
+The interval ending at restartUiReadyMs includes an editable saved address. Use restartLaunchToRenderedMs for launch to verified IANA content. The optional firstControllerPhaseObservedMs is the first sample of the controller initialization status. A controller that starts between samples can leave this value absent. It is not a high-resolution runtime trace.

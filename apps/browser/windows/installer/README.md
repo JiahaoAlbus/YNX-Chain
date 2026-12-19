@@ -1,4 +1,4 @@
-# Windows QA 3 packaging
+# Windows QA 4 packaging
 
 Use the exact unsigned QA publication of YNXBrowser.Windows, the matching Windows architecture and the verified NuGet packages used by that build. Create a fresh output directory outside the source tree. The following example runs from this installer source directory. The paths represent isolated, preselected inputs. Replace win-arm64 with win-x64 for the other edition.
 

@@ -398,6 +398,122 @@ static class Checks
             await w.TestWrites();
             Assert(Urls(file).SequenceEqual(new[] { "https://qa.invalid/new" }), "old callback contaminated fresh navigation");
         });
+        await Case("many-saved-tabs-only-load-the-selected-page", async file =>
+        {
+            var saved = Enumerable.Range(1, 32).Select(x => "https://qa.invalid/item" + x).ToArray();
+            Seed(file, saved);
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            Assert(w.TestCount == saved.Length && w.TestSelected == 0 && w.TestViewCount == 1 &&
+                TestHost.ControllerCalls == 1 && TestHost.NavigatedUrls.SequenceEqual(saved.Take(1)),
+                "launch allocated or loaded an unselected saved tab");
+            Assert(w.TestTitle(20) == "Saved · " + saved[20], "unloaded title not distinguished");
+            await w.TestRestore();
+            Assert(w.TestCount == saved.Length && TestHost.NavigatedUrls.Count == 1, "a repeated Loaded event reopened saved tabs");
+            await w.TestSelect(20);
+            await w.TestSelect(0);
+            await w.TestSelect(20);
+            Assert(w.TestAddressText == saved[20] && w.TestViewCount == 2 && TestHost.ControllerCalls == 2 &&
+                TestHost.EnvironmentCalls == 1 && TestHost.NavigatedUrls.SequenceEqual(new[] { saved[0], saved[20] }),
+                "switch caused a reload or a new environment");
+            w.TestClose();
+            Assert(Urls(file).SequenceEqual(saved), "unselected records lost or reordered");
+            var history = File.ReadAllLines(Path.Combine(Path.GetDirectoryName(file)!, "history.jsonl"));
+            Assert(history.Length == 2, "unopened saved pages created history");
+        });
+        foreach (var action in new[] { "submit", "draft", "stop", "clear", "switch", "reject-onion", "close" })
+        {
+            await Case("restore-before-initial-environment-" + action, async file =>
+            {
+                var saved = new[] { "https://qa.invalid/one", "https://qa.invalid/two", "https://qa.invalid/three" };
+                Seed(file, saved);
+                var gate = Gate();
+                TestHost.EnvironmentSteps.Enqueue(() => gate.Task);
+                var w = new MainWindow(file);
+                var restoring = w.TestRestore();
+                await Wait(() => TestHost.EnvironmentCalls == 1);
+                Assert(w.TestAddressText == saved[0] && w.TestIdentity == "Standard · Saved tab" &&
+                    TestHost.NavigatedUrls.Count == 0 && TestHost.ControllerCalls == 0,
+                    "saved address was shown as a live page or waited for the runtime");
+                Task? switched = null;
+                switch (action)
+                {
+                    case "submit": w.TestDraft("https://qa.invalid/new"); await w.TestSubmit(); break;
+                    case "draft": w.TestDraft("未发送的草稿"); break;
+                    case "stop": w.TestStop(); break;
+                    case "clear": await w.TestClear(); break;
+                    case "switch": switched = w.TestSelect(2); break;
+                    case "reject-onion": w.TestDraft("hidden.onion"); await w.TestSubmit(); break;
+                    case "close": w.TestClose(); break;
+                }
+                gate.SetResult();
+                await restoring;
+                if (switched != null) await switched;
+                Assert(TestHost.EnvironmentCalls == 1, "duplicated cold startup");
+                if (action == "submit")
+                {
+                    Assert(TestHost.NavigatedUrls.SequenceEqual(new[] { "https://qa.invalid/new" }), "restored over an explicit submit");
+                    saved[0] = "https://qa.invalid/new";
+                }
+                else if (action == "switch")
+                {
+                    Assert(TestHost.NavigatedUrls.SequenceEqual(new[] { saved[2] }), "background tab raced selected tab");
+                    await w.TestSelect(0);
+                    Assert(TestHost.NavigatedUrls.SequenceEqual(new[] { saved[2], saved[0] }), "selecting the original tab did not resume");
+                }
+                else Assert(TestHost.NavigatedUrls.Count == 0, "stale startup address escaped");
+                if (action == "draft") Assert(w.TestAddressText == "未发送的草稿", "overwrote draft");
+                if (action == "reject-onion") Assert(w.TestStatus.Contains("Nothing was sent"), "lost policy warning");
+                if (action == "clear")
+                {
+                    Assert(w.TestCount == 1 && w.TestTitle(0) == "New tab" && w.TestAddressText == "",
+                        "cleared addresses or unused tabs remained visible");
+                    saved = [];
+                }
+                if (action != "close") w.TestClose();
+                Assert(Urls(file).SequenceEqual(saved), "startup cancellation corrupted recovery");
+            });
+        }
+        await Case("deferred-ordinary-clear-from-inprivate-is-honest", async file =>
+        {
+            Seed(file, "https://qa.invalid/one", "https://qa.invalid/two");
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank, true);
+            w.TestDraft("private draft");
+            await w.TestRestore();
+            Assert(w.TestSelected == 0 && w.TestCount == 3 && w.TestViewCount == 1 && TestHost.NavigatedUrls.Count == 0,
+                "background restore loaded an ordinary site under InPrivate");
+            await w.TestClear();
+            Assert(w.TestStatus.Contains("some website data could not") && w.TestCount == 1 &&
+                w.TestAddressText == "private draft" && w.TestIdentity.StartsWith("InPrivate"),
+                "clear claimed a missing ordinary profile or changed private input");
+            w.TestClose();
+            Assert(!File.Exists(file) && TestHost.NavigatedUrls.Count == 0, "clear restored retired ordinary data");
+        });
+        await Case("inactive-selection-closed-before-allocation", async file =>
+        {
+            Seed(file, "https://qa.invalid/one", "https://qa.invalid/two");
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            var opening = w.TestSelect(1);
+            await w.TestCloseTab();
+            await opening;
+            Assert(TestHost.ControllerCalls == 1 && TestHost.NavigatedUrls.Count == 1 && w.TestViewCount == 1,
+                "closed saved tab allocated or navigated late");
+            w.TestClose();
+            Assert(Urls(file).SequenceEqual(new[] { "https://qa.invalid/one" }), "closed saved tab returned");
+        });
+        await Case("early-draft-wins-over-reading-saved-state", async file =>
+        {
+            Seed(file, "https://qa.invalid/one", "https://qa.invalid/two");
+            var w = new MainWindow(file);
+            w.TestDraft("a draft before the session read");
+            await w.TestRestore();
+            Assert(w.TestAddressText == "a draft before the session read" && TestHost.NavigatedUrls.Count == 0,
+                "session read erased input or sent a saved request");
+            w.TestClose();
+            Assert(!File.ReadAllText(file).Contains("a draft"), "early draft persisted");
+        });
         await Case("restore-pending-order-close", async file =>
         {
             var expected = new[] { "https://qa.invalid/A", "https://qa.invalid/B", "https://qa.invalid/C" };
@@ -406,7 +522,9 @@ static class Checks
             TestHost.ControllerSteps.Enqueue(() => Task.CompletedTask);
             TestHost.ControllerSteps.Enqueue(() => gate.Task);
             var w = new MainWindow(file);
-            var restoring = w.TestRestore();
+            await w.TestRestore();
+            Assert(TestHost.ControllerCalls == 1, "unselected controller started eagerly");
+            var restoring = w.TestSelect(1);
             await Wait(() => TestHost.ControllerCalls == 2);
             w.TestSave();
             Assert(Urls(file).SequenceEqual(expected), "partial restore overwrote or reordered original snapshot");
@@ -414,7 +532,8 @@ static class Checks
             Assert(Urls(file).SequenceEqual(expected), "close lost pending restoration records");
             gate.SetResult();
             await restoring;
-            Assert(w.TestCount == 1, "late Open added tabs after close");
+            Assert(w.TestCount == expected.Length && w.TestViewCount == 0 && TestHost.NavigatedUrls.SequenceEqual(expected.Take(1)),
+                "late selection created a view or navigation after window close");
             Assert(Urls(file).SequenceEqual(expected), "late restore overwrote the closing snapshot");
         });
         await Case("restore-failed-item-cold-reopen", async file =>
@@ -425,10 +544,15 @@ static class Checks
             TestHost.ControllerSteps.Enqueue(() => Task.FromException(new TaskCanceledException("fixture init cancelled")));
             var w = new MainWindow(file);
             await w.TestRestore();
+            await w.TestSelect(1);
+            Assert(w.TestStatus.Contains("press Enter") && TestHost.NavigatedUrls.SequenceEqual(expected.Take(1)),
+                "deferred controller failure retried without an explicit request");
             w.TestClose();
             Assert(Urls(file).SequenceEqual(expected), "failed restore lost or reordered an unopened record");
             var next = new MainWindow(file);
             await next.TestRestore();
+            await next.TestSelect(1);
+            Assert(next.TestCore(1).Source == expected[1], "manual selection after failed restore did not recover");
             next.TestClose();
             Assert(Urls(file).SequenceEqual(expected), "cold retry did not retain original order");
         });
@@ -439,7 +563,9 @@ static class Checks
             TestHost.ControllerSteps.Enqueue(() => Task.CompletedTask);
             TestHost.ControllerSteps.Enqueue(() => gate.Task);
             var w = new MainWindow(file);
-            var restoring = w.TestRestore();
+            await w.TestRestore();
+            Assert(TestHost.ControllerCalls == 1, "unselected controller started eagerly");
+            var restoring = w.TestSelect(1);
             await Wait(() => TestHost.ControllerCalls == 2);
             await w.TestClear();
             await w.TestOpen("https://qa.invalid/fresh");
@@ -457,7 +583,9 @@ static class Checks
             TestHost.ControllerSteps.Enqueue(() => Task.CompletedTask);
             TestHost.ControllerSteps.Enqueue(() => gate.Task);
             var w = new MainWindow(file);
-            var restoring = w.TestRestore();
+            await w.TestRestore();
+            Assert(TestHost.ControllerCalls == 1, "unselected controller started eagerly");
+            var restoring = w.TestSelect(1);
             await Wait(() => TestHost.ControllerCalls == 2);
             System.Windows.MessageBox.Next = System.Windows.MessageBoxResult.No;
             await w.TestClear();
@@ -760,14 +888,16 @@ static class Checks
             TestHost.ControllerSteps.Enqueue(() => Task.CompletedTask);
             TestHost.ControllerSteps.Enqueue(() => gate.Task);
             var w = new MainWindow(file);
-            var pending = w.TestRestore();
+            await w.TestRestore();
+            var pending = w.TestSelect(1);
             await Wait(() => TestHost.ControllerCalls == 2);
             await w.TestOpen(AddressPolicy.Blank, true);
             w.TestDraft("secret draft");
             gate.SetResult();
             await pending;
-            Assert(w.TestCount == 3 && w.TestSelected == 1 && w.TestIdentity.StartsWith("InPrivate") &&
-                   w.TestAddressText == "secret draft", "late restoration moved input to an ordinary tab");
+            Assert(w.TestCount == 3 && w.TestSelected == 2 && w.TestIdentity.StartsWith("InPrivate") &&
+                   w.TestAddressText == "secret draft" && TestHost.NavigatedUrls.SequenceEqual(new[] { "https://qa.invalid/a" }),
+                   "late restoration moved input or sent a background request");
             w.TestClose();
             Assert(!File.ReadAllText(file).Contains("secret draft"), "private draft leaked to recovery");
         });

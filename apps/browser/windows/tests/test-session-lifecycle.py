@@ -52,6 +52,9 @@ public partial class MainWindow {
  public string? TestEngine=>Selection?.Engine;
  public void TestChoose(string name,string template="")=>Choose(new(name,template));
  public void TestShow(int index)=>Show(all[index].State.Id);
+ public Task TestSelect(int index){TestShow(index);return TestHost.Track(all[index].Startup);}
+ public int TestViewCount=>all.FindAll(x=>x.CreatedView!=null).Count;
+ public string TestTitle(int index)=>tabTitles[index];
  public Task TestCloseTab()=>TestHost.Track(CloseActive());
  public void TestStop()=>Stop(this,new RoutedEventArgs());
  public Task TestSubmit()=>TestHost.Track(SubmitAddress());

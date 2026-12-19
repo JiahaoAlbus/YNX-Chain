@@ -23,6 +23,8 @@ sealed class TimingOrigin : IDisposable
     public string Title { get; }
     public string Link { get; }
     public bool Healthy => !service.IsCompleted;
+    int exactRequests;
+    public int ExactRequests => Volatile.Read(ref exactRequests);
 
     public TimingOrigin()
     {
@@ -66,6 +68,7 @@ sealed class TimingOrigin : IDisposable
                         lines[0] == "GET " + path + " HTTP/1.1" &&
                         lines.Where(s => s.StartsWith("Host:", StringComparison.OrdinalIgnoreCase))
                              .SequenceEqual(new[] { "Host: " + host }, StringComparer.OrdinalIgnoreCase);
+                    if (exact) Interlocked.Increment(ref exactRequests);
                     byte[] response = exact ? page :
                         Encoding.ASCII.GetBytes("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
                     await stream.WriteAsync(response, deadline.Token).ConfigureAwait(false);

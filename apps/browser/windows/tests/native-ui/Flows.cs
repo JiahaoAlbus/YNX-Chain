@@ -509,6 +509,8 @@ sealed partial class Probe
         }, "IanaRenderedContentNotObserved", 26000);
         long rendered = watch.ElapsedMilliseconds;
         Metric(metric + "RenderedMs", rendered - start);
+        if (metric == "restored" && restartLaunch > 0)
+            Metric("restartLaunchToRenderedMs", rendered - restartLaunch);
         if (actionStart.HasValue)
             Metric(metric == "direct" ? "directSubmitToRenderedMs" : "resultClickToRenderedMs", rendered - actionStart.Value);
         Wait(() => Label("Security").StartsWith("HTTPS", StringComparison.Ordinal) && SnapshotHasIana(), "IanaNavigationNotCommitted", 10000);
@@ -632,7 +634,7 @@ sealed partial class Probe
             ExactIana(tab.GetProperty("Url").GetString()!));
     }
 
-    void VerifyRecords(bool requireIana, bool requireDownload)
+    void VerifyRecords(bool requireIana, bool requireDownload, TimingOrigin? extra = null)
     {
         foreach (string name in new[] { "state.json", "history.jsonl", "downloads.jsonl" })
         {
@@ -642,6 +644,7 @@ sealed partial class Probe
             Require(new FileInfo(path).Length < 512 * 1024, "RecordFileTooLarge");
             string raw = File.ReadAllText(path);
             using var file = JsonDocument.Parse(name == "state.json" ? raw : "[" + string.Join(',', File.ReadAllLines(path)) + "]");
+            int index = 0;
             foreach (var row in file.RootElement.EnumerateArray())
             {
                 var url = row.GetProperty("Url").GetString()!;
@@ -649,15 +652,67 @@ sealed partial class Probe
                         !row.GetRawText().Contains("QA-only private draft", StringComparison.OrdinalIgnoreCase),
                         "UnexpectedPrivateOrBlockedRecord");
                 if (name == "state.json")
-                    Require(ExactIana(url), "UnexpectedRecoveryDestination");
+                {
+                    if (extra != null && index == 1)
+                        Require(url == extra.Url && row.GetProperty("Title").GetString() == extra.Title, "UnownedRecoveryEntry");
+                    else Require(ExactIana(url), "UnexpectedRecoveryDestination");
+                    index++;
+                }
             }
+            if (name == "state.json" && extra != null)
+                Require(index == 2, "ExpectedOnlyReferenceAndOwnedSecondaryTab");
         }
         if (requireIana) Require(SnapshotHasIana(), "IanaNotSaved");
         if (requireDownload) Require(CompletedDownload() && File.Exists(download), "MissingDownloadOnRestart");
     }
 
+    // Independent from IANA/Edge results. Count only requests to our single,
+    // non-cacheable loopback URL. Never seed or edit the app's recovery file.
+    void OpenSecondary(TimingOrigin origin)
+    {
+        NewBlank();
+        Submit(origin.Url);
+        Wait(() => StartLink(false, origin) != null && Selected("Tabs") == origin.Title,
+             "ControlledSecondaryTabMissing", 13000);
+        Metric("secondaryInitialRequests", origin.ExactRequests);
+        Require(origin.Healthy && origin.ExactRequests == 1, "UnexpectedInitialSecondaryRequests");
+    }
+
+    void SelectSecondary(TimingOrigin origin, bool requireDownload)
+    {
+        Require(ExactIana(Address()) && Label("Identity") == "Standard · www.iana.org", "WrongForegroundAfterRestart");
+        var combo = Field("Tabs");
+        var dropdown = Pattern<ExpandCollapsePattern>(combo, ExpandCollapsePattern.Pattern);
+        if (dropdown.Current.ExpandCollapseState == ExpandCollapseState.Collapsed) dropdown.Expand();
+        long chosen;
+        try
+        {
+            A? item = null;
+            Wait(() => (item = Descendants(combo, ControlType.ListItem)
+                .SingleOrDefault(x => x.Current.ProcessId == app!.Id && Name(x) == "Saved · " + origin.Title)) != null,
+                 "DeferredTabOptionMissing", 4000);
+            Root();
+            var action = Pattern<SelectionItemPattern>(item!, SelectionItemPattern.Pattern);
+            Metric("secondaryRequestsBeforeSelection", origin.ExactRequests);
+            Require(origin.Healthy && origin.ExactRequests == 1, "SecondaryLoadedBeforeSelection");
+            chosen = watch.ElapsedMilliseconds;
+            action.Select();
+        }
+        finally { if (dropdown.Current.ExpandCollapseState == ExpandCollapseState.Expanded) dropdown.Collapse(); }
+        Wait(() => StartLink(false, origin) != null && Selected("Tabs") == origin.Title,
+            "SelectedSecondaryTabNotRendered", 13000);
+        Metric("secondarySelectToRenderedMs", watch.ElapsedMilliseconds - chosen);
+        Metric("secondaryRequestsAfterSelection", origin.ExactRequests);
+        Require(origin.Healthy && origin.ExactRequests == 2, "MissingOrRepeatedSecondaryNavigation");
+        Click("CloseTab");
+        Wait(() => ExactIana(Address()) && Label("Identity") == "Standard · www.iana.org", "ReferenceTabNotRestored", 4000);
+        VerifyRecords(true, requireDownload);
+        Require(origin.ExactRequests == 2, "SecondaryReplayedAfterClose");
+    }
+
     int Execute()
     {
+        TimingOrigin? secondary = null;
         int exit = 1;
         try
         {
@@ -673,12 +728,21 @@ sealed partial class Probe
             bool direct = Step("ianaDirectHttps", 38, Direct);
             bool downloadOk = Step("newStandardTab", 12, NewBlank) && Step("downloadCsv", 48, Download);
             if (Step("privateTabSwitchAndClose", 31, PrivateTabs)) Step("onionAddressBoundary", 5, OnionBlock);
+            if (direct && retired && Env("YNX_WINDOWS_QA_DEFERRED_RESTORE") == "1")
+                Step("saveOwnedSecondaryTab", 20, () =>
+                {
+                    VerifyRecords(true, downloadOk);
+                    secondary = new TimingOrigin();
+                    OpenSecondary(secondary);
+                });
             if (!Step("exit", 13, Close)) return 1;
-            bool clean = Step("closedProfile", 5, () => VerifyRecords(direct, downloadOk));
+            bool clean = Step("closedProfile", 5, () => VerifyRecords(direct, downloadOk, secondary));
             if (clean && retired && direct && Step("restartFromShortcut", 35, () => Launch(true)))
             {
                 bool restored = Step("restoredIanaDocument", 38, () => WaitForIana("restored"));
-                bool records = Step("restoredRecords", 6, () => VerifyRecords(true, downloadOk));
+                bool records = Step("restoredRecords", 6, () => VerifyRecords(true, downloadOk, secondary));
+                if (secondary != null && restored && records)
+                    Step("deferredTabActivation", 26, () => SelectSecondary(secondary, downloadOk));
                 if (Env("YNX_WINDOWS_QA_EDGE_COMPARE") == "1" && restored && records)
                 {
                     Step("edgePairedIana", 105, CompareEdge);
@@ -697,6 +761,7 @@ sealed partial class Probe
         finally
         {
             RequestOwnedClose();
+            secondary?.Dispose();
             lock (gate)
             {
                 if (!expired) Write(exit == 0 ? "PASSED" : exit == 2 ? "REFUSED" : "INCOMPLETE");
