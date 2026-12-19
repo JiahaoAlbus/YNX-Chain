@@ -157,3 +157,52 @@ write set for this change is this folder only. No workflow, package/lock,
 runner, Android build or application file was edited. Source controls and the
 frozen differential passed; native linkage, account admission, actual read
 transport and mobile UI integration remain unverified/unmounted.
+
+## Actual producer-entry check: Android / local Main
+
+The follow-up check found **no existing callable Android Pay receipt producer
+to wire honestly**. No producer implementation or callback scaffold is added.
+Keep the DATA observer above independent until the original Native/Auth owner
+supplies the same-holder read path.
+
+| Actual existing entry | What it really supplies | Why it cannot supply this Pay DATA |
+| --- | --- | --- |
+| `modules/ynx-pq-custody/index.ts`: `selectOriginalQuery()` → `PQHeldOperation.queryOriginal()` / `copyOriginalPublicOutcome()` | A real protected Android-selected child and `PQPublicOutcome` | The public result exposes account/network/request/operation/transaction digests, retention/submission observations and native causes, not product/order/invoice/receipt fields. A digest cannot reconstruct them. |
+| `native/selected-original-host/runtime.ts`: `querySelectedOriginal()` / `queryRetainedPQOriginal()` | Same already-issued child tracking, original identity fences and cleanup ownership | This remains the existing Core original-query contract. It cannot lend a Pay ProductSource, original invoice, archive or independent verifier. |
+| `NativeGatewayTransport.kt`: `lookup(host, spki, size)` through `AndroidGateway.cpp` | Same native worker supplies its retained Member; pinned GET `/transactions/pq/originals/{sha(Member)}` returns only a correlation boolean | It is the existing V2 Core gateway query, not a Pay V5 invoice or archive getter. There is no public response-body return to turn into Pay DATA. Do not widen the URL or reuse this activity's permission. |
+| Desktop `main.mjs`: `acquireOriginalMainPaySource()` | Reads the actual Main journal plan and `readPQPaySubmissionTarget`, captures current unlocked Main context, then enters the original fixed SDK getter | The same AsyncLocal Main context, native owner and retained target are required. This is not an Android callable bridge or an identity that may be borrowed by a script. |
+| SDK `pq-native-pay-source.js`: `acquireOriginalPaySource()` | Delegates the same original request/original/target to the fixed Native image; returned owner/partial is adopted before recognition | Importing the function or parsing those objects creates no qualified owner. It has Node-only dependencies and is not the Android JSI API. It was not invoked during this check. |
+| `main-product-peer-pay.mjs`: `createMainProductPeerPayProducer()` | A facade for an already selected ProductRoot resource with `requestPrivate/current/retire/join/close`, same account/network/revision and restricted original products | `scopeDATA` is a restriction, not authentication. No such same-holder Android resource/loan was supplied. A fabricated resource or callback cannot replace it. |
+
+The optional `native-pay-client/desktop-entry.mjs` also requires a fixed,
+source-pinned normal runtime selected by its build. There is no
+`desktop-runtime.json` beside that entry in the supplied `$U` source closure.
+This observation is about that source copy, not proof that all installed Main
+instances are unavailable. No Main was imported/booted and no installed user
+profile, service credential, registered actor or protected resource was opened.
+
+### Existing on-device portrait, without rebranding it as Pay
+
+The current original-query UI can show `networkId`, `requestDigest`, optional
+`transactionHash` / `operationDigest`, `retainedSignature`,
+`submissionEntered`, `localResponse`, and a matched/unknown gateway
+observation. It keeps `canRetry=false` and `consensusFinality=false`.
+These are the actual existing local original-transaction facts. Missing hashes
+must stay unavailable. They cannot provide invoice ID, sourceOrder, session,
+terms, payment/refund principal, cumulative refunds or Net, and must not be
+captioned as paid/refunded or a qualified Pay receipt.
+
+A same-order Pay portrait needs the real producer to return the original
+public request/intent and compact invoice/archive DATA through the exact
+existing getters listed above. That requires the registered Native owner,
+same operation/target and original worker/current/loan handling first. The
+Native owner must preserve raw responses, partial outcomes, first cause and
+UNKNOWN before any UI-lifecycle rejection. The mobile observer supplies only
+schema binding and display-safe public fields after that ownership boundary.
+
+There is therefore no safe producer code delta in this follow-up. The prior
+DATA adapter and its existing controls remain usable by the parent; no second
+DTO, public endpoint, V2-to-Pay adaptation, mock actor, service process or
+approval/write path has been introduced. No redundant tests are reported as
+production wiring. The parent can attach this exact missing native read
+contract to its original Native/Auth integration and verification flow.
