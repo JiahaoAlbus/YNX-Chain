@@ -1,0 +1,4 @@
+-keep class com.ynxweb4.wallet.confirmationcheck.MainActivity { *; }
+-keepclassmembers class * extends android.security.ConfirmationCallback { public *; }
+-keep class com.ynx.wallet.pq.OriginalConfirmationPayload { *; }
+-dontobfuscate
