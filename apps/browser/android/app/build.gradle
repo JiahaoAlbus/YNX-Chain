@@ -7,8 +7,8 @@ android {
         applicationId "com.ynxweb4.browser"
         minSdk 28
         targetSdk 36
-        versionCode 2
-        versionName "0.3.0-candidate"
+        versionCode 4
+        versionName "0.4.3-android-qa2"
         manifestPlaceholders = [walletCallbackEnabled: "true"]
         buildConfigField "String", "GATEWAY_URL", '""'
         buildConfigField "String", "TRUST_URL", '"https://trust.ynxweb4.com"'

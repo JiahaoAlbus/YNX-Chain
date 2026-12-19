@@ -12,6 +12,24 @@ public final class BrowserNavigationPolicy {
   public static final String DEFAULT_SEARCH_TEMPLATE = "https://duckduckgo.com/?q={query}";
   private BrowserNavigationPolicy() {}
 
+  /** Local refusal only: never resolve an onion name through Standard DNS or search. */
+  public static boolean containsOnionTarget(String input) {
+    if (input == null) return false;
+    String value = input;
+    // Refusal only: never use this decoded spelling as a navigation target.
+    for (int pass = 0; pass < 3; pass++) {
+      value = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFKC)
+          .replace('。', '.').replace('．', '.').replace('｡', '.');
+      if (java.util.regex.Pattern.compile("(?i)\\.onion\\.?(?=$|[:/?#\\s])").matcher(value).find()) return true;
+      try {
+        String decoded = java.net.URLDecoder.decode(value.replace("+", "%2B"), "UTF-8");
+        if (decoded.equals(value)) return false;
+        value = decoded;
+      } catch (IllegalArgumentException | java.io.UnsupportedEncodingException invalid) { return false; }
+    }
+    return false;
+  }
+
   public static String requireWebUrl(String input) {
     if (input == null || input.isEmpty() || input.length() > 16384 || !input.equals(input.trim()))
       throw new IllegalArgumentException("Invalid URL length or whitespace");
@@ -45,6 +63,8 @@ public final class BrowserNavigationPolicy {
         if(host.endsWith(".")&&!host.endsWith(".."))host=host.substring(0,host.length()-1);
         if(host.isEmpty() || host.length()>253 || host.endsWith(".."))throw new IllegalArgumentException("Invalid host");
       }
+      if (host.equals("onion") || host.endsWith(".onion"))
+        throw new IllegalArgumentException("Tor/Nym unavailable; onion navigation blocked locally");
       if(port==0 || port>65535)throw new IllegalArgumentException("Invalid port");
       if((scheme.equals("https")&&port==443)||(scheme.equals("http")&&port==80))port=-1;
       String rawPath=u.getRawPath();if(rawPath==null||rawPath.isEmpty())rawPath="/";
@@ -83,15 +103,26 @@ public final class BrowserNavigationPolicy {
     return checked.replace(marker,"{query}");
   }
 
-  public static String resolveInput(String input,String template) {
+  public static final class Target {
+    public final String url;
+    public final boolean search;
+    private Target(String url, boolean search) { this.url = url; this.search = search; }
+  }
+
+  public static String resolveInput(String input, String template) {
+    return resolveTarget(input, template).url;
+  }
+
+  public static Target resolveTarget(String input,String template) {
     if(input==null)throw new IllegalArgumentException("Missing input");String value=input.trim();
+    if (containsOnionTarget(value)) throw new IllegalArgumentException("Tor/Nym unavailable; onion input is not sent to search");
     if(value.isEmpty() || value.length()>8192)throw new IllegalArgumentException("Empty or oversized input");
-    if(value.matches("(?i)^https?://.*"))return requireWebUrl(value);
+    if(value.matches("(?i)^https?://.*"))return new Target(requireWebUrl(value), false);
     boolean address=!value.matches(".*\\s.*") && (value.contains(".")||value.equals("localhost")||value.startsWith("localhost:")||value.startsWith("["));
     if(value.matches("^[A-Za-z][A-Za-z0-9+.-]*:.*") && !value.matches("^(?:[^/:]+\\.[^/:]+|localhost):[0-9]+(?:/.*)?$"))
       throw new IllegalArgumentException("Unsupported URL scheme");
-    if(address)return requireWebUrl("https://"+value);
-    return requireSearchTemplate(template).replace("{query}",encodeQuery(value));
+    if(address)return new Target(requireWebUrl("https://"+value), false);
+    return new Target(requireSearchTemplate(template).replace("{query}",encodeQuery(value)), true);
   }
 
   private static String encodeQuery(String value) {

@@ -31,6 +31,17 @@ class AndroidPackagingBoundaries(unittest.TestCase):
             self.assertFalse(any(item.get(A + 'scheme') == 'ynxbrowser' for item in root.iter('data')))
         self.assertEqual(hashlib.sha256(SOURCE.read_bytes()).hexdigest(), original)
 
+    def test_pixel_qa_namespace_requires_debug_and_disables_callback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / 'qa.xml'
+            result = packager.stage_manifest(SOURCE, output, True, 'com.ynxweb4.browser.qa.pixel9')
+            self.assertEqual(result['applicationId'], 'com.ynxweb4.browser.qa.pixel9')
+            app = ET.parse(output).getroot().find('application')
+            self.assertEqual(app.find('activity-alias').get(A + 'enabled'), 'false')
+            for debug, package in [(False, 'com.ynxweb4.browser.qa.pixel9'), (True, 'com.ynxweb4.browser'), (True, 'other.package.qa')]:
+                with self.assertRaises(ValueError):
+                    packager.stage_manifest(SOURCE, output, debug, package)
+
     def test_testnet_preserves_original_exact_wallet_callback_and_nonexported_private_process(self):
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / 'preview.xml'
@@ -53,6 +64,17 @@ class AndroidPackagingBoundaries(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Unresolved'):
                 packager.stage_manifest(source, output, True)
             self.assertFalse(output.exists())
+
+    def test_unsigned_mode_is_never_allowed_for_production_before_any_io(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            work = root / 'build'
+            result = subprocess.run([sys.executable, str(SCRIPT), '--sdk', str(root / 'absent-sdk'),
+                '--build-root', str(work), '--output-dir', str(root / 'out'), '--unsigned-qa'], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('--unsigned-qa requires --debug-qa', result.stderr)
+            self.assertFalse(work.exists())
+            self.assertFalse((root / 'out').exists())
 
     def test_existing_build_is_preserved_before_any_sdk_or_signing_operation(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -26,6 +26,7 @@ import java.util.*;
 /** Standard WebView owner. Wallet/account entry is independent and never required to browse. */
 public final class MainActivity extends Activity {
     private static final String PREFS = "browser_state_v2", WALLET = "wallet_pending";
+    private static final String SESSION_GET = "session_get_v1:";
     private static final String DOWNLOAD_EMPTY = "download_handoff_blank_v1:";
     private static final int BLUE = Color.rgb(0, 47, 167), FILE_CHOOSER = 901;
     private final List<Tab> tabs = new ArrayList<>();
@@ -35,7 +36,8 @@ public final class MainActivity extends Activity {
     private EditText address;
     private TextView status, errorText;
     private ProgressBar progress;
-    private Button backButton, forwardButton, retryButton;
+    private Button backButton, forwardButton, retryButton, engineButton;
+    private BrowserSearchEngines searchEngines;
     private BrowserProfileStore profile;
     private BrowserDownloads downloads;
     private String downloadRecordWarning = "";
@@ -52,10 +54,12 @@ public final class MainActivity extends Activity {
     private static final class Tab {
         final String id;
         final boolean privacy = false;
+        final BrowserSearchEngines.Selection search = new BrowserSearchEngines.Selection();
         String url, title, loadingUrl, error = "", persistenceIssue = "";
         String sessionUrl = BrowserNavigationPolicy.DEFAULT_HOME, sessionTitle = "新标签", completedUrl, completedTitle, committedUrl, finishedUrl;
         boolean downloadHandoff, emptyAfterDownload, restoringDocumentVisual, visualCallbackPosted;
-        boolean loading, ready, disposed, recorded;
+        boolean loading, ready, disposed, recorded, requestKnownGet, sessionKnownGet, invalidSessionMarker;
+        String pendingGetUrl;
         int progress;
         long generation;
         WebView web;
@@ -86,10 +90,13 @@ public final class MainActivity extends Activity {
                 if (strings.containsKey("tabs")) for (Tab tab : tabs) {
                     if (tab.emptyAfterDownload) editor.putString(DOWNLOAD_EMPTY + tab.id, "blank");
                     else editor.remove(DOWNLOAD_EMPTY + tab.id);
+                    if (!tab.invalidSessionMarker) editor.putBoolean(SESSION_GET + tab.id, tab.sessionKnownGet);
                 }
                 return editor.commit();
             }
         });
+        searchEngines = new BrowserSearchEngines(profile);
+        BrowserOnionBlock.installServiceWorkerPolicy();
         buildUi();
         setupDownloads();
         restoreTabs();
@@ -128,6 +135,10 @@ public final class MainActivity extends Activity {
             }
             return false;
         });
+        engineButton = button("引擎", view -> searchSettings());
+        engineButton.setSingleLine(true); engineButton.setMaxWidth(dp(130));
+        engineButton.setContentDescription("选择本次或默认搜索引擎");
+        location.addView(engineButton);
         location.addView(address, new LinearLayout.LayoutParams(0, -2, 1));
         location.addView(button("前往", view -> navigate(address.getText().toString()))); root.addView(location);
         HorizontalScrollView navigationScroll = new HorizontalScrollView(this);
@@ -136,6 +147,7 @@ public final class MainActivity extends Activity {
         forwardButton = button("›", view -> goForward()); forwardButton.setContentDescription("前进"); navigation.addView(forwardButton);
         navigation.addView(button("重新载入", view -> reload()));
         navigation.addView(button("＋标签", view -> openTab(BrowserNavigationPolicy.DEFAULT_HOME)));
+        navigation.addView(button("下载", view -> showDownloads()));
         navigation.addView(button("历史", view -> showLibrary(false)));
         navigation.addView(button("书签", view -> showLibrary(true)));
         navigation.addView(button("更多", view -> showTools()));
@@ -161,6 +173,10 @@ public final class MainActivity extends Activity {
             try { tab.emptyAfterDownload = "blank".equals(getSharedPreferences(PREFS, MODE_PRIVATE).getString(DOWNLOAD_EMPTY + item.id, "")); }
             catch (ClassCastException malformedMarker) { tab.emptyAfterDownload = true; tab.persistenceIssue = "下载交接恢复标记异常；未自动请求网页。"; }
             if (tab.emptyAfterDownload) { tab.url = BrowserNavigationPolicy.DEFAULT_HOME; tab.title = "新标签"; tab.sessionUrl = tab.url; tab.sessionTitle = tab.title; }
+            try { tab.sessionKnownGet = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(SESSION_GET + item.id, false); }
+            catch (ClassCastException malformedMarker) { tab.invalidSessionMarker = true; }
+            if (!tab.emptyAfterDownload && !tab.sessionKnownGet)
+                tab.error = "已保留此标签的网址。原请求方式未知，未自动重发；请返回原表单，或明确在地址栏提交网址。";
             tabs.add(tab);
         }
         if (tabs.isEmpty()) tabs.add(new Tab(UUID.randomUUID().toString(), BrowserNavigationPolicy.DEFAULT_HOME, "DuckDuckGo"));
@@ -203,6 +219,7 @@ public final class MainActivity extends Activity {
         if (!tab.restoringDocumentVisual && (tab.emptyAfterDownload || !tab.error.isEmpty())) { errorText.setText(tab.emptyAfterDownload ? "下载链接已交给文件保存。\n当前没有已载入网页；可输入网址或搜索，未自动再次请求附件。" : tab.error + "\n\n" + tab.url); webHost.addView(errorPane, new FrameLayout.LayoutParams(-1, -1)); }
         else { webHost.addView(tab.web, new FrameLayout.LayoutParams(-1, -1)); tab.web.setVisibility(tab.restoringDocumentVisual || (tab.loading && !tab.ready) ? View.INVISIBLE : View.VISIBLE); }
         if (!address.hasFocus()) address.setText(tab.emptyAfterDownload ? "" : tab.url);
+        updateSearchButton();
         updateStatus();
         confirmRetainedDocumentVisual(tab);
     }
@@ -225,22 +242,40 @@ public final class MainActivity extends Activity {
             if (tab.web.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) tab.web.getParent()).removeView(tab.web); tab.web.destroy();
         }
         if (tabs.isEmpty()) { active = -1; openTab(BrowserNavigationPolicy.DEFAULT_HOME); }
-        else { int next = selected == tab ? Math.min(index, tabs.size() - 1) : tabs.indexOf(selected); activate(Math.max(0, next)); }
+        else if (selected != tab && tabs.contains(selected)) {
+            active = tabs.indexOf(selected);
+            renderTabs(); persist(); updateStatus();
+        } else {
+            activate(Math.max(0, Math.min(index, tabs.size() - 1)));
+        }
     }
     private void navigate(String input) {
         Tab tab = current(); if (tab == null) return;
         try {
-            String target = BrowserNavigationPolicy.resolveInput(input, profile.searchTemplate());
+            BrowserNavigationPolicy.Target target = tab.search.resolve(input, profile.searchTemplate());
             address.clearFocus(); ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(address.getWindowToken(), 0);
-            startNavigation(tab, target); showCurrent();
-        } catch (IllegalArgumentException error) { status.setText("请输入 HTTP(S) 网址或搜索词；此协议不受支持。"); }
+            startNavigation(tab, target.url); showCurrent();
+        } catch (IllegalArgumentException error) { status.setText(BrowserNavigationPolicy.containsOnionTarget(input) ? "Tor/Nym 在此 Android 版不可用；此地址未提交搜索或普通网络。" : "请输入 HTTP(S) 网址或搜索词；此协议不受支持。"); }
     }
     private void startNavigation(Tab tab, String target) {
         tab.downloadHandoff = false; tab.emptyAfterDownload = false; tab.restoringDocumentVisual = false; tab.visualCallbackPosted = false; tab.committedUrl = null; tab.finishedUrl = null;
         tab.generation++; recoverySuppressed = false; tab.web.stopLoading(); tab.url = target; tab.loadingUrl = target; tab.error = ""; tab.ready = false; tab.loading = true; tab.recorded = false; tab.progress = 0;
+        tab.pendingGetUrl = target; tab.requestKnownGet = true;
         tab.title = hostTitle(target); tab.web.setVisibility(View.INVISIBLE); tab.web.loadUrl(target); persist(); renderTabs();
     }
-    private void reload() { Tab tab = current(); if (tab != null) { startNavigation(tab, tab.url); showCurrent(); } }
+    private void reload() {
+        Tab tab = current();
+        if (tab == null) return;
+        if (tab.emptyAfterDownload) { startNavigation(tab, BrowserNavigationPolicy.DEFAULT_HOME); showCurrent(); return; }
+        if (!tab.error.isEmpty()) {
+            if (tab.requestKnownGet) { startNavigation(tab, tab.url); showCurrent(); }
+            else status.setText("原请求方式未知，未按 GET 重试。请返回原表单，或明确在地址栏提交网址。");
+            return;
+        }
+        // WebView retains the real request and invokes onFormResubmission for POST.
+        tab.pendingGetUrl = tab.requestKnownGet ? tab.url : null;
+        tab.web.reload();
+    }
     private void goBack() { Tab tab = current(); if (tab != null && tab.web.canGoBack()) { tab.downloadHandoff = false; tab.emptyAfterDownload = false; tab.restoringDocumentVisual = false; tab.visualCallbackPosted = false; tab.error = ""; tab.ready = false; tab.loading = true; tab.web.setVisibility(View.INVISIBLE); tab.web.goBack(); showCurrent(); } }
     private void goForward() { Tab tab = current(); if (tab != null && tab.web.canGoForward()) { tab.downloadHandoff = false; tab.emptyAfterDownload = false; tab.restoringDocumentVisual = false; tab.visualCallbackPosted = false; tab.error = ""; tab.ready = false; tab.loading = true; tab.web.setVisibility(View.INVISIBLE); tab.web.goForward(); showCurrent(); } }
     @Override public void onBackPressed() { Tab tab = current(); if (tab != null && tab.web.canGoBack()) goBack(); else super.onBackPressed(); }
@@ -298,34 +333,94 @@ public final class MainActivity extends Activity {
             }
         }).show();
     }
-    private void searchSettings() {
-        String[] choices = {"DuckDuckGo（默认）", "Bing（仅明确选择）", "自定义 HTTPS 查询模板"};
-        new AlertDialog.Builder(this).setTitle("当前搜索模板\n" + profile.searchTemplate()).setItems(choices, (d, which) -> {
-            if (which == 0) saveSearchTemplate(BrowserNavigationPolicy.DEFAULT_SEARCH_TEMPLATE);
-            else if (which == 1) saveSearchTemplate("https://www.bing.com/search?q={query}");
-            else {
-                EditText input = new EditText(this); input.setSingleLine(true); input.setText(profile.searchTemplate());
-                new AlertDialog.Builder(this).setTitle("HTTPS 模板，查询位置用 {query}").setView(input).setNegativeButton("取消", null).setPositiveButton("保存", (x, y) -> saveSearchTemplate(input.getText().toString())).show();
-            }
-        }).show();
+    private void updateSearchButton() {
+        Tab tab = current();
+        if (tab == null || engineButton == null) return;
+        String name = searchEngines.nameForTemplate(tab.search.effective(profile.searchTemplate()));
+        String shortName = name.codePointCount(0, name.length()) > 10 ? name.substring(0, name.offsetByCodePoints(0, 10)) + "…" : name;
+        engineButton.setText((tab.search.isTemporary() ? "本次·" : "") + shortName);
+        address.setHint("网址或 " + name + " 搜索");
     }
-    private void saveSearchTemplate(String template) {
-        try { BrowserNavigationPolicy.requireSearchTemplate(template); status.setText(profile.setSearchTemplate(template) ? "搜索服务已按选择保存；失败时不会自动切换。" : "搜索设置未能保存。"); }
-        catch (IllegalArgumentException error) { status.setText("模板无效。只允许 HTTPS 和一个完整 {query} 查询值。"); }
+    private void searchSettings() {
+        final Tab selected = current();
+        List<BrowserSearchEngines.Engine> engines = searchEngines.available();
+        List<String> choices = new ArrayList<>();
+        String defaultTemplate = profile.searchTemplate();
+        for (BrowserSearchEngines.Engine engine : engines)
+            choices.add(engine.name + (engine.template.equals(defaultTemplate) ? " · 默认" : ""));
+        choices.add("配置自定义搜索引擎…");
+        if (selected != null && selected.search.isTemporary()) choices.add("清除本次选择，使用默认引擎");
+        new AlertDialog.Builder(this).setTitle("搜索引擎 · 选择不会自动联网")
+            .setItems(choices.toArray(new String[0]), (dialog, index) -> {
+                if (index == engines.size()) { editCustomSearch(); return; }
+                if (index > engines.size()) { if (selected != null && tabs.contains(selected)) selected.search.clear(); updateSearchButton(); return; }
+                BrowserSearchEngines.Engine engine = engines.get(index);
+                new AlertDialog.Builder(this).setTitle(engine.name)
+                    .setMessage("本次使用只影响当前标签的下一次搜索。设为默认会保留到下次启动；不会自动打开页面。")
+                    .setNegativeButton("取消", null)
+                    .setNeutralButton("本次使用", (d, which) -> {
+                        if (selected != null && tabs.contains(selected) && !selected.disposed) {
+                            selected.search.once(engine); updateSearchButton();
+                            status.setText("当前标签下一次搜索使用 " + engine.name);
+                        }
+                    })
+                    .setPositiveButton("设为默认", (d, which) -> {
+                        boolean saved = searchEngines.setDefault(engine);
+                        if (saved && selected != null) selected.search.clear();
+                        updateSearchButton();
+                        status.setText(saved ? "默认搜索已保存为 " + engine.name + "；不会自动切换到其他引擎。" : "搜索设置未能保存，原偏好未更改。");
+                    }).show();
+            }).setNegativeButton("关闭", null).show();
+    }
+    private void editCustomSearch() {
+        LinearLayout fields = new LinearLayout(this); fields.setOrientation(LinearLayout.VERTICAL); fields.setPadding(dp(20), dp(8), dp(20), 0);
+        EditText name = new EditText(this); name.setSingleLine(true); name.setHint("名称"); name.setText(profile.customSearchName()); fields.addView(name);
+        EditText template = new EditText(this); template.setSingleLine(true); template.setHint("https://…?q={query}");
+        template.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        String saved = profile.customSearchTemplate(); template.setText(saved.isEmpty() ? profile.searchTemplate() : saved); fields.addView(template);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("自定义搜索引擎")
+            .setMessage("仅 HTTPS；{query} 必须是一项完整查询值。保存后可选择本次使用或设为默认。")
+            .setView(fields).setNegativeButton("取消", null).setPositiveButton("保存", null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            try {
+                String checkedName = BrowserProfileStore.requireSearchName(name.getText().toString());
+                String checked = BrowserNavigationPolicy.requireSearchTemplate(template.getText().toString());
+                if (!profile.setCustomSearch(checkedName, checked)) { template.setError("未能保存，原偏好保持不变。"); return; }
+                dialog.dismiss(); updateSearchButton(); searchSettings();
+            } catch (IllegalArgumentException error) { template.setError("请输入名称及有效的 HTTPS 模板，使用一个完整 {query} 查询值；不支持 onion。"); }
+        }));
+        dialog.show();
     }
     private final class Client extends WebViewClient {
         final Tab tab; Client(Tab tab) { this.tab = tab; }
+        @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            return BrowserOnionBlock.intercept(request.getUrl().toString());
+        }
+        @Override public void onFormResubmission(WebView view, Message dontResend, Message resend) {
+            if (!live(tab, view) || tab != current()) { dontResend.sendToTarget(); return; }
+            final long expected = tab.generation;
+            final String document = tab.url;
+            new AlertDialog.Builder(MainActivity.this).setTitle("重新提交表单？")
+                .setMessage("此操作可能重复提交订单、登录或其他表单。取消会保留当前页面。")
+                .setNegativeButton("取消", (dialog, which) -> dontResend.sendToTarget())
+                .setOnCancelListener(dialog -> dontResend.sendToTarget())
+                .setPositiveButton("重新提交", (dialog, which) -> {
+                    if (live(tab, view) && tab == current() && tab.generation == expected && sameUrl(document, tab.url)) resend.sendToTarget();
+                    else dontResend.sendToTarget();
+                }).show();
+        }
         @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             if (!live(tab, view)) return true;
             Uri uri = request.getUrl(); String scheme = uri.getScheme();
             if ("ynxbrowser".equals(scheme)) { if (request.isForMainFrame() && request.hasGesture()) handleCallback(new Intent(Intent.ACTION_VIEW, uri)); return true; }
             if ("ynx-wallet".equals(scheme) || "ynxwallet".equals(scheme)) { if (request.isForMainFrame() && request.hasGesture()) reviewSigning(uri); return true; }
-            try { BrowserNavigationPolicy.requireWebUrl(uri.toString()); if (request.isForMainFrame()) { tab.downloadHandoff = false; tab.emptyAfterDownload = false; } return false; }
+            try { BrowserNavigationPolicy.requireWebUrl(uri.toString()); if (request.isForMainFrame()) { tab.pendingGetUrl = "GET".equals(request.getMethod()) ? uri.toString() : null; tab.downloadHandoff = false; tab.emptyAfterDownload = false; } return false; }
             catch (IllegalArgumentException error) { if (tab == current()) status.setText("已阻止不支持的协议；不会外跳其他浏览器。"); return true; }
         }
         @Override public void onPageStarted(WebView view, String url, Bitmap icon) {
             if (!live(tab, view) || tab.downloadHandoff) return;
             try { BrowserNavigationPolicy.requireWebUrl(url); } catch (IllegalArgumentException error) { view.stopLoading(); fail(tab, "不支持的页面协议", url); return; }
+            tab.requestKnownGet = sameUrl(url, tab.pendingGetUrl); tab.pendingGetUrl = null;
             tab.generation++; tab.restoringDocumentVisual = false; tab.visualCallbackPosted = false; tab.url = url; tab.loadingUrl = url; tab.loading = true; tab.ready = false; tab.error = ""; tab.recorded = false; tab.progress = 0; tab.title = hostTitle(url);
             tab.committedUrl = null; tab.finishedUrl = null;
             if (tab == current()) showCurrent(); renderTabs(); persist();
@@ -362,7 +457,7 @@ public final class MainActivity extends Activity {
     private void rememberCompletedDocument(Tab tab, WebView view) {
         if (tab.downloadHandoff || !tab.error.isEmpty() || !sameUrl(tab.url, tab.committedUrl) || !sameUrl(tab.url, tab.finishedUrl) || !sameUrl(tab.url, view.getUrl())) return;
         tab.completedUrl = tab.url; tab.completedTitle = displayTitle(tab);
-        tab.sessionUrl = tab.completedUrl; tab.sessionTitle = tab.completedTitle; tab.emptyAfterDownload = false;
+        tab.sessionUrl = tab.completedUrl; tab.sessionTitle = tab.completedTitle; tab.sessionKnownGet = tab.requestKnownGet; tab.emptyAfterDownload = false;
         persist();
     }
     private boolean sameUrl(String a, String b) { if (a == null || b == null) return false; try { return BrowserNavigationPolicy.canonicalUrl(a).equals(BrowserNavigationPolicy.canonicalUrl(b)); } catch (IllegalArgumentException error) { return false; } }
@@ -426,20 +521,32 @@ public final class MainActivity extends Activity {
     }
 
     // Original Wallet/Auth/AI boundaries retained; ordinary browsing never calls these implicitly.
-  private void reviewSigning(Uri request){String chain=request.getQueryParameter("chainId"),from=request.getQueryParameter("from"),to=request.getQueryParameter("to"),amount=request.getQueryParameter("amountYNXT"),fee=request.getQueryParameter("feeYNXT"),memo=request.getQueryParameter("memo"),data=request.getQueryParameter("data");if(!"ynx_6423-1".equals(chain)||from==null||to==null||amount==null||fee==null){status.setText("Signing request rejected: required exact fields or chain missing");return;}String review=LocaleCatalog.get(localeTag,"transactionReview")+"\n\nChain: "+chain+"\nFrom: "+from+"\nTo: "+to+"\nAmount: "+amount+" YNXT\nFee: "+fee+" YNXT\nMemo: "+(memo==null?"—":memo)+"\nContract data: "+(data==null||data.trim().isEmpty()?"none":data);new AlertDialog.Builder(this).setTitle("YNXT transaction").setMessage(review).setNegativeButton("Reject",null).setPositiveButton("Review in YNX Wallet",(d,w)->{try{startActivity(new Intent(Intent.ACTION_VIEW,request));}catch(Exception error){status.setText("Wallet unavailable: "+error.getMessage());}}).show();}
+  private void reviewSigning(Uri request){if(!getPackageName().equals("com.ynxweb4.browser")){status.setText("QA 测试版禁用 Wallet 接入。");return;}String chain=request.getQueryParameter("chainId"),from=request.getQueryParameter("from"),to=request.getQueryParameter("to"),amount=request.getQueryParameter("amountYNXT"),fee=request.getQueryParameter("feeYNXT"),memo=request.getQueryParameter("memo"),data=request.getQueryParameter("data");if(!"ynx_6423-1".equals(chain)||from==null||to==null||amount==null||fee==null){status.setText("Signing request rejected: required exact fields or chain missing");return;}String review=LocaleCatalog.get(localeTag,"transactionReview")+"\n\nChain: "+chain+"\nFrom: "+from+"\nTo: "+to+"\nAmount: "+amount+" YNXT\nFee: "+fee+" YNXT\nMemo: "+(memo==null?"—":memo)+"\nContract data: "+(data==null||data.trim().isEmpty()?"none":data);new AlertDialog.Builder(this).setTitle("YNXT transaction").setMessage(review).setNegativeButton("Reject",null).setPositiveButton("Review in YNX Wallet",(d,w)->{try{startActivity(new Intent(Intent.ACTION_VIEW,request));}catch(Exception error){status.setText("Wallet unavailable: "+error.getMessage());}}).show();}
   private void pageAi(){Tab tab=current();if(tab==null)return;if(!tab.ready||!tab.error.isEmpty()){status.setText("当前网页尚未成功载入，未读取页面内容。");return;}if(tab.privacy){status.setText("AI is unavailable in private tabs.");return;}final long pageGeneration=tab.generation;final String selectedUrl=tab.url;tab.web.evaluateJavascript("JSON.stringify((document.body&&document.body.innerText||'').slice(0,50000))",value->{if(!live(tab,tab.web)||!tab.ready||tab.generation!=pageGeneration||!sameUrl(tab.url,selectedUrl))return;int size=value==null?0:value.length();new AlertDialog.Builder(this).setTitle(LocaleCatalog.get(localeTag,"ai")).setMessage("Authorized current page only\n"+tab.url+"\n"+LocaleCatalog.formatNumber(localeTag,size)+" characters\nNo history, Wallet identity, unrelated tabs, or private content.\nAI output: "+getSharedPreferences(PREFS,MODE_PRIVATE).getString("aiLocale",localeTag)).setNegativeButton("Cancel",null).setPositiveButton("Approve",(d,w)->{if(AppConfig.GATEWAY_URL.isEmpty())status.setText("AI provider unavailable — no Gateway session configured.");else status.setText("Gateway session verification is required before AI transmission.");}).show();});}
-  private void startWallet(){new AlertDialog.Builder(this).setTitle(LocaleCatalog.get(localeTag,"wallet")).setMessage(LocaleCatalog.get(localeTag,"walletReview")).setNegativeButton("Cancel",null).setPositiveButton("Open YNX Wallet",(d,w)->{try{String nonce=randomToken(32),key=devicePublicKey();long issued=System.currentTimeMillis(),expiry=issued+300000;JSONObject request=new JSONObject().put("version","1").put("nonce",nonce).put("chainId","ynx_6423-1").put("requestingProduct","browser").put("productClientId","ynx-browser-android").put("bundleId","com.ynxweb4.browser").put("productDeviceAlgorithm","p256-sha256").put("productDeviceKey",key).put("callback","ynxbrowser://com.ynxweb4.browser/auth/callback").put("scopes",new JSONArray().put("account:read").put("browser:wallet-request")).put("purpose","Sign in to YNX Browser").put("issuedAt",iso(issued)).put("expiresAt",iso(expiry));String encoded=Base64.getUrlEncoder().withoutPadding().encodeToString(request.toString().getBytes(StandardCharsets.UTF_8));getSharedPreferences(WALLET,MODE_PRIVATE).edit().putString("nonce",nonce).putLong("expires",expiry).apply();Intent intent=new Intent(Intent.ACTION_VIEW,Uri.parse("ynxwallet://authorize?request="+encoded));startActivity(intent);}catch(Exception error){status.setText("Wallet unavailable: "+error.getMessage());}}).show();}
-  private void handleCallback(Intent intent){Uri uri=intent==null?null:intent.getData();if(uri==null)return;if(!"ynxbrowser".equals(uri.getScheme())||!"com.ynxweb4.browser".equals(uri.getHost())||!"/auth/callback".equals(uri.getPath())){status.setText("Wallet callback rejected: route mismatch");return;}try{SharedPreferences p=getSharedPreferences(WALLET,MODE_PRIVATE);if(p.getLong("expires",0)<=System.currentTimeMillis())throw new SecurityException("expired request");String response=uri.getQueryParameter("response");if(response==null)throw new SecurityException("missing response");JSONObject payload=new JSONObject(new String(Base64.getUrlDecoder().decode(response),StandardCharsets.UTF_8));if(!p.getString("nonce","").equals(payload.getString("nonce")))throw new SecurityException("nonce mismatch");if(p.getBoolean("used:"+payload.getString("nonce"),false))throw new SecurityException("replayed response");if(!"ynx_6423-1".equals(payload.getString("chainId"))||!"ynx-browser-android".equals(payload.getString("productClientId"))||!"com.ynxweb4.browser".equals(payload.getString("bundleId")))throw new SecurityException("product binding mismatch");p.edit().putBoolean("used:"+payload.getString("nonce"),true).remove("nonce").apply();status.setText("Wallet response received. Gateway signature and device challenge verification are required; no session created locally.");}catch(Exception error){status.setText("Wallet callback rejected: "+error.getMessage());}}
+  private void startWallet(){if(!getPackageName().equals("com.ynxweb4.browser")){status.setText("QA 测试版禁用 Wallet 接入。");return;}new AlertDialog.Builder(this).setTitle(LocaleCatalog.get(localeTag,"wallet")).setMessage(LocaleCatalog.get(localeTag,"walletReview")).setNegativeButton("Cancel",null).setPositiveButton("Open YNX Wallet",(d,w)->{try{String nonce=randomToken(32),key=devicePublicKey();long issued=System.currentTimeMillis(),expiry=issued+300000;JSONObject request=new JSONObject().put("version","1").put("nonce",nonce).put("chainId","ynx_6423-1").put("requestingProduct","browser").put("productClientId","ynx-browser-android").put("bundleId","com.ynxweb4.browser").put("productDeviceAlgorithm","p256-sha256").put("productDeviceKey",key).put("callback","ynxbrowser://com.ynxweb4.browser/auth/callback").put("scopes",new JSONArray().put("account:read").put("browser:wallet-request")).put("purpose","Sign in to YNX Browser").put("issuedAt",iso(issued)).put("expiresAt",iso(expiry));String encoded=Base64.getUrlEncoder().withoutPadding().encodeToString(request.toString().getBytes(StandardCharsets.UTF_8));getSharedPreferences(WALLET,MODE_PRIVATE).edit().putString("nonce",nonce).putLong("expires",expiry).apply();Intent intent=new Intent(Intent.ACTION_VIEW,Uri.parse("ynxwallet://authorize?request="+encoded));startActivity(intent);}catch(Exception error){status.setText("Wallet unavailable: "+error.getMessage());}}).show();}
+  private void handleCallback(Intent intent){if(!getPackageName().equals("com.ynxweb4.browser"))return;Uri uri=intent==null?null:intent.getData();if(uri==null)return;if(!"ynxbrowser".equals(uri.getScheme())||!"com.ynxweb4.browser".equals(uri.getHost())||!"/auth/callback".equals(uri.getPath())){status.setText("Wallet callback rejected: route mismatch");return;}try{SharedPreferences p=getSharedPreferences(WALLET,MODE_PRIVATE);if(p.getLong("expires",0)<=System.currentTimeMillis())throw new SecurityException("expired request");String response=uri.getQueryParameter("response");if(response==null)throw new SecurityException("missing response");JSONObject payload=new JSONObject(new String(Base64.getUrlDecoder().decode(response),StandardCharsets.UTF_8));if(!p.getString("nonce","").equals(payload.getString("nonce")))throw new SecurityException("nonce mismatch");if(p.getBoolean("used:"+payload.getString("nonce"),false))throw new SecurityException("replayed response");if(!"ynx_6423-1".equals(payload.getString("chainId"))||!"ynx-browser-android".equals(payload.getString("productClientId"))||!"com.ynxweb4.browser".equals(payload.getString("bundleId")))throw new SecurityException("product binding mismatch");p.edit().putBoolean("used:"+payload.getString("nonce"),true).remove("nonce").apply();status.setText("Wallet response received. Gateway signature and device challenge verification are required; no session created locally.");}catch(Exception error){status.setText("Wallet callback rejected: "+error.getMessage());}}
   private String devicePublicKey()throws Exception{KeyStore store=KeyStore.getInstance("AndroidKeyStore");store.load(null);String alias="ynx_browser_device_p256";if(!store.containsAlias(alias)){KeyPairGenerator generator=KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC,"AndroidKeyStore");generator.initialize(new KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_SIGN|KeyProperties.PURPOSE_VERIFY).setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1")).setDigests(KeyProperties.DIGEST_SHA256).setUserAuthenticationRequired(false).build());generator.generateKeyPair();}ECPublicKey key=(ECPublicKey)store.getCertificate(alias).getPublicKey();byte[]x=fixed(key.getW().getAffineX(),32),out=new byte[33];out[0]=(byte)(key.getW().getAffineY().testBit(0)?3:2);System.arraycopy(x,0,out,1,32);return Base64.getUrlEncoder().withoutPadding().encodeToString(out);}
   private static byte[]fixed(BigInteger value,int length){byte[]raw=value.toByteArray(),out=new byte[length];System.arraycopy(raw,Math.max(0,raw.length-length),out,Math.max(0,length-raw.length),Math.min(length,raw.length));return out;}
   private String randomToken(int bytes){byte[]value=new byte[bytes];random.nextBytes(value);return Base64.getUrlEncoder().withoutPadding().encodeToString(value);}private String iso(long millis){return new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",Locale.US){{setTimeZone(TimeZone.getTimeZone("UTC"));}}.format(new Date(millis));}
+
+    private String downloadPhase(String state) {
+        switch (state) {
+            case "selecting": return "选择保存位置";
+            case "downloading": return "正在下载";
+            case "saving": return "正在保存";
+            case "completed": return "已保存";
+            case "cancelled": return "已取消";
+            case "failed": return "下载失败";
+            default: return "下载状态未知";
+        }
+    }
 
     private void setupDownloads() {
         downloads = new BrowserDownloads(this, false, new BrowserDownloads.Listener() {
             @Override public void onStateChanged(String state, String filename, long bytes, long total, String detail) {
                 if (destroyed) return;
                 if ("selecting".equals(state)) downloadRecordWarning = "";
-                status.setText("下载 · " + state + " · " + filename + " · " + bytes + (total > 0 ? "/" + total : "") + " 字节" + (detail == null || detail.isEmpty() ? "" : "\n" + detail)
+                status.setText("下载 · " + downloadPhase(state) + " · " + filename + " · " + bytes + (total > 0 ? "/" + total : "") + " 字节" + (detail == null || detail.isEmpty() ? "" : "\n" + detail)
                     + (downloadRecordWarning.isEmpty() ? "" : "\n" + downloadRecordWarning));
             }
             @Override public void onCompleted(BrowserDownloads.CompletedDownload item) {
@@ -508,8 +615,10 @@ public final class MainActivity extends Activity {
                 JSONObject item = array.getJSONObject(i); entries.add(item);
                 labels.add(item.optString("filename", item.optString("title", "文件")) + "\n" + item.optString("url", "") + "\n" + item.optLong("bytes", 0) + " 字节");
             }
-            AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("下载记录 · 文件保留在所选位置").setNegativeButton("关闭", null);
-            if (labels.isEmpty()) dialog.setMessage("暂无已完成下载记录。");
+            Runnable cancelCurrent = downloads.cancellationAction();
+            AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("下载 · 文件保留在所选位置").setNegativeButton("关闭", null);
+            if (cancelCurrent != null) dialog.setNeutralButton("取消当前下载", (d, which) -> cancelCurrent.run());
+            if (labels.isEmpty()) dialog.setMessage(cancelCurrent == null ? "暂无已完成下载记录。" : "当前下载：" + downloads.activeFilename() + "\n可取消本次下载；已保存的其他文件不会删除。");
             else dialog.setItems(labels.toArray(new String[0]), (d, index) -> {
                 JSONObject item = entries.get(index); String document = item.optString("documentUri", "");
                 if (!document.startsWith("content://")) { status.setText("旧记录没有可打开的文档授权，请在系统文件应用查看。"); return; }

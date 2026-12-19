@@ -73,7 +73,7 @@ public final class BrowserDownloads implements DownloadListener, AutoCloseable {
   public void request(String url, String userAgent, String disposition, String mime, long length) {
     requireMain();
     if (closed) return;
-    if (pending != null) { listener.onStateChanged("failed", "", 0, -1, "A download or document picker is already active"); return; }
+    if (pending != null) { listener.onStateChanged("failed", "", 0, -1, "已有下载或保存位置选择正在进行，请先完成或取消。"); return; }
     try {
       String checked = BrowserDownloadPolicy.requireHttps(url);
       // Snapshot only the explicitly requested URL's cookies, on the WebView UI thread.
@@ -87,10 +87,10 @@ public final class BrowserDownloads implements DownloadListener, AutoCloseable {
       if (!privateMode) intent.addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
       pending = task;
       owner.startActivityForResult(intent, CREATE_DOCUMENT_REQUEST);
-      listener.onStateChanged("selecting", task.filename, 0, length, "Choose where to save");
+      listener.onStateChanged("selecting", task.filename, 0, length, "请选择保存位置");
     } catch (RuntimeException error) {
       pending = null;
-      listener.onStateChanged("failed", "", 0, -1, "Download cannot start: HTTPS and a document provider are required");
+      listener.onStateChanged("failed", "", 0, -1, "下载未启动：需要 HTTPS 地址和可用的系统保存位置。");
     }
   }
 
@@ -102,28 +102,28 @@ public final class BrowserDownloads implements DownloadListener, AutoCloseable {
     if (task == null || !task.selecting) return true;
     task.selecting = false;
     if (closed || task.control.isCancelled() || resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
-      finish(task, "cancelled", 0, -1, "Save cancelled", null); return true;
+      finish(task, "cancelled", 0, -1, "已取消选择保存位置", null); return true;
     }
     Uri document = data.getData();
     if (!"content".equals(document.getScheme()) || document.getAuthority() == null) {
-      finish(task, "failed", 0, -1, "Document provider returned an unsupported destination", null); return true;
+      finish(task, "failed", 0, -1, "系统返回的保存位置不受支持", null); return true;
     }
     task.document = document;
     task.mayPersistRead = !privateMode && (data.getFlags() & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0
       && (data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0;
     if (owner.isFinishing() || owner.isDestroyed()) {
-      finish(task, "cancelled", 0, -1, "Activity closed before saving", null); return true;
+      finish(task, "cancelled", 0, -1, "窗口已关闭，下载已取消", null); return true;
     }
     try {
       progress = new ProgressDialog(owner);
-      progress.setTitle(task.filename); progress.setMessage("Downloading…"); progress.setIndeterminate(true);
+      progress.setTitle("下载：" + task.filename); progress.setMessage("正在下载…"); progress.setIndeterminate(true);
       progress.setCancelable(true); progress.setCanceledOnTouchOutside(false);
-      progress.setButton(ProgressDialog.BUTTON_NEGATIVE, "Cancel", (dialog, which) -> cancel());
-      progress.setOnCancelListener(dialog -> cancel()); progress.show();
+      progress.setButton(ProgressDialog.BUTTON_NEGATIVE, "取消下载", (dialog, which) -> cancelTask(task));
+      progress.setOnCancelListener(dialog -> cancelTask(task)); progress.show();
     } catch (RuntimeException error) {
-      finish(task, "failed", 0, -1, "Download UI is unavailable; no transfer started", null); return true;
+      finish(task, "failed", 0, -1, "无法打开下载界面，尚未传输", null); return true;
     }
-    listener.onStateChanged("downloading", task.filename, 0, -1, "Downloading");
+    listener.onStateChanged("downloading", task.filename, 0, -1, "正在下载");
     io.execute(() -> run(task));
     return true;
   }
@@ -132,7 +132,7 @@ public final class BrowserDownloads implements DownloadListener, AutoCloseable {
     try {
       BrowserDownloadTransfer.Result result = new BrowserDownloadTransfer().execute(task.request, () -> {
         task.control.check();
-        main.post(() -> state(task, "saving", 0, -1, "Saving to the selected document"));
+        main.post(() -> state(task, "saving", 0, -1, "正在保存到所选位置"));
         // Explicit truncation avoids trailing bytes from document providers. This open and all
         // provider writes happen on I/O, and the provider gets an owned cancellation signal.
         ParcelFileDescriptor descriptor = owner.getContentResolver().openFileDescriptor(task.document, "wt", task.providerCancellation);
@@ -142,7 +142,7 @@ public final class BrowserDownloads implements DownloadListener, AutoCloseable {
         long now = System.nanoTime();
         if (now - task.lastProgress >= 200000000L) {
           task.lastProgress = now;
-          main.post(() -> state(task, "downloading", bytes, total, "Downloading"));
+          main.post(() -> state(task, "downloading", bytes, total, "正在下载"));
         }
       });
       // The user may rename the file in DocumentsUI, and providers may disambiguate a collision.
@@ -155,19 +155,19 @@ public final class BrowserDownloads implements DownloadListener, AutoCloseable {
           task.persistedRead = true;
         } catch (RuntimeException error) { task.persistedRead = false; }
       }
-      String detail = !privateMode && !task.persistedRead ? "Saved; reopening after restart may require selecting the document again" : "Saved";
+      String detail = !privateMode && !task.persistedRead ? "文件已保存；重启后可能需要重新选择文件才能打开。" : "文件已保存";
       main.post(() -> finish(task, "completed", result.bytes, result.bytes, detail, result));
     } catch (Exception error) {
       boolean cancelled = task.control.isCancelled();
       main.post(() -> finish(task, cancelled ? "cancelled" : "failed", 0, -1,
-        cancelled ? "Cancelled; the selected document may contain partial data"
-          : "Download failed; the selected document may contain partial data", null));
+        cancelled ? "已取消；所选文件可能保留部分内容。"
+          : "下载失败；所选文件可能保留部分内容。", null));
     }
   }
 
   private void state(Task task, String state, long bytes, long total, String detail) {
     if (closed || pending != task || task.control.isCancelled()) return;
-    if (progress != null) progress.setMessage(detail + "\n" + bytes + (total < 0 ? " bytes" : " / " + total + " bytes"));
+    if (progress != null) progress.setMessage(detail + "\n" + bytes + (total < 0 ? " 字节" : " / " + total + " 字节"));
     listener.onStateChanged(state, task.filename, bytes, total, detail);
   }
 
@@ -203,6 +203,20 @@ public final class BrowserDownloads implements DownloadListener, AutoCloseable {
     listener.onStateChanged(state, result == null ? task.filename : task.savedFilename, bytes, total, detail);
   }
 
+  /** Snapshot the exact owned task: a late control cannot cancel a replacement download. */
+  public Runnable cancellationAction() {
+    requireMain();
+    Task owned = pending;
+    return owned == null || closed ? null : () -> cancelTask(owned);
+  }
+
+  public String activeFilename() { requireMain(); return pending == null ? "" : pending.filename; }
+
+  private void cancelTask(Task expected) {
+    requireMain();
+    if (!closed && pending == expected) cancel();
+  }
+
   public void cancel() {
     requireMain();
     if (closed) return;
@@ -218,7 +232,7 @@ public final class BrowserDownloads implements DownloadListener, AutoCloseable {
     }
     cancellation.execute(() -> { task.providerCancellation.cancel(); task.control.closeResources(); });
     if (notify) listener.onStateChanged("cancelled", task.filename, 0, -1,
-      task.selecting ? "Save selection cancelled" : "Cancelling; partial document data may remain");
+      task.selecting ? "已取消选择保存位置" : "正在取消；所选文件可能保留部分内容。");
     // Keep the original picker binding until its result is consumed, and the I/O binding until
     // the original worker exits. A new request can never take a late result or old resources.
   }

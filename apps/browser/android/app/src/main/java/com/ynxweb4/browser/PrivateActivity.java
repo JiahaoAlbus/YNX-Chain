@@ -72,7 +72,7 @@ public final class PrivateActivity extends Activity {
       setContentView(unavailable); return;
     }
     synchronized (PrivateActivity.class) { liveActivities++; counted = true; }
-    try { buildUi(); web.loadUrl(BrowserNavigationPolicy.DEFAULT_HOME); }
+    try { BrowserOnionBlock.installServiceWorkerPolicy(); buildUi(); web.loadUrl(BrowserNavigationPolicy.DEFAULT_HOME); }
     catch (RuntimeException error) {
       if (web != null) { web.destroy(); web = null; }
       TextView unavailable = new TextView(this);
@@ -116,6 +116,9 @@ public final class PrivateActivity extends Activity {
     CookieManager.getInstance().setAcceptCookie(true);
     CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
     web.setWebViewClient(new WebViewClient() {
+      @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+        return BrowserOnionBlock.intercept(request.getUrl().toString());
+      }
       @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) { return rejectNavigation(request.getUrl().toString()); }
       @Override public boolean shouldOverrideUrlLoading(WebView view, String url) { return rejectNavigation(url); }
       @Override public void onPageStarted(WebView view, String url, Bitmap icon) { status.setText("PRIVATE · loading · no YNX history or recovery"); }

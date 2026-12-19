@@ -72,6 +72,55 @@ public final class BrowserProfileStore {
     }catch(RuntimeException e){return false;}
   }
 
+  public static String requireSearchName(String input) {
+    if (input == null) throw new IllegalArgumentException("Missing search name");
+    String name = input.trim();
+    if (name.isEmpty() || name.codePointCount(0, name.length()) > 80)
+      throw new IllegalArgumentException("Search name must contain 1–80 characters");
+    for (int i = 0; i < name.length(); i++) {
+      char c = name.charAt(i);
+      if (Character.isISOControl(c)) throw new IllegalArgumentException("Control character in search name");
+      if (Character.isHighSurrogate(c)) {
+        if (++i >= name.length() || !Character.isLowSurrogate(name.charAt(i))) throw new IllegalArgumentException("Invalid Unicode name");
+      } else if (Character.isLowSurrogate(c)) throw new IllegalArgumentException("Invalid Unicode name");
+    }
+    return name;
+  }
+
+  public synchronized String customSearchTemplate() {
+    try {
+      String raw = preferences.getString("custom_search_template", "");
+      return raw.isEmpty() ? "" : BrowserNavigationPolicy.requireSearchTemplate(raw);
+    } catch (RuntimeException error) { return ""; }
+  }
+
+  public synchronized String customSearchName() {
+    try { return requireSearchName(preferences.getString("custom_search_name", "自定义")); }
+    catch (RuntimeException error) { return "自定义"; }
+  }
+
+  /** Explicit custom edit; does not silently change the existing default engine. */
+  public synchronized boolean setCustomSearch(String name, String template) {
+    try {
+      name = requireSearchName(name);
+      template = BrowserNavigationPolicy.requireSearchTemplate(template);
+      String oldName = preferences.getString("custom_search_name", null);
+      String oldTemplate = preferences.getString("custom_search_template", null);
+      Map<String,String> writes = new LinkedHashMap<>();
+      if (oldName != null) {
+        try { requireSearchName(oldName); }
+        catch (IllegalArgumentException error) { if (!backup("custom_search_name", oldName, writes)) return false; }
+      }
+      if (oldTemplate != null) {
+        try { BrowserNavigationPolicy.requireSearchTemplate(oldTemplate); }
+        catch (IllegalArgumentException error) { if (!backup("custom_search_template", oldTemplate, writes)) return false; }
+      }
+      writes.put("custom_search_name", name);
+      writes.put("custom_search_template", template);
+      return preferences.commit(writes, Collections.emptyMap());
+    } catch (RuntimeException error) { return false; }
+  }
+
   public synchronized List<PageRecord> history(){try{return Collections.unmodifiableList(pages("history",new ArrayList<>()));}catch(RuntimeException e){return Collections.emptyList();}}
   public synchronized List<PageRecord> bookmarks(){try{return Collections.unmodifiableList(pages("bookmarks",new ArrayList<>()));}catch(RuntimeException e){return Collections.emptyList();}}
   public synchronized boolean recordVisit(String url,String title,long at){return putPage("history",url,title,at,false);}
