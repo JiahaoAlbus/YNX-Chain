@@ -22,7 +22,7 @@ function harness(name:typeof names[number],retained:any=null,initialRecords:any[
   const read=(kind:string)=>(...args:any[])=>new Promise((resolve,reject)=>calls.push({kind,args,resolve,reject}));
   const localeContext={},integrationContext={};
   const context={walletPayLocalRecoveryCopy,readWalletPayLocalRecords,offlineQA,ModalActionGate,walletAppFlowCopy,useWalletOperations:()=>operations,useContext:(value:unknown)=>value===localeContext?locale:null,WalletLocaleContext:localeContext,WalletSignedPayIntegrationContext:integrationContext,
-    useMemo:(factory:()=>unknown)=>factory(),useEffect:(effect:()=>void|(()=>void))=>effects.push(effect),
+    useRef:(current:unknown)=>({current}),useMemo:(factory:()=>unknown)=>factory(),useEffect:(effect:()=>void|(()=>void))=>effects.push(effect),
     useState:(initial:any)=>{const position=index++;state[position]=name==="WalletPayHistoryModal"&&position===5?retained:position===0&&name!=="WalletLegacyInvoiceReferenceModal"?initialRecords:initial;return[state[position],(value:any)=>{state[position]=typeof value==="function"?value(state[position]):value}]},
     nativeOutbox:{history:read("history"),read:read("journal")},walletPayFlow:{findReceipt:read("find"),recovery:read("recovery"),history:read("receipts"),checkOriginal:read("check"),acknowledgeSettled:read("done")},
     WalletPayInvoiceClient:class{invoice=read("invoice")},chainClient:()=>({})};

@@ -39,6 +39,7 @@ import { WalletConnectButton, walletConnectRuntime, localWalletConnectPermission
 import type { LocalReviewOutcome } from "./src/walletConnect/pendingReviewRecovery";
 import type { LocalGrant } from "./src/walletConnect/securityStore";
 import {localDAppCopy,localDAppPermissionView} from "./src/state/localDAppPermissionView";
+import {readSavedNativeTransferDetails,savedNativeTransferCopy,savedNativeTransferPhase,type SavedNativeTransferDetails} from "./src/state/savedNativeTransferDetails";
 import { walletConnectPermissionLabel } from "./src/walletConnect/permissionPresentation";
 import { walletConnectAddressOnlyCopy } from "./src/walletConnect/addressOnlyPresentation";
 import { offerWalletConnectDeepLink } from "./src/walletConnect/inbox";
@@ -1300,9 +1301,13 @@ function NativeTransferHistoryModal({account,close}:{account:WalletAccount;close
   const gate=useModalActionGate(account.account);
   const [records,setRecords]=useState<readonly NativeTransferHistoryRecord[]>([]),[cursor,setCursor]=useState<string|null>(null),[loaded,setLoaded]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null);
   const [local,setLocal]=useState<{hash:string;origin:string;done:boolean}|"unknown"|null>(null);
+  const [details,setDetails]=useState<{value:SavedNativeTransferDetails;generation:number}|null>(null),[detailsError,setDetailsError]=useState(false);
+  const operations=useWalletOperations(),generation=operations.capture(),mounted=useRef(true),currentLocal=useRef(local);currentLocal.current=local;
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[]);
+  useEffect(()=>operations.subscribe(()=>{setDetails(null);setDetailsError(false)}),[operations]);
   const c=(en:string,_zh:string)=>walletAppFlowCopy(locale,en);
   const dismiss=()=>{gate.close();scope.cancel();close()};
-  const load=async(more:boolean)=>{const action=gate.acquire();if(!action)return;let lease:WalletOperationLease|undefined;setBusy(true);setError(null);try{
+  const load=async(more:boolean)=>{const action=gate.acquire();if(!action)return;let lease:WalletOperationLease|undefined;setBusy(true);setError(null);setDetails(null);setDetailsError(false);try{
     lease=scope.begin({account:account.account});
     if(offlineQA&&!more){
       try{
@@ -1315,6 +1320,22 @@ function NativeTransferHistoryModal({account,close}:{account:WalletAccount;close
     if(more&&page.records.some(item=>records.some(prior=>prior.hash===item.hash)))throw new Error("Repeated history page");
     setRecords(previous=>more?[...previous,...page.records]:page.records);setCursor(page.nextCursor);setLoaded(true);
   }catch{if(action.isCurrent()&&(!lease||lease.isCurrent()))setError(c("Saved transfers could not be verified. Existing records and the original transfer remain protected. Try again; no replacement is permitted.","暂时无法核对转账记录。已有记录和原交易仍受保护。请重试，不可签署替代交易。"))}finally{const owns=action.finish();if(owns&&(!lease||lease.ownsScope()))setBusy(false);lease?.finish()}};
+  const readDetails=async(reviewed:Exclude<typeof local,"unknown"|null>)=>{
+    const current=()=>mounted.current&&operations.capture()===generation&&operations.selectedAccount()===account.account&&operations.isUnlocked()&&operations.isActive()&&
+      AppState.currentState==="active"&&currentLocal.current===reviewed;
+    if(!offlineQA||!current())return;
+    const action=gate.acquire();if(!action)return;
+    let lease:WalletOperationLease|undefined;setBusy(true);setDetails(null);setDetailsError(false);
+    try{
+      lease=scope.begin({account:account.account});const originalLease=lease;
+      const guard=()=>{originalLease.assert();if(!action.isCurrent()||!current())throw Error("SAVED_NATIVE_VIEW_RETIRED")};
+      const value=await readSavedNativeTransferDetails(nativeOutbox,{account:account.account,hash:reviewed.hash,origin:reviewed.origin},guard);guard();
+      setDetails({value,generation});
+    }catch{if(action.isCurrent()&&current()&&(!lease||lease.ownsScope()))setDetailsError(true)}
+    finally{if(action.finish()&&(!lease||lease.ownsScope()))setBusy(false);lease?.finish()}
+  };
+  const visibleDetails=details?.generation===operations.capture()&&details.value.account===account.account&&operations.selectedAccount()===account.account&&
+    operations.isUnlocked()&&operations.isActive()&&AppState.currentState==="active"?details.value:null;
   useEffect(()=>{void load(false);return()=>scope.cancel()},[account.account,scope]);
   return <Modal visible transparent animationType={MODAL_ANIMATION} onRequestClose={dismiss}><Sheet title={c("Confirmed transfer history","已确认转账记录")} close={dismiss}>
     <ReviewRow label={c("Account","账户")} value={account.account}/><InfoCard title={c("Verified history saved on this device","本设备保存的已核对记录")} body={offlineQA?walletDashboardCopy(locale,"localHistory"):c("These original transfers were acknowledged after a verified local snapshot checkpoint. This is not consensus finality or complete chain history. Incoming transfers and older records never saved by this device are not implied. Unresolved transfers remain in Review stored transfer.","以下原交易经本地快照持久性核验后由你确认。此记录不代表共识最终确认或完整链上历史，也不包含本设备从未保存的收款及更早交易。未确认交易仍保留在原交易核对入口。")}/>
@@ -1323,7 +1344,24 @@ function NativeTransferHistoryModal({account,close}:{account:WalletAccount;close
         <Text style={styles.infoTitle}>{local.done?c("Verified history saved on this device","本设备保存的已核对记录"):walletDashboardCopy(locale,"unknown")}</Text>
         <ReviewRow label={c("Original transaction","原交易")} value={local.hash}/>
         <ReviewRow label={c("RPC origin","RPC 来源")} value={local.origin}/>
+        <SecondaryButton label={savedNativeTransferCopy(locale,"open")} disabled={busy} onPress={()=>void readDetails(local)}/>
       </View>:null}
+    {detailsError?<Text accessibilityRole="alert" style={styles.error}>{savedNativeTransferCopy(locale,"failed")}</Text>:null}
+    {visibleDetails?<View style={styles.auditRow}>
+      <Text style={styles.infoTitle}>{savedNativeTransferCopy(locale,"title")}</Text>
+      <Text style={styles.infoBody}>{savedNativeTransferCopy(locale,"note")}</Text>
+      <ReviewRow label={c("Account","账户")} value={visibleDetails.account}/>
+      <ReviewRow label={c("Original transaction","原交易")} value={visibleDetails.hash}/>
+      <ReviewRow label={c("Recipient","收款地址")} value={visibleDetails.to}/>
+      <ReviewRow label={c("Amount / fee","金额 / 手续费")} value={visibleDetails.amount+" / "+visibleDetails.fee+" YNXT"}/>
+      <ReviewRow label="Nonce" value={visibleDetails.nonce}/>
+      <ReviewRow label={c("RPC origin","RPC 来源")} value={visibleDetails.origin}/>
+      <ReviewRow label={savedNativeTransferCopy(locale,"status")} value={savedNativeTransferPhase(locale,visibleDetails.localPhase)}/>
+      <ReviewRow label={savedNativeTransferCopy(locale,"source")} value={savedNativeTransferCopy(locale,visibleDetails.retention==="process-only"?"process":"stored")}/>
+      <ReviewRow label={savedNativeTransferCopy(locale,"created")} value={formatDateTime(locale,visibleDetails.createdAt)}/>
+      <ReviewRow label={savedNativeTransferCopy(locale,"updated")} value={formatDateTime(locale,visibleDetails.updatedAt)}/>
+      <SecondaryButton label={savedNativeTransferCopy(locale,"hide")} onPress={()=>setDetails(null)}/>
+    </View>:null}
     {!loaded&&!error?<Text style={styles.sheetText}>{c("Reading saved transfer records…","正在读取已保存转账记录…")}</Text>:null}{loaded&&records.length===0&&(!local||local==="unknown"||!local.done)?<Text style={styles.sheetText}>{c("No confirmed outgoing transfers saved for this account on this device.","本设备尚无此账户已保存的确认转出记录。")}</Text>:null}
     {records.map(record=><View key={record.hash} style={styles.auditRow}><ReviewRow label={c("Recipient","收款地址")} value={record.to}/><ReviewRow label={c("Amount / fee","金额 / 手续费")} value={`${record.amount} / ${record.fee} YNXT`}/><ReviewRow label={c("Original transaction","原交易")} value={record.hash}/><ReviewRow label={c("Nonce / block","序号 / 区块")} value={`${record.nonce} / ${record.blockNumber}`}/><ReviewRow label={c("RPC origin","RPC 来源")} value={record.origin}/><ReviewRow label={c("Checkpoint checked at","检查点核对时间")} value={formatDateTime(locale,record.verifiedAt)}/></View>)}
     {error?<Text accessibilityRole="alert" style={styles.error}>{error}</Text>:null}<Button label={c(busy?"Reading history…":"Refresh saved transfers",busy?"正在读取记录…":"刷新已保存转账")} disabled={busy} onPress={()=>void load(false)}/>{cursor?<SecondaryButton label={c("Older transfers","更早的转账")} disabled={busy} onPress={()=>void load(true)}/>:null}
