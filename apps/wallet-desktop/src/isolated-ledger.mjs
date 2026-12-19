@@ -1,7 +1,7 @@
 // Explicit local development mode only. Never feeds the spending balance,
 // authorization, signing or submission services.
 import { get } from 'node:http';
-import { isolatedLoopbackRead } from './isolated-loopback-read.mjs';
+import { isolatedLoopbackRead, isRejectedAccountRead } from './isolated-loopback-read.mjs';
 import {captureAuthorizationHTTPOriginal} from './original-policy-supplier/operator-policy-original.mjs';
 import {inspectCometOperatorProjection} from './original-policy-supplier/comet-projection.mjs';
 import { inspectCommittedAccountDATA } from './wallet-committed-account-data.mjs';
@@ -50,7 +50,7 @@ export function isolatedLedger(config) {
     function current() {
       access.assertUnlocked();
       const now = access.status();
-      if (initial.locked || initial.authenticating || now.account !== initial.account || now.revision !== initial.revision) throw unavailable();
+      if (initial.locked || initial.authenticating || now.locked || now.authenticating || now.account !== initial.account || now.revision !== initial.revision) throw unavailable();
     }
     current();
     const {account} = await status();
@@ -58,8 +58,32 @@ export function isolatedLedger(config) {
     if (account !== initial.account || typeof account !== 'string' || !/^0x[0-9a-f]{40}$/.test(account)) throw unavailable();
     // Preserve the independent balance path. Never treat a policy observation
     // as device/current authority. Discard it unless both reads agree exactly.
+    // Only a user-initiated balance check may repeat this one GET. Keep the
+    // original selected account and pins. Never retry a review, timeout,
+    // authentication failure, malformed reply or transaction operation.
+    const readBalance=async()=>{
+      const startWall=Date.now(),start=performance.now(),timeout=4000;
+      const remaining=()=>{
+        current();
+        const wall=Date.now()-startWall,elapsed=performance.now()-start;
+        if(wall<0||elapsed<0||Math.max(wall,elapsed)>=timeout)throw unavailable();
+        return Math.ceil(timeout-Math.max(wall,elapsed));
+      };
+      try{return await secure.read(account,current);}
+      catch(error){
+        if(review||!isRejectedAccountRead(error))throw error;
+        if(remaining()<=180)throw unavailable();
+        await new Promise(resolve=>setTimeout(resolve,180));
+        remaining();
+        const selected=await status();
+        if(selected.account!==account)throw unavailable();
+        const value=await secure.read(account,remaining,remaining());
+        remaining();
+        return value;
+      }
+    };
     const [balance,policy] = await Promise.allSettled([
-      secure ? secure.read(account) : read(port, '/accounts/'+account+'/committed-observation?'+query),
+      secure ? readBalance() : read(port, '/accounts/'+account+'/committed-observation?'+query),
       review && !secure ? read(port, '/accounts/'+account+'/authorization') : null
     ]);
     current();

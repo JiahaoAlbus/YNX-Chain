@@ -2,6 +2,7 @@
  * its observation locally; it never polls, publishes, signs or launches callbacks. */
 export function createSessionRecoveryUI({api,getKeyState,document:doc=document,schedule=setTimeout,cancel=clearTimeout}){
  const section=doc.createElement('section'),title=doc.createElement('h3'),help=doc.createElement('p'),refresh=doc.createElement('button'),rows=doc.createElement('div'),output=doc.createElement('p');
+ if(output.style)output.style.overflowWrap='anywhere';
  section.id='session-original-recovery';title.textContent='登录原件恢复 / Sign-in original recovery';
  help.textContent='保留原签名与未知结果。查询可能把观察结果保存到本地，不重新签名、发布或回跳；过期记录不会恢复为新授权。 / An original outcome query may save its observation locally; no new signature, publication, callback or grant.';
  refresh.type='button';refresh.disabled=true;refresh.textContent='查看本地记录 / Show local records';output.setAttribute('role','status');section.append(title,help,refresh,rows,output);doc.querySelector('#backup-section').append(section);
@@ -14,22 +15,42 @@ export function createSessionRecoveryUI({api,getKeyState,document:doc=document,s
  refresh.addEventListener('click',async()=>{
   const owner=start();if(!owner)return;const live=owner.live;
   const listToken=++listEpoch;
+  rows.replaceChildren();buttons=[];output.textContent='正在读取本机登录记录… / Reading local sign-in records…';
   try{
    const response=await bounded(owner,()=>api.sessionPublicationRecords());if(!live())return;
    if(response?.ok!==true||!Array.isArray(response.value)||response.value.length>8)throw Error('LOCAL_RECORDS_UNAVAILABLE');
-   rows.replaceChildren();buttons=[];
+   const seen=new Set();
    for(const row of response.value){
-    if(typeof row?.requestDigest!=='string'||row.requestDigest.length>128||typeof row.signed!=='boolean'||typeof row.productId!=='string'||!/^[a-z][a-z0-9-]{1,31}$/.test(row.productId)||!['publish-unknown','reference-ready','not-published'].includes(row.publicationStatus))throw Error('LOCAL_RECORDS_INVALID');
+    // The journal is selected by digest. Main returns the original request ID,
+    // not the new transport ID that it uses for each outcome query.
+    const {requestId,requestDigest,createdAt,productId,publicationStatus,signed}=row??{};
+    if(typeof requestId!=='string'||!/^[A-Za-z0-9._:-]{1,128}$/.test(requestId)||
+       typeof requestDigest!=='string'||!/^[a-f0-9]{64}$/.test(requestDigest)||seen.has(requestDigest)||
+       typeof createdAt!=='string'||new Date(createdAt).toISOString()!==createdAt||
+       typeof signed!=='boolean'||typeof productId!=='string'||!/^[a-z][a-z0-9-]{1,31}$/.test(productId)||
+       !['publish-unknown','reference-ready','not-published'].includes(publicationStatus))throw Error('LOCAL_RECORDS_INVALID');
+    seen.add(requestDigest);
     const line=doc.createElement('p'),label=doc.createElement('span'),check=doc.createElement('button');
-    label.textContent=`${row.productId} · ${row.publicationStatus} `;check.type='button';check.textContent='核对原结果（可能本地保存） / Check original (may save locally)';check.unavailable=!row.signed||row.publicationStatus==='not-published';
+    // The journal enforces uniqueness by digest, not by request ID. Keep
+    // the same visible row number in the status until the list is retired.
+    const identity=`#${seen.size} · ${productId} · ${requestId}`;
+    label.id='session-original-label-'+seen.size;label.dir='ltr';
+    if(label.style)label.style.overflowWrap='anywhere';
+    label.textContent=`${identity} · ${new Date(createdAt).toLocaleString()} · ${publicationStatus} · ${requestDigest} `;
+    check.setAttribute('aria-describedby',label.id);
+    check.type='button';check.textContent='核对原结果（可能本地保存） / Check original (may save locally)';check.unavailable=!signed||publicationStatus==='not-published';
     check.addEventListener('click',async()=>{
      render();if(listToken!==listEpoch||check.unavailable||typeof api?.sessionPublicationOutcome!=='function')return;
      const query=start();if(!query)return;const current=query.live;
+     const report=message=>{output.textContent=identity+' · '+message;};
+     report('正在核对这笔原申请… / Checking this original request…');
      try{
-      const reply=await bounded(query,()=>api.sessionPublicationOutcome(row.requestDigest));if(!current())return;const value=reply?.value;
-      if(reply?.ok!==true||!['pending','completed','not_found'].includes(value?.state)||value.retryAuthorized!==false||value.callbackEmitted!==false||value.productSessionCreated!==false)throw Error('ORIGINAL_OUTCOME_UNAVAILABLE');
-      output.textContent=value.state==='not_found'?'原服务当前未找到匹配记录；仍保留未知结果，不会重新发布。 / Not found is only an observation; original remains UNKNOWN, no republish.':`${value.state==='completed'?'原服务记录已完成 / Original service record completed':'原服务记录仍待处理 / Original service record pending'}${value.expired?' · 请求已过期 / Request expired':''}。观察结果可能保存在本地，未产生新授权或回跳。 / Observation may save locally; no new grant or callback.`;
-     }catch(error){if(current())output.textContent=error?.code==='SESSION_RECOVERY_TIMEOUT'?'原查询可能仍在进行，也可能保存观察结果；等待结束，不自动重试。 / Original query may still be running and may save its observation locally; wait without automatic retry.':'无法确认原结果；保留记录，不会重新签名、发布或回跳。 / Original outcome unavailable; retained, no automatic retry.';}
+      const reply=await bounded(query,()=>api.sessionPublicationOutcome(requestDigest));if(!current())return;const value=reply?.value;
+      if(reply?.ok!==true||value?.requestId!==requestId||typeof value.expired!=='boolean'||
+         !['pending','completed','not_found'].includes(value.state)||value.retryAuthorized!==false||
+         value.callbackEmitted!==false||value.productSessionCreated!==false)throw Error('ORIGINAL_OUTCOME_UNAVAILABLE');
+      report(value.state==='not_found'?'原服务当前未找到匹配记录；仍保留未知结果，不会重新发布。 / Not found is only an observation; original remains UNKNOWN, no republish.':`${value.state==='completed'?'原服务记录已完成 / Original service record completed':'原服务记录仍待处理 / Original service record pending'}${value.expired?' · 请求已过期 / Request expired':''}。观察结果可能保存在本地，未产生新授权或回跳。 / Observation may save locally; no new grant or callback.`);
+     }catch(error){if(current())report(error?.code==='SESSION_RECOVERY_TIMEOUT'?'原查询可能仍在进行，也可能保存观察结果；等待结束，不自动重试。 / Original query may still be running and may save its observation locally; wait without automatic retry.':'无法确认原结果；保留记录，不会重新签名、发布或回跳。 / Original outcome unavailable; retained, no automatic retry.');}
      finally{finish(query);}
     });
     buttons.push(check);line.append(label,check);rows.append(line);

@@ -284,7 +284,7 @@ async function build(destination,archive,authInputs,nativeInputs,dependencies,cu
     // material or deployment credentials are passed into this local check.
     console.log('Local observation self-check via packaged Electron. No signing operation.');
     execFileSync(path.join(engine,'Electron.app/Contents/MacOS/Electron'),
-      ['--no-addons',path.join(source,'test/isolated-loopback-read.test.mjs')],{
+      ['--no-addons',path.join(source,'test/isolated-loopback-read.test.mjs'),'--packaged-observation'],{
         cwd:runtime,stdio:'inherit',timeout:30000,
         env:{PATH:'/usr/bin:/bin',LANG:'C',ELECTRON_RUN_AS_NODE:'1'}});
   }

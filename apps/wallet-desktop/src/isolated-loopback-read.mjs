@@ -35,6 +35,10 @@ export function encodeObservationProfile(config,configSHA256,der,leafSHA256){
   return ['YLO1',configSHA256,asBase64(config),leafSHA256,asBase64(der)].join('.');
 }
 
+// Only the exact, complete and noncacheable gateway error below may prompt
+// one new balance observation. It says nothing about presence or funds.
+const rejectedAccountReads=new WeakSet();
+export const isRejectedAccountRead=error=>rejectedAccountReads.has(error);
 // This bridge serves only a single bounded HTTP/1.0 response per connection.
 export function readObservationEnvelopeDATA(bytes){
   requireData(Buffer.isBuffer(bytes)&&bytes.length<=20480);
@@ -43,7 +47,8 @@ export function readObservationEnvelopeDATA(bytes){
   const head=bytes.subarray(0,offset),data=bytes.subarray(offset+4);
   requireData(head.every(x=>x===13||x===10||(x>=32&&x<127))&&data.length>0&&data.length<=16384);
   const [line,...headers]=head.toString('ascii').split('\r\n');
-  requireData(/^HTTP\/1\.[01] 200 OK$/.test(line));
+  const rejected=line==='HTTP/1.0 502 Bad Gateway';
+  requireData(rejected||/^HTTP\/1\.[01] 200 OK$/.test(line));
   const fields=new Map();
   for(const row of headers){
     const match=/^([A-Za-z0-9-]+): ([\x20-\x7e]+)$/.exec(row);
@@ -53,6 +58,12 @@ export function readObservationEnvelopeDATA(bytes){
   requireData(fields.get('content-length')===String(data.length)&&!fields.has('transfer-encoding')&&
     !fields.has('content-encoding')&&/^application\/json(?:; *charset=utf-8)?$/i.test(fields.get('content-type'))&&
     /^no-store$/i.test(fields.get('cache-control')));
+  if(rejected){
+    requireData(data.equals(Buffer.from('{"error":"committed account query rejected with ABCI code 1"}\n')));
+    const failure=Error('ISOLATED_LEDGER_UNAVAILABLE');
+    rejectedAccountReads.add(failure);
+    throw failure;
+  }
   return {status:200,text:decode(data)};
 }
 
@@ -63,9 +74,10 @@ export function isolatedLoopbackRead(encoded) {
   requireData(!extra.length&&version==='YLO1'&&asBase64(config)===c&&asBase64(der)===d);
   const {port,pins,leaf,current}=inspect(config,configPin,der,leafPin);
   const suffix='/committed-observation?'+new URLSearchParams(pins);
-  function read(account) {
+  function read(account,assertSelected,timeout=4000) {
     return new Promise((resolve,reject)=>{
       requireData(current()&&typeof account==='string'&&/^0x[0-9a-f]{40}$/.test(account));
+      requireData(Number.isSafeInteger(timeout)&&timeout>=1&&timeout<=4000);
       const socket=connect({host:'127.0.0.1',port:port+1,ca:leaf.toString(),minVersion:'TLSv1.2',
         // The only trust anchor for this socket is the independently selected
         // self-signed END ENTITY, not a CA. BoringSSL needs explicit leaf
@@ -76,15 +88,17 @@ export function isolatedLoopbackRead(encoded) {
           Error('ISOLATED_OBSERVATION_PEER_MISMATCH')});
       let total=0,complete=false,verified=false;
       const parts=[];
-      const stop=()=>{
+      const stop=reason=>{
         if(complete)return;
         complete=true;clearTimeout(deadline);socket.destroy();
-        reject(Error('ISOLATED_LEDGER_UNAVAILABLE'));
+        reject(isRejectedAccountRead(reason)?reason:Error('ISOLATED_LEDGER_UNAVAILABLE'));
       };
-      const deadline=setTimeout(stop,4000);
+      const deadline=setTimeout(stop,timeout);
       socket.once('error',stop).once('close',stop);
       socket.once('secureConnect',()=>{
         if(!current()||!socket.authorized||!socket.getPeerCertificate().raw?.equals(der))return stop();
+        if(complete)return;
+        try{assertSelected?.();}catch{return stop();}
         verified=true;
         socket.write('GET /accounts/'+account+suffix+' HTTP/1.0\r\nHost: '+alias+':'+(port+1)+
           '\r\nAccept: application/json\r\nConnection: close\r\n\r\n','ascii');
@@ -99,7 +113,7 @@ export function isolatedLoopbackRead(encoded) {
         try{
           const value=readObservationEnvelopeDATA(Buffer.concat(parts));
           complete=true;clearTimeout(deadline);socket.destroy();resolve(value);
-        }catch{stop();}
+        }catch(error){stop(error);}
       });
     });
   }

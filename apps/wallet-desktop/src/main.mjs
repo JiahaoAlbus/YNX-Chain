@@ -1673,20 +1673,39 @@ app.on("window-all-closed", () => originalAdmissionExit.allClosed());
 
 async function handleWalletConnectRequest(event) {
   const { topic, id } = event ?? {};
+  let unconfirmed = null;
   try {
     if (accountChangeInProgress) throw Object.assign(new Error("The selected account is changing"), { code: 4100 });
     const account = keyAccess.status().account;
     const authorized = walletConnect.authorizeRequest(event, account);
+    unconfirmed = "WALLETCONNECT_REVIEW_STORAGE_UNAVAILABLE";
     await walletConnectInbox.start(walletConnect.reviewStorage(),walletConnect.pendingRequestKeys());
+    unconfirmed = null;
+    // A switch can retire the old account's entire inbox while start reads.
+    // Do not put its callbacks back after the original retirement has run.
+    if (accountChangeInProgress || keyAccess.status().account !== account) return;
     const accepted = walletConnectInbox.accept(event, authorized, account);
     // A duplicate performs no new persistence or reply. A conflicting old
     // review's own termination retains its one original persistence outcome.
     if (accepted.duplicate) return;
+    // WalletKit can restore several originals in one turn. Another request's
+    // flush or an unlock notification is not this entry's own readback.
+    const { entry } = accepted;
+    entry.stage = "saving";
+    unconfirmed = "WALLETCONNECT_REVIEW_WRITE_UNCONFIRMED";
     await walletConnectInbox.persist();
+    unconfirmed = null;
+    if (walletConnectInbox.get(entry.key) !== entry || entry.stage !== "saving") return;
+    entry.stage = "received";
     await drainWalletConnectInbox();
   } catch (error) {
-    if(safeCode(error)==="WALLETCONNECT_REVIEW_STORAGE_CAPACITY"){
-      mainWindow?.webContents.send("wallet:walletconnect-status-result",{...walletConnect.status(),code:"WALLETCONNECT_REVIEW_STORAGE_CAPACITY"});return;
+    // Unknown local storage is not a provider decision. In particular, never
+    // send a second response or expose storage errors to a restored requester.
+    const code = safeCode(error);
+    if (unconfirmed || code === "WALLETCONNECT_REVIEW_STORAGE_CAPACITY") {
+      const status = code === "WALLETCONNECT_REVIEW_STORAGE_CAPACITY" || code === "WALLETCONNECT_REVIEW_STORAGE_INVALID" ? code : unconfirmed;
+      mainWindow?.webContents.send("wallet:walletconnect-status-result", { ...walletConnect.status(), code: status });
+      return;
     }
     await walletConnect.respond(topic, id, { status: "error", code: Number.isInteger(error?.code) ? error.code : 4200, message: error?.message ?? "Provider request failed",data:{code:safeCode(error)} }).catch(() => { mainWindow?.webContents.send("wallet:walletconnect-status-result", { ...walletConnect.status(), code: "WALLETCONNECT_RESPONSE_UNCONFIRMED" }); });
   }
@@ -1694,8 +1713,15 @@ async function handleWalletConnectRequest(event) {
 async function drainWalletConnectInbox() {
   if (drainingWalletConnectInbox || accountChangeInProgress || keyAccess.status().locked || keyAccess.status().authenticating) return;
   drainingWalletConnectInbox = true;
-  try { for (const entry of walletConnectInbox.pending()) {
-    if (entry.stage !== "received" || keyAccess.status().locked) continue;
+  // A new readback can complete during any await below. Inspect the bounded
+  // live inbox again before releasing this drain, never retrying a busy or
+  // cancelled original in the same pass (including reentrant key notices).
+  const attempted = new WeakSet();
+  try { for (;;) {
+    if (accountChangeInProgress || keyAccess.status().locked || keyAccess.status().authenticating) break;
+    const entry = walletConnectInbox.pending().find(item => item.stage === "received" && !attempted.has(item));
+    if (!entry) break;
+    attempted.add(entry);
     try { await keyAccess.run(async lease => {
       walletConnectInbox.assertLive(entry);
       const selected = await walletAuthority.accountStatus();
@@ -1713,12 +1739,31 @@ async function drainWalletConnectInbox() {
         const current=walletConnect.authorizeRequest(entry.event,entry.account);
         if(accountChangeInProgress||keyAccess.status().account!==entry.account||current.origin!==entry.origin||current.sessionBinding!==entry.sessionBinding)throw Object.assign(Error('WalletConnect session changed'),{code:4100});
       }}):null;
+      // A restored login may have only milliseconds left. Its original inbox
+      // deadline predates this newly prepared review, even on the same account.
+      const login = authorized.method === "ynx_requestCentralBrowserSignIn" || authorized.method === "ynx_requestProductSessionV2";
+      const deadline = login ? entry.expiresAt : null;
+      if (login) {
+        walletConnectInbox.assertLive(entry);
+        if (!Number.isSafeInteger(deadline) || !Number.isFinite(new Date(deadline).getTime()))
+          throw Object.assign(Error("Original login deadline unavailable"), { code: "WALLETCONNECT_RESTORED_DEADLINE_UNKNOWN" });
+      }
       const response = await walletAuthority.request({ origin: authorized.origin, method: authorized.method, params: authorized.params },connection);
       await assertReadPermission();
       if (response.status === "success") { await walletConnectInbox.markDecided(entry,lease.assert);await assertReadPermission();await lease.deliver(() => { assertReadCurrent();walletConnectInbox.finish(entry.key); return walletConnect.respond(authorized.topic, authorized.jsonRpcId, response); }); return; }
-      try { walletConnectInbox.stage(entry, response.request.id); } catch (error) { walletAuthority.expire(response.request.id); throw error; }
+      let review = response.request;
+      try {
+        if (login) {
+          if (entry.expiresAt !== deadline || review.method !== authorized.method)
+            throw Object.assign(Error("Original login review changed"), { code: "WALLETCONNECT_REQUEST_ID_CONFLICT" });
+          // Renderer projection only. Keep the original authority request and
+          // its embedded issuer expiry intact; the queue takes the earlier one.
+          review = Object.freeze({ ...review, expiresAt: new Date(deadline).toISOString() });
+        }
+        walletConnectInbox.stage(entry, response.request.id);
+      } catch (error) { walletAuthority.expire(response.request.id); throw error; }
       walletConnectRequests.set(response.request.id, { topic: authorized.topic, jsonRpcId: authorized.jsonRpcId, entryKey: entry.key });
-      mainWindow?.webContents.send("wallet:provider-request", response.request);
+      mainWindow?.webContents.send("wallet:provider-request", review);
     }, { assertCurrent: () => walletConnectInbox.assertLive(entry) }); }
     catch (error) {
       if (!walletConnectInbox.get(entry.key) || entry.stage === "review") continue;

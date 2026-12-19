@@ -11,7 +11,7 @@ import {assertNativeOnlyPackageProfile,isNativeOnlyExcludedRuntime} from '../../
 // Use the same reviewed version as the guard that actually runs at startup.
 // Never import staged JavaScript to discover a version or infer one from the app.
 const guardName='src/packaged-device-lab.mjs';
-const expectedGuard='1897a80d4a02879fd6e34b345c987e50fc4e5fb72087bd3b8c4a833182c66a57';
+const expectedGuard='23bbb3edc73fc0273ffcf02c2a99f56a73a7f01f594051a509503585e614a514';
 const guard=readFileSync(new URL('../../../../src/packaged-device-lab.mjs',import.meta.url));
 if(createHash('sha256').update(guard).digest('hex')!==expectedGuard)throw Error('DEVICE_LAB_GUARD_SOURCE');
 const match=/^export const deviceLabVersion='((\d+\.\d+\.\d+)-testnet\.([1-9]\d{0,5}))';$/m.exec(guard.toString('utf8'));

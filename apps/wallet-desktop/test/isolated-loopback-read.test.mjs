@@ -7,7 +7,20 @@ import {execFileSync} from 'node:child_process';
 import {createHash,generateKeyPairSync,X509Certificate} from 'node:crypto';
 import {createServer} from 'node:tls';
 import {once} from 'node:events';
-import {encodeObservationProfile,isolatedLoopbackRead,readObservationEnvelopeDATA} from '../src/isolated-loopback-read.mjs';
+import {pathToFileURL} from 'node:url';
+
+// The clean git archive has no development module links. During packaging
+// resolve the *actual staged* ledger and verifier in the same Electron process.
+function subject(name){
+  const local=new URL('../src/'+name,import.meta.url);
+  if(process.argv[2]!=='--packaged-observation')return local;
+  assert.ok(process.versions.electron&&process.env.ELECTRON_RUN_AS_NODE==='1'&&!process.env.NODE_PATH);
+  const staged=pathToFileURL(join(process.cwd(),'src',name));
+  assert.ok(readFileSync(staged).equals(readFileSync(local)));
+  return staged;
+}
+const {encodeObservationProfile,isolatedLoopbackRead,readObservationEnvelopeDATA}=
+  await import(subject('isolated-loopback-read.mjs'));
 
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const owner='0x'+'1'.repeat(40);
@@ -70,4 +83,75 @@ test('only the exact preselected TLS peer receives one account GET and no secret
       JSON.stringify({port,...pins,nativeGenesisHash:'1'.repeat(64)})+'\n'])
     assert.throws(()=>bind(Buffer.from(bad)));
   assert.equal(seen.length,1);
+});
+
+
+test('a single fresh check may recover a rejected balance read, never a review, stale account or second failure',async t=>{
+  const {isolatedLedger}=await import(subject('isolated-ledger.mjs'));
+  const issued=publicTestCertificate(t),seen=[];
+  const payload={owner,balance:'9007199254740993',nonce:'11',identity:{
+    ...pins,version:'ynx-pq-wallet-identity-v1',source:'configured-abci-bootstrap',
+    recordsView:'committed',hashAlgorithm:'sha256',nativeChainId:'6423',cometChainId:'ynx_6423-1',
+    migrationHeight:'1',initialHeight:'2',currentStateHeight:'4',currentStateAppHash:'4'.repeat(64)}};
+  const envelope=(body,status='200 OK')=>'HTTP/1.0 '+status+'\r\nCache-Control: no-store\r\nContent-Type: application/json\r\nContent-Length: '+Buffer.byteLength(body)+'\r\n\r\n'+body;
+  const failure=envelope('{"error":"committed account query rejected with ABCI code 1"}\n','502 Bad Gateway');
+  const success=envelope(JSON.stringify(payload)+'\n');
+  const answers=[];
+  let mark=0,onFirst=null,revision=1,locked=false,authenticating=false;
+  const server=createServer({cert:issued.cert,key:issued.key},socket=>{
+    let input='';
+    socket.on('error',()=>{});
+    socket.on('data',part=>{
+      input+=part.toString('ascii');
+      if(!input.endsWith('\r\n\r\n'))return;
+      seen.push(input);
+      if(seen.length===mark+1)onFirst?.();
+      socket.end(answers.shift()??'');
+    });
+  });
+  t.after(()=>server.close());
+  let port;
+  for(let n=0;n<12;n++){
+    try{
+      port=39000+Math.floor(Math.random()*7000);
+      server.listen(port+1,'127.0.0.1');await once(server,'listening');break;
+    }catch(e){if(e.code!=='EADDRINUSE'||n===11)throw e;}
+  }
+  const config=Buffer.from(JSON.stringify({port,...pins})+'\n');
+  const observe=isolatedLedger(encodeObservationProfile(config,hash(config),issued.bytes,hash(issued.bytes)));
+  const access={status:()=>({account:owner,revision,locked,authenticating}),
+    assertUnlocked:()=>{if(locked)throw Error('locked');}};
+  let selected=owner;
+  const status=async()=>({account:selected});
+  const run=(queue,{during=null,review=false}={})=>{
+    answers.splice(0,answers.length,...queue);mark=seen.length;onFirst=during;
+    return observe(access,status,{review});
+  };
+  assert.throws(()=>readObservationEnvelopeDATA(Buffer.from(failure)));
+  const ok=await run([failure,success]);
+  assert.equal(ok.observation.balance,payload.balance);
+  assert.equal(ok.observation.nonce,'11');
+  assert.equal(ok.transferEnabled,false);
+  assert.equal(ok.formatted,undefined);
+  assert.equal(seen.length,2);
+  assert.equal(seen[0],seen[1]);
+  assert.equal(seen[0],'GET /accounts/'+owner+'/committed-observation?'+new URLSearchParams(pins)+
+    ' HTTP/1.0\r\nHost: 10.0.2.2:'+(port+1)+'\r\nAccept: application/json\r\nConnection: close\r\n\r\n');
+  await assert.rejects(run([failure,failure,success]));assert.equal(seen.length-mark,2);
+  await assert.rejects(run([failure,success],{review:true}));assert.equal(seen.length-mark,1);
+  for(const wrong of [failure.replace('502','403'),failure.replace('code 1','code 3'),
+      failure.replace('no-store','public'),failure.slice(0,-1),success.replace(owner,'0x'+'2'.repeat(40)),
+      success.replace(pins.migrationStateHash,'a'.repeat(64))]){
+    await assert.rejects(run([wrong,success]));assert.equal(seen.length-mark,1);
+  }
+  for(const during of [()=>{revision+=2;},()=>{locked=true;},()=>{authenticating=true;},
+     ()=>{selected='0x'+'2'.repeat(40);}]){
+    await assert.rejects(run([failure,success],{during}));
+    assert.equal(seen.length-mark,1);
+    locked=authenticating=false;selected=owner;
+  }
+  await assert.rejects(run([failure,success.replace('"currentStateHeight":"4"','"currentStateHeight":"3"')]));
+  assert.equal(seen.length-mark,2);
+  assert.equal((await run([success])).observation.stateHeight,'4');
+  assert.equal(seen.length-mark,1);
 });

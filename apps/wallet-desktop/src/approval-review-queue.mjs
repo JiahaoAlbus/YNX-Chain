@@ -1,3 +1,22 @@
+// These two provider reviews come through Main's WalletConnectRequestInbox.
+// Its own earlier deadline (including a restored request) still retires the
+// exact ID via onProviderRequestExpired. Do not start a new TTL at display.
+const loginInboxLimitMs = 120_000;
+function originalTime(value) {
+  if (typeof value !== "string") return NaN;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString() === value ? ms : NaN;
+}
+function loginDeadline(item, now) {
+  const created = originalTime(item.createdAt);
+  if (!Number.isFinite(created) || created > now) return NaN;
+  const login = item.method === "ynx_requestCentralBrowserSignIn" ? item.review : item.review?.request;
+  let end = Math.min(originalTime(login?.expiresAt), created + loginInboxLimitMs);
+  if (Object.hasOwn(item, "expiresAt")) end = Math.min(end, originalTime(item.expiresAt));
+  if (Object.hasOwn(item.request ?? {}, "expiresAt")) end = Math.min(end, originalTime(item.request.expiresAt));
+  return end;
+}
+
 export class ApprovalReviewQueue {
   #items = [];
   #inFlight = null;
@@ -24,13 +43,20 @@ export class ApprovalReviewQueue {
     if (!review || !["authorization", "proposal", "provider"].includes(type) || !["string", "number"].includes(typeof review.id)) return false;
     const key = `${type}:${review.id}`;
     if (this.#items.some(item => item.key === key) || this.#inFlight?.key === key) return true;
-    // Main's local PQ transfer carries its original review deadline nested
-    // under review. Never extend it using the generic UI fallback.
-    const localPQTransfer=type==='provider'&&review.origin==='ynx-wallet:local-pq'&&review.method==='ynx_signPQNativeTransfer';
-    const expiry = Date.parse(localPQTransfer||review.method==='ynx_viewPQEthereumValue' ? review.review?.expiresAt ?? '' : review.expiresAt ?? review.request?.expiresAt ?? '');
-    if(localPQTransfer&&(typeof review.review?.expiresAt!=='string'||!Number.isFinite(expiry)))return false;
-    const expiresAt = Number.isFinite(expiry) ? expiry : this.now() + 300_000;
-    if (expiresAt <= this.now() || this.#items.length >= 64) return false;
+    const now = this.now();
+    let expiresAt;
+    if (type === "provider" && (review.method === "ynx_requestCentralBrowserSignIn" || review.method === "ynx_requestProductSessionV2")) {
+      expiresAt = loginDeadline(review, now);
+      if (!Number.isFinite(expiresAt)) return false;
+    } else {
+      // Main's local PQ transfer carries its original review deadline nested
+      // under review. Never extend it using the generic UI fallback.
+      const localPQTransfer=type==='provider'&&review.origin==='ynx-wallet:local-pq'&&review.method==='ynx_signPQNativeTransfer';
+      const expiry = Date.parse(localPQTransfer||review.method==='ynx_viewPQEthereumValue' ? review.review?.expiresAt ?? '' : review.expiresAt ?? review.request?.expiresAt ?? '');
+      if(localPQTransfer&&(typeof review.review?.expiresAt!=='string'||!Number.isFinite(expiry)))return false;
+      expiresAt = Number.isFinite(expiry) ? expiry : now + 300_000;
+    }
+    if (expiresAt <= now || this.#items.length >= 64) return false;
     this.#items.push(Object.freeze({ key, type, review, expiresAt }));
     this.onChange();
     return true;

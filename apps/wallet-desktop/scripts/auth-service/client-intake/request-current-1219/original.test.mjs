@@ -7,12 +7,21 @@ import {test} from 'node:test';
 import {file,sha} from '../../commissioning/stage.mjs';
 import {slots} from '../installer-1219/graph.mjs';
 import {applicationRef,ack} from '../activation-1219/lookup.mjs';
-import {prepareIntakeRequestReview} from './original.mjs';
+import {prepareIntakeRequestReview as standaloneReview} from './original.mjs';
 
 const [receiver,gateway]=process.argv.slice(2);
-assert.equal(process.argv.length,4);
+const assembled=process.argv[4]==='--assembled';
+assert.equal(process.argv.length,assembled?5:4);
 assert.equal(sha(file(process.execPath)),slots.node);
 assert.ok(process.execArgv.includes('--no-addons'));
+// Exercise the actual built issuer implementation, keeping the same controls.
+let prepareIntakeRequestReview=standaloneReview;
+if(assembled){
+  const {verifyHost}=await import('../attach-current-1219/build.mjs');
+  verifyHost(gateway);
+  const reviewed=join(gateway,'apps/wallet-desktop/scripts/auth-service/client-intake/request-current-1219/original.mjs');
+  ({prepareIntakeRequestReview}=await import(pathToFileURL(reviewed)));
+}
 const review=await prepareIntakeRequestReview(receiver,gateway);
 const load=(root,rel)=>import(pathToFileURL(join(root,rel)));
 const api=name=>load(gateway,'packages/wallet-auth/src/'+name+'.js');

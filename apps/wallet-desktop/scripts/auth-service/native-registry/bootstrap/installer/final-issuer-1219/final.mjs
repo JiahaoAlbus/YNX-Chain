@@ -23,7 +23,7 @@ const day=86400000;
 const same=(c,x,y)=>c.canonical(x)===c.canonical(y);
 const releaseName='YNX-WALLET-FINAL-ISSUER-RELEASE/v1';
 
-function heldPublic(c,api){
+export function heldPublic(c,api){
   const files=new Map(),parents=new Set();
   function administrative(path){
     check(typeof path==='string'&&path===resolve(path)&&fs.realpathSync.native(path)===path,'FINAL_PUBLIC_PATH');
@@ -95,7 +95,7 @@ export function original(role,bodyRaw,approvalDigest){
 // The first operation is historical. It never authorizes a use. Use the
 // export/recover pair from isolated-operator/original.mjs, including the
 // exact newline on the broker's stdout, not an abbreviated public summary.
-function originals(c,a,d){
+export function originals(c,a,d){
   const request=a.doc(d.firstRequest,65536);
   const layout=validateRequest(request,request.notBeforeMs);
   c.exact(d.receipts,roles);

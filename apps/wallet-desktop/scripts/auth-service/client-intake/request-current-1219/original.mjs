@@ -9,6 +9,7 @@ import {reader,absolute} from '../installer-1219/graph.mjs';
 import {applicationRef} from '../activation-1219/lookup.mjs';
 import {reviewed} from '../../client-scope/v4-service/prepare.mjs';
 import {outputSDK,verifyOutput} from './build.mjs';
+import {observeOnce} from './observation-window.mjs';
 
 const identity=['productId','clientId','platform','applicationId','bundleId','packageId','origin','callback','deviceId'];
 const fields=['applicationReference','reviewReference','packet','requestOriginal','requestDigest','sessionBinding'];
@@ -156,48 +157,49 @@ export async function prepareIntakeRequestReview(receivingRoot,gatewayRoot){
     const query=snapshot(link,liveFields),{signal}=data(abortContext,['signal']);
     check(Object.isFrozen(abortContext)&&!types.isProxy(signal)&&signal instanceof AbortSignal,
       'INTAKE_V4_CONTEXT');
-    const live=()=>{
+    const assertCurrent=()=>{
       owned(owner,resources);
       AbortSignal.prototype.throwIfAborted.call(signal);
       check(host(reference).deviceCurrent===source,'INTAKE_V4_OBSERVATION');
-      return Date.now();
     };
-    const start=live(),row=resources.store.walletSessionLocator(query.sessionBinding,start);
-    const locate=(row,at)=>{
-      const {record}=registration(Buffer.from(row.registration));
-      const result=resources.store.walletCompletionLocator({actor:row.actor,at,
-        sessionBinding:query.sessionBinding,requestDigest:query.requestDigest,registrationId:record.registrationId,
-        sessionOriginal:row.session,registrationOriginal:row.registration});
-      check(result.dataOnly===true&&result.authorized===false&&result.retryAuthorized===false&&
-        pin(result.completionOperationId)&&result.sessionSHA256===sha(row.session)&&
-        result.registrationDigest===sha(row.registration),'INTAKE_V4_COMPLETION_CHANGED');
-      return result;
-    };
-    const chosen=locate(row,start);
-    const resolved={...query,completionOperationId:chosen.completionOperationId};
-    const recover=()=>resources.store.recover({actor:row.actor,operation:chosen.completionOperationId});
-    const saved=recover(),requestOriginal=completionRequest(resolved,row,saved);
-    check(sha(saved.input)===chosen.inputSHA256,'INTAKE_V4_COMPLETION_CHANGED');
-    const {expectedRaw,expires}=compare({...resolved,requestOriginal},row,new Date(start));
-    live();
-    const observed=await readWalletRequestCurrentDATA(reference,expectedRaw,requestOriginal,
-      query.requestDigest,abortContext);
-    const end=live();
-    check(end>=start&&end<expires&&observed.currentObserved===true&&observed.originalRequestMatched===true&&
-      observed.dataOnly===true&&observed.authorized===false,'INTAKE_V4_OBSERVATION');
-    const after=resources.store.walletSessionLocator(query.sessionBinding,end);
-    check(row.actor===after.actor&&row.session===after.session&&row.registration===after.registration,
-      'INTAKE_V4_ORIGINAL_CHANGED');
-    check(c.canonical(locate(after,end))===c.canonical(chosen),'INTAKE_V4_COMPLETION_CHANGED');
-    const again=recover();
-    check(again?.phase===saved.phase&&again.input===saved.input&&again.original===saved.original,
-      'INTAKE_V4_COMPLETION_CHANGED');
-    const latest=snapshot(link,liveFields);
-    check(liveFields.every(k=>k==='packet'?query.packet.equals(latest.packet):query[k]===latest[k]),
-      'INTAKE_V4_SELECTION_CHANGED');
-    const final=live();
-    check(final>=end&&final<expires,'INTAKE_V4_OBSERVATION');
-    return Object.freeze({...boundary,state:'same-request-observed',currentObserved:true});
+    return observeOnce(owner,query.sessionBinding,signal,assertCurrent,async ({live,limit,abortContext:currentContext})=>{
+      const start=live(),row=resources.store.walletSessionLocator(query.sessionBinding,start);
+      const locate=(row,at)=>{
+        const {record}=registration(Buffer.from(row.registration));
+        const result=resources.store.walletCompletionLocator({actor:row.actor,at,
+          sessionBinding:query.sessionBinding,requestDigest:query.requestDigest,registrationId:record.registrationId,
+          sessionOriginal:row.session,registrationOriginal:row.registration});
+        check(result.dataOnly===true&&result.authorized===false&&result.retryAuthorized===false&&
+          pin(result.completionOperationId)&&result.sessionSHA256===sha(row.session)&&
+          result.registrationDigest===sha(row.registration),'INTAKE_V4_COMPLETION_CHANGED');
+        return result;
+      };
+      const chosen=locate(row,start);
+      const resolved={...query,completionOperationId:chosen.completionOperationId};
+      const recover=()=>resources.store.recover({actor:row.actor,operation:chosen.completionOperationId});
+      const saved=recover(),requestOriginal=completionRequest(resolved,row,saved);
+      check(sha(saved.input)===chosen.inputSHA256,'INTAKE_V4_COMPLETION_CHANGED');
+      const {expectedRaw,expires}=compare({...resolved,requestOriginal},row,new Date(start));
+      limit(expires);
+      const observed=await readWalletRequestCurrentDATA(reference,expectedRaw,requestOriginal,
+        query.requestDigest,currentContext);
+      const end=live();
+      check(end>=start&&end<expires&&observed.currentObserved===true&&observed.originalRequestMatched===true&&
+        observed.dataOnly===true&&observed.authorized===false,'INTAKE_V4_OBSERVATION');
+      const after=resources.store.walletSessionLocator(query.sessionBinding,end);
+      check(row.actor===after.actor&&row.session===after.session&&row.registration===after.registration,
+        'INTAKE_V4_ORIGINAL_CHANGED');
+      check(c.canonical(locate(after,end))===c.canonical(chosen),'INTAKE_V4_COMPLETION_CHANGED');
+      const again=recover();
+      check(again?.phase===saved.phase&&again.input===saved.input&&again.original===saved.original,
+        'INTAKE_V4_COMPLETION_CHANGED');
+      const latest=snapshot(link,liveFields);
+      check(liveFields.every(k=>k==='packet'?query.packet.equals(latest.packet):query[k]===latest[k]),
+        'INTAKE_V4_SELECTION_CHANGED');
+      const final=live();
+      check(final>=end&&final<expires,'INTAKE_V4_OBSERVATION');
+      return Object.freeze({...boundary,state:'same-request-observed',currentObserved:true});
+    });
   }
   return Object.freeze({inspectOriginalDATA,inspectCompletionDATA,readCurrentDATA});
 }

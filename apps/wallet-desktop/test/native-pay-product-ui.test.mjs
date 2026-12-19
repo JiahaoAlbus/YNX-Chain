@@ -538,3 +538,70 @@ test('bounded lost receipt selectors remain distinct and an explicit read cannot
  assert(!text(f.ui.element).includes(projection.receipts[8].nativeHash));
  assert(reads.every(([method,,body])=>method==='GET'&&body===undefined));assert.equal(f.reviews(),0);
 });
+
+test('selected receipt keeps its original amount through a lost reply, reread, hash entry and account return',async()=>{
+ const {f,reads,projection}=await openAggregate({refunds:3,pending:1});
+ const selected=projection.receipts[2],invoke=f.api.nativePayInvoke;
+ f.api.nativePayInvoke=async request=>{await invoke(request);throw Error('PUBLIC_DETAIL_REPLY_LOST');};
+ await receiptButtons(f)[1].fire('click');await tick();f.api.nativePayInvoke=invoke;
+ assert.equal(reads.length,2);assert.match(text(f.ui.element),/unconfirmed/);
+ // Both principal amounts are possible given the receipt's cumulative total.
+ // Only the original selected row tells us which one was actually shown.
+ selected.principalAtoms='2';
+ for(const route of ['retained','known hash','account return']){
+  if(route==='account return'){
+   await f.ui.close();f.set({account:'0x'+'b'.repeat(40),keyRevision:2});await f.ui.open();
+   assert.equal(archiveButton(f),undefined);assert(!text(f.ui.element).includes(selected.nativeHash));
+   await f.ui.close();f.set({account,keyRevision:3});await f.ui.open();
+  }
+  if(route==='known hash'){
+   const form=knownHashForm(f);await enterKnownHash(form,selected.nativeHash);await form.fire('submit');
+  }else await archiveButton(f).fire('click');
+  await tick();assert.deepEqual(reads.at(-1),reads[1]);assert.match(text(f.ui.element),/unconfirmed/,route);
+  assert(!text(f.ui.element).includes('archiveReceipt.principalAtoms'));assert.ok(archiveQuery(f));assert(node(f,'select').disabled);
+ }
+ selected.principalAtoms='1';await archiveButton(f).fire('click');await tick();
+ assert.match(text(f.ui.element),/Refund 1 · Refunded to date 2 · Net then 98/);
+ assert.match(text(f.ui.element),/Original outcome remains UNKNOWN/);assert(node(f,'select').disabled);
+ assert.equal(reads.length,6);assert(reads.every(([method,,body])=>method==='GET'&&body===undefined));assert.equal(f.reviews(),0);
+});
+
+test('selected payment receipt cannot be replaced in a later aggregate or by re-entering its hash',async()=>{
+ const {f,reads,projection}=await openAggregate({pending:1}),payment=projection.receipts[0],original=payment.abciHash;
+ await receiptButtons(f,'payment')[0].fire('click');await tick();
+ assert.match(text(f.ui.element),/Payment 100 · Refunded to date 0 · Net then 100/);
+ payment.abciHash='0x'+'9'.repeat(64);
+ await archiveQuery(f).fire('click');await tick();
+ assert.deepEqual(reads[2],reads[0]);assert.match(text(f.ui.element),/unconfirmed/);assert(!text(f.ui.element).includes(payment.abciHash));
+ const form=knownHashForm(f);await enterKnownHash(form,payment.nativeHash);await form.fire('submit');await tick();
+ assert.deepEqual(reads[3],reads[1]);assert.match(text(f.ui.element),/unconfirmed/);assert(!text(f.ui.element).includes(payment.abciHash));
+ payment.abciHash=original;await archiveButton(f).fire('click');await tick();
+ assert(text(f.ui.element).includes(original));assert.match(text(f.ui.element),/Original outcome remains UNKNOWN/);
+ assert.equal(reads.length,5);assert(reads.every(([method,,body])=>method==='GET'&&body===undefined));assert.equal(f.reviews(),0);
+});
+
+test('replacing a displayed receipt object under the same hash cannot retarget its selection',async()=>{
+ const h=await openAggregate({pending:1}),rows=h.reply.value.reconciliation.receipts,button=receiptButtons(h.f)[1];
+ rows[2]={...rows[2],principalAtoms:'2'};await button.fire('click');await tick();
+ assert.equal(h.reads.length,1);assert.match(text(h.f.ui.element),/Original receipt changed/);assert.ok(archiveQuery(h.f));
+});
+
+test('locking during the return from a receipt keeps its check for that account despite a late aggregate',async()=>{
+ const {f,reads,projection}=await openAggregate({refunds:3}),selected=projection.receipts[2];
+ const form=knownHashForm(f);await enterKnownHash(form,selected.nativeHash);await form.fire('submit');await tick();
+ assert.match(text(f.ui.element),/Refund 1 · Refunded to date 2 · Net then 98/);
+ const invoke=f.api.nativePayInvoke;let release;
+ f.api.nativePayInvoke=async request=>{const response=await invoke(request);await new Promise(resolve=>{release=resolve;});return response;};
+ await archiveQuery(f).fire('click');await tick();assert.deepEqual(reads[2],reads[0]);
+ f.set({locked:true,keyRevision:2});await f.ui.invalidate();await f.ui.close();
+ f.set({locked:false,account:'0x'+'b'.repeat(40),keyRevision:3});await f.ui.open();release();await tick();
+ assert(!text(f.ui.element).includes(selected.nativeHash));assert.equal(archiveButton(f),undefined);assert.equal(reads.length,3);
+ await f.ui.close();f.set({account,keyRevision:4});await f.ui.open();f.api.nativePayInvoke=invoke;
+ assert.ok(archiveButton(f));assert.ok(archiveQuery(f));selected.principalAtoms='2';
+ await archiveButton(f).fire('click');await tick();
+ assert.deepEqual(reads[3],reads[1]);assert.match(text(f.ui.element),/unconfirmed/);assert(!text(f.ui.element).includes('archiveReceipt.principalAtoms'));
+ const other=knownHashForm(f);await enterKnownHash(other,projection.receipts[3].nativeHash);await other.fire('submit');await tick();
+ assert.match(text(f.ui.element),/Refund 1 · Refunded to date 3 · Net then 97/);
+ assert.match(text(f.ui.element),/Original outcome remains UNKNOWN/);assert(node(f,'select').disabled);
+ assert.equal(reads.length,5);assert(reads.every(([method,,body])=>method==='GET'&&body===undefined));assert.equal(f.reviews(),0);
+});

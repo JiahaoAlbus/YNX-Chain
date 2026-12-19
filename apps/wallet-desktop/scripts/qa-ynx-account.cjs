@@ -919,7 +919,15 @@ async function exercise(mode){
     const win=app.windows()[0];
     if(win)console.log('public state', await win.evaluate(async()=>{
       const s=await window.ynxWallet.securityStatus();
-      return {locked:s.locked,authenticating:s.authenticating,revision:s.revision,lockReason:s.lockReason,focus:document.hasFocus(),
+      const observation=document.getElementById('balance-status')?.textContent??'';
+      // No addresses, amounts, clocks, peer data or free-form server messages.
+      const check=/本机测试链 · 只读|Local test only/.test(observation)?'observed':
+        /上次查询已过期|Last check expired/.test(observation)?'stale':
+        /点刷新|Refresh to check/.test(observation)?'unrequested':
+        /正在查询|正在检查|Checking YNX/.test(observation)?'reading':
+        /无法|不可用|unavailable|timed out/i.test(observation)?'unavailable':
+        observation?'other':'empty';
+      return {locked:s.locked,authenticating:s.authenticating,revision:s.revision,lockReason:s.lockReason,focus:document.hasFocus(),check,
         notice:!!document.getElementById('password-result')?.textContent,mode:document.getElementById('local-password')?.autocomplete};
     }));
     if(win&&step.includes('#prepare-transfer')){

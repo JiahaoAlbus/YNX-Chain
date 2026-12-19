@@ -145,3 +145,300 @@ test("missing or unconfirmed decision storage prevents the key side effect and r
  const good=durableStorage(),next=fixture();await next.inbox.start(good);const fresh=next.inbox.accept(event("topic-next",2),{origin},account).entry;await next.inbox.persist();await next.inbox.markDecided(fresh);next.inbox.finish(fresh.key);await next.inbox.persist();const restarted=fixture();await restarted.inbox.start(good,[fresh.key]);assert.equal(restarted.inbox.accept({...event("topic-next",2),restored:true},{origin},account).entry,null);
  const retry=restarted.inbox.accept(event("topic-next",3),{origin},account).entry;assert.equal(retry.event.id,3);
 });
+
+// Real inbox persistence, Main drain and renderer queue. Only public review
+// projections cross the isolated boundary. No site, signer or grant is used.
+const loginMethods=['ynx_requestCentralBrowserSignIn','ynx_requestProductSessionV2'];
+const iso=ms=>new Date(ms).toISOString();
+async function mainReview(method,{cold=false,wireExpiry,remaining=500,delay=0,invalidDeadline,loginTTL=80_000,change}={}){
+  let now=1_000_000;
+  const options={now:()=>now,schedule:()=>null,unschedule:()=>{}};
+  const store=durableStorage(),first=new WalletConnectRequestInbox(options);
+  const request={method,params:[]};
+  if(wireExpiry!==undefined)request.expiryTimestamp=wireExpiry;
+  const input={topic:'public-login',id:37,params:{chainId:'eip155:6423',request}};
+  const transport={origin,method,params:request.params,topic:input.topic,jsonRpcId:input.id,sessionBinding:'PUBLIC'};
+  await first.start(store);
+  const original=first.accept(input,transport,account).entry;
+  await first.persist();
+  let inbox=first,entry=original;
+  if(cold){
+    now=original.expiresAt-remaining;
+    inbox=new WalletConnectRequestInbox(options);
+    await inbox.start(store,[original.key]);
+    entry=inbox.accept({...input,restored:true},transport,account).entry;
+    assert.equal(entry.expiresAt,original.expiresAt);
+  }
+  if(invalidDeadline!==undefined)entry.expiresAt=invalidDeadline;
+  const expiresAt=iso(now+loginTTL);
+  const review=method===loginMethods[0]?{account,expiresAt}:
+    method===loginMethods[1]?{account,request:{expiresAt}}:{account};
+  const pending=Object.freeze({id:'public-review',origin,method:change==='method'?'personal_sign':method,review,createdAt:iso(now)});
+  const events=[],expired=[],ended=[],requests=new Map();
+  const queue=new ApprovalReviewQueue({now:()=>now});
+  const renderer=readFileSync(new URL('../src/renderer.js',import.meta.url),'utf8');
+  const listener=renderer.indexOf('window.ynxWallet.onProviderRequest(request =>');
+  const next=renderer.indexOf('window.ynxWallet.onProviderRequestExpired(',listener);
+  assert.ok(listener>=0&&next>listener);
+  let receive;
+  runInNewContext(renderer.slice(listener,next),{
+    approvalQueue:queue,window:{ynxWallet:{onProviderRequest(fn){receive=fn;}}}
+  });
+  const main=readFileSync(new URL('../src/main.mjs',import.meta.url),'utf8');
+  const start=main.indexOf('async function drainWalletConnectInbox()');
+  const end=main.indexOf('\nasync function terminateWalletConnectReview(',start);
+  assert.ok(start>=0&&end>start);
+  const context={
+    PQ_CONNECTION_METHODS:[],drainingWalletConnectInbox:false,accountChangeInProgress:false,
+    keyAccess:{status:()=>({locked:false,authenticating:false,account}),run:action=>action({assert(){}})},
+    walletConnectInbox:inbox,walletConnectRequests:requests,walletConnect:{authorizeRequest:()=>transport},
+    walletAuthority:{accountStatus:async()=>({account}),request:async()=>{
+      now+=delay;
+      if(change==='deadline')entry.expiresAt+=60_000;
+      return {status:'approval-required',request:pending};
+    },expire:id=>expired.push(id)},
+    mainWindow:{webContents:{send:(channel,payload)=>{
+      const copy=structuredClone(payload);
+      events.push({channel,payload:copy});
+      receive(copy);
+    }}},
+    safeCode:error=>error?.data?.code??error?.code,
+    terminateWalletConnectReview:async(row,code)=>ended.push({key:row.key,code})
+  };
+  const drain=runInNewContext(main.slice(start,end)+';drainWalletConnectInbox;',context);
+  await drain();
+  return {inbox,entry,original,pending,queue,requests,events,expired,ended,drain,
+    tick(ms){now=ms;queue.sweep();}};
+}
+for(const method of loginMethods){
+  test(`Main login review keeps the original restored deadline for ${method}`,async()=>{
+    const f=await mainReview(method,{cold:true});
+    assert.equal(f.events.length,1);
+    assert.deepEqual(f.events[0],{channel:'wallet:provider-request',
+      payload:{...f.pending,expiresAt:iso(f.original.expiresAt)}});
+    assert.equal(f.requests.get(f.pending.id).entryKey,f.original.key);
+    assert.equal(f.entry.stage,'review');
+    assert.equal(f.queue.current.expiresAt,f.original.expiresAt);
+    assert.equal(Object.hasOwn(f.pending,'expiresAt'),false);
+    f.tick(f.original.expiresAt-1);assert.equal(f.queue.count,1);
+    f.tick(f.original.expiresAt);assert.equal(f.queue.begin('provider:'+f.pending.id),null);
+    await f.drain();assert.equal(f.events.length,1);
+    assert.equal(f.inbox.records.get(f.original.key).state,'undecided');
+    assert.deepEqual(f.ended,[]);
+  });
+  test(`Main login review observes an earlier wire or issuer deadline for ${method}`,async()=>{
+    const short=await mainReview(method,{wireExpiry:1003});
+    assert.equal(short.queue.current.expiresAt,1_003_000);
+    const login=await mainReview(method,{loginTTL:2000});
+    assert.equal(login.events[0].payload.expiresAt,iso(login.entry.expiresAt));
+    assert.equal(login.queue.current.expiresAt,1_002_000);
+    login.tick(1_002_000);assert.equal(login.queue.count,0);
+    // A pending payload without an outer deadline still retains its own
+    // issuer deadline. Other authorization envelopes keep their old shape.
+    const q=new ApprovalReviewQueue({now:()=>1_000_000});
+    assert.equal(q.enqueue('provider',login.pending),true);
+    assert.equal(q.current.expiresAt,1_002_000);
+    assert.equal(q.enqueue('authorization',{id:'separate',method,request:{expiresAt:iso(1_030_000)}}),true);
+    q.remove('provider',login.pending.id);
+    assert.equal(q.current.expiresAt,1_030_000);
+  });
+}
+test('Main login review cannot publish after expiry during the original pending request',async()=>{
+  const f=await mainReview(loginMethods[0],{cold:true,remaining:10,delay:10});
+  assert.deepEqual(f.events,[]);assert.equal(f.requests.size,0);assert.equal(f.queue.count,0);
+  assert.deepEqual(f.expired,[f.pending.id]);
+  assert.deepEqual(f.ended,[{key:f.original.key,code:'WALLETCONNECT_REQUEST_EXPIRED'}]);
+  await f.drain();assert.equal(f.ended.length,1);
+});
+test('Main login review cannot turn an unusable original deadline into a fresh review',async()=>{
+  for(const invalidDeadline of [NaN,Number.MAX_SAFE_INTEGER,'1120000']){
+    const f=await mainReview(loginMethods[1],{invalidDeadline});
+    assert.deepEqual(f.events,[]);assert.equal(f.queue.count,0);assert.equal(f.requests.size,0);
+    assert.deepEqual(f.ended,[{key:f.original.key,code:'WALLETCONNECT_RESTORED_DEADLINE_UNKNOWN'}]);
+  }
+});
+test('Main login review retires the original pending ID if its deadline or method changes before staging',async()=>{
+  for(const change of ['deadline','method']){
+    const f=await mainReview(loginMethods[0],{cold:true,change});
+    assert.deepEqual(f.events,[]);assert.equal(f.requests.size,0);
+    assert.deepEqual(f.expired,[f.pending.id]);
+    assert.deepEqual(f.ended,[{key:f.original.key,code:'WALLETCONNECT_REQUEST_ID_CONFLICT'}]);
+    await f.drain();assert.equal(f.ended.length,1);
+  }
+});
+test('Main login review projection does not change message, typed-data or transfer requests',async()=>{
+  for(const method of ['personal_sign','eth_signTypedData_v4','eth_sendTransaction']){
+    const f=await mainReview(method,{cold:true});
+    assert.deepEqual(f.events,[{channel:'wallet:provider-request',payload:f.pending}]);
+    assert.equal(f.queue.current.review.method,method);
+    assert.equal(Object.hasOwn(f.events[0].payload,'expiresAt'),false);
+  }
+});
+
+// Exercise WalletKit's concurrent restored callbacks through the Main handler,
+// durable inbox, provider event and renderer queue. No connection, approval,
+// credentials, key lease, network reply or real account is needed.
+async function coldPair({holdRead=false,failRead=false,failWrite=0,holdWrite=0,holdFirst=false}={}) {
+  const source=readFileSync(new URL('../src/main.mjs',import.meta.url),'utf8');
+  const start=source.indexOf('async function handleWalletConnectRequest(');
+  const end=source.indexOf('\nasync function terminateWalletConnectReview(',start);
+  assert.ok(start>=0&&end>start);
+  const events=loginMethods.map((method,i)=>({topic:'public-cold',id:i?'37':37,
+    params:{chainId:'eip155:6423',request:{method,params:[],expiryTimestamp:i?1003:1080}}}));
+  const transport=event=>({topic:event.topic,jsonRpcId:event.id,origin,sessionBinding:'PUBLIC',
+    method:event.params.request.method,params:event.params.request.params});
+  const store=durableStorage(),first=fixture().inbox;
+  await first.start(store);
+  const keys=events.map(e=>first.accept(e,transport(e),account).entry.key);
+  await first.persist();
+  const saved=structuredClone([...store.values.values()]);
+  const {inbox,ended,tick}=fixture(),selected={account,locked:false,authenticating:false};
+  const gate=Promise.withResolvers(),entered=Promise.withResolvers();
+  let reads=0,writes=0,active=0,peak=0,now=1_000_000;
+  const storage={
+    async getItem(key){
+      if(++reads===1){
+        if(holdRead){entered.resolve();await gate.promise;}
+        if(failRead)throw Error('PUBLIC original read unknown');
+      }
+      return store.getItem(key);
+    },
+    async setItem(key,value){
+      const n=++writes;
+      if(n===holdWrite){entered.resolve();await gate.promise;}
+      await store.setItem(key,value);
+      if(n===failWrite)throw Error('PUBLIC write ACK unknown');
+    }
+  };
+  const renderer=readFileSync(new URL('../src/renderer.js',import.meta.url),'utf8');
+  const listener=renderer.indexOf('window.ynxWallet.onProviderRequest(request =>');
+  const next=renderer.indexOf('window.ynxWallet.onProviderRequestExpired(',listener);
+  const queue=new ApprovalReviewQueue({now:()=>now}),requests=new Map();
+  const shown=[],prepared=[],outbound=[],notices=[],retired=[];
+  let receive;
+  runInNewContext(renderer.slice(listener,next),{
+    approvalQueue:queue,window:{ynxWallet:{onProviderRequest(fn){receive=fn;}}}
+  });
+  const context={drainingWalletConnectInbox:false,accountChangeInProgress:false,PQ_CONNECTION_METHODS:[],
+    walletConnectInbox:inbox,walletConnectRequests:requests,
+    keyAccess:{status:()=>({...selected}),async run(action,{assertCurrent}){
+      peak=Math.max(peak,++active);
+      const check=()=>{
+        assertCurrent();
+        if(selected.locked||selected.account!==account)throw Object.assign(Error(),{code:'WALLET_OPERATION_CANCELLED'});
+      };
+      try{return await action({assert:check});}finally{active--;}
+    }},
+    walletConnect:{reviewStorage:()=>storage,pendingRequestKeys:()=>keys,status:()=>({}),
+      authorizeRequest:transport,respond:async(...args)=>outbound.push(args)},
+    walletAuthority:{async accountStatus(){
+      if(holdFirst&&!prepared.length){entered.resolve();await gate.promise;}
+      return {account:selected.account};
+    },async request({method}){
+      const id='review-'+loginMethods.indexOf(method),expiresAt=iso(1_100_000);
+      prepared.push(id);
+      const review=method===loginMethods[0]?{account,expiresAt}:{account,request:{expiresAt}};
+      return {status:'approval-required',request:{id,origin,method,review,createdAt:iso(now)}};
+    }},
+    mainWindow:{webContents:{send(channel,payload){
+      if(channel==='wallet:provider-request'){shown.push(payload.id);receive(structuredClone(payload));}
+      else notices.push(payload.code);
+    }}},
+    safeCode:cause=>cause?.data?.code??cause?.code,
+    terminateWalletConnectReview:async(entry,code)=>retired.push({key:entry.key,code})
+  };
+  const {handleWalletConnectRequest,drainWalletConnectInbox}=runInNewContext(
+    source.slice(start,end)+';({handleWalletConnectRequest,drainWalletConnectInbox})',context);
+  return {inbox,keys,queue,requests,shown,prepared,selected,outbound,notices,retired,ended,context,
+    send:i=>handleWalletConnectRequest({...events[i],restored:true}),drain:drainWalletConnectInbox,
+    ready:entered.promise,resume:gate.resolve,advance(ms){now=ms;tick(now);},
+    counts:()=>({reads,writes,peak}),unchanged:()=>assert.deepEqual([...store.values.values()],saved)};
+}
+test('Main cold pair includes an original that became ready while the first was preparing',async()=>{
+  const f=await coldPair({holdFirst:true});
+  const first=f.send(0);await f.ready;await f.send(1);
+  assert.equal(f.queue.count,0);
+  f.resume();await first;
+  assert.deepEqual(f.shown,['review-0','review-1']);
+  assert.equal(f.queue.count,2);
+  assert.deepEqual([...f.requests.values()].map(r=>r.entryKey),f.keys);
+  assert.deepEqual([...f.requests.values()].map(r=>r.jsonRpcId),[37,'37']);
+  await f.drain();await f.send(1);
+  assert.deepEqual(f.prepared,f.shown);assert.equal(f.shown.length,2);
+  assert.equal(f.counts().peak,1);assert.equal(f.counts().writes,2);
+  assert.deepEqual(f.outbound,[]);f.unchanged();
+});
+test('Main cold pair waits for the second original’s own readback before preparing it',async()=>{
+  const f=await coldPair({holdWrite:2});
+  const first=f.send(0),second=f.send(1);
+  await f.ready;await first;await f.drain();
+  const before=[...f.prepared];
+  f.resume();await second;
+  assert.deepEqual(before,['review-0']);
+  assert.deepEqual(f.shown,['review-0','review-1']);
+  assert.equal(f.queue.count,2);assert.equal(f.counts().peak,1);f.unchanged();
+});
+test('Main cold pair never inserts previous-account events after a delayed initial read',async()=>{
+  const f=await coldPair({holdRead:true});
+  const first=f.send(0),second=f.send(1);
+  await f.ready;
+  f.selected.account='0x'+'b'.repeat(40);
+  f.selected.locked=true;
+  f.resume();await Promise.all([first,second]);
+  assert.equal(f.counts().writes,0);
+  assert.equal(f.inbox.pending().length,0);
+  assert.equal(f.queue.count,0);assert.deepEqual(f.outbound,[]);f.unchanged();
+});
+test('Main cold pair makes one attempt per original even when access stays busy',async()=>{
+  const f=await coldPair({holdFirst:true});
+  const first=f.send(0);await f.ready;await f.send(1);
+  let attempts=0;
+  f.context.keyAccess.run=async()=>{
+    attempts++;
+    throw Object.assign(Error(),{code:attempts===1?'WALLET_OPERATION_BUSY':'UNEXPECTED_RETRY'});
+  };
+  f.resume();await first;
+  assert.equal(attempts,1);assert.deepEqual(f.shown,['review-0']);
+  assert.equal(f.inbox.get(f.keys[1]).stage,'received');
+  assert.deepEqual(f.retired,[]);assert.deepEqual(f.outbound,[]);f.unchanged();
+});
+for(const failure of ['read','first write','second write']){
+  test('Main cold pair stops on unknown '+failure+' without replaying or displaying unconfirmed entries',async()=>{
+    const f=await coldPair({failRead:failure==='read',failWrite:failure==='first write'?1:2});
+    await Promise.all([f.send(0),f.send(1)]);
+    await f.drain();
+    const expected=failure==='second write'?['review-0']:[];
+    assert.deepEqual(f.shown,expected);assert.deepEqual(f.prepared,expected);
+    assert.equal(f.queue.count,expected.length);assert.deepEqual(f.outbound,[]);
+    assert.equal(f.counts().writes,failure==='read'?0:expected.length+1);
+    assert.ok(f.notices.includes(failure==='read'?'WALLETCONNECT_REVIEW_STORAGE_UNAVAILABLE':'WALLETCONNECT_REVIEW_WRITE_UNCONFIRMED'));
+    if(failure!=='read'){
+      const counts=f.counts();await f.send(1);await f.drain();
+      assert.deepEqual(f.counts(),counts);assert.deepEqual(f.shown,expected);
+    }else assert.equal(f.counts().reads,1);
+    f.unchanged();
+  });
+}
+for(const change of ['locked','account changed','expired','session replaced']){
+  test('Main cold pair excludes the late original when '+change,async()=>{
+    const f=await coldPair({holdFirst:true});
+    const first=f.send(0);await f.ready;await f.send(1);
+    if(change==='locked')f.selected.locked=true;
+    if(change==='account changed'){
+      f.selected.account='0x'+'b'.repeat(40);
+      f.context.accountChangeInProgress=true;
+    }
+    if(change==='expired')f.advance(1_003_000);
+    if(change==='session replaced'){
+      const original=f.context.walletConnect.authorizeRequest;
+      f.context.walletConnect.authorizeRequest=e=>({...original(e),sessionBinding:typeof e.id==='string'?'NEW':'PUBLIC'});
+    }
+    f.resume();await first;
+    assert.deepEqual(f.shown,['locked','account changed'].includes(change)?[]:['review-0']);
+    assert.deepEqual(f.prepared,f.shown);assert.equal(f.queue.count,f.shown.length);
+    assert.equal(f.requests.has('review-1'),false);assert.deepEqual(f.outbound,[]);
+    if(change==='expired')assert.deepEqual(f.ended,[{key:f.keys[1],code:'WALLETCONNECT_REQUEST_EXPIRED'}]);
+    if(change==='session replaced')assert.deepEqual(f.retired,[{key:f.keys[1],code:4100}]);
+    assert.equal(f.counts().peak,1);f.unchanged();
+  });
+}
