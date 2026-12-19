@@ -33,6 +33,7 @@ if address_is_async:
 (out / 'MainWindow.original.cs').write_bytes(raw)
 (out / 'driver.py').write_bytes(Path(__file__).read_bytes())
 (project / 'MainWindow.cs').write_text(adapted)
+shutil.copy2(args.source.with_name('AddressPolicy.cs'), project / 'AddressPolicy.cs')
 for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs']:
     shutil.copy2(HERE / name, project / name)
 address_call = 'return TestHost.Track(AddressKey(this,args));' if address_is_async else 'AddressKey(this,args);return Task.CompletedTask;'
@@ -44,7 +45,15 @@ using System.Windows.Input;
 using Microsoft.Web.WebView2.Core;
 namespace YNXBrowser.Windows;
 public partial class MainWindow {
- public MainWindow(string isolatedStateFile){state=isolatedStateFile;InitializeComponent();}
+ public MainWindow(string isolatedStateFile){state=isolatedStateFile;InitializeComponent();LoadSearch();}
+ public string TestAddressText=>Address.Text;
+ public string TestIdentity=>Identity.Text;
+ public int TestSelected=>Tabs.SelectedIndex;
+ public string? TestEngine=>Selection?.Engine;
+ public void TestChoose(string name,string template="")=>Choose(new(name,template));
+ public void TestShow(int index)=>Show(all[index].State.Id);
+ public Task TestCloseTab()=>TestHost.Track(CloseActive());
+ public void TestDraft(string text){Address.Text=text;AddressEdited(this,new System.Windows.Controls.TextChangedEventArgs());}
  public Task TestRestore()=>TestHost.Track(Restore());
  public Task TestOpen(string url,bool privacy=false)=>TestHost.Track(Open(url,privacy));
  public Task TestClear()=>TestHost.Track(ClearData(this,new RoutedEventArgs()));
@@ -108,7 +117,7 @@ result = {'status': 'PASS' if code == 0 and observed and observed['status'] == '
                              'DOTNET_ADD_GLOBAL_TOOLS_TO_PATH', 'DOTNET_CLI_TELEMETRY_OPTOUT',
                              'DOTNET_MULTILEVEL_LOOKUP', 'NUGET_PACKAGES']},
           'harnessSHA256': {name: hashlib.sha256((project / name).read_bytes()).hexdigest()
-                           for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs', 'TestAccessors.cs']}}
+                           for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs', 'TestAccessors.cs', 'AddressPolicy.cs']}}
 (out / 'RESULT.json').write_text(json.dumps(result, indent=2) + '\n')
 print(json.dumps(result, indent=2))
 raise SystemExit(0 if result['status'] == 'PASS' else 1)

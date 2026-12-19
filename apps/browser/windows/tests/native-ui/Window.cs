@@ -1,0 +1,275 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
+using System.Windows.Automation;
+using A = System.Windows.Automation.AutomationElement;
+
+namespace YNXBrowser.NativeUi;
+
+sealed partial class Probe
+{
+    delegate bool EnumWindow(IntPtr window, IntPtr parameter);
+    [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint thread, EnumWindow callback, IntPtr parameter);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr handle, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder buffer, int count);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder buffer, int count);
+    [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr window, int id);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out Rectangle bounds);
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr destination, uint flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder path, ref int size);
+    [DllImport("shell32.dll", PreserveSig = false)]
+    static extern void SHGetKnownFolderPath(in Guid folder, uint flags, IntPtr token, [MarshalAs(UnmanagedType.LPWStr)] out string path);
+
+    static string DownloadsFolder()
+    {
+        Guid id = new("374DE290-123F-4565-9164-39C4925E467B");
+        SHGetKnownFolderPath(in id, 0, IntPtr.Zero, out var folder);
+        Require(!string.IsNullOrEmpty(folder) && Path.IsPathFullyQualified(folder) && !folder.StartsWith(@"\\"),
+                "DownloadsFolderUnavailable");
+        return folder;
+    }
+
+    static bool Owns(IntPtr window, int pid, string title)
+    {
+        if (window == IntPtr.Zero || !IsWindowVisible(window)) return false;
+        if (GetWindowThreadProcessId(window, out uint actual) == 0 || actual != pid) return false;
+        var text = new StringBuilder(200);
+        return GetWindowText(window, text, text.Capacity) == title.Length && text.ToString() == title;
+    }
+
+    static bool Matches(Process p, string expected)
+    {
+        if (p.HasExited) return false;
+        var path = new StringBuilder(2048);
+        int size = path.Capacity;
+        return QueryFullProcessImageName(p.Handle, 0, path, ref size) &&
+               string.Equals(path.ToString(), expected, StringComparison.OrdinalIgnoreCase);
+    }
+
+    static IntPtr OwnWindow(Process p, string title, bool dialog)
+    {
+        if (p.HasExited) throw new Rejected("OwnedProcessExited");
+        p.Refresh();
+        IntPtr found = IntPtr.Zero;
+        foreach (ProcessThread thread in p.Threads)
+        {
+            EnumThreadWindows((uint)thread.Id, (hwnd, _) =>
+            {
+                if (!Owns(hwnd, p.Id, title)) return true;
+                var cls = new StringBuilder(128);
+                GetClassName(hwnd, cls, cls.Capacity);
+                if (dialog != (cls.ToString() == "#32770")) return true;
+                found = hwnd;
+                return false;
+            }, IntPtr.Zero);
+            if (found != IntPtr.Zero) break;
+        }
+        return found;
+    }
+
+    void RequestOwnedClose()
+    {
+        if (app != null && Owns(main, app.Id, MainTitle))
+            PostMessage(main, 0x0010, IntPtr.Zero, IntPtr.Zero);
+        if (installerPid > 0 && Owns(setupWindow, installerPid, SetupTitle))
+            PostMessage(setupWindow, 0x0010, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    static T Pattern<T>(A element, AutomationPattern pattern) where T : class
+    {
+        Require(element.TryGetCurrentPattern(pattern, out object instance) && instance is T, "MissingPattern_" + typeof(T).Name);
+        return (T)instance;
+    }
+
+    static A[] Descendants(A root, ControlType type) => root
+        .FindAll(TreeScope.Descendants, new PropertyCondition(A.ControlTypeProperty, type)).Cast<A>().ToArray();
+
+    static string Name(A element) => element.Current.Name ?? "";
+
+    A Root()
+    {
+        Require(!expired && app != null && !app.HasExited && Owns(main, app.Id, MainTitle), "OwnedApplicationWindowUnavailable");
+        var root = A.FromHandle(main);
+        Require(root.Current.ProcessId == app!.Id && Name(root) == MainTitle && root.Current.AutomationId == "YNXBrowserMain",
+                "WrongApplicationWindow");
+        return root;
+    }
+
+    A? Control(string id)
+    {
+        var root = Root();
+        var element = root.FindFirst(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(A.AutomationIdProperty, id), new PropertyCondition(A.ProcessIdProperty, app!.Id)));
+        if (element == null) return null;
+        // Reject any look-alike control inside rendered page content.
+        var parent = element;
+        for (int i = 0; i < 32 && parent != null; i++)
+        {
+            if (A.Equals(parent, root)) return element;
+            Require(parent.Current.ControlType != ControlType.Document && parent.Current.AutomationId != "WebContent", "UnexpectedPageControl");
+            parent = TreeWalker.RawViewWalker.GetParent(parent);
+        }
+        throw new Rejected("DetachedControl");
+    }
+
+    A Field(string id) => Control(id) ?? throw new Rejected("MissingControl_" + id);
+    string Label(string id) => Name(Field(id));
+    string Address() => Pattern<ValuePattern>(Field("Address"), ValuePattern.Pattern).Current.Value;
+
+    void Click(string id)
+    {
+        var button = Field(id);
+        Require(button.Current.ControlType == ControlType.Button && button.Current.IsEnabled && !button.Current.IsOffscreen,
+                "UnavailableButton_" + id);
+        Pattern<InvokePattern>(button, InvokePattern.Pattern).Invoke();
+    }
+
+    void Confirm(Process p, string title, string expected, string destination, int buttonId, int maxWait)
+    {
+        IntPtr dialog = IntPtr.Zero;
+        Wait(() => (dialog = OwnWindow(p, title, true)) != IntPtr.Zero, "DialogNotShown_" + buttonId, maxWait);
+        if (title == SetupTitle) setupWindow = dialog;
+        A root = A.FromHandle(dialog);
+        Require(root.Current.ProcessId == p.Id && Name(root) == title, "WrongDialogOwner");
+        var text = string.Join("\n", Descendants(root, ControlType.Text).Where(x => x.Current.ProcessId == p.Id).Select(Name));
+        Require(text.Contains(expected, StringComparison.Ordinal) &&
+                text.Split('\n').Any(line => line.Trim().Equals(destination, StringComparison.OrdinalIgnoreCase)),
+                "UnexpectedDialogTextOrDestination");
+        var handle = GetDlgItem(dialog, buttonId);
+        Require(handle != IntPtr.Zero, "MissingDialogButton");
+        var choice = A.FromHandle(handle);
+        Require(choice.Current.ControlType == ControlType.Button && choice.Current.ProcessId == p.Id && choice.Current.IsEnabled &&
+                !choice.Current.IsOffscreen && !expired && Owns(dialog, p.Id, title), "WrongDialogButton");
+        Pattern<InvokePattern>(choice, InvokePattern.Pattern).Invoke();
+        Wait(() => !Owns(dialog, p.Id, title) || GetDlgItem(dialog, buttonId) != handle,
+             "DialogDidNotClose", 12000);
+    }
+
+    void Install()
+    {
+        string file = Path.Combine(bundle, "Install-YNXBrowserQA.exe");
+        using var setup = Process.Start(new ProcessStartInfo(file) { WorkingDirectory = bundle, UseShellExecute = false })
+            ?? throw new Rejected("SetupLaunchFailed");
+        installerPid = setup.Id;
+        Require(Matches(setup, file), "SetupPathMismatch");
+        Confirm(setup, SetupTitle, "Install this unsigned Windows QA build for the current user?", target, 6, 15000);
+        Confirm(setup, SetupTitle, "Installed for the current user.", target, 1, 25000);
+        Wait(() => setup.HasExited, "SetupDidNotExit", 6000);
+        Require(setup.ExitCode == 0, "SetupReportedFailure");
+        installerPid = 0;
+        setupWindow = IntPtr.Zero;
+        VerifyPayload(target, false);
+        Regular(shortcut, false);
+        VerifyShortcut();
+    }
+
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")] class ShellLink { }
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellLinkW
+    {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int size, IntPtr data, uint flags);
+        void GetIDList(out IntPtr item);
+        void SetIDList(IntPtr item);
+        void GetDescription(IntPtr buffer, int size);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string description);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int size);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string path);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder buffer, int size);
+    }
+
+    void VerifyShortcut()
+    {
+        var link = new ShellLink();
+        try
+        {
+            ((IPersistFile)link).Load(shortcut, 0);
+            var shell = (IShellLinkW)link;
+            var path = new StringBuilder(4096);
+            var working = new StringBuilder(4096);
+            var arguments = new StringBuilder(4096);
+            shell.GetPath(path, path.Capacity, IntPtr.Zero, 4);
+            shell.GetWorkingDirectory(working, working.Capacity);
+            shell.GetArguments(arguments, arguments.Capacity);
+            Require(path.ToString().Equals(Path.Combine(target, "YNXBrowser.exe"), StringComparison.OrdinalIgnoreCase) &&
+                working.ToString().Equals(target, StringComparison.OrdinalIgnoreCase) && arguments.Length == 0, "UnsafeShortcut");
+        }
+        finally { Marshal.FinalReleaseComObject(link); }
+    }
+
+    void Launch(bool restart)
+    {
+        VerifyShortcut();
+        Require(Process.GetProcessesByName("YNXBrowser").Length == 0, "ConflictingProcess");
+        string expected = Path.Combine(target, "YNXBrowser.exe");
+        Require(Hash(expected).Equals(manifest["YNXBrowser.exe"], StringComparison.OrdinalIgnoreCase), "InstalledExecutableChanged");
+        var timestamp = DateTime.UtcNow;
+        var start = watch.ElapsedMilliseconds;
+        var launched = Process.Start(new ProcessStartInfo(shortcut) { UseShellExecute = true, WorkingDirectory = target });
+        if (launched == null)
+        {
+            Wait(() =>
+            {
+                var candidates = Process.GetProcessesByName("YNXBrowser");
+                Require(candidates.Length <= 1, "MultipleLaunchCandidates");
+                if (candidates.Length == 0) return false;
+                launched = candidates[0];
+                return true;
+            }, "ShortcutDidNotStartProcess", 12000);
+        }
+        Require(launched!.StartTime.ToUniversalTime() >= timestamp.AddSeconds(-1) && Matches(launched, expected), "WrongLaunchedProcess");
+        app = launched;
+        Wait(() => (main = OwnWindow(app, MainTitle, false)) != IntPtr.Zero, "BrowserWindowMissing", 20000);
+        Metric(restart ? "restartWindowMs" : "firstWindowMs", watch.ElapsedMilliseconds - start);
+        Wait(() => Control("Address") != null && Control("Identity") is { } identity && Name(identity).StartsWith("Standard · ", StringComparison.Ordinal),
+            "BrowserUiNotReady", 18000);
+        Metric(restart ? "restartUiReadyMs" : "firstUiReadyMs", watch.ElapsedMilliseconds - start);
+        if (!restart)
+        {
+            Require(Label("Identity") == "Standard · New tab" && Address() == "", "InitialStateMismatch");
+            MustBeAbsent(Path.Combine(profile, "state.json"));
+        }
+    }
+
+    void Close()
+    {
+        var p = app ?? throw new Rejected("MissingApp");
+        Root();
+        Require(PostMessage(main, 0x0010, IntPtr.Zero, IntPtr.Zero), "CloseNotDelivered");
+        Wait(() => p.HasExited, "BrowserDidNotExit", 10000);
+        Require(p.ExitCode == 0, "BrowserExitFailure");
+        p.Dispose();
+        main = IntPtr.Zero;
+        app = null;
+    }
+
+    void CaptureLocalTab()
+    {
+        Root();
+        Require(Label("Identity") == "Standard · New tab" && Address() == "", "CaptureRestrictedToLocalTab");
+        Require(GetClientRect(main, out var bounds) && bounds.Width > 350 && bounds.Height > 200 &&
+                bounds.Width <= 5000 && bounds.Height <= 3500, "InvalidClientArea");
+        using var image = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format24bppRgb);
+        using (var graphics = Graphics.FromImage(image))
+        {
+            var hdc = graphics.GetHdc();
+            try { Require(PrintWindow(main, hdc, 1), "WindowCaptureUnavailable"); }
+            finally { graphics.ReleaseHdc(hdc); }
+        }
+        Root();
+        Require(Label("Identity") == "Standard · New tab" && Address() == "", "CaptureContextChanged");
+        var samples = new System.Collections.Generic.HashSet<int>();
+        for (int y = 0; y < Math.Min(image.Height, 200); y += 3)
+            for (int x = 0; x < image.Width; x += 3)
+                samples.Add(image.GetPixel(x, y).ToArgb());
+        Require(samples.Count >= 8, "WindowCaptureBlank");
+        image.Save(Path.Combine(output, "local-tab.png"), ImageFormat.Png);
+    }
+}

@@ -1,3 +1,75 @@
-<Window x:Class="YNXBrowser.Windows.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf" Title="YNX Browser · WebView2" Width="1320" Height="860" MinWidth="760" MinHeight="500" Closing="OnClosing" KeyDown="OnKeyDown">
- <DockPanel Background="White"><StackPanel DockPanel.Dock="Top"><ToolBar><Button Click="Back" AutomationProperties.Name="Go back">Back</Button><Button Click="Forward" AutomationProperties.Name="Go forward">Forward</Button><Button Click="Reload" AutomationProperties.Name="Reload">Reload</Button><Button Click="NewTab" AutomationProperties.Name="New tab">New tab</Button><Button Click="NewPrivate" AutomationProperties.Name="New private window">Private</Button><ComboBox x:Name="Tabs" Width="230" SelectionChanged="TabChanged" AutomationProperties.Name="Open tabs"/><TextBox x:Name="Address" Width="440" KeyDown="AddressKey" AutomationProperties.Name="Address or search query"/><Button Click="Bookmark">Bookmark</Button><Button Click="ShowHistory">History</Button><Button Click="ShowDownloads">Downloads</Button><Button Click="WalletBoundary">Wallet</Button><Button Click="PageAi">Page AI</Button><Button Click="ClearData">Clear data</Button></ToolBar><TextBlock x:Name="Security" Margin="12,5" Foreground="#555" Text="YNX Browser · Chromium WebView2 · Search covers registered authorized sources only"/></StackPanel><Grid x:Name="Content"/></DockPanel>
+<Window x:Class="YNXBrowser.Windows.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        AutomationProperties.AutomationId="YNXBrowserMain" Title="YNX Browser · WebView2" Width="1240" Height="830" MinWidth="740" MinHeight="470"
+        Closing="OnClosing" PreviewKeyDown="OnKeyDown" Background="#F4F6FB">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Margin" Value="2,1"/>
+      <Setter Property="Padding" Value="9,5"/>
+      <Setter Property="MinHeight" Value="30"/>
+      <Setter Property="Background" Value="#FFFFFF"/>
+      <Setter Property="BorderBrush" Value="#C6D0DF"/>
+      <Setter Property="Foreground" Value="#162B45"/>
+    </Style>
+  </Window.Resources>
+  <DockPanel>
+    <StackPanel DockPanel.Dock="Top" Margin="10,8">
+      <DockPanel>
+        <Button DockPanel.Dock="Left" AutomationProperties.AutomationId="NewTab" Click="NewTab" ToolTip="Ctrl+T" AutomationProperties.Name="New tab">+ Tab</Button>
+        <Button DockPanel.Dock="Left" AutomationProperties.AutomationId="NewPrivate" Click="NewPrivate" ToolTip="Ctrl+Shift+N, separate local profile" AutomationProperties.Name="New InPrivate tab">InPrivate</Button>
+        <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="CloseTab" Click="CloseTab" ToolTip="Ctrl+W" AutomationProperties.Name="Close tab">Close tab</Button>
+        <Menu DockPanel.Dock="Right" VerticalAlignment="Center" Background="Transparent" Margin="6,0">
+          <MenuItem AutomationProperties.AutomationId="MoreMenu" Header="Menu" Padding="12,5">
+            <MenuItem Header="Bookmark this page" AutomationProperties.AutomationId="Bookmark" Click="Bookmark"/>
+            <MenuItem Header="History" AutomationProperties.AutomationId="History" Click="ShowHistory"/>
+            <MenuItem Header="Download history" AutomationProperties.AutomationId="DownloadHistory" Click="ShowDownloads"/>
+            <MenuItem Header="Custom search…" AutomationProperties.AutomationId="CustomSearch" Click="EditCustom"/>
+            <Separator/>
+            <MenuItem Header="Wallet" AutomationProperties.AutomationId="WalletBoundary" Click="WalletBoundary" x:Name="WalletItem"/>
+            <MenuItem Header="Page AI information" AutomationProperties.AutomationId="PageAi" Click="PageAi"/>
+            <MenuItem Header="Clear site data and recovery…" AutomationProperties.AutomationId="ClearData" Click="ClearData"/>
+          </MenuItem>
+        </Menu>
+        <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="Downloads" Click="Downloads" AutomationProperties.Name="Current downloads" ToolTip="Open WebView2 downloads for this tab">Downloads</Button>
+        <ComboBox x:Name="Tabs" AutomationProperties.AutomationId="Tabs" SelectionChanged="TabChanged" Margin="6,1" Padding="7,4"
+                  VerticalContentAlignment="Center" AutomationProperties.Name="Open tabs"/>
+      </DockPanel>
+      <DockPanel Margin="0,6,0,0">
+        <Button DockPanel.Dock="Left" AutomationProperties.AutomationId="Back" Click="Back" AutomationProperties.Name="Go back">Back</Button>
+        <Button DockPanel.Dock="Left" AutomationProperties.AutomationId="Forward" Click="Forward" AutomationProperties.Name="Go forward">Forward</Button>
+        <Button DockPanel.Dock="Left" AutomationProperties.AutomationId="Reload" Click="Reload" AutomationProperties.Name="Reload">Reload</Button>
+        <Button DockPanel.Dock="Left" AutomationProperties.AutomationId="Stop" Click="Stop" AutomationProperties.Name="Stop loading">Stop</Button>
+        <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="Go" Click="Go" AutomationProperties.Name="Go or search" MinWidth="45">Go</Button>
+        <ComboBox DockPanel.Dock="Right" x:Name="Engine" AutomationProperties.AutomationId="Engine" Width="142" Margin="4,1" Padding="7,4"
+                  VerticalContentAlignment="Center" SelectionChanged="EngineChanged"
+                  AutomationProperties.Name="Search engine" ToolTip="Choose the destination for submitted search phrases"/>
+        <TextBox x:Name="Address" AutomationProperties.AutomationId="Address" Padding="8,5" VerticalContentAlignment="Center" FontSize="15"
+                 Margin="5,0" KeyDown="AddressKey" TextChanged="AddressEdited"
+                 AutomationProperties.Name="Address or search query" ToolTip="Enter an address or search phrase · Ctrl+L"/>
+      </DockPanel>
+      <DockPanel x:Name="CustomPanel" AutomationProperties.AutomationId="CustomPanel" Visibility="Collapsed" Margin="0,6,0,0">
+        <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="CustomCancel" Click="CancelCustom">Cancel</Button>
+        <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="CustomSave" Click="SaveCustom">Use Custom</Button>
+        <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" Margin="5,0" Text="HTTPS template, use {query}"/>
+        <TextBox x:Name="TemplateInput" AutomationProperties.AutomationId="TemplateInput" Margin="3,1" Padding="6,4" VerticalContentAlignment="Center"
+                 MaxLength="2048" AutomationProperties.Name="Custom HTTPS search template"/>
+      </DockPanel>
+      <DockPanel Margin="4,6,4,0">
+        <TextBlock x:Name="Identity" AutomationProperties.AutomationId="Identity" DockPanel.Dock="Left" MaxWidth="360" FontWeight="SemiBold"
+                   Foreground="#00318B" TextTrimming="CharacterEllipsis" Margin="0,0,14,0"/>
+        <TextBlock x:Name="Security" AutomationProperties.AutomationId="Security" Foreground="#344057" TextTrimming="CharacterEllipsis"
+                   Text="Starting WebView2…" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+      </DockPanel>
+    </StackPanel>
+    <Grid Background="White">
+      <Grid x:Name="ViewHost" AutomationProperties.AutomationId="ViewHost"/>
+      <StackPanel x:Name="Welcome" AutomationProperties.AutomationId="Welcome" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="500" Margin="24">
+        <TextBlock FontSize="30" FontWeight="SemiBold" Text="YNX Browser" Foreground="#00318B" HorizontalAlignment="Center"/>
+        <TextBlock x:Name="WelcomeText" AutomationProperties.AutomationId="WelcomeText" Text="Starting WebView2…" TextWrapping="Wrap" TextAlignment="Center"
+                   FontSize="16" Foreground="#344057" Margin="0,12"/>
+        <Button AutomationProperties.AutomationId="FocusAddress" Click="FocusAddress" Content="Address or search · Ctrl+L" HorizontalAlignment="Center"/>
+      </StackPanel>
+    </Grid>
+  </DockPanel>
 </Window>

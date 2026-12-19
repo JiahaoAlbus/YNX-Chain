@@ -9,6 +9,7 @@ namespace System.Windows
     public class RoutedEventArgs : EventArgs
     {
     }
+    public enum Visibility { Visible, Hidden, Collapsed }
     public class Window
     {
         public event EventHandler<RoutedEventArgs>? Loaded;
@@ -31,7 +32,7 @@ namespace System.Windows.Input
 {
     public enum Key
     {
-        Enter, L, T, N
+        Enter, L, T, N, W
     }
     [Flags]
     public enum ModifierKeys
@@ -47,9 +48,17 @@ namespace System.Windows.Input
         public Key Key; public bool Handled;
     }
 }
+namespace System.Windows.Automation
+{
+    public static class AutomationProperties
+    {
+        public static void SetAutomationId(object view, string id) { }
+    }
+}
 namespace System.Windows.Controls
 {
-    public class SelectionChangedEventArgs : EventArgs
+    public class TextChangedEventArgs : RoutedEventArgs { }
+    public class SelectionChangedEventArgs : RoutedEventArgs
     {
     }
 }
@@ -63,9 +72,15 @@ namespace Microsoft.Web.WebView2.Core
     {
         public string Arguments = arguments;
     }
+    public class CoreWebView2ControllerOptions
+    {
+        public string ProfileName = "";
+        public bool IsInPrivateModeEnabled;
+    }
     public class CoreWebView2Environment
     {
         public string UserDataFolder = "";
+        public CoreWebView2ControllerOptions CreateCoreWebView2ControllerOptions() => new();
         public static async Task<CoreWebView2Environment> CreateAsync(string? userDataFolder = null, CoreWebView2EnvironmentOptions? options = null)
         {
             TestHost.EnvironmentCalls++;
@@ -83,6 +98,9 @@ namespace Microsoft.Web.WebView2.Core
     }
     public class CoreWebView2Profile
     {
+        public bool IsInPrivateModeEnabled;
+        public bool Deleted;
+        public void Delete() => Deleted = true;
         public async Task ClearBrowsingDataAsync()
         {
             TestHost.ProfileClearCalls++;
@@ -92,14 +110,25 @@ namespace Microsoft.Web.WebView2.Core
     }
     public class CoreWebView2NavigationStartingEventArgs : EventArgs
     {
+        public string Uri = "";
         public ulong NavigationId; public bool IsRedirected, IsUserInitiated, Cancel;
     }
     public class CoreWebView2NavigationCompletedEventArgs : EventArgs
     {
         public ulong NavigationId; public bool IsSuccess;
     }
-    public class PermissionArgs : EventArgs
+    public sealed class Deferral(Action complete) : IDisposable
     {
+        public void Dispose() => complete();
+    }
+    public class ReviewArgs : EventArgs
+    {
+        public bool Completed;
+        public Deferral GetDeferral() => new(() => Completed = true);
+    }
+    public class PermissionArgs : ReviewArgs
+    {
+        public bool SavesInProfile = true;
         public string PermissionKind = "", Uri = ""; public CoreWebView2PermissionState State;
     }
     public enum CoreWebView2DownloadState { InProgress, Interrupted, Completed }
@@ -117,13 +146,13 @@ namespace Microsoft.Web.WebView2.Core
             StateChanged?.Invoke(this, EventArgs.Empty);
         }
     }
-    public class DownloadArgs : EventArgs
+    public class DownloadArgs : ReviewArgs
     {
         public string ResultFilePath = ""; public bool Cancel; public CoreWebView2DownloadOperation DownloadOperation = new();
     }
     public class PopupArgs : EventArgs
     {
-        public string Uri = ""; public bool Handled;
+        public string Uri = ""; public bool Handled, IsUserInitiated;
     }
     public class CoreWebView2
     {
@@ -132,6 +161,15 @@ namespace Microsoft.Web.WebView2.Core
         public CoreWebView2Profile Profile = new();
         public string DocumentTitle = "";
         public Uri? CurrentUri;
+        public string Source => CurrentUri?.AbsoluteUri ?? "about:blank";
+        public event EventHandler<EventArgs>? SourceChanged;
+        public void OpenDefaultDownloadDialog() { }
+        public PermissionArgs AskPermission()
+        {
+            var args = new PermissionArgs { Uri = Source };
+            PermissionRequested?.Invoke(this, args);
+            return args;
+        }
         public ulong Latest;
         public bool AutoComplete = true;
         public event EventHandler<CoreWebView2NavigationStartingEventArgs>? NavigationStarting;
@@ -152,29 +190,30 @@ namespace Microsoft.Web.WebView2.Core
         public void NavigateFromPage(string url, bool userInitiated)
         {
             var id = ++Latest;
-            var args = new CoreWebView2NavigationStartingEventArgs { NavigationId = id, IsUserInitiated = userInitiated };
+            var args = new CoreWebView2NavigationStartingEventArgs { NavigationId = id, Uri = url, IsUserInitiated = userInitiated };
             NavigationStarting?.Invoke(this, args);
             if (args.Cancel)
                 return;
             CurrentUri = new Uri(url);
             DocumentTitle = url;
+            SourceChanged?.Invoke(this, EventArgs.Empty);
             TestHost.NavigatedUrls.Add(url);
             if (AutoComplete)
                 Complete(id);
         }
         public void Complete(ulong id, bool success = true) => NavigationCompleted?.Invoke(this, new() { NavigationId = id, IsSuccess = success });
-        public bool ReplayStart(ulong id, bool redirected = true)
+        public bool ReplayStart(ulong id, bool redirected = true, string? url = null)
         {
-            var args = new CoreWebView2NavigationStartingEventArgs { NavigationId = id, IsRedirected = redirected, IsUserInitiated = true };
+            var args = new CoreWebView2NavigationStartingEventArgs { NavigationId = id, Uri = url ?? Source, IsRedirected = redirected, IsUserInitiated = true };
             NavigationStarting?.Invoke(this, args);
             return args.Cancel;
         }
         public void Stop()
         {
         } // No claim about native cancellation timing; old callbacks remain injectable.
-        public void Popup(string url)
+        public void Popup(string url, bool user = true)
         {
-            var args = new PopupArgs { Uri = url };
+            var args = new PopupArgs { Uri = url, IsUserInitiated = user };
             NewWindowRequested?.Invoke(this, args);
         }
     }
@@ -186,13 +225,18 @@ namespace Microsoft.Web.WebView2.Wpf
         public Microsoft.Web.WebView2.Core.CoreWebView2 CoreWebView2 = null!;
         public Uri? Source => CoreWebView2.CurrentUri;
         public bool CanGoBack = true, CanGoForward = true;
-        public Task EnsureCoreWebView2Async(Microsoft.Web.WebView2.Core.CoreWebView2Environment environment)
+        public System.Windows.Visibility Visibility;
+        public async Task EnsureCoreWebView2Async(Microsoft.Web.WebView2.Core.CoreWebView2Environment environment,
+            Microsoft.Web.WebView2.Core.CoreWebView2ControllerOptions? options = null)
         {
+            TestHost.ControllerCalls++;
+            if (TestHost.ControllerSteps.TryDequeue(out var step))
+                await step();
             CoreWebView2 = new()
             {
-                Environment = environment
+                Environment = environment,
+                Profile = new() { IsInPrivateModeEnabled = options?.IsInPrivateModeEnabled == true && !TestHost.RefusePrivacy }
             };
-            return Task.CompletedTask;
         }
         public void Reload() => CoreWebView2.Navigate(Source!.AbsoluteUri);
         public void GoBack() => Reload();
@@ -206,6 +250,7 @@ namespace YNXBrowser.Windows
 {
     public class FakeText
     {
+        public System.Windows.Visibility Visibility;
         public string Text = ""; public void Focus()
         {
         }
@@ -215,7 +260,9 @@ namespace YNXBrowser.Windows
     }
     public class FakeTabs
     {
-        public object? ItemsSource; public int SelectedIndex = -1;
+        public object? SelectedItem;
+        public object? ItemsSource { set { SelectedIndex = -1; } }
+        public int SelectedIndex = -1;
     }
     public class FakeContent
     {
@@ -223,9 +270,9 @@ namespace YNXBrowser.Windows
     }
     public partial class MainWindow
     {
-        public FakeText Security = new(), Address = new();
-        public FakeTabs Tabs = new();
-        public FakeContent Content = new();
+        public FakeText Security = new(), Address = new(), WelcomeText = new(), Identity = new(), TemplateInput = new(), CustomPanel = new(), Welcome = new();
+        public FakeTabs Tabs = new(), Engine = new();
+        public FakeContent ViewHost = new();
         void InitializeComponent()
         {
         }
@@ -248,10 +295,15 @@ public static class TestHost
         TrackedTasks.Add(task);
         return task;
     }
-    public static int EnvironmentCalls, ProfileClearCalls;
+    public static bool RefusePrivacy;
+    public static Queue<Func<Task>> ControllerSteps = new();
+    public static int EnvironmentCalls, ControllerCalls, ProfileClearCalls;
     public static void Reset(string root)
     {
         Root = root;
+        RefusePrivacy = false;
+        ControllerCalls = 0;
+        ControllerSteps.Clear();
         EnvironmentSteps.Clear();
         ClearSteps.Clear();
         NavigatedUrls.Clear();

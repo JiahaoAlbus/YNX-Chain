@@ -88,6 +88,14 @@ static class Checks
             catch { /* The case already records the error; release owned fake continuations. */ }
         }
     }
+    static async Task<CoreWebView2DownloadOperation> Begin(CoreWebView2 core, string filename)
+    {
+        var request = core.BeginDownload(filename);
+        Assert(!request.Completed, "download review re-entered the engine callback");
+        await Wait(() => request.Completed);
+        Assert(!request.Cancel, "an explicitly approved transfer was cancelled");
+        return request.DownloadOperation;
+    }
     static async Task Run()
     {
         root = Path.GetFullPath(Environment.GetCommandLineArgs()[1]);
@@ -151,11 +159,11 @@ static class Checks
             var expected = new[] { "https://qa.invalid/A", "https://qa.invalid/B", "https://qa.invalid/C" };
             Seed(file, expected);
             var gate = Gate();
-            TestHost.EnvironmentSteps.Enqueue(() => Task.CompletedTask);
-            TestHost.EnvironmentSteps.Enqueue(() => gate.Task);
+            TestHost.ControllerSteps.Enqueue(() => Task.CompletedTask);
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
             var w = new MainWindow(file);
             var restoring = w.TestRestore();
-            await Wait(() => TestHost.EnvironmentCalls == 2);
+            await Wait(() => TestHost.ControllerCalls == 2);
             w.TestSave();
             Assert(Urls(file).SequenceEqual(expected), "partial restore overwrote or reordered original snapshot");
             w.TestClose();
@@ -169,8 +177,8 @@ static class Checks
         {
             var expected = new[] { "https://qa.invalid/A", "https://qa.invalid/B", "https://qa.invalid/C" };
             Seed(file, expected);
-            TestHost.EnvironmentSteps.Enqueue(() => Task.CompletedTask);
-            TestHost.EnvironmentSteps.Enqueue(() => Task.FromException(new TaskCanceledException("fixture init cancelled")));
+            TestHost.ControllerSteps.Enqueue(() => Task.CompletedTask);
+            TestHost.ControllerSteps.Enqueue(() => Task.FromException(new TaskCanceledException("fixture init cancelled")));
             var w = new MainWindow(file);
             await w.TestRestore();
             w.TestClose();
@@ -184,11 +192,11 @@ static class Checks
         {
             Seed(file, "https://qa.invalid/A", "https://qa.invalid/B", "https://qa.invalid/C");
             var gate = Gate();
-            TestHost.EnvironmentSteps.Enqueue(() => Task.CompletedTask);
-            TestHost.EnvironmentSteps.Enqueue(() => gate.Task);
+            TestHost.ControllerSteps.Enqueue(() => Task.CompletedTask);
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
             var w = new MainWindow(file);
             var restoring = w.TestRestore();
-            await Wait(() => TestHost.EnvironmentCalls == 2);
+            await Wait(() => TestHost.ControllerCalls == 2);
             await w.TestClear();
             await w.TestOpen("https://qa.invalid/fresh");
             w.TestSave();
@@ -202,11 +210,11 @@ static class Checks
         {
             Seed(file, "https://qa.invalid/A", "https://qa.invalid/B");
             var gate = Gate();
-            TestHost.EnvironmentSteps.Enqueue(() => Task.CompletedTask);
-            TestHost.EnvironmentSteps.Enqueue(() => gate.Task);
+            TestHost.ControllerSteps.Enqueue(() => Task.CompletedTask);
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
             var w = new MainWindow(file);
             var restoring = w.TestRestore();
-            await Wait(() => TestHost.EnvironmentCalls == 2);
+            await Wait(() => TestHost.ControllerCalls == 2);
             System.Windows.MessageBox.Next = System.Windows.MessageBoxResult.No;
             await w.TestClear();
             w.TestClose(true);
@@ -284,7 +292,7 @@ static class Checks
             var w = new MainWindow(file);
             await w.TestOpen("https://qa.invalid/start");
             var log = Path.Combine(Path.GetDirectoryName(file)!, "downloads.jsonl");
-            var d = w.TestCore(0).BeginDownload("proposed.bin").DownloadOperation;
+            var d = await Begin(w.TestCore(0), "proposed.bin");
             Assert(!File.Exists(log), "prompt acceptance was recorded as a completed download");
             d.SetState(CoreWebView2DownloadState.Interrupted, true);
             Assert(!File.Exists(log), "interrupted transfer was recorded");
@@ -301,15 +309,15 @@ static class Checks
             await w.TestOpen("https://qa.invalid/start");
             await w.TestOpen("https://qa.invalid/private", true);
             var log = Path.Combine(Path.GetDirectoryName(file)!, "downloads.jsonl");
-            w.TestCore(1).BeginDownload("private.bin").DownloadOperation.SetState(CoreWebView2DownloadState.Completed);
+            (await Begin(w.TestCore(1), "private.bin")).SetState(CoreWebView2DownloadState.Completed);
             var ordinary = w.TestCore(0);
-            var cancelled = ordinary.BeginDownload("cancelled.bin").DownloadOperation;
+            var cancelled = await Begin(ordinary, "cancelled.bin");
             cancelled.SetState(CoreWebView2DownloadState.Interrupted);
             cancelled.SetState(CoreWebView2DownloadState.Completed);
-            var cleared = ordinary.BeginDownload("cleared.bin").DownloadOperation;
+            var cleared = await Begin(ordinary, "cleared.bin");
             await w.TestClear();
             cleared.SetState(CoreWebView2DownloadState.Completed);
-            var late = ordinary.BeginDownload("late.bin").DownloadOperation;
+            var late = await Begin(ordinary, "late.bin");
             w.TestClose();
             late.SetState(CoreWebView2DownloadState.Completed);
             Assert(!File.Exists(log), "unexpected private, cancelled or retired download record");
@@ -322,6 +330,214 @@ static class Checks
             await Wait(() => w.TestCount == 2);
             w.TestClose();
             Assert(Urls(file).Length == 0 && w.TestPrivateCount == 2, "private popup or recovery escaped private mode");
+        });
+        await Case("local-first-start-and-shared-standard-environment", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            Assert(w.TestCount == 1 && w.TestAddressText == "" && w.TestIdentity == "Standard · New tab", "first start is not local");
+            await w.TestOpen(AddressPolicy.Blank);
+            Assert(TestHost.EnvironmentCalls == 1 && TestHost.ControllerCalls == 2, "ordinary tabs did not share one environment");
+            Assert(ReferenceEquals(w.TestCore(0).Environment, w.TestCore(1).Environment), "ordinary environments diverged");
+            Assert(TestHost.NavigatedUrls.Count == 0 && !File.Exists(file), "new tabs made a request or saved a fake URL");
+            Assert(w.TestSelected == 1 && w.TestEngine == "Bing", "fresh tab or engine selection incorrect");
+            await w.TestOpen(AddressPolicy.Blank, true);
+            Assert(!ReferenceEquals(w.TestCore(0).Environment, w.TestCore(2).Environment), "private environment inherited ordinary data");
+            Assert(w.TestCore(2).Profile.IsInPrivateModeEnabled, "private controller was not configured");
+            var profile = w.TestCore(2).Profile;
+            await w.TestCloseTab();
+            Assert(profile.Deleted && w.TestPrivateCount == 0 && w.TestSelected == 1, "wrong tab closed or private profile not retired");
+            w.TestClose();
+            Assert(!File.Exists(file), "closing empty tabs wrote a fake recovery entry");
+        });
+        await Case("engine-selection-unicode-and-atomic-preferences", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            const string input = "中文测试";
+            await w.TestAddress(0, input);
+            Assert(TestHost.NavigatedUrls.Single() == "https://www.bing.com/search?q=%E4%B8%AD%E6%96%87%E6%B5%8B%E8%AF%95", "single Chinese word was not a search");
+            const string query = "北京 天气 & C++ # 100% 😊";
+            const string encoded = "%E5%8C%97%E4%BA%AC%20%E5%A4%A9%E6%B0%94%20%26%20C%2B%2B%20%23%20100%25%20%F0%9F%98%8A";
+            var providers = new Dictionary<string, string> {
+                ["Bing"] = "https://www.bing.com/search?q=",
+                ["Google"] = "https://www.google.com/search?q=",
+                ["Yandex"] = "https://yandex.com/search/?text=",
+                ["DuckDuckGo"] = "https://duckduckgo.com/?q=",
+                ["Custom"] = "https://qa.invalid/find?from=test&text="
+            };
+            foreach (var (engine, prefix) in providers)
+            {
+                int count = TestHost.NavigatedUrls.Count;
+                w.TestChoose(engine, engine == "Custom" ? prefix + "{query}" : "");
+                Assert(count == TestHost.NavigatedUrls.Count, "changing provider triggered a request");
+                await w.TestAddress(0, query);
+                Assert(TestHost.NavigatedUrls.Last() == prefix + encoded, "query was sent to the wrong engine or encoded twice");
+            }
+            var saved = Path.Combine(Path.GetDirectoryName(file)!, "search-engine.json");
+            var setting = File.ReadAllBytes(saved);
+            await w.TestOpen(AddressPolicy.Blank, true);
+            w.TestChoose("Google");
+            await w.TestAddress(1, "private search");
+            Assert(File.ReadAllBytes(saved).SequenceEqual(setting), "private selection changed the ordinary preference");
+            w.TestClose();
+            var next = new MainWindow(file);
+            await next.TestRestore();
+            Assert(next.TestEngine == "Custom" && next.TestCount == 1 && next.TestPrivateCount == 0, "search preference or private boundary lost on restart");
+            await next.TestAddress(0, input);
+            Assert(TestHost.NavigatedUrls.Last().StartsWith(providers["Custom"]), "cold restart discarded custom endpoint");
+            next.TestClose();
+        });
+        await Case("unknown-search-choice-no-silent-fallback", async file =>
+        {
+            var path = Path.Combine(Path.GetDirectoryName(file)!, "search-engine.json");
+            var raw = "{\"Engine\":\"unknown-provider\",\"Template\":\"\"}";
+            File.WriteAllText(path, raw);
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            await w.TestAddress(0, "中文");
+            Assert(TestHost.NavigatedUrls.Count == 0 && File.ReadAllText(path) == raw, "unknown choice was silently replaced");
+            await w.TestAddress(0, "https://qa.invalid/safe");
+            Assert(TestHost.NavigatedUrls.Single() == "https://qa.invalid/safe", "direct navigation blocked by unrelated setting");
+            w.TestClose();
+        });
+        await Case("route-and-template-validation", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            foreach (var denied in new[] { "hidden.onion", "https://x.OnIoN.:8443/a", "site:xyz.onion a", "xyz。onion",
+                "abc％２ｅonion", "x%252Eonion", "xyz.o\u200Bnion", "xyz．ＯＮＩＯＮ", "x.onion/path 查找",
+                "file:///C:/secret.txt", "javascript:alert(1)", "https://user:secret@qa.invalid/private",
+                "data:text/html,example", "  ", "mailto:recipient@example.org" })
+                await w.TestAddress(0, denied);
+            Assert(TestHost.NavigatedUrls.Count == 0, "restricted or malformed input leaked into web navigation");
+            foreach (var template in new[] { "http://qa.invalid/?q={query}", "https://{query}.invalid/", "https://qa.invalid/",
+                "https://qa.invalid/#{query}", "https://secret@qa.invalid/?q={query}", "https://qa.onion/?q={query}",
+                "https://qa.invalid/?q={query}&other={query}", "https://qa.invalid/?q={query}#frag" })
+                Assert(!SearchChoice.ValidTemplate(template), "unsafe or ambiguous custom template was accepted");
+            await w.TestAddress(0, "www.iana.org/domains/reserved");
+            await w.TestAddress(0, "127.0.0.1:8123/start");
+            await w.TestAddress(0, "http://[::1]:8123/loopback");
+            Assert(TestHost.NavigatedUrls.SequenceEqual(new[] { "https://www.iana.org/domains/reserved",
+                "https://127.0.0.1:8123/start", "http://[::1]:8123/loopback" }), "ordinary addresses did not remain direct");
+            var core = w.TestCore(0);
+            core.NavigateFromPage("https://hidden.onion/", true);
+            core.Popup("https://hidden.onion/");
+            await Task.Yield();
+            Assert(core.ReplayStart(core.Latest, true, "https://hidden.onion/") && w.TestCount == 1 && TestHost.NavigatedUrls.Count == 3, "blocked popup or redirect was accepted");
+            w.TestClose();
+        });
+        await Case("blocked-record-no-request-preserve-others", async file =>
+        {
+            Seed(file, "https://qa.invalid/kept", "https://old.onion/", "file:///C:/never-open");
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            w.TestClose();
+            Assert(TestHost.NavigatedUrls.SequenceEqual(new[]{ "https://qa.invalid/kept" }), "untrusted recovery URL opened");
+            Assert(Urls(file).SequenceEqual(new[]{ "https://qa.invalid/kept", "https://old.onion/", "file:///C:/never-open" }), "unopened records were overwritten");
+        });
+        await Case("live-source-tab-identity-draft-and-close", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen("https://qa.invalid/a");
+            await w.TestOpen("https://qa.invalid/b");
+            var current = w.TestCore(1);
+            current.AutoComplete = false;
+            current.NavigateFromPage("https://next.invalid/landing", true);
+            Assert(w.TestAddressText == "https://next.invalid/landing" && w.TestIdentity.EndsWith("next.invalid"), "address was stale before completion");
+            w.TestDraft("我的草稿");
+            current.NavigateFromPage("https://arrived.invalid/final", true);
+            current.Complete(current.Latest);
+            w.TestCore(0).Navigate("https://background.invalid/change");
+            Assert(w.TestSelected == 1 && w.TestAddressText == "我的草稿" && w.TestIdentity.EndsWith("arrived.invalid"), "background tab stole focus or replaced a draft");
+            w.TestShow(0);
+            w.TestShow(1);
+            Assert(w.TestAddressText == "我的草稿", "per-tab draft lost on switch");
+            await w.TestCloseTab();
+            Assert(w.TestSelected == 0 && w.TestAddressText == "https://background.invalid/change", "closed tab still controls address");
+            await w.TestCloseTab();
+            Assert(w.TestCount == 1 && w.TestAddressText == "" && Urls(file).Length == 0, "last closed URL returned in recovery");
+            int seen = TestHost.NavigatedUrls.Count;
+            w.TestClose();
+            await new MainWindow(file).TestRestore();
+            Assert(seen == TestHost.NavigatedUrls.Count, "closed tabs were replayed on restart");
+        });
+        await Case("refused-private-controller-fails-closed", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            TestHost.RefusePrivacy = true;
+            try { await w.TestOpen("https://qa.invalid/private", true); }
+            catch (InvalidOperationException) { }
+            Assert(w.TestCount == 1 && TestHost.NavigatedUrls.Count == 0 && !File.Exists(file), "private controller silently fell back");
+            w.TestClose();
+        });
+        await Case("background-private-popup-and-deferred-permission", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen("https://qa.invalid/secret", true);
+            await w.TestOpen("https://qa.invalid/public");
+            var background = w.TestCore(0);
+            background.Popup("https://qa.invalid/child");
+            await Wait(() => w.TestCount == 3);
+            Assert(w.TestPrivateCount == 2 && w.TestCore(2).Profile.IsInPrivateModeEnabled, "popup learned privacy from the active tab");
+            var permission = w.TestCore(2).AskPermission();
+            Assert(!permission.Completed, "permission review re-entered the callback");
+            await Wait(() => permission.Completed);
+            Assert(!permission.SavesInProfile && permission.State == CoreWebView2PermissionState.Allow, "private permission decision persisted or was not reviewed");
+            w.TestClose();
+            Assert(Urls(file).SequenceEqual(new[] { "https://qa.invalid/public" }), "private popup entered recovery");
+        });
+        await Case("deferral-cancellation-and-late-completion", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen("https://qa.invalid/download");
+            var core = w.TestCore(0);
+            System.Windows.MessageBox.Next = System.Windows.MessageBoxResult.No;
+            var declined = core.BeginDownload("declined.csv");
+            await Wait(() => declined.Completed);
+            Assert(declined.Cancel, "declined download continued");
+            declined.DownloadOperation.SetState(CoreWebView2DownloadState.Completed);
+            System.Windows.MessageBox.Next = System.Windows.MessageBoxResult.Yes;
+            var stale = core.BeginDownload("stale.csv");
+            await w.TestClear();
+            await Wait(() => stale.Completed);
+            Assert(stale.Cancel, "late confirmation survived clearing");
+            stale.DownloadOperation.SetState(CoreWebView2DownloadState.Completed);
+            Assert(!File.Exists(Path.Combine(Path.GetDirectoryName(file)!, "downloads.jsonl")), "declined transfer was recorded");
+            w.TestClose();
+        });
+        await Case("pending-restore-cannot-replace-private-draft", async file =>
+        {
+            Seed(file, "https://qa.invalid/a", "https://qa.invalid/b");
+            var gate = Gate();
+            TestHost.ControllerSteps.Enqueue(() => Task.CompletedTask);
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
+            var w = new MainWindow(file);
+            var pending = w.TestRestore();
+            await Wait(() => TestHost.ControllerCalls == 2);
+            await w.TestOpen(AddressPolicy.Blank, true);
+            w.TestDraft("secret draft");
+            gate.SetResult();
+            await pending;
+            Assert(w.TestCount == 3 && w.TestSelected == 1 && w.TestIdentity.StartsWith("InPrivate") &&
+                   w.TestAddressText == "secret draft", "late restoration moved input to an ordinary tab");
+            w.TestClose();
+            Assert(!File.ReadAllText(file).Contains("secret draft"), "private draft leaked to recovery");
+        });
+        await Case("cleared-page-popup-and-ordinary-environment-retry", async file =>
+        {
+            var w = new MainWindow(file);
+            TestHost.EnvironmentSteps.Enqueue(() => Task.FromException(new InvalidOperationException("fixture environment failure")));
+            try { await w.TestOpen("https://qa.invalid/failed"); }
+            catch (InvalidOperationException) { }
+            await w.TestOpen("https://qa.invalid/safe");
+            Assert(TestHost.EnvironmentCalls == 2 && w.TestCount == 1, "failed environment poisoned manual retry");
+            await w.TestClear();
+            w.TestCore(0).Popup("https://qa.invalid/passive", false);
+            await Task.Yield();
+            Assert(w.TestCount == 1 && !File.Exists(file), "a cleared page silently repopulated recovery through a popup");
+            w.TestClose();
         });
         var failed = results.Any(item => JsonSerializer.Serialize(item).Contains("\"FAIL\""));
         Console.WriteLine(JsonSerializer.Serialize(new

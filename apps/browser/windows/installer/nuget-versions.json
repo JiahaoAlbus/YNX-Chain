@@ -1,0 +1,46 @@
+{
+  "Microsoft.AspNetCore.App.Runtime.win-arm64": {
+    "sha512": "063927d19400c058ac06da016aa0a96e7645209b4bb6ae65bcf28556785fc469134a87c1140c374deadcf2df8370ed9c7fbdb0dc4061233fff2599398f5c8f37",
+    "version": "8.0.34"
+  },
+  "Microsoft.AspNetCore.App.Runtime.win-x64": {
+    "sha512": "113e510317e04ee5c39d1cc2b6a43fd23ef02a8cfc045d55f3698d95623cad24cd139c00594bc2657b8048104c43caed5c865429a13eaabe03e60fffd534f420",
+    "version": "8.0.34"
+  },
+  "Microsoft.NETCore.App.Host.win-arm64": {
+    "sha512": "f52c7def5217654029e9af74e9cf35d160a5ab53bf7136577a33242186e2c7612327a360b8389e6367387a33707f3c37d829b3a3499fc684349739d43a4126b3",
+    "version": "8.0.34"
+  },
+  "Microsoft.NETCore.App.Host.win-x64": {
+    "sha512": "2cbdbc0641932657038b2a06986d615a59aad3beef380f3be1ae0b566c292d55c64f00d1ba3ad8d5d471e7dcba03212dbe0baff703b6b8b03da3d016c9f90104",
+    "version": "8.0.34"
+  },
+  "Microsoft.NETCore.App.Runtime.win-arm64": {
+    "sha512": "72c72ff201e3cf608a8d776f4cb3b1dd0f028aa09e0e1c3a3e2766f776c12cdfdfe392b000164f3fbb5c3261572e5d991683f92b2e25c2daaf77ed48c25862da",
+    "version": "8.0.34"
+  },
+  "Microsoft.NETCore.App.Runtime.win-x64": {
+    "sha512": "d83eea50837d4c99e0e2361a3ae1e3d167abb117c31c21f8fe242ece29e029ef7670268d4645e8acc1bab4c590d09e4b1351007586f02409dc95a43ca5958c6c",
+    "version": "8.0.34"
+  },
+  "Microsoft.Web.WebView2": {
+    "sha512": "4169ddb8fb66bed4231f4ecab4b45083261af39ecfd7f73233cb2d832d39d9de773fa5a83789a782d2f46c686cfb40f28af758562ae6d0639f69148cedb71ceb",
+    "version": "1.0.3537.50"
+  },
+  "Microsoft.Windows.SDK.NET.Ref": {
+    "sha512": "b3766a7d5f6c63593e4ac16e13327d736d1d7ae2d5296eb406153823f8c792d6fd091942ab7ec4c26bea61febc39e362516fad41d4a94b161584cec20dbce5e0",
+    "version": "10.0.19041.56"
+  },
+  "Microsoft.WindowsDesktop.App.Ref": {
+    "sha512": "5084826e136048a0a6e3d00b4f11b63fb5e6400079cfec1919bbaf054f439bcc6b8d2d59bf573a8c7054ad17210cf0bf5095d7b7518a4db1f50bbbc942ee7604",
+    "version": "8.0.34"
+  },
+  "Microsoft.WindowsDesktop.App.Runtime.win-arm64": {
+    "sha512": "510682974fa90073dd7911bedca01d71e46c9737a203b8b821adf467b2fce7fd4b81d271b27ac61d262ba8418fc612c2b1e7790fd9b26645e9f1e52c7a693ae5",
+    "version": "8.0.34"
+  },
+  "Microsoft.WindowsDesktop.App.Runtime.win-x64": {
+    "sha512": "5a380e600d09cc8a5452042c491717c2d9be4e6f84687ed4b83f7b2b141f175efaa97833162f1698d510c30ef6e709020cd243a075987ccb5bbe3d8379d977d8",
+    "version": "8.0.34"
+  }
+}

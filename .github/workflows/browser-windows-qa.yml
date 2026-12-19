@@ -1,0 +1,70 @@
+name: Browser Windows installed QA
+
+on:
+  push:
+    branches: [codex/p05-browser-routed-suite]
+    paths:
+      - 'apps/browser/windows/**'
+      - '.github/workflows/browser-windows-qa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.repository == 'JiahaoAlbus/YNX-Chain' && github.ref == 'refs/heads/codex/p05-browser-routed-suite'
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: windows-2025, rid: win-x64 }
+          - { image: windows-11-arm, rid: win-arm64 }
+    runs-on: ${{ matrix.image }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /apps/browser/windows/
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '8.0.428'
+      - name: Build and seal from pinned inputs, then read back the ZIP
+        env:
+          TARGET_RID: ${{ matrix.rid }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'ynx-win'
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, OSArchitecture
+          python -B apps/browser/windows/installer/build_qa.py --rid $env:TARGET_RID --output $root --include-ui
+          if ($LASTEXITCODE -ne 0) { throw 'QA build failed' }
+          Get-FileHash "$root/seal/*.zip"
+      - name: Install on the disposable Windows runner and launch from its new shortcut
+        timeout-minutes: 7
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          YNX_WINDOWS_QA_DISPOSABLE: '1'
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'ynx-win'
+          dotnet "$root/test/NativeUi.dll" --bundle "$root/extracted" --output "$root/observations" --timeout-seconds 300
+          exit $LASTEXITCODE
+      - name: Preserve this exact QA candidate and the privacy-limited report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Browser-QA-${{ matrix.rid }}-${{ github.run_attempt }}
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/ynx-win/seal/YNX-Browser-*.zip
+            ${{ runner.temp }}/ynx-win/seal/PACKAGE.json
+            ${{ runner.temp }}/ynx-win/seal/SOURCE.json
+            ${{ runner.temp }}/ynx-win/observations/result.json
+            ${{ runner.temp }}/ynx-win/observations/local-tab.png

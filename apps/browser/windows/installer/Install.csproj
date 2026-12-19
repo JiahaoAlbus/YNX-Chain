@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>Install-YNXBrowserQA</AssemblyName>
+    <Product>YNX Browser Windows QA Setup</Product>
+    <Version>0.4.3-windows-qa1</Version>
+    <ApplicationManifest>installer.manifest</ApplicationManifest>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="payload.json" LogicalName="YNXBrowser.QA.Files.json"/>
+  </ItemGroup>
+  <Target Name="RequireReviewedPayload" BeforeTargets="PrepareForBuild" Condition="!Exists('payload.json')">
+    <Error Text="Use package.py with an isolated, reviewed Windows QA publication. The setup requires its exact payload manifest."/>
+  </Target>
+</Project>

@@ -1,0 +1,31 @@
+YNX Browser Windows QA 1   0.4.3-windows-qa1
+适用于 Windows 10 版本 2004（内部版本 19041）及更高版本。请使用与你的电脑架构相符的包。
+这是未经正式签名的测试版本。请遵守 Windows 和组织的应用控制要求。
+
+使用方法
+1. 先核对收到的压缩包 SHA-256，再将整个 ZIP 解压到新文件夹。请保留所有子目录。
+2. 便携运行时打开 YNXBrowser.exe。若需安装，打开 Install-YNXBrowserQA.exe 并确认。
+3. 安装只复制当前用户需要的文件，并在开始菜单创建 YNX Browser Windows QA 1 快捷方式。
+   已有同名目录或快捷方式会阻止覆盖。本包不修改系统默认浏览器或注册钱包协议。
+4. 浏览器已经包含 .NET 和 WPF。Windows 还需安装 Microsoft Edge WebView2 Evergreen Runtime。
+   如缺少该组件，请通过微软官方渠道获取并遵守系统权限要求。
+   https://developer.microsoft.com/microsoft-edge/webview2/
+5. 新标签页不发送搜索请求。用 Ctrl+L 输入网址或搜索词，再按回车。
+   Bing 为新资料默认搜索引擎。可选 Google、Yandex、DuckDuckGo 和 Custom。
+   自定义入口须采用 HTTPS，路径或查询部分使用一个 {query} 作为占位符。
+6. 点击 Downloads 可查看本标签的原生传输面板。菜单中的 Download history 只列普通模式已完成的下载。
+7. InPrivate 只隔离本地浏览资料，仍通过普通互联网连接。此 Windows 测试版不提供 Tor 或 Nym。
+   私密下载会留下普通文件。关闭标签或清除浏览数据不会删除这些文件。
+
+当前用户路径
+程序安装到 %LOCALAPPDATA%\Programs\YNXBrowserQA\0.4.3-windows-qa1-<架构>。
+便携和安装方式共享 %LOCALAPPDATA%\YNXBrowser\WindowsQA 下的测试资料。
+卸载时先退出程序，只移除对应版本的安装目录和开始菜单快捷方式。保留资料目录即可保留普通会话和偏好。
+
+This unsigned internal QA build includes .NET 8 and WPF. It requires the Microsoft WebView2 Runtime.
+Extract the complete ZIP. Open YNXBrowser.exe for portable use or Install-YNXBrowserQA.exe to confirm a per-user install.
+The installer checks its embedded inventory, installs to a new local folder and adds a Start menu shortcut.
+No elevation, protocol registration, automatic download, wallet authorization, or automatic app launch is requested.
+A successful cross-platform build does not establish a Windows launch or a live website result.
+
+Third-party license and notice files are in notices. Windows SDK license terms are available at https://aka.ms/WinSDKLicenseURL.
