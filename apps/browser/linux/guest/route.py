@@ -266,7 +266,12 @@ class Controller:
         if state == "bootstrapping":
             pct = int(self.message.get("progress", 0))
             if self.mode == "tor":
-                return "Tor 正在建立线路" + (f" · {pct}%" if pct else "…")
+                detail = {"initializing": "正在启动 Tor", "bridge": "正在连接 Tor 网桥",
+                          "relay": "正在连接 Tor 中继", "handshake": "正在核实 Tor 连接",
+                          "directory": "正在获取 Tor 目录", "consensus": "正在更新 Tor 网络信息",
+                          "certificates": "正在验证目录签名", "descriptors": "正在获取 Tor 中继信息",
+                          "circuit": "正在建立 Tor 线路"}.get(self.message.get("phase"), "正在连接 Tor")
+                return detail + (f" · {pct}%" if pct else "…")
             return {"gateway": "正在连接 Nym 网关", "directory": "正在获取 Nym 节点目录",
                     "initializing": "正在初始化 Nym 会话"}.get(self.message.get("phase"), "Nym 正在连接…")
         if state == "checking":

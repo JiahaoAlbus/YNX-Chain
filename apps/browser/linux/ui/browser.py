@@ -7,8 +7,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import fcntl
+from html import escape
 import json
 import os
+import re
 import stat
 from pathlib import Path
 import tempfile
@@ -25,7 +27,52 @@ SHORTCUTS = (
     ('Ctrl+Q', '退出窗口 / Quit'), ('Alt+← / Alt+→', '后退 / 前进 · Back / Forward'),
     ('Ctrl+R', '刷新 / Reload'), ('Esc', '停止加载 / Stop'),
     ('Ctrl+Tab / Ctrl+Shift+Tab', '切换标签 / Switch tab'),
+    ('Ctrl+Alt+0', '返回模式选择页 / Mode selector'),
+    ('Ctrl+Alt+1 / 2 / 3', '切换模式 / Modes'),
 )
+
+
+def connection_status(route, ready, connecting, retryable, detail=''):
+    """Keep route admission separate from the current website's loading outcome."""
+    if ready:
+        state = '已连接'
+    elif connecting:
+        state = '正在连接 · 可取消'
+    elif retryable:
+        state = '未连接 · 可重新连接'
+    else:
+        state = '未连接'
+    summary = ROUTES.get(route, str(route)) + ' · ' + state
+    detail = str(detail or '').strip()
+    if detail == summary or (route == 'standard' and ready and detail == '普通网络'):
+        return summary
+    return summary + (' · ' + detail if detail else '')
+
+
+def friendly_error(message, subject='网页'):
+    """A short explanation; the untouched underlying diagnostic stays in the tooltip."""
+    text = str(message or '')
+    lower = text.lower()
+    if any(word in lower for word in ('certificate', 'tls', '证书')):
+        return '网站证书验证失败，已停止连接。'
+    if any(word in lower for word in ('could not resolve', 'cannot resolve', 'name not resolved', 'name_not_resolved', 'host not found')):
+        return '找不到该网站，请检查网址。'
+    if any(word in lower for word in ('timed out', 'timeout', '超时')):
+        return '网站响应超时，可稍后重试。'
+    if any(word in lower for word in ('connection refused', 'could not connect', 'connection reset')):
+        return '无法连接该网站，可检查网址或稍后重试。'
+    if 'no space left' in lower:
+        return '保存位置空间不足，请选择其他位置。'
+    if 'permission denied' in lower or 'read-only file system' in lower:
+        return '没有写入权限，请选择可写位置。'
+    if 'file exists' in lower:
+        return '目标文件已存在，请换一个名称；原文件未修改。'
+    status = re.search(r'HTTP\s+([45][0-9]{2})', text, re.I)
+    if status:
+        return '网站返回 HTTP ' + status.group(1) + '，可稍后再试。'
+    if any('\u4e00' <= char <= '\u9fff' for char in text) and not text.startswith('网页加载失败：'):
+        return text
+    return subject + ('未能完成，请稍后重试。' if subject == '下载' else '未能打开，请检查网址或稍后重试。')
 
 
 def shortcut_action(key, control=False, shift=False, alt=False, super_key=False):
@@ -64,6 +111,39 @@ def web_address(value):
                 and (parts.port is None or 0 < parts.port < 65536))
     except (ValueError, TypeError, AttributeError):
         return False
+
+
+def private_navigation_html(target, has_history):
+    """A local, script-free document for a single explicit address-bar GET."""
+    if not web_address(target):
+        raise ValueError('不支持此地址')
+    # WebKitGTK 2.54.3 treats refresh delays <= 1s as replacement. A hidden
+    # load_html document has no item of its own to replace on an existing tab.
+    delay = 2 if has_history else 0
+    return ('<!doctype html><meta charset="utf-8">'
+            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
+            'base-uri \'none\'; form-action \'none\'">'
+            '<meta name="referrer" content="no-referrer">'
+            f'<meta http-equiv="refresh" content="{delay};url={escape(target, quote=True)}">')
+
+
+def same_private_target(actual, expected):
+    """Accept normal URL serialization only, never just the same hostname."""
+    if not web_address(actual) or not web_address(expected):
+        return False
+    def key(value):
+        u = urlsplit(value)
+        port = u.port or (443 if u.scheme == 'https' else 80)
+        return (u.scheme, u.hostname, port, u.path or '/', u.query.replace("'", "%27"), u.fragment)
+    return key(actual) == key(expected)
+
+
+@dataclass
+class PrivateNavigation:
+    target: str
+    previous: object
+    expires: float
+    admitted: bool = False
 
 
 def suggested_name(value):
@@ -170,6 +250,7 @@ class Tab:
     stack: object
     label: object
     view: object = None
+    opening: PrivateNavigation | None = None
     url: str = ''
     title: str = '新标签页'
     draft: str = ''
@@ -230,9 +311,9 @@ class Browser:
         self.window = Gtk.Window(title='YNX 浏览器 · ' + ROUTES[route])
         screen = Gdk.Screen.get_default()
         workarea = screen.get_monitor_workarea(screen.get_primary_monitor())
-        self.window.set_default_size(min(1180, max(900, workarea.width - 60)),
-                                     min(780, max(540, workarea.height - 70)))
-        self.window.set_size_request(900, 540)
+        self.window.set_default_size(min(1180, max(760, workarea.width - 40)),
+                                     min(780, max(480, workarea.height - 60)))
+        self.window.set_size_request(760, 480)
         self.window.connect('delete-event', self._close)
         self.window.connect('key-press-event', self._key)
         self._layout()
@@ -306,6 +387,7 @@ class Browser:
             .engine-button {border:0;box-shadow:none;background:transparent;padding:5px;color:#334466;}
             .mode-combo button {border:0;box-shadow:none;background:transparent;padding:4px;}
             .muted {color:#748096;}
+            .connection-line {padding:3px 11px;background:#f8faff;color:#334a70;font-size:11px;border-bottom:1px solid #edf0f6;}
             .home-search {min-height:44px;border-radius:24px;border:1px solid #d8e0ee;padding:1px 16px;background:#fff;font-size:16px;}
             .home-search:focus {border-color:#002FA7;}
             .home-submit {background:#002FA7;color:white;border:0;box-shadow:none;border-radius:22px;padding:10px 17px;}
@@ -359,17 +441,22 @@ class Browser:
         self.mode.set_tooltip_text('浏览模式：新模式在独立环境打开')
         toolbar.pack_start(self.mode, False, False, 2)
         self.route_label = G.Label(xalign=0)
-        self.route_label.set_ellipsize(3)
-        self.route_label.set_max_width_chars(9)
-        self.route_label.get_style_context().add_class('muted')
-        toolbar.pack_start(self.route_label, False, False, 2)
-        self.cancel_button = self._icon_button('process-stop-symbolic', self._cancel, '取消连接')
-        self.reconnect_button = self._icon_button('network-transmit-receive-symbolic', self._reconnect, '重新连接')
+        self.route_label.set_ellipsize(0)
+        self.route_label.set_line_wrap(True)
+        self.route_label.set_line_wrap_mode(2)
+        self.route_label.set_width_chars(1)
+        self.route_label.set_max_width_chars(110)
+        self.route_label.set_selectable(True)
+        self.route_label.set_hexpand(True)
+        self.route_label.get_style_context().add_class('connection-line')
+        self.cancel_button = self._button('取消连接', self._cancel, '停止本次连接')
+        self.reconnect_button = self._button('重新连接', self._reconnect, '重新建立所选线路，不会自动提交旧请求')
         toolbar.pack_start(self.cancel_button, False, False, 0)
         toolbar.pack_start(self.reconnect_button, False, False, 0)
         toolbar.pack_start(self._icon_button('starred-symbolic', self._bookmark, '添加 / 移除书签'), False, False, 0)
         toolbar.pack_start(self._icon_button('folder-download-symbolic', self._toggle_downloads, '下载'), False, False, 0)
         toolbar.pack_start(self._icon_button('open-menu-symbolic', self._menu, '浏览器菜单'), False, False, 0)
+        root.pack_start(self.route_label, False, False, 0)
         self.notebook = G.Notebook()
         self.notebook.set_show_tabs(False)
         self.notebook.set_show_border(False)
@@ -463,17 +550,17 @@ class Browser:
         settings.set_property('javascript-can-open-windows-automatically', False)
         view.connect('decide-policy', self._policy, tab)
         view.connect('create', self._create_popup, tab)
-        view.connect('close', lambda *_: self.close_tab(tab))
+        view.connect('close', lambda sender: self.close_tab(tab) if sender is tab.view else None)
         view.connect('load-changed', self._load_changed, tab)
         view.connect('load-failed', self._load_failed, tab)
         view.connect('load-failed-with-tls-errors', self._tls_failed, tab)
         view.connect('permission-request', self._permission)
-        view.connect('notify::title', lambda *_: self._title(tab))
-        view.connect('notify::uri', lambda *_: self._uri(tab))
+        view.connect('notify::title', lambda sender, *_: self._title(tab) if sender is tab.view else None)
+        view.connect('notify::uri', lambda sender, *_: self._uri(tab) if sender is tab.view else None)
         view.connect('notify::is-loading', lambda *_: self._sync() if self.current() is tab else None)
         view.connect('web-process-terminated', self._process_terminated, tab)
         tab.view = view
-        tab.stack.add_named(view, 'web')
+        tab.stack.add_named(view, 'opening' if tab.opening else 'web')
         view.show()
         return view
 
@@ -598,12 +685,12 @@ class Browser:
         if tab.home:
             return ''
         if tab.failed:
-            return tab.message or '网页未能打开'
+            return '此网页 · ' + friendly_error(tab.message)
         view = tab.view
-        if view and view.is_loading():
+        if view and (tab.opening or view.is_loading()):
             uri = tab.pending_url or view.get_uri() or ''
             host = urlsplit(uri).hostname if web_address(uri) else None
-            return '正在打开' + (' ' + host if host else '网页') + '…'
+            return '网页正在加载' + (' · ' + host if host else '') + '…'
         if tab.stopped:
             return '已停止加载'
         if tab.internal:
@@ -660,7 +747,7 @@ class Browser:
         view = tab.view
         self.back.set_sensitive(bool(view and (tab.home or tab.failed or view.can_go_back())))
         self.forward.set_sensitive(bool(view and not tab.home and view.can_go_forward()))
-        loading = bool(view and view.is_loading() and not tab.home)
+        loading = bool(view and (tab.opening or view.is_loading()) and not tab.home)
         icon = 'process-stop-symbolic' if loading else 'view-refresh-symbolic'
         if getattr(self, 'reload_icon', None) != icon:
             self.reload.set_image(self.Gtk.Image.new_from_icon_name(icon, self.Gtk.IconSize.MENU))
@@ -697,6 +784,7 @@ class Browser:
                 self._notice(value)
                 return
             if kind == 'local':
+                self._discard_opening(tab)
                 view = self._view(tab)
                 if view is None:
                     return
@@ -720,27 +808,82 @@ class Browser:
         except Exception as error:
             self._notice('无法打开：' + str(error))
 
+    def _discard_opening(self, tab, *, revoke=False, download=False):
+        opening = tab.opening
+        if opening is None:
+            return
+        candidate = tab.view
+        # Invalidate callbacks before stopping WebKit. In particular, a
+        # scheduled refresh can outlive the local document's FINISHED event.
+        tab.opening = None
+        tab.view = opening.previous
+        if candidate is not None:
+            if not download:
+                candidate.stop_loading()
+            if revoke:
+                candidate.terminate_web_process()
+            candidate.destroy()
+
+    def _open_private(self, tab, url):
+        previous = tab.view
+        current = previous.get_back_forward_list().get_current_item() if previous else None
+        # Preserve back/forward entries in memory only. GTK restore_session_state
+        # calls restoreFromSessionState(..., false), without issuing a request.
+        state = previous.get_session_state() if current is not None else None
+        if current is not None and state is None:
+            raise ValueError('无法保留现有页面历史，未发送请求')
+        html = private_navigation_html(url, current is not None)
+        tab.opening = PrivateNavigation(url, previous, time.monotonic() + 15)
+        tab.view = None
+        try:
+            view = self._view(tab)
+            if view is None:
+                raise ValueError('当前连接不可用，未发送请求')
+            if state is not None:
+                view.restore_session_state(state)
+                item = view.get_back_forward_list().get_current_item()
+                if item is None or item.get_uri() != current.get_uri():
+                    raise ValueError('无法保留现有页面历史，未发送请求')
+            if not self._available() or tab.view is not view:
+                raise ValueError('连接已停止，未发送请求')
+            view.load_html(html, None)
+        except Exception:
+            self._discard_opening(tab)
+            raise
+
     def _load(self, tab, url):
         if not web_address(url) or not self.search.allows(url) or not self._available():
             self._notice('当前模式不允许打开此地址', tab)
             return
-        view = self._view(tab)
-        if view is None:
+        self._discard_opening(tab)
+        view = None if self.private else self._view(tab)
+        if not self.private and view is None:
             return
         tab.request_methods = {url: 'GET'}
         tab.pending_url, tab.pending_method = url, 'GET'
-        tab.home = tab.failed = tab.stopped = tab.internal = False
+        tab.home = tab.failed = tab.stopped = False
+        if not self.private:
+            tab.internal = False
         tab.response_method = ''
         tab.response_url = ''
         tab.response_status = 0
         tab.message = ''
         tab.editing = False
+        # The old document stays visible until the new main frame commits.
+        # A pending navigation is never itself a history item.
         tab.stack.set_visible_child_name('web' if tab.committed else 'loading')
         if not tab.committed and tab.spinner is not None:
             tab.loading_label.set_text('正在打开 ' + (urlsplit(url).hostname or '网页') + '…')
             tab.spinner.start()
         self.notice_until = 0
-        view.load_uri(url)
+        if self.private:
+            try:
+                self._open_private(tab, url)
+            except Exception:
+                if self._available() and tab in self.tabs:
+                    self._error(tab, '私密页面未能启动。请检查连接后手动重试。')
+        else:
+            view.load_uri(url)
         self._sync()
 
     def _policy(self, view, decision, kind, tab):
@@ -748,9 +891,19 @@ class Browser:
         if tab not in self.tabs or view is not tab.view or not self._available():
             decision.ignore()
             return True
+        opening = tab.opening
         if kind == W.PolicyDecisionType.RESPONSE:
             response = decision.get_response()
             uri = response.get_uri()
+            if opening:
+                if not opening.admitted and uri == 'about:blank':
+                    decision.use()
+                    return True
+                if (not opening.admitted or not self.search.allows(uri)
+                        or decision.get_request().get_http_method() != 'GET'):
+                    decision.ignore()
+                    self._error(tab, '已阻止意外的私密页面响应。', retry=False)
+                    return True
             if not (self.search.allows(uri) or tab.internal and uri == 'about:blank'):
                 decision.ignore()
                 return True
@@ -765,9 +918,13 @@ class Browser:
                 else:
                     tab.pending_url = ''
                     tab.failed = False
-                    tab.home = not tab.committed
+                    tab.home = not tab.committed and not tab.internal
                     tab.stack.set_visible_child_name('home' if tab.home else 'web')
                     decision.download()
+                    if opening and tab.opening is opening:
+                        self._discard_opening(tab, download=True)
+                        if tab.spinner is not None:
+                            tab.spinner.stop()
                     self._sync()
                 return True
             if decision.is_main_frame_main_resource():
@@ -779,6 +936,24 @@ class Browser:
         action = decision.get_navigation_action()
         request = action.get_request()
         uri = request.get_uri() or ''
+        if opening:
+            if kind != W.PolicyDecisionType.NAVIGATION_ACTION:
+                decision.ignore()
+                return True
+            if uri == 'about:blank' and not opening.admitted:
+                decision.use()
+                return True
+            headers = request.get_http_headers()
+            expected = (action.is_redirect() if opening.admitted
+                        else same_private_target(uri, opening.target) and time.monotonic() < opening.expires)
+            if (not expected or request.get_http_method() != 'GET'
+                    or not web_address(uri) or not self.search.allows(uri)
+                    or headers and headers.get_one('Referer')):
+                decision.ignore()
+                self._error(tab, '已阻止意外的私密导航。请重新核对地址。', retry=False)
+                return True
+            opening.admitted = True
+            tab.pending_url = uri
         if uri == 'about:blank' or uri == 'about:srcdoc':
             decision.use()
             return True
@@ -807,6 +982,8 @@ class Browser:
         return True
 
     def _create_popup(self, view, action, opener):
+        if opener not in self.tabs or opener.view is not view or opener.opening:
+            return None
         uri = action.get_request().get_uri()
         if not self._available() or not web_address(uri) or not self.search.allows(uri):
             return None
@@ -835,6 +1012,23 @@ class Browser:
             view.stop_loading()
             return
         W = self.W
+        if tab.opening:
+            # The local document can finish before the refresh clock starts.
+            # It must not replace the address, history, response or visible page.
+            if event != W.LoadEvent.COMMITTED:
+                return
+            uri = view.get_uri() or ''
+            if uri in ('', 'about:blank') and not tab.opening.admitted:
+                return
+            if (not tab.opening.admitted or tab.response_method != 'GET'
+                    or not web_address(uri) or not self.search.allows(uri)):
+                self._error(tab, '私密页面未得到有效响应。', retry=False)
+                return
+            previous = tab.opening.previous
+            tab.opening = None
+            if previous:
+                previous.destroy()
+            tab.stack.child_set_property(view, 'name', 'web')
         if event == W.LoadEvent.STARTED:
             tab.stopped = False
             tab.failed = False
@@ -874,6 +1068,8 @@ class Browser:
             self._sync()
 
     def _uri(self, tab):
+        if tab.opening:
+            return
         if tab in self.tabs and tab.view and tab.committed and not tab.view.is_loading() and not tab.failed:
             uri = tab.view.get_uri() or ''
             if web_address(uri):
@@ -883,7 +1079,7 @@ class Browser:
             self._sync()
 
     def _title(self, tab):
-        if tab not in self.tabs or tab.view is None:
+        if tab not in self.tabs or tab.view is None or tab.opening:
             return
         tab.title = tab.view.get_title() or tab.title
         tab.label.set_text(tab.title[:22])
@@ -892,15 +1088,17 @@ class Browser:
     def _error(self, tab, message, retry=True):
         if tab not in self.tabs:
             return
+        self._discard_opening(tab)
         tab.failed, tab.home = True, False
         tab.message = message
         if tab.spinner is not None:
             tab.spinner.stop()
-        tab.error_label.set_text(message)
+        tab.error_label.set_text(friendly_error(message))
+        tab.error_label.set_tooltip_text(str(message))
         tab.retry_button.set_sensitive(retry and tab.pending_method == 'GET')
         tab.stack.set_visible_child_name('error')
         if self.current() is tab:
-            self._notice(message, tab)
+            self._notice(friendly_error(message), tab)
             self._sync()
 
     def _load_failed(self, view, event, uri, error, tab):
@@ -908,6 +1106,10 @@ class Browser:
             return True
         # WebKit policy conversion to a download is not a document failure.
         if error.matches(self.W.PolicyError.quark(), self.W.PolicyError.FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE):
+            return True
+        if tab.opening:
+            # A failed shell, cancellation or handshake has no automatic retry.
+            self._error(tab, '私密网页加载失败：' + error.message)
             return True
         if error.matches(self.W.NetworkError.quark(), self.W.NetworkError.CANCELLED):
             return True
@@ -936,6 +1138,8 @@ class Browser:
     def show_home(self):
         tab = self.current()
         if tab:
+            if tab.opening:
+                self.reload_stop()
             tab.home = True
             tab.stack.set_visible_child_name('home')
             self._sync()
@@ -944,7 +1148,10 @@ class Browser:
         tab = self.current()
         if not tab or not tab.view or not self._available():
             return
-        if (tab.home or tab.failed) and tab.committed:
+        if tab.opening:
+            self.reload_stop()
+            return
+        if (tab.home or tab.failed) and (tab.committed or tab.internal):
             tab.home = tab.failed = False
             tab.pending_url = ''
             tab.stack.set_visible_child_name('web')
@@ -954,6 +1161,9 @@ class Browser:
 
     def go_forward(self):
         tab = self.current()
+        if tab and tab.opening:
+            self.reload_stop()
+            return
         if tab and tab.view and self._available() and tab.view.can_go_forward():
             tab.home = tab.failed = False
             tab.stack.set_visible_child_name('web')
@@ -964,9 +1174,12 @@ class Browser:
         tab = self.current()
         if not tab or not tab.view or tab.home or not self._available():
             return
-        if tab.view.is_loading():
+        if tab.opening or tab.view.is_loading():
             tab.stopped = True
-            tab.view.stop_loading()
+            if tab.opening:
+                self._discard_opening(tab)
+            else:
+                tab.view.stop_loading()
             tab.pending_url = ''
             tab.failed = False
             if tab.spinner is not None:
@@ -1001,12 +1214,21 @@ class Browser:
         if not tab or not tab.committed or not web_address(tab.url):
             self._notice('请先打开网页')
             return
+        if not getattr(self.store, 'writable', True):
+            self._notice('书签未保存：本地资料当前只读，原文件保持不变。')
+            return
         rows = self.store.data['bookmarks']
+        previous = list(rows)
         exists = any(isinstance(r, dict) and r.get('url') == tab.url for r in rows)
         rows[:] = [r for r in rows if not isinstance(r, dict) or r.get('url') != tab.url]
         if not exists:
             rows.insert(0, {'url': tab.url, 'title': tab.title})
-        self.store.save()
+        try:
+            self.store.save()
+        except OSError:
+            rows[:] = previous
+            self._notice('书签未保存：本地记录无法写入，请稍后重试。')
+            return
         self._notice('已移除书签' if exists else '已添加书签')
 
     def _show_library(self, key):
@@ -1014,19 +1236,26 @@ class Browser:
             self._notice('私密窗口不读取普通历史或书签')
             return
         dialog = self.Gtk.Dialog(title='书签' if key == 'bookmarks' else '历史记录', transient_for=self.window)
-        dialog.set_default_size(650, 500)
+        width, height = self.window.get_size()
+        dialog.set_default_size(min(650, max(320, width - 60)), min(500, max(240, height - 60)))
         dialog.add_button('关闭', self.Gtk.ResponseType.CLOSE)
         scroll = self.Gtk.ScrolledWindow()
-        scroll.set_policy(self.Gtk.PolicyType.AUTOMATIC, self.Gtk.PolicyType.AUTOMATIC)
+        scroll.set_policy(self.Gtk.PolicyType.NEVER, self.Gtk.PolicyType.AUTOMATIC)
         box = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=4)
         box.set_border_width(10)
         rows = self.store.data[key]
+        visible_rows = 0
         for row in list(rows):
             if not isinstance(row, dict):
                 continue
             line = self.Gtk.Box(spacing=5)
             url = str(row.get('url', ''))
             button = self._button(str(row.get('title') or url)[:110], lambda _, u=url: self._open_saved(u, dialog))
+            label = button.get_child()
+            label.set_ellipsize(3)
+            label.set_width_chars(1)
+            label.set_max_width_chars(60)
+            label.set_xalign(0)
             button.set_tooltip_text(url)
             button.set_sensitive(web_address(url) and self.search.allows(url))
             line.pack_start(button, True, True, 0)
@@ -1034,7 +1263,8 @@ class Browser:
                 remove = self._button('删除', lambda _, r=row, w=line: self._remove_bookmark(r, w))
                 line.pack_start(remove, False, False, 0)
             box.pack_start(line, False, False, 0)
-        if not rows:
+            visible_rows += 1
+        if not visible_rows:
             box.pack_start(self.Gtk.Label(label='暂无记录'), False, False, 0)
         scroll.add(box)
         dialog.get_content_area().pack_start(scroll, True, True, 0)
@@ -1049,15 +1279,31 @@ class Browser:
             self._load(self.current(), url)
 
     def _remove_bookmark(self, row, widget):
-        self.store.data['bookmarks'].remove(row)
-        self.store.save()
+        if not getattr(self.store, 'writable', True):
+            self._notice('书签未删除：本地资料当前只读，原文件保持不变。')
+            return
+        rows = self.store.data['bookmarks']
+        if row not in rows:
+            widget.destroy()
+            return
+        index = rows.index(row)
+        rows.remove(row)
+        try:
+            self.store.save()
+        except OSError:
+            rows.insert(min(index, len(rows)), row)
+            self._notice('书签未删除：本地记录无法保存，请稍后重试。')
+            return
         widget.destroy()
 
     def _popup_menu(self, button, rows):
         menu = self.Gtk.Menu()
         for title, callback in rows:
             item = self.Gtk.MenuItem(label=title)
-            item.connect('activate', callback)
+            if callback is None:
+                item.set_sensitive(False)
+            else:
+                item.connect('activate', callback)
             menu.append(item)
         menu.show_all()
         menu.popup_at_widget(button, self.Gdk.Gravity.SOUTH_WEST, self.Gdk.Gravity.NORTH_WEST, None)
@@ -1065,19 +1311,28 @@ class Browser:
     def _menu(self, button):
         rows = [('新标签  Ctrl+T', lambda *_: self.new_tab()),
                 ('重开关闭标签  Ctrl+Shift+T', lambda *_: self.reopen_closed_tab()),
+                ('地址栏  Ctrl+L', self._focus_address),
+                ('后退  Alt+←', lambda *_: self.go_back()),
+                ('前进  Alt+→', lambda *_: self.go_forward()),
+                ('刷新 / 停止  Ctrl+R / Esc', lambda *_: self.reload_stop()),
                 ('书签', lambda *_: self._show_library('bookmarks')),
                 ('历史记录', lambda *_: self._show_library('history')), ('自定义搜索引擎', self._custom_search),
                 ('快捷键 / Shortcuts', self._show_shortcuts),
+                ('返回模式选择页  Ctrl+Alt+0（系统快捷键）', None),
                 ('关闭当前标签  Ctrl+W', lambda *_: self.close_tab(self.current())),
                 ('退出当前窗口  Ctrl+Q', lambda *_: self.window.close())]
         self._popup_menu(button, rows)
+
+    def _focus_address(self, *_):
+        self.address.grab_focus()
+        self.address.select_region(0, -1)
 
     def _show_shortcuts(self, *_):
         dialog = self.Gtk.MessageDialog(transient_for=self.window, modal=True,
             message_type=self.Gtk.MessageType.INFO, buttons=self.Gtk.ButtonsType.CLOSE,
             text='快捷键 / Shortcuts')
         dialog.format_secondary_text('\n'.join(key + '    ' + title for key, title in SHORTCUTS)
-            + '\n\nCtrl+Alt+0 / 1 / 2 / 3 为虚拟机环境快捷键，本窗口不截取。')
+            + '\n\nCtrl+Alt 系列由虚拟机处理，本窗口不截取；Ctrl+Q 只关闭当前浏览器窗口。')
         self.dialogs.add(dialog)
         dialog.run()
         self.dialogs.discard(dialog)
@@ -1139,6 +1394,11 @@ class Browser:
             combo.set_active_id(self.route)
 
     def _cancel(self, *_):
+        try:
+            if self._ready() or not self.controller.is_connecting():
+                return
+        except Exception:
+            return
         self._revoke()
         try:
             self.controller.cancel()
@@ -1162,17 +1422,24 @@ class Browser:
             text = self.controller.status()
         except Exception:
             text = '无法读取连接状态'
-        self.route_label.set_text(text)
-        self.mode.set_tooltip_text(ROUTES[self.route] + ' · ' + text + '\n新模式在独立环境打开')
         try:
             connecting = bool(self.controller.is_connecting())
             retryable = bool(self.controller.can_retry())
         except Exception:
             connecting = retryable = False
-        self.cancel_button.set_visible(connecting)
-        self.reconnect_button.set_visible(not ready and retryable)
+        summary = connection_status(self.route, ready, connecting, retryable, text)
+        self.route_label.set_text(summary)
+        self.route_label.set_tooltip_text(summary)
+        self.mode.set_tooltip_text(summary + '\n新模式在独立环境打开')
+        self.cancel_button.set_visible(not ready and connecting)
+        self.reconnect_button.set_visible(not ready and not connecting and retryable)
         if not ready and self.context is not None:
             self._revoke()
+        elif ready and self.context is not None:
+            # Bound only the local handoff, never the admitted TLS request.
+            for tab in list(self.tabs):
+                if tab.opening and not tab.opening.admitted and time.monotonic() >= tab.opening.expires:
+                    self._error(tab, '本地导航没有启动。请手动重试。')
         elif ready and self.context is None:
             try:
                 self._make_context()
@@ -1188,12 +1455,18 @@ class Browser:
     def _revoke(self):
         if self.revoking:
             return
+        if (self.context is None and not self.downloads and not self.dialogs and
+                all(t.view is None and t.opening is None for t in self.tabs)):
+            # Before the first connection there is nothing to revoke. The same
+            # is true after a loss that was already handled by _poll.
+            return
         self.revoking = True
         for dialog in list(self.dialogs):
             dialog.response(self.Gtk.ResponseType.CANCEL)
         for download in list(self.downloads):
             self._cancel_download(download)
         for tab in list(self.tabs):
+            self._discard_opening(tab, revoke=True)
             if tab.view is not None:
                 tab.view.stop_loading()
                 tab.view.terminate_web_process()
@@ -1216,8 +1489,8 @@ class Browser:
             tab.restore_target = ''
             tab.committed = False
             tab.request_methods.clear()
-            message = '连接已失效，网页上下文已关闭。'
-            message += '重新连接后，可明确点击重试此 GET 地址。' if candidate else '原请求无法安全重放，请返回来源页再次提交。'
+            message = '连接已中断，当前窗口已停止联网。'
+            message += '重新连接后，点「重试」打开原网页。' if candidate else '重新连接后，请返回来源页再次提交。'
             self._error(tab, message, retry=bool(candidate))
         if self.context is not None and self.context_signal is not None:
             self.context.disconnect(self.context_signal)
@@ -1229,6 +1502,7 @@ class Browser:
     def close_tab(self, tab):
         if tab not in self.tabs:
             return
+        self._discard_opening(tab)
         index = self.tabs.index(tab)
         active = self.current()
         record = retained_record(tab) if not self.private else None
@@ -1288,7 +1562,9 @@ class Browser:
             return
         row = self.Gtk.Box(spacing=8)
         label = self.Gtk.Label(label='等待选择保存位置', xalign=0)
-        label.set_ellipsize(3)
+        label.set_line_wrap(True)
+        label.set_line_wrap_mode(2)
+        label.set_width_chars(1)
         label.set_max_width_chars(90)
         label.set_selectable(True)
         row.pack_start(label, True, True, 0)
@@ -1377,7 +1653,8 @@ class Browser:
         state = self.downloads.get(download)
         if state:
             state['failed'] = True
-            state['label'].set_text('已取消下载' if state['cancelled'] else '下载失败：' + error.message)
+            state['label'].set_text('已取消下载' if state['cancelled'] else friendly_error(error.message, '下载'))
+            state['label'].set_tooltip_text(str(error.message))
 
     def _download_finished(self, download):
         state = self.downloads.pop(download, None)
@@ -1400,7 +1677,8 @@ class Browser:
                 state['label'].set_tooltip_text(summary)
                 self._notice(summary)
         except (OSError, ValueError) as error:
-            state['label'].set_text('保存失败：' + str(error))
+            state['label'].set_text(friendly_error(str(error), '下载'))
+            state['label'].set_tooltip_text(str(error))
         finally:
             self._clean_stage(state)
             state['cancel'].set_sensitive(False)
@@ -1437,7 +1715,7 @@ class Browser:
                 self.notebook.set_current_page(index)
         elif action == 'stop':
             tab = self.current()
-            if not tab or not tab.view or not tab.view.is_loading():
+            if not tab or not tab.view or not (tab.opening or tab.view.is_loading()):
                 return False
             self.reload_stop()
         elif action == 'back':
@@ -1461,6 +1739,7 @@ class Browser:
         for download in list(self.downloads):
             self._cancel_download(download)
         for tab in self.tabs:
+            self._discard_opening(tab)
             if tab.view:
                 tab.view.stop_loading()
                 tab.view.destroy()

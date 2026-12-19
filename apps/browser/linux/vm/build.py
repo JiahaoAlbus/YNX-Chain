@@ -3,6 +3,9 @@ from pathlib import Path
 import argparse, hashlib, json, os, re, shutil, subprocess, tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+NYM_BASE_RECEIPT = "5f8c250db82131833f04105d7c7215b6c61448183280e1fcbda10351ff5e3b8b"
+NYM_OBSERVATION_INPUTS = "6ea6066125efa3a7d796159a070726e85c30dfd98de5edbefb6e05fc9e48e656"
+NYM_TEMPLATE_HASH = "e8900f20eb1c869cebd422d08846ae33cd93d052c0e10a9605c987df9fa7c713"
 FILES = (
     "guest/broker.py", "guest/proxy.py", "guest/route.py", "guest/install-console.sh",
     "guest/provision-users.sh", "guest/desktop/kiosk.sh", "guest/desktop/sway.conf", "guest/desktop/seat.py",
@@ -36,11 +39,53 @@ def copy(src, dst, permissions=0o644):
         raise RuntimeError("input changed")
 
 
+def nym_input(root, expected):
+    """Require the controller, firmware and actual native build to match."""
+    receipt_path = root / "BUILD-RESULT.json"
+    receipt = json.loads(receipt_path.read_bytes())
+    binary = root / "nym-socks5-client"
+    runtime = root / "nym-runtime.json"
+    template = ROOT / "nym-runtime-template.json"
+    if (any(p.is_symlink() for p in (receipt_path, binary, runtime, template))
+            or not expected or not re.fullmatch("[0-9a-f]{64}", expected)
+            or digest(receipt_path) != expected or digest(template) != NYM_TEMPLATE_HASH):
+        raise ValueError("reviewed Nym input digests required")
+    config = json.loads(template.read_bytes())
+    def passed(step):
+        return (type(step["originalWait"]) is int and step["originalWait"] == 0
+                and step["reaped"] is True and step["firstFailure"] is None
+                and not step["remainingProcessGroup"])
+    steps = [receipt["step"], *receipt["localControls"], *receipt["identityChecks"]]
+    artifact = receipt["artifact"]
+    if (receipt["schema"] != "P05_NYM_LINUX_DIRECTORY_RECOVERY_BUILD_RESULT_1"
+            or receipt["baseBuildResultSHA256"] != NYM_BASE_RECEIPT
+            or receipt["successorManifestSHA256"] != NYM_OBSERVATION_INPUTS
+            or receipt["sourceUnchanged"] is not True or receipt["originalArtifactUnchanged"] is not True
+            or len(receipt["localControls"]) != 2 or len(receipt["identityChecks"]) != 2
+            or not all(map(passed, steps)) or not artifact
+            or any(receipt[k] != config[k] for k in ("sourceTreeSHA256", "sourceFiles", "cargoLockSHA256"))
+            or any(artifact[k] != config[k] for k in ("sourceTreeSHA256", "clientVersion", "runtimeContract"))
+            or binary.stat().st_size != artifact["bytes"] or digest(binary) != artifact["sha256"]
+            or digest(runtime) != receipt["runtimeConfiguration"]["sha256"]):
+        raise ValueError("unverified Nym build")
+    with binary.open("rb") as f:
+        header = f.read(64)
+    if len(header) != 64 or header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\xb7\x00":
+        raise ValueError("expected a native aarch64 Linux Nym executable")
+    config["runtimeSHA256"] = artifact["sha256"]
+    if config != json.loads(runtime.read_bytes()):
+        raise ValueError("Nym runtime/source mismatch")
+    public = {k: artifact[k] for k in ("sha256", "bytes", "clientVersion", "sourceTreeSHA256", "runtimeContract")}
+    public.update(receiptSHA256=expected, inputsSHA256=NYM_OBSERVATION_INPUTS, format="ELF64-aarch64")
+    return binary, config, public
+
+
 def execute():
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", required=True)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--nym-work", type=Path)
+    parser.add_argument("--nym-receipt-sha256")
     parser.add_argument("--ui-development", action="store_true",
                         help="only run the UI and network boundary before native clients are built")
     parser.add_argument("--with-bridges", action="store_true")
@@ -89,24 +134,11 @@ def execute():
             manifest["torTransport"] = {"version": "0.9.0-ynx-362a60bb4e3f",
                                         "method": "meek_lite", "files": LYREBIRD}
         if args.nym_work:
-            # A source kit or a macOS receipt cannot substitute for a native ELF.
-            receipt = json.loads((args.nym_work / "BUILD-RESULT.json").read_bytes())
-            artifact = receipt["artifact"]
-            binary = args.nym_work / "target/aarch64-unknown-linux-gnu/release/nym-socks5-client"
-            if (receipt["schema"] != "P05_NYM_BFCF_LINUX_BUILD_RESULT_1" or
-                    receipt["target"] != "aarch64-unknown-linux-gnu" or receipt["sourceUnchanged"] is not True or
-                    receipt["step"]["originalWait"] != 0 or not receipt["step"]["reaped"]
-                    or receipt["step"]["remainingProcessGroup"] or receipt["step"]["firstFailure"]
-                    or artifact["format"] != "ELF64-aarch64" or artifact["clientVersion"] != "1.1.88" or
-                    artifact["sourceTreeSHA256"] != "a48996f92bf421b14a7f5cbab12fbd37b9bc301f8365e02063b9aaed210f3e66"
-                    or digest(binary) != artifact["sha256"]):
-                raise ValueError("unverified Linux client")
-            manifest["nym"] = {k: v for k, v in artifact.items() if k != "path"}
+            binary, config, manifest["nym"] = nym_input(args.nym_work, args.nym_receipt_sha256)
             copy(binary, base / "nym-socks5-client", 0o755)
+            if digest(base / "nym-socks5-client") != config["runtimeSHA256"]:
+                raise ValueError("Nym executable changed while packaging")
             copy(ROOT / "nym_session.py", base / "nym_session.py")
-            source = ROOT / "nym-runtime-template.json"
-            config = json.loads(source.read_bytes())
-            config["runtimeSHA256"] = artifact["sha256"]
             (base / "nym-runtime.json").write_text(json.dumps(config, indent=2, sort_keys=True) + "\n")
         (base / "build.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
         files = sorted(f for f in base.rglob("*") if f.is_file())

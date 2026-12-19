@@ -74,6 +74,25 @@ def config_files(root, profile_id):
 
 
 class ControllerControls(unittest.TestCase):
+    def test_observations_do_not_relay_untrusted_log_bytes_or_destinations(self):
+        line = b'YNX_RUNTIME_EVENT stage=provider_network_data count=3 amount=1824 peer=match'
+        self.assertEqual(nym.runtime_record(line),
+                         dict(event='mixnet', stage='provider_network_data', count=3, amount=1824, peer='match'))
+        for other in (b' ' + line, line + b' arbitrary', line + b'\n',
+                      line.replace(b'1824', b'184467440737095516161'),
+                      line.replace(b'count=3', b'count=0'), line.replace(b'peer=match', b'peer=identity'),
+                      line.replace(b'provider_network_data', b'resolve'),
+                      b'YNX_RUNTIME_EVENT stage=provider_message count=1 amount=1 peer=\xff'):
+            self.assertIsNone(nym.runtime_record(other))
+
+    def test_new_controller_requires_complete_current_template(self):
+        config = json.loads((SOURCE.parent / 'nym-runtime-template.json').read_bytes())
+        config['runtimeSHA256'] = '2' * 64
+        self.assertEqual(nym.runtime_configuration(config), config)
+        for name in ('directoryRecoveryPatchSHA256', 'runtimeDiagnosticsPatchSHA256', 'sourceTreeSHA256'):
+            with self.assertRaises(nym.Blocked):
+                nym.runtime_configuration(dict(config, **{name: 'a' * 64}))
+
     def temporary(self):
         value = tempfile.TemporaryDirectory(prefix='nym-session-test-')
         self.addCleanup(value.cleanup)

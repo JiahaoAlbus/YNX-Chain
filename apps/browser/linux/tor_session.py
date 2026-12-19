@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import base64
 from contextlib import ExitStack
+from datetime import datetime, timezone
 import errno
 import fcntl
 import hashlib
@@ -370,7 +371,230 @@ def lock_runtime(root: Path) -> int:
         raise
 
 
-def launch(directory: Path) -> subprocess.Popen:
+# Tor 0.4.9 uses the first three names when reloading a microdesc consensus.
+# Only the newly reaped Tor's two public microdescriptor stores are merged.
+# Never share a CacheDirectory, a DataDirectory, or a raw Tor journal.
+CONSENSUS = "cached-microdesc-consensus"
+CERTS = "cached-certs"
+MICRODESCS = "cached-microdescs"
+PUBLIC_FILES = (CONSENSUS, CERTS, MICRODESCS)
+PUBLIC_LIMITS = (8 << 20, 1 << 20, 16 << 20)
+PUBLIC_NAME = ".ynx-tor-public-v1"
+PUBLIC_MAGIC = b"YNX-TOR-PUBLIC\x01"
+PUBLIC_SIZES = struct.Struct("!III")
+PUBLIC_MAX = len(PUBLIC_MAGIC) + 32 + PUBLIC_SIZES.size + sum(PUBLIC_LIMITS)
+
+
+def private_tmpfs(root: Path, lock: int) -> bool:
+    """Require the actual systemd runtime mount, even with bind mounts."""
+    if root != Path("/run/ynx-tor") or not sys.platform.startswith("linux"):
+        return False
+    try:
+        info = Path(f"/proc/self/fdinfo/{lock}").read_bytes()
+        mount = re.search(rb"(?m)^mnt_id:\s*([0-9]+)$", info)
+        if mount and os.path.samestat(os.fstat(lock), root.lstat()):
+            with open("/proc/self/mountinfo", "rb") as stream:
+                for row in stream:
+                    if row.startswith(mount[1] + b" "):
+                        return row.partition(b" - ")[2].startswith(b"tmpfs ")
+    except OSError:
+        pass
+    return False
+
+
+def read_public(parent: int, name: str, limit: int) -> tuple[bytes, os.stat_result]:
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
+    with os.fdopen(fd, "rb") as stream:
+        meta = os.fstat(fd)
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
+                or stat.S_IMODE(meta.st_mode) != 0o600 or meta.st_nlink != 1
+                or meta.st_size > limit):
+            raise ValueError
+        raw = stream.read(meta.st_size + 1)
+        if len(raw) != meta.st_size or os.fstat(fd).st_ctime_ns != meta.st_ctime_ns:
+            raise ValueError
+        return raw, meta
+
+
+def public_documents(consensus: bytes, certs: bytes, *stores: bytes) -> tuple[bytes, bytes, bytes]:
+    """Select only public material. Tor remains the signature verifier."""
+    if (not consensus.startswith(b"network-status-version 3 microdesc\nvote-status consensus\n")
+            or not consensus.endswith(b"-----END SIGNATURE-----\n")
+            or b"\n@" in consensus or b"\0" in consensus or b"PRIVATE KEY" in consensus):
+        raise ValueError
+    times = re.search(rb"(?m)^valid-after (.{19})\nfresh-until (.{19})\nvalid-until (.{19})$", consensus)
+    if not times:
+        raise ValueError
+    start, fresh, end = (datetime.strptime(t.decode("ascii"), "%Y-%m-%d %H:%M:%S")
+                         .replace(tzinfo=timezone.utc).timestamp() for t in times.groups())
+    now = time.time()
+    if not (start < fresh < end and start <= now < end):
+        raise ValueError
+
+    # Include only public v3 key certificates of the authorities that signed
+    # this consensus. Tor rechecks keys, validity, signatures and quorum.
+    signers = set(re.findall(rb"(?m)^directory-signature sha256 ([A-F0-9]{40}) [A-F0-9]{40}$", consensus))
+    approved = set()
+    tail = b"-----END SIGNATURE-----\n"
+    if not certs.endswith(tail):
+        raise ValueError
+    for cert in certs.split(tail)[:-1]:
+        fingerprint = re.search(rb"(?m)^fingerprint ([A-F0-9]{40})$", cert)
+        if (fingerprint and fingerprint[1] in signers
+                and cert.startswith(b"dir-key-certificate-version 3\n")
+                and b"\ndir-identity-key\n" in cert and b"\ndir-signing-key\n" in cert
+                and b"\ndir-key-certification\n-----BEGIN SIGNATURE-----\n" in cert
+                and b"PRIVATE KEY" not in cert and b"\n@" not in cert and b"\0" not in cert):
+            approved.add(cert + tail)
+
+    # Tor hashes the exact body starting at onion-key up to the next
+    # annotation or descriptor. Drop all annotations, stale entries, partial
+    # journal writes, duplicates and acquisition order.
+    expected = set(re.findall(rb"(?m)^m ([A-Za-z0-9+/]{43})$", consensus))
+    found = {}
+    for blob in stores:
+        offset = None
+        for marker in re.finditer(rb"(?m)^onion-key\n|^@|\Z", blob):
+            if offset is not None:
+                body = blob[offset:marker.start()]
+                digest = base64.b64encode(hashlib.sha256(body).digest()).rstrip(b"=")
+                if (digest in expected and body.endswith(b"\n") and b"\0" not in body
+                        and b"PRIVATE KEY" not in body):
+                    found[digest] = body
+            offset = marker.start() if marker[0] == b"onion-key\n" else None
+    if not found or not approved:
+        raise ValueError
+    return consensus, b"".join(sorted(approved)), b"".join(found[key] for key in sorted(found))
+
+
+class PublicDirectory:
+    """One opt-in seed in the locked service directory, never trusted state."""
+
+    def __init__(self, root: Path, lock: int):
+        self.root = root
+        self.lock = lock
+        self.previous = None
+        self.writable = False
+        self.seeded = False
+
+    def unchanged(self) -> bool:
+        try:
+            meta = os.stat(PUBLIC_NAME, dir_fd=self.lock, follow_symlinks=False)
+        except FileNotFoundError:
+            return self.previous is None
+        return (self.previous is not None and os.path.samestat(meta, self.previous)
+                and meta.st_ctime_ns == self.previous.st_ctime_ns)
+
+    def load(self) -> tuple[bytes, bytes, bytes] | None:
+        try:
+            raw, meta = read_public(self.lock, PUBLIC_NAME, PUBLIC_MAX)
+        except FileNotFoundError:
+            self.writable = True
+            return None
+        except (OSError, ValueError):
+            return None
+        if not raw.startswith(PUBLIC_MAGIC):
+            return None  # Never remove an unrecognized object.
+        self.previous = meta
+        self.writable = True
+        try:
+            offset = len(PUBLIC_MAGIC) + 32
+            payload = raw[offset:]
+            if (len(payload) < PUBLIC_SIZES.size
+                    or raw[len(PUBLIC_MAGIC):offset] != hashlib.sha256(payload).digest()):
+                raise ValueError
+            sizes = PUBLIC_SIZES.unpack_from(payload)
+            if (len(payload) != PUBLIC_SIZES.size + sum(sizes)
+                    or any(not 0 < n <= limit for n, limit in zip(sizes, PUBLIC_LIMITS))):
+                raise ValueError
+            pos = PUBLIC_SIZES.size
+            docs = []
+            for n in sizes:
+                docs.append(payload[pos:pos + n])
+                pos += n
+            if tuple(docs) != public_documents(*docs):
+                raise ValueError
+            return tuple(docs)
+        except (ValueError, OverflowError, OSError):
+            try:
+                if self.unchanged():
+                    os.unlink(PUBLIC_NAME, dir_fd=self.lock)
+                    self.previous = None
+            except OSError:
+                pass
+            return None
+
+    def install(self, directory: Path) -> None:
+        docs = self.load()
+        if docs is None:
+            return
+        try:
+            with tempfile.TemporaryDirectory(dir=directory) as stage:
+                cache = Path(stage) / "cache"
+                cache.mkdir(mode=0o700)
+                for name, raw in zip(PUBLIC_FILES, docs):
+                    if name == MICRODESCS:
+                        # microdesc_cache_reload() can prune unannotated bodies
+                        # before updating their dates. Match Tor's own
+                        # update_microdescs_from_networkstatus(): every selected
+                        # digest was listed at this public consensus valid-after.
+                        listed = docs[0].split(b"\nvalid-after ", 1)[1][:19]
+                        line = b"@last-listed " + listed + b"\nonion-key\n"
+                        raw = re.sub(rb"(?m)^onion-key\n", lambda _: line, raw)
+                    with (cache / name).open("xb") as stream:
+                        os.fchmod(stream.fileno(), 0o600)
+                        stream.write(raw)
+                cache.rename(directory / "cache")
+                self.seeded = True
+        except OSError:
+            # An empty private cache remains available for normal bootstrap.
+            pass
+
+    def refresh(self, directory: Path, deadline: float) -> None:
+        if not self.writable or time.monotonic() >= deadline:
+            return
+        try:
+            parent = os.open(directory / "cache", os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                meta = os.fstat(parent)
+                if meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o700:
+                    return
+                inputs = []
+                names = PUBLIC_FILES + (MICRODESCS + ".new",)
+                for name, limit in zip(names, PUBLIC_LIMITS + (PUBLIC_LIMITS[2],)):
+                    try:
+                        raw, _ = read_public(parent, name, limit)
+                    except FileNotFoundError:
+                        raw = b""
+                    inputs.append(raw)
+            finally:
+                os.close(parent)
+            if len(inputs[2]) + len(inputs[3]) > PUBLIC_LIMITS[2] or time.monotonic() >= deadline:
+                return
+            docs = public_documents(*inputs)
+            if time.monotonic() >= deadline:
+                return
+            payload = PUBLIC_SIZES.pack(*map(len, docs)) + b"".join(docs)
+            if time.monotonic() >= deadline:
+                return
+            with tempfile.TemporaryDirectory(dir=self.root) as stage:
+                name = Path(stage) / "seed"
+                with name.open("xb") as stream:
+                    os.fchmod(stream.fileno(), 0o600)
+                    stream.write(PUBLIC_MAGIC + hashlib.sha256(payload).digest())
+                    stream.write(payload)
+                if time.monotonic() < deadline:
+                    if self.previous is None:
+                        # Atomic create without replacing an unexpected leaf.
+                        os.link(name, PUBLIC_NAME, dst_dir_fd=self.lock)
+                    elif self.unchanged():
+                        os.replace(name, PUBLIC_NAME, dst_dir_fd=self.lock)
+        except (ValueError, OverflowError, OSError):
+            # Storage is optional. Leave the previous complete seed intact.
+            pass
+
+
+def launch(directory: Path, *, seeded: bool = False) -> subprocess.Popen:
     try:
         binary = os.stat(TOR)
     except FileNotFoundError:
@@ -383,7 +607,8 @@ def launch(directory: Path) -> subprocess.Popen:
     # Ignore host defaults, services and profiles. Keep every writable file
     # under this newly allocated session, including during early cancellation.
     (directory / "data").mkdir(mode=0o700)
-    (directory / "cache").mkdir(mode=0o700)
+    if not seeded:
+        (directory / "cache").mkdir(mode=0o700)
     defaults = directory / "defaults"
     config = directory / "torrc"
     defaults.touch(mode=0o600, exist_ok=False)
@@ -540,9 +765,32 @@ STATUS = ("process/pid", "net/listeners/socks", "status/bootstrap-phase", "statu
 QUERY = ("GETINFO " + " ".join(STATUS)).encode("ascii")
 
 
+def bootstrap_phase(tag: str, bridged: bool) -> str:
+    """Map Tor's bootstrap tags, never forward its free-form details."""
+    if tag in ("conn_pt", "conn_done_pt", "conn_proxy", "conn_done_proxy", "conn", "conn_done"):
+        return "bridge" if bridged else "relay"
+    if tag in ("handshake", "handshake_done"):
+        return "handshake"
+    if tag in ("onehop_create", "enough_dirinfo"):
+        return "directory"
+    if tag in ("requesting_status", "loading_status"):
+        return "consensus"
+    if tag == "loading_keys":
+        return "certificates"
+    if tag in ("requesting_descriptors", "loading_descriptors"):
+        return "descriptors"
+    if tag in ("ap_conn_pt", "ap_conn_done_pt", "ap_conn_proxy", "ap_conn_done_proxy",
+               "ap_conn", "ap_conn_done", "ap_handshake", "ap_handshake_done",
+               "circuit_create", "done"):
+        return "circuit"
+    return "initializing"
+
+
 class Bootstrap:
-    def __init__(self, pid: int):
+    def __init__(self, pid: int, bridged: bool = False):
         self.pid = pid
+        self.bridged = bridged
+        self.phase = "initializing"
         self.inode = None
         self.ready = False
         self.progress = 0
@@ -566,8 +814,9 @@ class Bootstrap:
         circuit = fields["status/circuit-established"]
         if not match or int(match[1]) > 100 or circuit not in ("0", "1"):
             raise Blocked("bootstrap_protocol")
-        previous = self.progress
+        previous = self.progress, self.phase
         self.progress = int(match[1])
+        self.phase = bootstrap_phase(match[2], self.bridged)
         complete = self.progress == 100 and match[2] == "done" and circuit == "1"
         if self.ready:
             if not complete:
@@ -576,7 +825,7 @@ class Bootstrap:
         if complete:
             self.ready = True
             return "ready"
-        if self.progress != previous or not self.announced:
+        if (self.progress, self.phase) != previous or not self.announced:
             self.announced = True
             return "bootstrapping"
         return None
@@ -596,9 +845,11 @@ def emit(state: str, pid: int | None, progress: int, **details) -> None:
 
 
 class Session:
-    def __init__(self, root: Path, timeout: int):
+    def __init__(self, root: Path, timeout: int, reuse_public_directory: bool = False):
         self.root = root
         self.timeout = timeout
+        self.reuse_public_directory = reuse_public_directory
+        self.public = None
         self.cancelled = threading.Event()
         self.parent_pid = os.getppid()
         self.child = None
@@ -611,6 +862,10 @@ class Session:
         self.watcher.register(1, select.POLLHUP | select.POLLERR | select.POLLNVAL)
 
     def notify(self, state: str, **details) -> None:
+        if state in ("starting", "bootstrapping"):
+            details["phase"] = self.bootstrap.phase
+        if state == "starting" and self.reuse_public_directory:
+            details["directorySeeded"] = bool(self.public and self.public.seeded)
         emit(state, self.child.pid if self.child else None,
              self.bootstrap.progress if self.bootstrap else 0, **details)
 
@@ -677,12 +932,15 @@ class Session:
         del selection
         self.check(until)
         self.directory = Path(tempfile.mkdtemp(dir=self.root, prefix="s-"))
+        if self.reuse_public_directory and private_tmpfs(self.root, self.lock):
+            self.public = PublicDirectory(self.root, self.lock)
+            self.public.install(self.directory)
         self.check(until)
         try:
-            self.child = launch(self.directory)
+            self.child = launch(self.directory, seeded=bool(self.public and self.public.seeded))
         except PermissionError:
             raise Blocked("tor_launch_denied") from None
-        self.bootstrap = Bootstrap(self.child.pid)
+        self.bootstrap = Bootstrap(self.child.pid, self.bridged)
         self.notify("starting")
         control = self.connect(until)
         self.bridge_options = None
@@ -713,7 +971,7 @@ class Session:
         finally:
             control.sock.close()
 
-    def cleanup(self) -> bool:
+    def cleanup(self, *, graceful: bool = False) -> bool:
         self.bridge_options = None
         deadline = time.monotonic() + 6
         try:
@@ -722,6 +980,9 @@ class Session:
             if self.child and self.bridged and not transports_reaped(deadline):
                 return False
             if self.directory:
+                if (graceful and self.public and self.child and self.child.returncode == 0
+                        and self.bootstrap and self.bootstrap.ready):
+                    self.public.refresh(self.directory, deadline)
                 shutil.rmtree(self.directory)
             return True
         except OSError:
@@ -756,7 +1017,7 @@ class Session:
                     self.notify("blocked", **info)
                 except Blocked:
                     pass
-            clean = self.cleanup()
+            clean = self.cleanup(graceful=failure is None)
         try:
             if not clean:
                 self.notify("blocked", reason="cleanup_unconfirmed")
@@ -773,6 +1034,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime-dir", type=Path, required=True)
     parser.add_argument("--bootstrap-timeout", type=int, default=240)
+    parser.add_argument("--reuse-public-directory", action="store_true",
+                        help="Reuse verified public Tor directory material only inside this service's tmpfs")
     args = parser.parse_args()
     if not sys.platform.startswith("linux") or not 1 <= args.bootstrap_timeout <= 600:
         emit("blocked", None, 0, reason="unsupported_runtime")
@@ -780,7 +1043,7 @@ def main() -> int:
     os.umask(0o077)
     if stat.S_ISFIFO(os.fstat(1).st_mode):
         os.set_blocking(1, False)
-    session = Session(args.runtime_dir, args.bootstrap_timeout)
+    session = Session(args.runtime_dir, args.bootstrap_timeout, args.reuse_public_directory)
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, lambda *_: session.cancelled.set())
     return session.supervise()

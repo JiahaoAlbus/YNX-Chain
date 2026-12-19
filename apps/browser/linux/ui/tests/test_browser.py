@@ -583,5 +583,169 @@ class PageStatusTests(unittest.TestCase):
         browser._process_terminated(old, 'terminated', tab)
 
 
+class UsabilityTests(unittest.TestCase):
+    def test_retry_before_any_context_keeps_blank_tab_and_local_text(self):
+        browser = ControlTests().browser()
+        browser.context = browser.manager = browser.context_signal = None
+        browser.dialogs = set()
+        browser.tabs = [ui.Tab(None, Widget(), Widget(), error_label=Widget(),
+            draft='first query', editing=True, retry_button=Widget(), request_methods={})]
+        tab = browser.tabs[0]
+        browser.current = lambda: tab
+        browser._sync = lambda: None
+        calls = []
+        browser.controller = types.SimpleNamespace(ready=lambda:False, can_retry=lambda:True,
+            reconnect=lambda: calls.append('reconnect'))
+        browser._reconnect()
+        self.assertEqual(calls, ['reconnect'])
+        self.assertTrue(tab.home)
+        self.assertFalse(tab.failed)
+        self.assertEqual(tab.draft, 'first query')
+        self.assertEqual(tab.title,'新标签页')
+
+    def test_ready_label_includes_mode_only_once(self):
+        self.assertEqual(ui.connection_status('nym',True,False,False,'Nym · 已连接'),'Nym · 已连接')
+        self.assertEqual(ui.connection_status('standard',True,False,False,'普通网络'),'普通 · 已连接')
+
+    def test_long_route_status_remains_complete_and_separate_from_page(self):
+        detail = '正在等待本模式的网络连接完成，请稍候；不会切换为普通直连。' * 4
+        summary = ui.connection_status('tor', False, True, False, detail)
+        self.assertIn('Tor · 正在连接', summary)
+        self.assertIn(detail, summary)
+        self.assertIn('已连接', ui.connection_status('standard', True, False, False, '普通连接就绪'))
+        self.assertIn('可重新连接', ui.connection_status('nym', False, False, True, '后端已退出'))
+        self.assertIn('未连接', ui.connection_status('nym', False, False, False, '已取消'))
+
+    def test_ready_poll_never_offers_cancel_or_reconnect_even_with_stale_flags(self):
+        browser = ControlTests().browser()
+        browser.controller = types.SimpleNamespace(ready=lambda: True, status=lambda: '后端真实详细状态',
+            is_connecting=lambda: True, can_retry=lambda: True)
+        browser.route_label = Widget()
+        browser.cancel_button, browser.reconnect_button = Widget(), Widget()
+        browser._sync = lambda: None
+        browser._poll()
+        self.assertIn('已连接', browser.route_label.text)
+        self.assertIn('后端真实详细状态', browser.route_label.tooltip)
+        self.assertFalse(browser.cancel_button.is_visible)
+        self.assertFalse(browser.reconnect_button.is_visible)
+
+    def test_stale_cancel_does_not_revoke_ready_context(self):
+        browser = ControlTests().browser()
+        browser.controller = types.SimpleNamespace(ready=lambda: True, is_connecting=lambda: False,
+            cancel=lambda: self.fail('Ready context must not be cancelled'))
+        browser._revoke = lambda: self.fail('Ready context must not be destroyed')
+        browser._cancel()
+
+    def test_connecting_cancel_uses_existing_order_and_reconnect_is_hidden(self):
+        browser = ControlTests().browser()
+        events=[]
+        browser.context=None
+        browser.controller=types.SimpleNamespace(ready=lambda: False, status=lambda: '等待后端',
+            is_connecting=lambda: True, can_retry=lambda: True, cancel=lambda: events.append('cancel'))
+        browser.route_label=Widget()
+        browser.cancel_button, browser.reconnect_button=Widget(), Widget()
+        browser._sync=lambda: None
+        browser._revoke=lambda: events.append('revoke')
+        browser._poll()
+        self.assertTrue(browser.cancel_button.is_visible)
+        self.assertFalse(browser.reconnect_button.is_visible)
+        browser._cancel()
+        self.assertEqual(events, ['revoke', 'cancel'])
+
+    def test_menu_system_guidance_cannot_register_a_fake_callback(self):
+        browser=ControlTests().browser()
+        rows=[]
+        class Item:
+            def __init__(self, label):
+                self.label, self.sensitive, self.callback=label, True, None
+            def set_sensitive(self, value): self.sensitive=value
+            def connect(self, name, callback): self.callback=callback
+        class Menu:
+            def append(self, item): rows.append(item)
+            def show_all(self): pass
+            def popup_at_widget(self, *args): pass
+        browser.Gtk=types.SimpleNamespace(Menu=Menu, MenuItem=Item)
+        browser.Gdk=types.SimpleNamespace(Gravity=types.SimpleNamespace(SOUTH_WEST=1,NORTH_WEST=2))
+        callback=lambda *_: None
+        browser._popup_menu(None, [('系统快捷键', None), ('真实菜单动作', callback)])
+        self.assertFalse(rows[0].sensitive)
+        self.assertIsNone(rows[0].callback)
+        self.assertIs(rows[1].callback, callback)
+
+    def test_failed_page_is_chinese_and_retains_original_detail(self):
+        browser = ControlTests().browser()
+        tab = ui.Tab(None, Widget(), Widget(), error_label=Widget(), retry_button=Widget(),
+                     pending_method='POST')
+        browser.tabs = [tab]
+        browser._sync = lambda: None
+        original = '网页加载失败：Could not resolve hostname: example.invalid'
+        browser._error(tab, original, retry=True)
+        self.assertIn('找不到', tab.error_label.text)
+        self.assertEqual(tab.error_label.tooltip, original)
+        self.assertEqual(tab.message, original)
+        self.assertFalse(tab.retry_button.sensitive)
+        self.assertIn('超时', ui.friendly_error('Connection timed out'))
+        self.assertIn('证书', ui.friendly_error('TLS certificate validation failed'))
+        safety = '已重开保存地址。未重放未知请求或表单；请在地址栏按回车明确打开地址。'
+        self.assertEqual(ui.friendly_error(safety), safety)
+
+    def test_stale_second_bookmark_dialog_delete_is_harmless(self):
+        browser = ControlTests().browser()
+        calls=[]
+        browser.store = types.SimpleNamespace(data={'bookmarks': []}, save=lambda: calls.append('save'))
+        widget = types.SimpleNamespace(destroy=lambda: calls.append('destroy'))
+        browser._remove_bookmark({'url': 'https://example.org/'}, widget)
+        self.assertEqual(calls, ['destroy'])
+
+    def test_bookmark_save_failure_preserves_visible_and_memory_record(self):
+        browser = ControlTests().browser()
+        row={'url': 'https://example.org/', 'title': 'Owned'}
+        def fail_save():
+            raise OSError('read-only owned fixture')
+        browser.store = types.SimpleNamespace(data={'bookmarks': [row]}, save=fail_save)
+        widget = types.SimpleNamespace(destroy=lambda: self.fail('Uncommitted deletion must remain visible'))
+        browser._remove_bookmark(row, widget)
+        self.assertEqual(browser.store.data['bookmarks'], [row])
+        self.assertIn('未删除', browser.status.text)
+
+    def test_read_only_profile_never_claims_bookmark_add_or_delete(self):
+        browser=ControlTests().browser()
+        browser.private=False
+        tab=ui.Tab(None,None,None,committed=True,url='https://example.org/',title='Owned')
+        browser.current=lambda: tab
+        row={'url':tab.url,'title':tab.title}
+        browser.store=types.SimpleNamespace(writable=False,data={'bookmarks':[row]},
+            save=lambda:self.fail('Read-only original must not be rewritten'))
+        browser._bookmark()
+        self.assertIn('未保存', browser.status.text)
+        widget=types.SimpleNamespace(destroy=lambda:self.fail('Read-only deletion must remain visible'))
+        browser._remove_bookmark(row,widget)
+        self.assertIn('未删除', browser.status.text)
+        self.assertEqual(browser.store.data['bookmarks'],[row])
+
+    def test_failed_bookmark_add_restores_the_memory_list(self):
+        browser=ControlTests().browser()
+        browser.private=False
+        tab=ui.Tab(None,None,None,committed=True,url='https://example.org/new',title='New')
+        browser.current=lambda:tab
+        old={'url':'https://example.org/old','title':'Old'}
+        def fail_save():raise OSError('owned fixture cannot save')
+        browser.store=types.SimpleNamespace(data={'bookmarks':[old]},save=fail_save)
+        browser._bookmark()
+        self.assertEqual(browser.store.data['bookmarks'],[old])
+        self.assertIn('未保存',browser.status.text)
+
+    def test_menu_explains_mode_selector_without_intercepting_system_shortcut(self):
+        browser = ControlTests().browser()
+        items=[]
+        browser._popup_menu=lambda button, rows: items.extend(rows)
+        browser._menu(None)
+        target=[(name, callback) for name, callback in items if 'Ctrl+Alt+0' in name]
+        self.assertEqual(len(target), 1)
+        self.assertIsNone(target[0][1])
+        self.assertIsNone(ui.shortcut_action('0', control=True, alt=True))
+        self.assertTrue(any('Ctrl+L' in name for name, _ in items))
+
+
 if __name__ == '__main__':
     unittest.main()

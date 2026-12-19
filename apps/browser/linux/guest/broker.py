@@ -302,6 +302,8 @@ class Broker:
                     return
                 msg = json.loads(data)
                 state = msg["state"]
+                if self.mode == "tor" and state == "starting" and type(msg.get("directorySeeded")) is bool:
+                    log("directory_seed", mode="tor", seeded=msg["directorySeeded"])
                 if (self.mode == "nym" and "directory" in msg
                         and last_snapshot != msg["directory"]):
                     directory_progress(msg["directory"])
@@ -326,8 +328,11 @@ class Broker:
                     return
                 if state in ("starting", "bootstrapping") and self.state not in ("ready", "checking"):
                     phase = msg.get("phase")
+                    allowed_phases = (("initializing", "bridge", "relay", "handshake", "directory",
+                                       "consensus", "certificates", "descriptors", "circuit")
+                                      if self.mode == "tor" else ("gateway", "directory", "initializing"))
                     self.mark(state, progress=max(0, min(100, int(msg.get("progress", 0)))),
-                              phase=phase if phase in ("gateway", "directory", "initializing") else "")
+                              phase=phase if phase in allowed_phases else "")
                     continue
                 if (state != "ready" or self.state in ("ready", "checking")
                         or msg["host"] != "127.0.0.1" or msg["port"] != PORTS[self.mode]
@@ -346,7 +351,7 @@ class Broker:
                     self.stop("identity")
                     return
                 self.last_transport = uptime()
-                self.mark("checking")
+                self.mark("checking", progress=100, phase="")
                 self.proof = asyncio.create_task(self.check())
         except (OSError, ValueError, TypeError, OverflowError, KeyError, IndexError,
                 asyncio.IncompleteReadError, RecursionError):
@@ -369,12 +374,17 @@ class Broker:
                 return
             root = "/run/ynx-" + self.mode
             options = (("--session-seconds", "3600") if self.mode == "nym"
-                       else ("--bootstrap-timeout", "420"))
+                       else ("--bootstrap-timeout", "420", "--reuse-public-directory"))
+            env = {"PATH": "/usr/bin:/bin", "HOME": root, "LANG": "C.UTF-8", "TMPDIR": root}
+            # Only the development service manager may request aggregate counters.
+            counters = self.mode == "nym" and os.environ.get("YNX_RUNTIME_DIAGNOSTICS") == "1"
+            if counters:
+                env["YNX_RUNTIME_DIAGNOSTICS"] = "1"
             self.supervisor = await asyncio.create_subprocess_exec(
                 "/usr/bin/python3", "-I", "-B", str(exe), "--runtime-dir", root, *options,
-                env={"PATH": "/usr/bin:/bin", "HOME": root, "LANG": "C.UTF-8", "TMPDIR": root},
+                env=env,
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL, start_new_session=True, limit=4096)
+                stderr=None if counters else asyncio.subprocess.DEVNULL, start_new_session=True, limit=4096)
             monitor = asyncio.create_task(self.watch())
             await self.end.wait()
         except (OSError, RuntimeError):

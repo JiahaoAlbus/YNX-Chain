@@ -1,6 +1,9 @@
 """Offline checks only. No Tor, network, system services, or user profiles."""
 from contextlib import ExitStack
+import base64
+import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -441,6 +444,238 @@ class ControlTests(unittest.TestCase):
                 phase.observe(fields, inode)
 
 
+class BootstrapPhaseTests(unittest.TestCase):
+    def test_phases_and_control_details_stay_separate(self):
+        bootstrap = tor.Bootstrap(PID, True)
+        for progress, tag, phase in [
+            (0, "starting", "initializing"), (1, "conn_pt", "bridge"), (5, "conn", "bridge"),
+            (14, "handshake", "handshake"), (15, "onehop_create", "directory"),
+            (20, "requesting_status", "consensus"), (25, "loading_status", "consensus"),
+            (40, "loading_keys", "certificates"), (45, "requesting_descriptors", "descriptors"),
+            (50, "loading_descriptors", "descriptors"), (75, "enough_dirinfo", "directory"),
+            (76, "ap_conn_pt", "circuit"), (95, "circuit_create", "circuit"),
+            (100, "done", "circuit"), (100, "unrecognized", "initializing"),
+        ]:
+            fields = observation(progress, tag, "0")
+            fields["status/bootstrap-phase"] += ' REASON="sensitive" HOSTADDR="never-emit"'
+            self.assertEqual(bootstrap.observe(fields, 321), "bootstrapping")
+            self.assertEqual(bootstrap.phase, phase)
+            self.assertIsNone(bootstrap.observe(fields, 321))
+            self.assertFalse(bootstrap.ready)
+        self.assertEqual(bootstrap.observe(observation(), 321), "ready")
+        self.assertEqual(tor.bootstrap_phase("conn", False), "relay")
+
+    def test_wire_phase_only_while_bootstrapping_and_no_authority_from_seed(self):
+        session = tor.Session(Path("/run/ynx-tor"), 420, True)
+        session.public = Mock(seeded=True)
+        session.child = Mock(pid=PID)
+        session.bootstrap = tor.Bootstrap(PID, True)
+        events = []
+        def write(_fd, payload):
+            events.append(json.loads(payload))
+            return len(payload)
+        with patch.object(tor.os, "write", side_effect=write):
+            session.notify("starting")
+            fields = observation(50, "loading_descriptors", "0")
+            fields["status/bootstrap-phase"] += " secret-directed-content"
+            session.notify(session.bootstrap.observe(fields, 321))
+            session.notify(session.bootstrap.observe(observation(), 321))
+            session.notify("heartbeat")
+        self.assertEqual(events[0], dict(state="starting", progress=0, pid=PID, phase="initializing",
+                                         directorySeeded=True))
+        self.assertEqual(events[1], dict(state="bootstrapping", progress=50, pid=PID, phase="descriptors"))
+        self.assertEqual(events[2], dict(state="ready", progress=100, pid=PID, host=tor.HOST,
+                                         port=tor.PORT, remoteDNS=True, onion=True))
+        self.assertEqual(events[3], dict(state="heartbeat", progress=100, pid=PID))
+
+
+def public_sample_files():
+    """Deliberately synthetic bytes for file selection, never a Tor signature test."""
+    def iso(delta):
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time()+delta)).encode("ascii")
+    first, second = [b"onion-key\npublic-body-" + n + b"\n" for n in (b"1", b"2")]
+    unique = {base64.b64encode(hashlib.sha256(raw).digest())[:-1]: raw for raw in (first, second)}
+    consensus = (b"network-status-version 3 microdesc\nvote-status consensus\nconsensus-method 30\n"
+                 b"valid-after " + iso(-120) + b"\nfresh-until " + iso(1200) + b"\nvalid-until " + iso(2400)
+                 + b"\n" + b"".join(b"m " + digest + b"\n" for digest in unique)
+                 + b"directory-signature sha256 " + b"A"*40 + b" " + b"B"*40
+                 + b"\n-----BEGIN SIGNATURE-----\nfixture\n-----END SIGNATURE-----\n")
+    certificate = (b"dir-key-certificate-version 3\nfingerprint " + b"A"*40 +
+                   b"\ndir-key-published " + iso(-300) + b"\ndir-key-expires " + iso(9000) +
+                   b"\ndir-identity-key\npublic\ndir-signing-key\npublic\ndir-key-certification\n"
+                   b"-----BEGIN SIGNATURE-----\nfixture\n-----END SIGNATURE-----\n")
+    stores = (b"@last-listed private-time\n" + first + b"onion-key\nunlisted-body\n",
+              b"@last-listed private-time\n" + second + first + b"onion-key\npartial")
+    return (consensus, certificate, b"".join(unique[k] for k in sorted(unique))), stores
+
+
+def write_fixture(path, data):
+    path.write_bytes(data)
+    path.chmod(0o600)
+
+
+def installed_docs(docs):
+    consensus, certs, bodies = docs
+    published = next(line.split(b" ", 1)[1] for line in consensus.splitlines()
+                     if line.startswith(b"valid-after "))
+    line = b"@last-listed " + published + b"\n"
+    return consensus, certs, line + bodies.replace(b"\nonion-key\n", b"\n" + line + b"onion-key\n")
+
+
+class PublicDirectoryTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.lock = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, self.lock)
+        self.session = self.root / "s-old"
+        self.session.mkdir(mode=0o700)
+        self.cache = self.session / "cache"
+        self.cache.mkdir(mode=0o700)
+        self.file = self.root / tor.PUBLIC_NAME
+        self.docs, (disk, journal) = public_sample_files()
+        consensus, certs, _ = self.docs
+        unrelated = certs.replace(b"A"*40, b"C"*40).replace(b"public", b"unrelated")
+        for name, data in [
+            (tor.CONSENSUS, consensus), (tor.CERTS, unrelated + certs), (tor.MICRODESCS, disk),
+            (tor.MICRODESCS + ".new", journal), ("unverified-microdesc-consensus", b"unconfirmed"),
+            ("cached-descriptors", b"@purpose bridge\nprivate-bridge"),
+            ("cached-descriptors.new", b"private-bridge-journal"), ("state", b"Guard private-state"),
+        ]:
+            write_fixture(self.cache / name, data)
+        write_fixture(self.session / "cookie", b"private-cookie")
+
+    def fresh(self):
+        return tor.PublicDirectory(self.root, self.lock)
+
+    def save(self):
+        seed = self.fresh()
+        self.assertIsNone(seed.load())
+        seed.refresh(self.session, time.monotonic() + 5)
+
+    def test_collect_only_bound_public_documents_install_independent_copy(self):
+        self.save()
+        self.assertEqual(stat.S_IMODE(self.file.stat().st_mode), 0o600)
+        raw = self.file.read_bytes()
+        for excluded in (b"private", b"Guard", b"unrelated", b"unlisted", b"partial", b"unconfirmed", b"@"):
+            self.assertNotIn(excluded, raw)
+        other = self.root / "s-other"
+        other.mkdir(mode=0o700)
+        seed = self.fresh()
+        seed.install(other)
+        self.assertTrue(seed.seeded)
+        self.assertEqual({f.name for f in (other/"cache").iterdir()}, set(tor.PUBLIC_FILES))
+        self.assertEqual(tor.public_documents(*installed_docs(self.docs)), self.docs)
+        for name, data in zip(tor.PUBLIC_FILES, installed_docs(self.docs)):
+            copy = other / "cache" / name
+            self.assertEqual(copy.read_bytes(), data)
+            self.assertEqual(stat.S_IMODE(copy.stat().st_mode), 0o600)
+            self.assertEqual(copy.stat().st_nlink, 1)
+            copy.write_bytes(b"changed")
+        self.assertEqual(self.fresh().load(), self.docs)
+
+    def test_journal_only_or_cache_only_is_usable(self):
+        (self.cache / tor.MICRODESCS).unlink()
+        self.save()
+        self.assertEqual(self.fresh().load(), self.docs)
+        self.file.unlink()
+        (self.cache / (tor.MICRODESCS+".new")).rename(self.cache / tor.MICRODESCS)
+        self.save()
+        self.assertEqual(self.fresh().load(), self.docs)
+
+    def test_interrupted_install_leaves_no_partial_cache_and_refresh_preserves_old_seed(self):
+        self.save()
+        original = self.file.read_bytes()
+        stage = self.root / "s-fresh"
+        stage.mkdir(mode=0o700)
+        seed = self.fresh()
+        with patch.object(tor.os, "fchmod", side_effect=[None, OSError("no space")]):
+            seed.install(stage)
+        self.assertFalse(seed.seeded)
+        self.assertEqual(list(stage.iterdir()), [])
+        with patch.object(tor.os, "replace", side_effect=OSError("no space")):
+            seed.refresh(self.session, time.monotonic() + 5)
+        self.assertEqual(self.file.read_bytes(), original)
+        self.assertEqual(self.fresh().load(), self.docs)
+        (self.cache / tor.MICRODESCS).unlink()
+        seed.refresh(self.session, time.monotonic() + 5)
+        self.assertEqual(self.fresh().load(), self.docs)
+        self.assertFalse(seed.unchanged())
+
+    def test_expiry_future_corruption_and_recalculated_checksum_rejected(self):
+        self.save()
+        raw = self.file.read_bytes()
+        for delta in (-1000, 3600):
+            with patch.object(tor.time, "time", return_value=time.time()+delta):
+                self.assertIsNone(self.fresh().load())
+            self.assertFalse(self.file.exists())
+            write_fixture(self.file, raw)
+        damaged = raw[len(tor.PUBLIC_MAGIC)+32:].replace(b"public-body", b"unbound-xxx")
+        for bad in (raw[:-3], tor.PUBLIC_MAGIC, raw+b"x",
+                    tor.PUBLIC_MAGIC + hashlib.sha256(damaged).digest() + damaged):
+            write_fixture(self.file, bad)
+            self.assertIsNone(self.fresh().load())
+            self.assertFalse(self.file.exists())
+
+    def test_foreign_file_hardlink_symlink_and_unsafe_mode_never_overwritten(self):
+        target = self.root / "owned-elsewhere"
+        write_fixture(target, b"must-retain")
+        write_fixture(self.file, b"unrecognized")
+        self.save()
+        self.assertEqual(self.file.read_bytes(), b"unrecognized")
+        self.file.unlink()
+        self.file.symlink_to(target)
+        self.save()
+        self.assertTrue(self.file.is_symlink())
+        self.file.unlink()
+        os.link(target, self.file)
+        self.save()
+        self.assertEqual(self.file.stat().st_nlink, 2)
+        self.file.unlink()
+        write_fixture(self.file, tor.PUBLIC_MAGIC)
+        self.file.chmod(0o640)
+        self.save()
+        self.assertEqual(self.file.read_bytes(), tor.PUBLIC_MAGIC)
+        self.assertEqual(target.read_bytes(), b"must-retain")
+
+    def test_bad_inputs_deadline_and_concurrent_replacement_preserve_state(self):
+        seed = self.fresh()
+        self.assertIsNone(seed.load())
+        seed.refresh(self.session, time.monotonic()-1)
+        self.assertFalse(self.file.exists())
+        write_fixture(self.file, b"collision")
+        seed.refresh(self.session, time.monotonic()+5)
+        self.assertEqual(self.file.read_bytes(), b"collision")
+        self.file.unlink()
+        (self.cache / tor.CONSENSUS).unlink()
+        (self.cache / tor.CONSENSUS).symlink_to(self.session / "cookie")
+        self.save()
+        self.assertFalse(self.file.exists())
+        (self.cache / tor.CONSENSUS).unlink()
+        self.save()  # unverified-microdesc-consensus still exists
+        self.assertFalse(self.file.exists())
+        write_fixture(self.cache / tor.CONSENSUS, self.docs[0])
+        (self.cache / tor.CERTS).chmod(0o640)
+        self.save()
+        self.assertFalse(self.file.exists())
+        (self.cache / tor.CERTS).chmod(0o600)
+        with (self.cache / tor.MICRODESCS).open("wb") as stream:
+            stream.truncate(tor.PUBLIC_LIMITS[2] + 1)
+        self.save()
+        self.assertFalse(self.file.exists())
+
+    def test_exact_runtime_and_mount_id_must_be_tmpfs(self):
+        self.assertFalse(tor.private_tmpfs(self.root, self.lock))
+        for fstype, want in ((b"ext4", False), (b"tmpfs", True)):
+            rows = b"1 2 0:1 / /run rw - tmpfs tmpfs rw\n8 1 0:2 / /run/ynx-tor rw - " + fstype + b" none rw\n"
+            with patch.object(tor.sys, "platform", "linux"), \
+                 patch.object(Path, "lstat", return_value=os.fstat(self.lock)), \
+                 patch.object(Path, "read_bytes", return_value=b"mnt_id:\t8\n"), \
+                 patch("builtins.open", return_value=io.BytesIO(rows)):
+                self.assertEqual(tor.private_tmpfs(Path("/run/ynx-tor"), self.lock), want)
+
+
 class LifecycleTests(unittest.TestCase):
     def fixture(self):
         stack = ExitStack()
@@ -517,6 +752,89 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(session.supervise(), 0)
         launch.assert_not_called()
         self.assertEqual(events, [("stopped", {"reason": "cancelled"})])
+
+    def test_reconnect_uses_only_public_files_and_still_needs_new_control_and_circuit(self):
+        session, child, launch, _, control, events, untouched = self.fixture()
+        docs, _ = public_sample_files()
+        child.returncode = 0
+        session.reuse_public_directory = True
+        def first(directory, *, seeded):
+            self.assertFalse(seeded)
+            (directory / "cache").mkdir(mode=0o700)
+            for name, data in zip(tor.PUBLIC_FILES, docs):
+                write_fixture(directory / "cache" / name, data)
+            write_fixture(directory / "cookie", b"private-cookie")
+            return child
+        launch.side_effect = first
+        def close_when_ready(state, **details):
+            events.append((state, details))
+            if state == "ready":
+                session.cancelled.set()
+        session.notify = close_when_ready
+        with patch.object(tor, "private_tmpfs", return_value=True):
+            self.assertEqual(session.supervise(), 0)
+        self.assertFalse(session.directory.exists())
+        self.assertTrue((session.root / tor.PUBLIC_NAME).is_file())
+        self.assertEqual(untouched.read_text(), "retain")
+        self.assertEqual(control.command.call_count, 1)
+        self.assertEqual(events[-1], ("stopped", {"reason": "cancelled"}))
+
+        retry, new_child, new_launch, _, new_control, new_events, _ = self.fixture()
+        retry.root, retry.reuse_public_directory = session.root, True
+        def again(directory, *, seeded):
+            self.assertTrue(seeded)
+            self.assertNotEqual(directory, session.directory)
+            self.assertEqual({p.name for p in directory.iterdir()}, {"cache"})
+            self.assertEqual(tuple((directory / "cache" / name).read_bytes()
+                                   for name in tor.PUBLIC_FILES), installed_docs(docs))
+            return new_child
+        new_launch.side_effect = again
+        new_control.command.side_effect = [observation(100, circuit="0"), tor.Blocked("control_closed")]
+        with patch.object(tor, "private_tmpfs", return_value=True):
+            self.assertEqual(retry.supervise(), 1)
+        self.assertEqual(new_events, [("starting", {}), ("bootstrapping", {}),
+                                      ("blocked", {"reason": "control_closed"})])
+        retry.connect.assert_called_once()
+        self.assertEqual(new_launch.call_count, 1)
+        self.assertTrue((session.root / tor.PUBLIC_NAME).is_file())
+
+    def test_no_publication_without_authenticated_ready_and_clean_stop(self):
+        for failure in ("cancelled_early", "listener_changed", "child_failed", "plugin_unresolved"):
+            with self.subTest(failure=failure):
+                session, child, launch, _, control, events, _ = self.fixture()
+                session.reuse_public_directory = True
+                child.returncode = 1 if failure == "child_failed" else 0
+                if failure == "cancelled_early":
+                    control.command.return_value = observation(50, "loading_descriptors", "0")
+                def stop(state, **details):
+                    if failure != "listener_changed" and state in ("ready", "bootstrapping"):
+                        session.cancelled.set()
+                    events.append((state, details))
+                session.notify = stop
+                selection = tor.BridgeSelection("obfs4", b"synthetic")
+                with patch.object(tor, "read_bridge_settings", return_value=selection), \
+                     patch.object(tor, "private_tmpfs", return_value=True), \
+                     patch.object(tor, "prepare_transport"), \
+                     patch.object(tor, "transports_reaped", return_value=failure != "plugin_unresolved"), \
+                     patch.object(tor.PublicDirectory, "refresh") as refresh:
+                    expected = {"listener_changed": 1, "plugin_unresolved": 2}.get(failure, 0)
+                    self.assertEqual(session.supervise(), expected)
+                    refresh.assert_not_called()
+                self.assertEqual(launch.call_count, 1)
+                self.assertEqual(session.directory.exists(), failure == "plugin_unresolved")
+                if failure == "plugin_unresolved":
+                    self.assertEqual(events[-1], ("blocked", {"reason": "cleanup_unconfirmed"}))
+
+    def test_default_off_or_non_tmpfs_cold_only_with_original_route(self):
+        for enabled in (False, True):
+            session, _, launch, _, _, _, _ = self.fixture()
+            session.reuse_public_directory = enabled
+            with patch.object(tor, "private_tmpfs", return_value=False) as check_mount, \
+                 patch.object(tor, "PublicDirectory") as public:
+                session.supervise()
+                self.assertEqual(check_mount.call_count, int(enabled))
+                public.assert_not_called()
+            launch.assert_called_once_with(session.directory, seeded=False)
 
     def test_cancel_during_first_bootstrap_stops_and_can_never_publish_ready(self):
         session, child, _, _, control, events, _ = self.fixture()

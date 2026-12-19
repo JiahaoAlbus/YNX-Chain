@@ -40,10 +40,12 @@ ROOTS = [
          addresses=['194.182.169.49', '91.92.200.116', '2a04:c43:e00:6f28:400:d8ff:fe00:1483', '2a04:c46:e00:6f28:4b3:68ff:fe00:460']),
 ]
 BOOTSTRAP_SOURCE = '596d541b58fdfe26082f858437165969a3933316482c279efbd21f5494b55a7b'
-PINS = dict(schema='P05_NYM_LINUX_RUNTIME_INPUTS_V1', clientVersion='1.1.88',
+PINS = dict(schema='P05_NYM_LINUX_RUNTIME_INPUTS_V3', clientVersion='1.1.88',
     sourceCommit='f92749c5f45bf1fdaacb824f9796bca2d641c6f9',
-    sourceTreeSHA256='a48996f92bf421b14a7f5cbab12fbd37b9bc301f8365e02063b9aaed210f3e66',
-    sourceFiles=6612, cargoLockSHA256='29275bf9e41f6d6acad87f4737b5640e89ada39e0d7752a9211d04fec7871558',
+    sourceTreeSHA256='4feea2d997308a2b12bc08767b20e5319cb3d4857f508466f92b7a6506815c45',
+    directoryRecoveryPatchSHA256='0ce4cdd09a7b9dab5fa52e8089236ff8ea90ef09c9d60abcf43c370797d20bca',
+    runtimeDiagnosticsPatchSHA256='d0b445ddd34d01560dc5ec68b79949df6c435bfdcb3888eb3c16f302e2f5c208',
+    sourceFiles=6614, cargoLockSHA256='29275bf9e41f6d6acad87f4737b5640e89ada39e0d7752a9211d04fec7871558',
     baseOverlaySHA256='382895ca68660776a0d92ad99e448c4289c8234e8075d24fb4c199cdbb6e69a3',
     successorPatchSHA256='bd7e793d89ad0beb0647be9de00be1e147ae462229a3a7fe9be1258502aae761',
     runtimeContract='ynx-protected-numeric-v2')
@@ -53,6 +55,29 @@ DNS = re.compile(r'(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]
 PRIVATE = re.compile(rb'PRIVATE KEY|SecretKey|private_key|secret_key', re.I)
 MAX_OWNED_BYTES = 64 * 1024**2
 MAX_RSS = 1024**3
+
+# Only a local diagnostic launch may request these totals. No provider name,
+# destination, payload, request or client identifier is accepted by this parser.
+RUNTIME_STAGES = frozenset("""
+    socks_accepted connect_queued local_data_queued local_close_queued
+    anonymous_prepared anonymous_pipeline_returned real_queue_accepted real_queue_closed
+    real_queue_cancelled real_packet_dequeued send_backpressure topology_unavailable
+    surb_requested surb_unknown_rejected surb_clamped surb_prepared surb_preparation_failed
+    provider_message provider_parse_failed provider_network_data provider_connection_error
+    client_channel_queued client_channel_closed local_write local_write_failed remote_error_closed
+    observation_limit
+""".split())
+RUNTIME_LINE = re.compile(rb"YNX_RUNTIME_EVENT stage=([a-z_]{3,32}) count=([1-9][0-9]{0,18}) "
+                          rb"amount=(0|[1-9][0-9]{0,18}) peer=(match|other|unset|na)")
+
+def runtime_record(line):
+    match = RUNTIME_LINE.fullmatch(line)
+    if match is None:
+        return None
+    stage, count, amount, peer = (x.decode('ascii') for x in match.groups())
+    if stage not in RUNTIME_STAGES:
+        return None
+    return dict(event='mixnet', stage=stage, count=int(count), amount=int(amount), peer=peer)
 
 class Blocked(Exception):
     """Fixed reason only; never send raw SDK error text to the UI."""
@@ -499,6 +524,8 @@ class Child:
         self.limit = limit
         self.startup = startup
         self.diagnostics = Diagnostics()
+        self.diagnostic_budget = (512 if startup is not None and
+                                  owner.environment.get('YNX_RUNTIME_DIAGNOSTICS') == '1' else 0)
         self.data = bytearray()
         self.failure = None
         self.eof = [False, False]
@@ -570,6 +597,17 @@ class Child:
                 self.data.clear()
                 return
             if terminated:
+                if index == 1 and line.startswith(b'YNX_RUNTIME_EVENT '):
+                    if getattr(self, 'diagnostic_budget', 0):
+                        self.diagnostic_budget -= 1
+                        item = runtime_record(line)
+                        if item:
+                            item['boottime'] = round(time.clock_gettime(time.CLOCK_BOOTTIME), 3)
+                            try:
+                                os.write(2, encoded(item) + b'\n')
+                            except OSError:
+                                pass
+                    return
                 # Upstream main logs stderr AND prints its terminal error to stdout.
                 # Parse each complete stream line independently, never concatenate.
                 self.diagnostics.line(line)
@@ -1014,6 +1052,8 @@ class Session:
         args = ['run', '--ynx-runtime-contract', 'ynx-protected-numeric-v2', '--id', self.profile_id,
             '--provider', self.selection.requester, '--host', HOST, '--port', str(PORT),
             '--enabled-credentials-mode', 'false', '--use-anonymous-replies', 'true']
+        if os.environ.get('YNX_RUNTIME_DIAGNOSTICS') == '1':
+            self.environment['YNX_RUNTIME_DIAGNOSTICS'] = '1'
         child = Child(self, [str(BINARY), *prefix, *args], 1024**2, startup)
         self.notify('bootstrapping', 'connecting', 'gateway')
         listener = None

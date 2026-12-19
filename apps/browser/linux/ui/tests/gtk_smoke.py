@@ -67,6 +67,15 @@ def main():
             assert browser.context is not None
             assert not browser.reconnect_button.get_visible()
             assert not browser.cancel_button.get_visible()
+            # Real GTK properties: long connection details are not a nine-character label.
+            long_status = '真实状态文本控件 · 等待本模式网络响应，不表示当前网页已打开。' * 3
+            controller.status = lambda: long_status
+            browser._poll()
+            assert long_status in browser.route_label.get_text()
+            assert '已连接' in browser.route_label.get_text()
+            assert browser.route_label.get_line_wrap()
+            assert int(browser.route_label.get_ellipsize()) == 0
+            assert browser.route_label.get_parent() is not browser.mode.get_parent()
             assert browser.context.is_ephemeral() == (mode != 'standard')
             assert not browser.notebook.get_show_tabs()
             first = browser.current()
