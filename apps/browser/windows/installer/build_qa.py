@@ -15,7 +15,7 @@ import urllib.request
 import zipfile
 from xml.sax.saxutils import quoteattr
 
-from package import VERSION, RUNTIME, WEBVIEW, sha
+from package import VERSION, WEBVIEW, sha
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -78,8 +78,10 @@ def main():
                 "-p:UseSharedCompilation=false", "-p:ContinuousIntegrationBuild=true",
                 "-p:DebugType=None", "-p:DebugSymbols=false", "-m:1", "--disable-build-servers"]
         if publish:
-            opts.extend(["-p:RuntimeIdentifier=" + a.rid, "-p:SelfContained=true",
-                         "-p:RuntimeFrameworkVersion=" + RUNTIME])
+            # A project-wide RuntimeFrameworkVersion also rewrites the independent
+            # Windows SDK reference. The pinned SDK selects .NET 8.0.34 and the
+            # sealer checks both frameworks in the published runtimeconfig.
+            opts.extend(["-p:RuntimeIdentifier=" + a.rid, "-p:SelfContained=true"])
         run("dotnet", "restore", project, "--configfile", config, *opts)
         run("dotnet", "publish" if publish else "build", project, "-c", "Release", "--no-restore",
             "-o", out, *opts)
