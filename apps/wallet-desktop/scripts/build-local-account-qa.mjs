@@ -267,8 +267,19 @@ function build(destination,archive,authInputs,nativeInputs,dependencies,currentS
 <key>CFBundleIdentifier</key><string>com.ynxweb4.wallet.accountqa</string>
 <key>CFBundleExecutable</key><string>WalletLocal</string>
 <key>CFBundleShortVersionString</key><string>${metadata.version}</string>
-<key>CFBundleVersion</key><string>${currentSDK?14:nativeInputs?10:2}</string>
+<key>CFBundleVersion</key><string>${currentSDK?15:nativeInputs?10:2}</string>
 </dict></plist>`);
+  if(observation){
+    const moduleName='src/isolated-loopback-read.mjs';
+    if(!readFileSync(path.join(runtime,moduleName)).equals(readFileSync(path.join(source,moduleName))))
+      throw Error('QA_OBSERVATION_BUILD_MISMATCH');
+    // Exercise the shipped engine as well as the source runtime. No device
+    // material or deployment credentials are passed into this local check.
+    execFileSync(path.join(engine,'Electron.app/Contents/MacOS/Electron'),
+      ['--no-addons',path.join(source,'test/isolated-loopback-read.test.mjs')],{
+        cwd:runtime,stdio:'inherit',timeout:30000,
+        env:{PATH:'/usr/bin:/bin',LANG:'C',ELECTRON_RUN_AS_NODE:'1'}});
+  }
   if(currentSDK){
     const facts=sealDevelopmentLauncher(app,observation);
     console.log('Bound public observation',observation?sha256(observation):'offline');

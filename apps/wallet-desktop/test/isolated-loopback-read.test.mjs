@@ -4,7 +4,7 @@ import {mkdtempSync,rmSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {createHash,X509Certificate} from 'node:crypto';
+import {createHash,generateKeyPairSync,X509Certificate} from 'node:crypto';
 import {createServer} from 'node:tls';
 import {once} from 'node:events';
 import {encodeObservationProfile,isolatedLoopbackRead,readObservationEnvelopeDATA} from '../src/isolated-loopback-read.mjs';
@@ -30,9 +30,10 @@ function publicTestCertificate(t){
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   // New, disposable server identity used solely for this loopback test.
   const cfg=join(dir,'server.cnf'),cert=join(dir,'tls.pem'),key=join(dir,'leaf.key');
-  writeFileSync(cfg,'[req]\nprompt=no\ndistinguished_name=subject\nx509_extensions=leaf\n[subject]\nCN=Provider Test\n[leaf]\nsubjectAltName=IP:10.0.2.2\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n');
-  execFileSync('openssl',['req','-new','-newkey','ec','-pkeyopt','ec_paramgen_curve:prime256v1',
-    '-nodes','-x509','-days','1','-keyout',key,'-out',cert,'-config',cfg],{stdio:'ignore'});
+  writeFileSync(cfg,'[req]\nprompt=no\ndistinguished_name=subject\nx509_extensions=leaf\n[subject]\nCN=Provider Test\n[leaf]\nsubjectAltName=IP:10.0.2.2\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n');
+  const {privateKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+  writeFileSync(key,privateKey.export({format:'pem',type:'pkcs8'}),{flag:'wx',mode:0o600});
+  execFileSync('openssl',['req','-new','-sha256','-x509','-days','1','-key',key,'-out',cert,'-config',cfg],{stdio:'ignore'});
   return {cert:readFileSync(cert),key:readFileSync(key),bytes:new X509Certificate(readFileSync(cert)).raw};
 }
 test('only the exact preselected TLS peer receives one account GET and no secrets',async t=>{

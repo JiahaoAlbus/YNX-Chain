@@ -67,7 +67,13 @@ export function isolatedLoopbackRead(encoded) {
     return new Promise((resolve,reject)=>{
       requireData(current()&&typeof account==='string'&&/^0x[0-9a-f]{40}$/.test(account));
       const socket=connect({host:'127.0.0.1',port:port+1,ca:leaf.toString(),minVersion:'TLSv1.2',
-        rejectUnauthorized:true,checkServerIdentity:(_,cert)=>checkServerIdentity(alias,cert)});
+        // The only trust anchor for this socket is the independently selected
+        // self-signed END ENTITY, not a CA. BoringSSL needs explicit leaf
+        // trust for a server restricted to digitalSignature. Check its exact
+        // bytes twice, including before any account data can leave the app.
+        allowPartialTrustChain:true,rejectUnauthorized:true,
+        checkServerIdentity:(_,cert)=>cert.raw?.equals(der)?checkServerIdentity(alias,cert):
+          Error('ISOLATED_OBSERVATION_PEER_MISMATCH')});
       let total=0,complete=false,verified=false;
       const parts=[];
       const stop=()=>{
