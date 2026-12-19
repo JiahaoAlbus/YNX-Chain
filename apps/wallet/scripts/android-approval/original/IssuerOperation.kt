@@ -51,6 +51,9 @@ fun main(args: Array<String>) {
                 check(!System.out.checkError())
             }
         }
+    } catch (_: UnavailableIssueSnapshot) {
+        System.err.println("BLOCKED=ATTESTATION_SNAPSHOT UNKNOWN. Preserve originals. Use read-only lookup. Do not retry issuance.")
+        exitProcess(1)
     } catch (_: Exception) {
         System.err.println(if (attempted || args.firstOrNull() in setOf("lookup", "status"))
             "UNKNOWN. Preserve originals. Use read-only lookup or contact the original issuer. Do not retry issuance."

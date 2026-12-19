@@ -29,6 +29,61 @@ internal class IssueWindow(private val start: Long, private val end: Long) {
     }
 }
 
+// Same signed two-line record consumed by commissioning/Snapshot.read.
+// Keep the standalone issuer free of APK parsers, Android and token probes.
+// Only read() can construct a witness for issue(); parsed fields alone are
+// never accepted and callers cannot supply a registry path or public key.
+internal class IssueSnapshot private constructor(private val body: Body, private val digest: String) {
+    internal class Body(line: String, deployment: String, from: Long, until: Long) {
+        private val fields = line.split(' ').also {
+            require(it.size == 7 && it[0] == "YNX2-ATTESTATION-SNAPSHOT")
+            require(it[1] == originalHash(deployment))
+            originalHash(it[2]) // independently pinned Android root
+            originalHash(it[6]) // exact release APK
+        }
+        private val status = originalHash(fields[3])
+        private val start = decimal(fields[4])
+        private val end = decimal(fields[5])
+        init { require(from <= start && start < end && end <= until) }
+
+        fun checkStatus(bytes: ByteArray) {
+            require(bytes.isNotEmpty() && fingerprint(bytes) == status)
+        }
+
+        fun checkLive() = IssueWindow(start, end).checkLive()
+
+        fun window(reviewStart: Long, reviewEnd: Long) =
+            IssueWindow(maxOf(start, reviewStart), minOf(end, reviewEnd))
+    }
+
+    companion object {
+        fun read(deployment: ReviewedIssuer): IssueSnapshot {
+            val home = ReviewedIssuer.registry()
+            val bytes = originalFile(home.resolve("attestation-snapshot.v1"), 0, "r--r-----", 1024)
+            val (line, signature) = asciiLines(bytes, 2)
+            deployment.reviewKey.verifySignature((line + "\n").toByteArray(Charsets.US_ASCII), signature.unhex())
+            val body = Body(line, deployment.fingerprint, deployment.validFrom, deployment.validTo)
+            body.checkStatus(originalFile(home.resolve("attestation-status.json"), 0, "r--r-----", 8 * 1024 * 1024))
+            body.checkLive()
+            return IssueSnapshot(body, fingerprint(bytes))
+        }
+    }
+
+    fun window(review: OriginalReview) = body.window(review.start, review.end)
+    fun recheck(deployment: ReviewedIssuer) {
+        // A fresh, separately signed replacement is still another snapshot.
+        require(read(deployment).digest == digest)
+    }
+}
+
+internal class UnavailableIssueSnapshot(cause: Exception) : Exception(cause)
+
+private inline fun <T> snapshotStep(step: () -> T): T = try {
+    step()
+} catch (e: Exception) {
+    throw UnavailableIssueSnapshot(e)
+}
+
 internal class OriginalReview private constructor(
     val ledgerKey: OriginalLedger.Binding,
     val request: ByteArray,
@@ -170,9 +225,10 @@ internal class ReviewedIssuer private constructor(
         return OriginalReview.verified(op, archive, this)
     }
 
-    private fun current(review: OriginalReview, window: IssueWindow) {
+    private fun current(review: OriginalReview, window: IssueWindow, snapshot: IssueSnapshot) {
         val actual = open()
         require(actual.fingerprint == fingerprint)
+        snapshotStep { snapshot.recheck(actual) }
         val original = actual.approved(review.ledgerKey.operation)
         require(original.ledgerKey.original.contentEquals(review.ledgerKey.original))
         window.checkLive()
@@ -186,8 +242,9 @@ internal class ReviewedIssuer private constructor(
         val binding = review.ledgerKey
         require(binding.reference.hex() == originalHash(expectedReview))
         check(ledger.conflict(binding) == null)
-        val window = IssueWindow(review.start, review.end)
-        current(review, window)
+        val snapshot = snapshotStep { IssueSnapshot.read(this) }
+        val window = snapshot.window(review)
+        current(review, window, snapshot)
 
         // This is the only path touching a preconfigured token. No password,
         // keystore path, provider class, DLL or private bytes are accepted.
@@ -205,11 +262,12 @@ internal class ReviewedIssuer private constructor(
         require(key.algorithm == "EC" && key.format == null && key !is ECPrivateKey)
         require(key.javaClass.module === provider.javaClass.module)
         val signing = Signature.getInstance("SHA256withECDSA", provider)
-        current(review, window)
+        current(review, window, snapshot)
         ledger.claim(binding)
+        current(review, window, snapshot)
         signing.initSign(key)
         signing.update(review.body)
-        current(review, window)
+        current(review, window, snapshot)
         require(Security.getProvider(providerName) === provider)
         cert.checkValidity()
         require(cert.encoded.contentEquals(token.getCertificate(alias).encoded))
@@ -221,7 +279,7 @@ internal class ReviewedIssuer private constructor(
         // Retain even late results for historical reconciliation. Never sign
         // again on timeout, I/O ambiguity, revocation or failed output.
         ledger.retain(binding, envelope)
-        current(review, window)
+        current(review, window, snapshot)
     }
 
     private fun verifyOriginal(review: OriginalReview, bytes: ByteArray) {

@@ -66,6 +66,44 @@ fun main(args: Array<String>) {
         refused { decimal("01") }
         println("PASS approval time boundaries, IDs and canonical records")
 
+        // Public metadata only. Neither an IssueSnapshot witness nor a
+        // signed deployment can be constructed by these field controls.
+        val deployment = ref("deployment")
+        val status = "PUBLIC status bytes".toByteArray()
+        val fields = listOf("YNX2-ATTESTATION-SNAPSHOT", deployment, ref("root"), fingerprint(status),
+            (live-5).toString(), (live+60).toString(), ref("apk"))
+        fun body(parts: List<String> = fields) =
+            IssueSnapshot.Body(parts.joinToString(" "), deployment, live-300, live+300)
+        fun changed(i: Int, value: String) = fields.toMutableList().also { it[i] = value }
+        val active = body()
+        active.checkStatus(status)
+        active.checkLive()
+        active.window(live-120,live+120).checkLive()
+        // The old issuer used only this first window. It remains live even
+        // though the independently signed snapshot period has ended.
+        val expired = body(changed(5, live.toString()))
+        IssueWindow(live-120,live+120).checkLive()
+        refused { expired.checkLive() }
+        refused { expired.window(live-120,live+120).checkLive() }
+        refused { body(changed(4,(live+30).toString())).window(live-120,live+120).checkLive() }
+        refused { active.window(live-120,live).checkLive() }
+        refused { active.window(live+30,live+50).checkLive() }
+        refused { active.checkStatus(status + 10) }
+        refused { active.checkStatus(byteArrayOf()) }
+        refused { body(changed(4,"0" + fields[4])) }
+        refused { body(changed(4,(live-301).toString())) }
+        refused { body(changed(5,(live+301).toString())) }
+        refused { body(changed(4,fields[5])) }
+        refused { body(changed(0,"YNX2-APPROVE")) }
+        refused { body(changed(1,ref("other-deployment"))) }
+        for (i in listOf(1,2,3,6)) {
+            refused { body(changed(i,"0".repeat(64))) }
+            refused { body(changed(i,"A".repeat(64))) }
+        }
+        refused { body(fields.dropLast(1)) }
+        refused { body(fields + "extra") }
+        println("PASS live review alone missed expired snapshot; intersection, release fields, deployment and exact status bytes enforced")
+
         fun config(vararg entries: String) = IssuerPreflight.declaration(entries.asSequence())
         check(config("SUN", "SunEC", "wrong-SunPKCS11") == IssuerPreflight.Declaration.MISSING)
         check(config("SUN", "SunPKCS11   ") == IssuerPreflight.Declaration.TEMPLATE_ONLY)
