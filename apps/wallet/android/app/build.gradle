@@ -115,7 +115,7 @@ if (enrollmentOnly && transactionReview) {
 }
 if (enrollmentOnly) {
     if (!(enrollmentAndroidBuild instanceof String && enrollmentAndroidBuild ==~ /[1-9][0-9]{0,9}/) ||
-        enrollmentAndroidBuild.toLong() <= 71L || enrollmentAndroidBuild.toLong() > 2100000000L ||
+        enrollmentAndroidBuild.toLong() <= 73L || enrollmentAndroidBuild.toLong() > 2100000000L ||
         !(enrollmentAndroidSigner instanceof String && enrollmentAndroidSigner ==~ /[0-9a-f]{64}/) ||
         !findProperty("ynxAuthMobilePQArchive") || !findProperty("ynxAuthMobileCoreRuntime") ||
         !walletLinkRecord || !ynxReleaseSigningConfigured) {
@@ -126,7 +126,7 @@ def releaseApprovalBuild = enrollmentOnly ? enrollmentAndroidBuild : reviewedAnd
 def releaseApprovalSigner = enrollmentOnly ? enrollmentAndroidSigner : reviewedAndroidSigner
 if (transactionReview) {
     if (!(reviewedAndroidBuild instanceof String && reviewedAndroidBuild ==~ /[1-9][0-9]{0,9}/) ||
-        reviewedAndroidBuild.toLong() <= 71L || reviewedAndroidBuild.toLong() > 2100000000L ||
+        reviewedAndroidBuild.toLong() <= 73L || reviewedAndroidBuild.toLong() > 2100000000L ||
         !(reviewedAndroidSigner instanceof String && reviewedAndroidSigner ==~ /[0-9a-f]{64}/) ||
         !findProperty("ynxAuthMobilePQArchive") || !findProperty("ynxAuthMobileCoreRuntime") ||
         !walletLinkRecord || !ynxReleaseSigningConfigured) {
@@ -269,14 +269,14 @@ android {
         }
         if (variant.buildType.name == "deviceLab") {
             variant.outputs.each { output ->
-                output.versionCodeOverride = 71
-                output.versionNameOverride = "1.0.65-testnet-preview-device-lab"
+                output.versionCodeOverride = 73
+                output.versionNameOverride = "1.0.67-testnet-preview-device-lab"
             }
         }
         if (variant.buildType.name == "custodyLab") {
             variant.outputs.each { output ->
-                output.versionCodeOverride = 70
-                output.versionNameOverride = "1.0.64-testnet-preview-custody-lab"
+                output.versionCodeOverride = 72
+                output.versionNameOverride = "1.0.66-testnet-preview-custody-lab"
             }
         }
         if (variant.buildType.name == "secure") {

@@ -11,8 +11,8 @@ import com.facebook.react.module.model.ReactModuleInfoProvider
 internal fun registerCustody(packages: MutableList<com.facebook.react.ReactPackage>) {
     check(BuildConfig.APPLICATION_ID == "com.ynxweb4.wallet")
     check(BuildConfig.BUILD_TYPE == "custodyLab" ||
-        (BuildConfig.BUILD_TYPE == "deviceLab" && BuildConfig.VERSION_CODE == 71 &&
-            BuildConfig.VERSION_NAME == "1.0.65-testnet-preview-device-lab"))
+        (BuildConfig.BUILD_TYPE == "deviceLab" && BuildConfig.VERSION_CODE == 73 &&
+            BuildConfig.VERSION_NAME == "1.0.67-testnet-preview-device-lab"))
     packages.add(com.ynx.wallet.pq.YNXPQCustodyPackage())
     packages.add(object : BaseReactPackage() {
         override fun getModule(name: String, reactContext: ReactApplicationContext) =

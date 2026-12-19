@@ -5,18 +5,42 @@ package com.ynxweb4.wallet
 internal class EnrollmentRequest private constructor(
     val version: Long, val hash: String, val current: Boolean
 ) {
+    // Local comparison only, not signed by the issuer. The checksum detects
+    // stale or incomplete records, not authenticity. No request wire changes.
+    private fun encodeApk(apk: ByteArray): ByteArray {
+        require(apk.size == 32 && apk.any { it != 0.toByte() })
+        val domain = "YNX2-LOCAL-APK $version $hash\n".toByteArray(Charsets.US_ASCII)
+        return apk + digest(domain + apk)
+    }
+
+    fun apkRecord(apkHash: String): ByteArray {
+        require(current && apkHash.length == 64)
+        return encodeApk(apkHash.unhex())
+    }
+
     // A locator for the issuer's protected status query. Never show the
     // nonce or claim that the retained challenge proves a live permission.
-    fun inquiry(): String =
-        "原设备请求 / Original device request · Build $version\n" + hash +
-        "\n请通过受信渠道向原签发方核对批准是否仍有效或已撤销。此摘要不授予权限。\n" +
-        "Ask the original issuer to check approval and revocation. This digest grants no permission."
+    fun inquiry(apkRecord: ByteArray? = null): String {
+        val apk = apkRecord?.takeIf { it.size == APK_BYTES }?.copyOf(32)
+        val evidence = if (apk != null && apk.any { it != 0.toByte() } &&
+            encodeApk(apk).contentEquals(apkRecord)) {
+            "申请时的安装包 SHA-256（仅供本机比对）\nOriginal APK SHA-256 (local comparison only)\n" + apk.hex()
+        } else {
+            "申请时的安装包摘要未知。旧版可能未记录，或记录不完整。请勿用当前安装包替代。\n" +
+                "Original APK digest unknown. Earlier versions may not have recorded it. Do not substitute the current APK."
+        }
+        return "原设备请求摘要 / Original request SHA-256 · Build $version\n" + hash +
+            "\n\n" + evidence + "\n\n请通过受信渠道向原签发方核对批准是否仍有效或已撤销。此摘要不授予权限。\n" +
+            "Ask the original issuer to check approval and revocation. These digests grant no permission."
+    }
 
     fun requireCurrent(expected: String) {
         require(current && expected == hash)
     }
 
     companion object {
+        const val APK_BYTES = 64
+
         fun read(issuer: IssuerChallenge, version: Long, signer: String, bytes: ByteArray): EnrollmentRequest {
             issuer.checkRequest(bytes, version, signer, original = true)
             val recorded = bytes.toString(Charsets.US_ASCII).split(' ')[2].toLong()
@@ -91,7 +115,8 @@ internal fun checkedReply(issuer: IssuerChallenge, version: Long, signer: String
 // durable result, registered key or authorization. Inspect every entry: an
 // unreadable sibling must not be hidden by an earlier observed file.
 internal enum class EnrollmentArtifact(val suffix: String) {
-    CLAIM(".claim"), REQUEST(".request.v2"), REPLY(".reply.v2"), CHALLENGE(".challenge.v2")
+    CLAIM(".claim"), REQUEST(".request.v2"), REPLY(".reply.v2"), CHALLENGE(".challenge.v2"),
+    APK(".request-apk.v2")
 }
 
 internal fun enrollmentRecordsPresence(exists: (EnrollmentArtifact) -> Boolean): String = try {

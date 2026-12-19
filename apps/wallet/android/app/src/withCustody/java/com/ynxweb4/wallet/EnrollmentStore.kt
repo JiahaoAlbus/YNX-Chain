@@ -7,6 +7,8 @@ import android.os.Build
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.system.StructStat
+import java.io.Closeable
 import java.io.File
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -55,21 +57,31 @@ internal class EnrollmentStore private constructor(
 
         // A public comparison with the issuer's attestation snapshot only.
         // This proves neither the publisher's authorization nor enrollment.
-        fun apkHash(ctx: Context, expected: Installation): String {
-            fun singleApk(): String {
+        fun apkHash(ctx: Context, expected: Installation): String =
+            ApkSource(ctx, expected).use { it.measure() }
+
+        // Pin the source before claiming a fresh request. Read the potentially
+        // large APK outside the store monitor, never by reopening its path.
+        private class ApkSource(private val ctx: Context, private val expected: Installation) : Closeable {
+            private fun singleApk(): String {
                 check(installation(ctx) == expected)
                 val info = ctx.packageManager.getApplicationInfo(ctx.packageName, 0)
                 check(info.splitSourceDirs.isNullOrEmpty() && ctx.applicationInfo.splitSourceDirs.isNullOrEmpty())
                 return info.sourceDir.also { check(it == ctx.applicationInfo.sourceDir && File(it).isAbsolute) }
             }
-            val path = singleApk()
-            val fd = Os.open(path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 0)
-            try {
-                val before = Os.fstat(fd)
-                check(OsConstants.S_ISREG(before.st_mode) && before.st_size in 1..(256L * 1024 * 1024))
-                fun same(now: android.system.StructStat) = before.st_dev == now.st_dev &&
-                    before.st_ino == now.st_ino && before.st_size == now.st_size &&
-                    before.st_mtime == now.st_mtime && before.st_ctime == now.st_ctime
+
+            private val path = singleApk()
+            private val fd = Os.open(path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 0)
+            private val before = try {
+                Os.fstat(fd).also {
+                    check(OsConstants.S_ISREG(it.st_mode) && it.st_size in 1..(256L * 1024 * 1024))
+                    check(singleApk() == path && it.same(Os.lstat(path)))
+                }
+            } catch (e: Throwable) { Os.close(fd); throw e }
+
+            override fun close() = Os.close(fd)
+
+            fun measure(): String {
                 val hash = MessageDigest.getInstance("SHA-256")
                 val buffer = ByteArray(128 * 1024)
                 var remaining = before.st_size
@@ -79,11 +91,15 @@ internal class EnrollmentStore private constructor(
                     hash.update(buffer, 0, n)
                     remaining -= n
                 }
-                check(Os.read(fd, buffer, 0, 1) == 0 && same(Os.fstat(fd)))
-                check(singleApk() == path && same(Os.lstat(path)))
+                check(Os.read(fd, buffer, 0, 1) == 0 && before.same(Os.fstat(fd)))
+                check(singleApk() == path && before.same(Os.lstat(path)))
                 return hash.digest().hex()
-            } finally { Os.close(fd) }
+            }
         }
+
+        private fun StructStat.same(other: StructStat) = st_dev == other.st_dev &&
+            st_ino == other.st_ino && st_size == other.st_size &&
+            st_mtime == other.st_mtime && st_ctime == other.st_ctime
 
         // No issuer, credential, alias lookup or original-byte read is needed
         // to warn an upgraded installation that local files must be retained.
@@ -122,6 +138,7 @@ internal class EnrollmentStore private constructor(
     private fun artifact(kind: EnrollmentArtifact) = File(ctx.noBackupFilesDir, ALIAS + kind.suffix)
     private val claim = artifact(EnrollmentArtifact.CLAIM)
     private val request = artifact(EnrollmentArtifact.REQUEST)
+    private val requestApk = artifact(EnrollmentArtifact.APK)
     // This is a verified import, never a generation claim or authorization.
     // Do not use the legacy challenge file as a preview. Its existence can
     // mean a previous key generation was interrupted.
@@ -155,6 +172,22 @@ internal class EnrollmentStore private constructor(
         return bytes
     }
 
+    private fun readApkRecord(): ByteArray {
+        val path = requestApk.path
+        val before = Os.lstat(path)
+        check(OsConstants.S_ISREG(before.st_mode) && before.st_uid == ctx.applicationInfo.uid &&
+            before.st_nlink == 1L && before.st_size == EnrollmentRequest.APK_BYTES.toLong())
+        val fd = Os.open(path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or
+            OsConstants.O_CLOEXEC or OsConstants.O_NONBLOCK, 0)
+        try {
+            check(before.same(Os.fstat(fd)))
+            val record = ByteArray(EnrollmentRequest.APK_BYTES)
+            check(Os.read(fd, record, 0, record.size) == record.size)
+            check(before.same(Os.fstat(fd)) && before.same(Os.lstat(path)))
+            return record
+        } finally { Os.close(fd) }
+    }
+
     fun hasRequestRecord(): Boolean = synchronized(guard) { issuer != null && present(request) }
 
     // Read-only even if key creation previously stopped mid-claim. The
@@ -162,7 +195,8 @@ internal class EnrollmentStore private constructor(
     // Never return a ticket, key, raw request or enrollment state here.
     fun originalInquiry(): String = synchronized(guard) {
         val bytes = originalRequest(true)
-        val query = EnrollmentRequest.read(checkNotNull(issuer), version, signer, bytes).inquiry()
+        val original = EnrollmentRequest.read(checkNotNull(issuer), version, signer, bytes)
+        val query = try { original.inquiry(readApkRecord()) } catch (_: Exception) { original.inquiry() }
         check(originalRequest(true).contentEquals(bytes))
         query
     }
@@ -173,16 +207,44 @@ internal class EnrollmentStore private constructor(
         if (expected != null) {
             val bytes = originalRequest(false)
             EnrollmentRequest.read(current, version, signer, bytes).requireCurrent(expected)
-            return@synchronized bytes
+            return@synchronized bytes to null
         }
         check(!present(request) && !present(reply))
+        check(!present(requestApk))
         // The unlocked Account entry can create the first request too. Recheck
         // live Android requirements inside this owner before reserving anything.
         // An existing exact copy is not a new enrollment attempt.
         requireCreationDevice()
         val nonce = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        reserve(request, current.request(version, signer, nonce))
-        originalRequest(false)
+        val bytes = current.request(version, signer, nonce)
+        val target = Installation(version, signer)
+        val source = try { ApkSource(ctx, target) } catch (_: Exception) { null }
+        try {
+            check(installation(ctx) == target)
+            requireCreationDevice()
+            reserve(request, bytes)
+            check(originalRequest(false).contentEquals(bytes))
+            bytes to source
+        } catch (e: Throwable) {
+            source?.close()
+            throw e
+        }
+    }.let { (bytes, source) ->
+        // Only the process which won O_EXCL for the original can reach this
+        // write. A crash, unreadable APK or disk error leaves that request
+        // intact. Copies and later builds must never fill in missing evidence.
+        if (source == null) return@let bytes
+        val hash = try { source.use { it.measure() } } catch (_: Exception) { null }
+        synchronized(guard) {
+            check(installation(ctx) == Installation(version, signer))
+            check(originalRequest(false).contentEquals(bytes))
+            if (hash != null) {
+                val original = EnrollmentRequest.read(checkNotNull(issuer), version, signer, bytes)
+                try { reserve(requestApk, original.apkRecord(hash)) }
+                catch (_: Exception) { /* Missing or torn observation is displayed as unknown. */ }
+            }
+            bytes
+        }
     }
 
     // Re-open the original after the document picker and independently bind
@@ -226,13 +288,13 @@ internal class EnrollmentStore private constructor(
         val hasKey = keyStore().containsAlias(ALIAS)
         check(present(claim) == hasKey)
         val ticket = if (legacy != null) {
-            check(!present(request) && !present(challenge) && !present(reply))
+            check(!present(request) && !present(challenge) && !present(reply) && !present(requestApk))
             legacy
         } else {
             check(present(challenge) == hasKey)
             if (!hasKey) {
                 if (!present(request)) {
-                    check(!present(reply))
+                    check(!present(reply) && !present(requestApk))
                     return@synchronized Inspection(null, null)
                 }
                 val bytes = originalRequest(true)

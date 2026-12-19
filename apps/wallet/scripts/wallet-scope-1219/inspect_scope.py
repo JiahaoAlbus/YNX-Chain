@@ -15,6 +15,8 @@ BUILDS = {
     69: ('1.0.63-testnet-preview-device-lab', 'tlsPhoneLab'),
     70: ('1.0.64-testnet-preview-custody-lab', 'tlsLab'),
     71: ('1.0.65-testnet-preview-device-lab', 'tlsPhoneLab'),
+    72: ('1.0.66-testnet-preview-custody-lab', 'tlsLab'),
+    73: ('1.0.67-testnet-preview-device-lab', 'tlsPhoneLab'),
 }
 COMPONENTS = {
     'activity': {PACKAGE + '.MainActivity', 'com.google.mlkit.vision.codescanner.internal.GmsBarcodeScanningDelegateActivity',

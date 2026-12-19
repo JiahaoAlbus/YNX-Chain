@@ -34,7 +34,7 @@ function fixture(locale='en',phone=false){
   };
   const context={...hooks,useWalletOperations:()=>life,useOperationScope:()=>scope,IsolatedTransferPreview,observations:new LabObservations(),
     NativeModules:{YNXIsolatedLedger:bridge},isolatedLab:true,phoneLabNotice,
-    readIsolatedLabMode:()=>admitIsolatedLab({platform:'android',applicationId:'com.ynxweb4.wallet',versionName:phone?'1.0.65-testnet-preview-device-lab':'1.0.64-testnet-preview-custody-lab',versionCode:phone?'71':'70',buildType:bridge.buildType,transport:bridge.transport}),
+    readIsolatedLabMode:()=>admitIsolatedLab({platform:'android',applicationId:'com.ynxweb4.wallet',versionName:phone?'1.0.67-testnet-preview-device-lab':'1.0.66-testnet-preview-custody-lab',versionCode:phone?'73':'72',buildType:bridge.buildType,transport:bridge.transport}),
     AppState:{currentState:'active'},View:'View',Text:'Text',ReviewRow:'ReviewRow',SecondaryButton:'button',styles:{},
     React:{createElement:(type:unknown,props:unknown,...children:unknown[])=>({type,props,children})},
     setTimeout:(fn:()=>void)=>{timers.add(fn);return fn},clearTimeout:(fn:()=>void)=>timers.delete(fn)};
@@ -96,7 +96,7 @@ test('already displayed data is fenced during the very first account-change or l
   }
 });
 
-test('Build71 actual preview is lazy, read-only, local-network only and refuses a changed phone transport',async()=>{
+test('Build73 actual preview is lazy, read-only, local-network only and refuses a changed phone transport',async()=>{
   const f=fixture('zh',true);let tree=f.render();assert.equal(f.calls,0);assert.match(JSON.stringify(tree),/指定局域网/);
   const read=f.button(tree).onPress();assert.equal(f.calls,1);f.complete();await read;assert.match(JSON.stringify(f.render()),/9 YNXT/);
   const pending=f.button(f.render()).onPress();f.bridge.transport='tlsLab';assert.equal(f.render(),null);f.complete();await pending;

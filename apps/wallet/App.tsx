@@ -231,6 +231,13 @@ function WalletApp(){
     catch{if(current())setCode("failed")}
     finally{if(codeTicket.current===ticket)codeTicket.current=null}
   };
+  const takeCode=(selection:LocalCode)=>{
+    if(!readyRef.current||!operations.isUnlocked()||codeTicket.current||
+        selectedRef.current?.account!==selection.account||platformStorageHealth.requiresRestart)return null;
+    const to=codeReader.take(selectedRef.current.account,selection);
+    if(to!==null)clearCode();
+    return to;
+  };
   const lock=()=>{clearCode();if(selected)walletConnectRuntime.pauseForLock(evmAddressFromYNX(selected.account));operations.lock();rootScope.cancel();cancelAuthorization();setupAttempt.current++;setupStarting.current=false;setPendingRecovery(null);setSetupBinding(null);setSetup("closed");setBusy(false);dispatchLock({type:"lock",reason:"user"})};
   useEffect(()=>{if(offlineQA||!selected||!lockState.locked||storageRestartRequired||platformStorageHealth.requiresRestart)return;walletConnectRuntime.pauseForLock(evmAddressFromYNX(selected.account));void walletConnectRuntime.restore().catch(()=>{});},[selected?.account,lockState.locked,storageRestartRequired]);
   const updateManifest=useCallback((next:WalletManifest,preserveUnchangedReload=false)=>{if(!preserveUnchangedReload||JSON.stringify(next)!==JSON.stringify(manifestRef.current)){clearCode();void walletConnectRuntime.rejectPendingForLock().catch(()=>{})}operations.invalidate();operations.setAccount(next.selectedAccountId);selectedRef.current=next.accounts.find(item=>item.account===next.selectedAccountId)??null;cancelAuthorization();setManifest(next)},[operations,cancelAuthorization,clearCode]);
@@ -399,7 +406,7 @@ function WalletApp(){
     {notice?<Pressable accessibilityLabel="Dismiss Wallet notice" onPress={()=>setNotice(null)} style={styles.notice}><Text style={styles.noticeText}>{notice===accountSavedNotice?walletDashboardCopy(locale,"accountSaved"):notice===setupInterrupted?setupCopy(locale,"interrupted"):notice}</Text><X size={16} color={ACTIVE_COLORS.blue}/></Pressable>:null}
     {authorizationError?<View style={styles.bannerError}><Text style={styles.error}>{authorizationError}</Text><Pressable accessibilityLabel="Dismiss invalid authorization" onPress={()=>setAuthorizationError(null)}><X size={17} color={ACTIVE_COLORS.danger}/></Pressable></View>:null}
     <RecoveryRequiredNotice error={authorizationError}/>
-    {!manifest?.accounts.length?<EmptyWallet locale={locale} create={()=>void create()} importAccount={()=>void beginSetup("import")} recover={()=>void beginSetup("recover")} restoreLegacy={()=>void restoreLegacy()} busy={busy}/>:lockState.locked?<Locked locale={locale} account={selected!} busy={busy} unlock={()=>void unlock()} recovery={()=>void beginSetup("recover")}/>:<Dashboard localCode={code} pickCode={()=>void pickCode()} clearCode={clearCode} openSettings={()=>setSettings(true)} key={selected!.account} locale={locale} manifest={manifest} selected={selected!} select={(account)=>void select(account)} add={()=>void beginSetup("import")} create={()=>void create()} lock={lock} onManifest={updateManifest} onMutationError={(text)=>void recoverAfterMutation(text)}/>}
+    {!manifest?.accounts.length?<EmptyWallet locale={locale} create={()=>void create()} importAccount={()=>void beginSetup("import")} recover={()=>void beginSetup("recover")} restoreLegacy={()=>void restoreLegacy()} busy={busy}/>:lockState.locked?<Locked locale={locale} account={selected!} busy={busy} unlock={()=>void unlock()} recovery={()=>void beginSetup("recover")}/>:<Dashboard localCode={code} takeCode={takeCode} pickCode={()=>void pickCode()} clearCode={clearCode} openSettings={()=>setSettings(true)} key={selected!.account} locale={locale} manifest={manifest} selected={selected!} select={(account)=>void select(account)} add={()=>void beginSetup("import")} create={()=>void create()} lock={lock} onManifest={updateManifest} onMutationError={(text)=>void recoverAfterMutation(text)}/>}
     <Modal visible={protectionIntent!==null} transparent animationType={MODAL_ANIMATION} onRequestClose={()=>{rootScope.cancel();setProtectionIntent(null);setBusy(false)}}><Sheet title={setupCopy(locale,"protectTitle")} close={()=>{rootScope.cancel();setProtectionIntent(null);setBusy(false)}}>
       <InfoCard title={setupCopy(locale,protectionCopy[0])} body={setupCopy(locale,protectionCopy[1])}/>
       <Text style={styles.sheetText}>{setupCopy(locale,"preserved")}</Text>
@@ -462,10 +469,10 @@ function EmptyWallet({locale,create,importAccount,recover,restoreLegacy,busy}:{l
 
 function Locked({locale,account,busy,unlock,recovery}:{locale:WalletLocale;account:WalletAccount;busy:boolean;unlock:()=>void;recovery:()=>void}){return <Screen><View style={styles.heroIcon}><Lock color={ACTIVE_COLORS.blue} size={32}/></View><Text style={styles.eyebrow}>{translate(locale,"walletLocked")}</Text><Text style={styles.title}>{account.label}</Text><Text style={styles.address}>{short(account.account)}</Text><Button label={busy?translate(locale,"checkingBiometrics"):translate(locale,"unlock")} disabled={busy} onPress={unlock} icon={<Fingerprint color={ACTIVE_COLORS.white} size={19}/>}/><SecondaryButton label={translate(locale,"lostDeviceRecovery")} onPress={recovery}/><Text style={styles.footnote}>{translate(locale,"recovery")}</Text></Screen>}
 
-function Dashboard({localCode,pickCode,clearCode,openSettings,locale,manifest,selected,select,add,create,lock,onManifest,onMutationError}:{localCode:LocalCode|"failed"|"reading"|null;pickCode:()=>void;clearCode:()=>void;openSettings:()=>void;locale:WalletLocale;manifest:WalletManifest;selected:WalletAccount;select:(v:string)=>void;add:()=>void;create:()=>void;lock:()=>void;onManifest:(v:WalletManifest)=>void;onMutationError:(text:string)=>void}){
+function Dashboard({localCode,takeCode,pickCode,clearCode,openSettings,locale,manifest,selected,select,add,create,lock,onManifest,onMutationError}:{localCode:LocalCode|"failed"|"reading"|null;takeCode:(selection:LocalCode)=>string|null;pickCode:()=>void;clearCode:()=>void;openSettings:()=>void;locale:WalletLocale;manifest:WalletManifest;selected:WalletAccount;select:(v:string)=>void;add:()=>void;create:()=>void;lock:()=>void;onManifest:(v:WalletManifest)=>void;onMutationError:(text:string)=>void}){
   const [section,setSection]=useState<"assets"|"records"|"apps"|"account">("assets");
   const [draft,setDraft]=useState<string|null>(null);
-  const recipient=localCode&&typeof localCode==="object"&&localCode.account===selected.account?localCode.recipient:"";
+  const selectedCode=localCode&&typeof localCode==="object"&&localCode.account===selected.account?localCode:null;
   const dashboardScroll=useRef<ScrollView>(null);
   const sections=[
     {id:"assets",label:walletDashboardCopy(locale,"assets"),icon:Wallet},
@@ -536,9 +543,14 @@ function Dashboard({localCode,pickCode,clearCode,openSettings,locale,manifest,se
         </>}
         <FaucetButton secondary label={walletCopy(locale,copied?"Native ynx1 address copied":"Copy native ynx1 address")} onPress={()=>void copy()}/>
         {offlineQA?<>
-          <SecondaryButton label={draftCopy(locale,"image")} disabled={localCode==="reading"} onPress={pickCode}/>
-          {localCode==="failed"?<Text accessibilityRole="alert" style={styles.error}>{draftCopy(locale,"invalidQR")}</Text>:null}
-          <SecondaryButton label={custodyPreview&&registeredNetwork()?translate(locale,"send"):isolatedLab?isolatedLabCopy(locale,"review"):draftCopy(locale,recipient?"selected":"draft")} disabled={localCode==="reading"} onPress={()=>{setDraft(recipient);clearCode()}}/>
+          {selectedCode?<SelectedRecipient code={selectedCode} locale={locale} clear={clearCode} review={()=>{
+            const to=takeCode(selectedCode);
+            if(to!==null)setDraft(to);
+          }}/>:<>
+            <SecondaryButton label={draftCopy(locale,"image")} disabled={localCode==="reading"} onPress={pickCode}/>
+            {localCode==="failed"?<Text accessibilityRole="alert" style={styles.error}>{draftCopy(locale,"invalidQR")}</Text>:null}
+            <SecondaryButton label={custodyPreview&&registeredNetwork()?translate(locale,"send"):isolatedLab?isolatedLabCopy(locale,"review"):draftCopy(locale,"draft")} disabled={localCode==="reading"} onPress={()=>setDraft("")}/>
+          </>}
           <Text style={styles.footnote}>{isolatedLab?isolatedLabCopy(locale,"help"):draftCopy(locale,"help")}</Text>
         </>:null}
         {copyError?<Text accessibilityRole="alert" style={styles.error}>{copyError}</Text>:null}
@@ -1112,6 +1124,19 @@ function RegisteredTransfer({review,network,locale}:{review:ReturnType<typeof re
       {custodyCopy(" Check the original transfer under Records. Do not sign or pay again.","请到记录页查询原交易。请勿再次签名或付款。")}
     </Text>:null}
   </>;
+}
+
+function SelectedRecipient({code,locale,clear,review}:{code:LocalCode;locale:WalletLocale;clear:()=>void;review:()=>void}){
+  return <View style={styles.qrRecipient} testID="wallet-qr-selection">
+    <View accessible accessibilityLiveRegion="polite">
+      <Text style={styles.fieldLabel}>{draftCopy(locale,"qrRecipient")} · YNXT</Text>
+      <Text style={styles.qrAddress}>{code.recipient}</Text>
+    </View>
+    <Button label={draftCopy(locale,"selected")} onPress={review}/>
+    <Pressable accessibilityRole="button" style={styles.qrClear} onPress={clear}>
+      <Text style={styles.link}>{draftCopy(locale,"clearRecipient")}</Text>
+    </Pressable>
+  </View>;
 }
 
 function IsolatedDraftObservation({account,draft,locale}:{account:string;draft:IsolatedDraft|null;locale:WalletLocale}){
@@ -1967,6 +1992,9 @@ function short(value:string){return `${value.slice(0,11)}…${value.slice(-8)}`}
 function message(value:unknown){return value instanceof Error?value.message:String(value)}
 
 function createStyles(scale=1){const base=StyleSheet.create({
+  qrRecipient:{width:"100%",maxWidth:420,marginTop:14,paddingHorizontal:14,paddingTop:14,borderWidth:1,borderRadius:12,borderColor:ACTIVE_COLORS.line,backgroundColor:ACTIVE_COLORS.surface},
+  qrAddress:{color:ACTIVE_COLORS.ink,fontSize:14,lineHeight:20,writingDirection:"ltr",textAlign:"left",fontFamily:Platform.OS==="ios"?"Menlo":"monospace"},
+  qrClear:{alignItems:"center",justifyContent:"center",minHeight:48,paddingVertical:8},
   workspace:{flex:1},
   offlineBanner:{fontSize:12,lineHeight:18,color:ACTIVE_COLORS.warning,backgroundColor:"#FFFAEB",paddingHorizontal:20,paddingVertical:9,fontWeight:"600"},
   dashboardTitle:{fontSize:24,fontWeight:"700",color:ACTIVE_COLORS.ink,marginBottom:6},

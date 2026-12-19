@@ -22,10 +22,19 @@ export type LocalCode=Readonly<{account:string;recipient:string}>;
  */
 export class LocalCodeSelection {
   private active:object|null=null;
-  cancel(){this.active=null}
+  private held:LocalCode|null=null;
+  cancel(){this.active=null;this.held=null}
+  // An old React handler can survive a clear or a second import of the same
+  // address. Only this exact selection may prefill the editable draft.
+  take(account:string,selection:LocalCode):string|null{
+    if(this.active||this.held!==selection||selection.account!==account)return null;
+    this.held=null;
+    return selection.recipient;
+  }
   async select(account:string,pick:()=>Promise<unknown>):Promise<LocalCode|null>{
     if(this.active||parsePaymentRecipientInput(account).kind!=="address")throw Error("INVALID_QR_SELECTION");
     const owner={};
+    this.held=null;
     this.active=owner;
     try {
       const raw=await pick();
@@ -33,7 +42,8 @@ export class LocalCodeSelection {
       const code=parsePaymentRecipientInput(raw);
       if(code.kind!=="payment-uri"||createPaymentURI(code.recipient)!==raw||code.recipient===account)
         throw Error("INVALID_QR_RECIPIENT");
-      return Object.freeze({account,recipient:code.recipient});
+      this.held=Object.freeze({account,recipient:code.recipient});
+      return this.held;
     } catch {
       if(this.active!==owner)return null;
       throw Error("INVALID_QR_RECIPIENT");

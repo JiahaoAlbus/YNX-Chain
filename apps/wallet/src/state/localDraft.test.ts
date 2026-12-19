@@ -56,8 +56,30 @@ test("the picker only reads one bounded local PNG and the draft has no account c
   assert.doesNotMatch(draft,/chainClient|nativeOutbox|fetch\(|authorize|repository|signOnce|sendNew|broadcast|submitSignedOnce/);
   assert.match(draft,/edit\(\);setAmount/);assert.match(draft,/edit\(\);setRecipient/);
 });
+test("a selected QR can be taken once for this account and no stale handler can consume its replacement",async()=>{
+  const owner=new LocalCodeSelection();
+  const first=await owner.select(sender,async()=>uri);
+  assert.ok(first);
+  assert.equal(owner.take(recipient,first),null);
+  assert.equal(owner.take(sender,{...first}),null);
+  assert.equal(owner.take(sender,first),recipient);
+  assert.equal(owner.take(sender,first),null);
+  const withdrawn=await owner.select(sender,async()=>uri);
+  assert.ok(withdrawn);
+  owner.cancel();
+  const replacement=await owner.select(sender,async()=>uri);
+  assert.ok(replacement);
+  assert.equal(owner.take(sender,withdrawn),null);
+  assert.equal(owner.take(sender,replacement),recipient);
+  const prior=await owner.select(sender,async()=>uri);
+  assert.ok(prior);
+  const reading=owner.select(sender,async()=>null);
+  assert.equal(owner.take(sender,prior),null);
+  await reading;
+  assert.equal(owner.take(sender,prior),null);
+});
 test("offline notices and native unavailability have explicit translations",()=>{
   for(const locale of SUPPORTED_LOCALES)
-    for(const key of ["draft","image","selected","help","amount","review","invalid","invalidQR","unavailable","missing","unverified"] as const)
+    for(const key of ["draft","image","selected","qrRecipient","clearRecipient","help","amount","review","invalid","invalidQR","unavailable","missing","unverified"] as const)
       assert.ok(draftCopy(locale,key).trim());
 });

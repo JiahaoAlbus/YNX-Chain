@@ -23,6 +23,37 @@ fun main() {
     check(!upgraded.inquiry().contains(signer) && !upgraded.inquiry().contains("01".repeat(32)))
     check(!upgraded.inquiry().contains("YNX2-REQUEST"))
     println("PASS original device request hash only, available after upgrade without enrollment data")
+    val apk = fingerprint("public initial package".toByteArray())
+    val marker = fresh.apkRecord(apk)
+    val withApk = upgraded.inquiry(marker)
+    check(withApk == reopened.inquiry(marker.copyOf()))
+    check(withApk.contains(fresh.hash) && withApk.contains(apk) && withApk.contains("Build 45"))
+    check(withApk.contains("local comparison only") && withApk.contains("grant no permission"))
+    check(!withApk.contains(signer) && !withApk.contains("01".repeat(32)))
+    denied { upgraded.apkRecord(apk) }
+    denied { fresh.apkRecord("00".repeat(32)) }
+    denied { fresh.apkRecord(apk.uppercase()) }
+    denied { fresh.apkRecord(apk.dropLast(1)) }
+    println("PASS restored local package digest follows the exact request across builds without authorizing or backfilling")
+
+    val foreign = EnrollmentRequest.read(issuer(2), 45, signer, replaced).apkRecord(apk)
+    val next = issuer(2).request(46, signer, ByteArray(32) { 1 })
+    val nextApk = fingerprint("public later package".toByteArray())
+    val nextMarker = EnrollmentRequest.read(issuer(2), 46, signer, next).apkRecord(nextApk)
+    val unknown = upgraded.inquiry()
+    check(unknown.contains("旧版可能未记录") && unknown.contains(fresh.hash) && unknown.contains("Build 45"))
+    check(!unknown.contains(apk) && !unknown.contains(nextApk))
+    for (length in 0 until marker.size) check(upgraded.inquiry(marker.copyOf(length)) == unknown)
+    for (i in marker.indices) {
+        val corrupt = marker.copyOf()
+        corrupt[i] = (corrupt[i].toInt() xor 1).toByte()
+        check(upgraded.inquiry(corrupt) == unknown)
+    }
+    for (bad in listOf(foreign, nextMarker, marker + 0, ByteArray(marker.size))) {
+        check(upgraded.inquiry(bad) == unknown)
+    }
+    check(issuer(2).request(45, signer, ByteArray(32) { 1 }).contentEquals(bytes))
+    println("PASS legacy, torn, corrupt, appended, wrong nonce and later package observations preserve the original locator only")
     denied { upgraded.requireCurrent(fresh.hash) }
     denied { EnrollmentRequest.read(issuer(2), 44, signer, bytes) }
     denied { EnrollmentRequest.read(issuer(2), 45, "34".repeat(32), bytes) }
@@ -71,7 +102,7 @@ fun main() {
     denied { requireNewRequestDevice(36, true, false, 2, true, false) }
     check(upgraded.inquiry() == fresh.inquiry())
     println("PASS first request requires live secure lock, strong enrollment and exact hardware minimum; retained inquiry stays read-only")
-    for (mask in 0 until 16) {
+    for (mask in 0 until (1 shl EnrollmentArtifact.entries.size)) {
         val seen = mutableListOf<EnrollmentArtifact>()
         val status = enrollmentRecordsPresence { artifact ->
             seen.add(artifact); mask and (1 shl artifact.ordinal) != 0
