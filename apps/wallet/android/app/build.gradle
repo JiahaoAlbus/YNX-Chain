@@ -229,14 +229,14 @@ android {
         }
         if (variant.buildType.name == "deviceLab") {
             variant.outputs.each { output ->
-                output.versionCodeOverride = 63
-                output.versionNameOverride = "1.0.57-testnet-preview-device-lab"
+                output.versionCodeOverride = 65
+                output.versionNameOverride = "1.0.59-testnet-preview-device-lab"
             }
         }
         if (variant.buildType.name == "custodyLab") {
             variant.outputs.each { output ->
-                output.versionCodeOverride = 62
-                output.versionNameOverride = "1.0.56-testnet-preview-custody-lab"
+                output.versionCodeOverride = 64
+                output.versionNameOverride = "1.0.58-testnet-preview-custody-lab"
             }
         }
         if (variant.buildType.name == "secure") {

@@ -7,9 +7,9 @@ import {join} from "node:path";
 import {labInputs,verifyLabEntry,verifyPhoneEntry} from "./verify.mjs";
 
 // Packaging metadata controls only. No enrollment, issuer or TLS credentials.
-const name = "1.0.56-testnet-preview-custody-lab";
+const name = "1.0.58-testnet-preview-custody-lab";
 const files = ["assets/index.android.bundle"];
-const info = "package: name='com.ynxweb4.wallet' versionCode='62' versionName='" + name +
+const info = "package: name='com.ynxweb4.wallet' versionCode='64' versionName='" + name +
   "'\nuses-permission: name='android.permission.INTERNET'";
 const manifest = [
   "E: queries (line=3)", 'A: android:name="android.intent.action.VIEW"',
@@ -24,21 +24,21 @@ const check = (entries=files, badging=info, tree=manifest, js=markers) =>
 test("require same application, installed version and embedded lab JS",()=>{
   check();
   for (const key of markers) assert.throws(()=>check(files,info,manifest,markers.filter(v=>v!==key)));
-  for (const invalid of [info.replace("62","61"),info.replace("62","43"),info.replace(".wallet'",".wallet.observer'"),
+  for (const invalid of [info.replace("64","63"),info.replace("64","43"),info.replace(".wallet'",".wallet.observer'"),
     info+"\napplication-debuggable",info.replace("INTERNET","VIBRATE")]) assert.throws(()=>check(files,invalid));
   for (const invalid of [[],[...files,...files],[...files,"assets/lab.key"]]) assert.throws(()=>check(invalid));
 });
 
 test("only the phone-specific read-only version and network contract match deviceLab",()=>{
-  const own = "1.0.57-testnet-preview-device-lab";
-  const data = info.replace(name,own).replace("versionCode='62'","versionCode='63'")+
+  const own = "1.0.59-testnet-preview-device-lab";
+  const data = info.replace(name,own).replace("versionCode='64'","versionCode='65'")+
     "\nuses-permission: name='android.permission.ACCESS_NETWORK_STATE'";
   const required = [own,"YNXApprovalInspection","YNXIsolatedLedger","tlsPhoneLab","deviceLab"];
   const phone = (meta=data,words=required,body=manifest,entries=files) =>
     verifyPhoneEntry(entries,meta,body,()=>Buffer.from(words.join("|")));
   phone();
   for(const word of required) assert.throws(()=>phone(data,required.filter(w=>w!==word)));
-  for(const stale of [info,data.replace("63","62"),data.replace(own,name),
+  for(const stale of [info,data.replace("65","64"),data.replace(own,name),
     data.replace("ACCESS_NETWORK_STATE","ACCESS_WIFI_STATE"), data+"\napplication-debuggable"])
     assert.throws(()=>phone(stale));
   assert.throws(()=>phone(data,markers));
@@ -74,4 +74,13 @@ test("the HTTPS launcher and package accept the same port range and require exte
         port===38011||port===47992?/Port outside/:/Unexpected lab certificate/);
     }
   } finally { rmSync(scratch,{recursive:true}); }
+});
+
+test("version64 emulator and version65 phone cannot reuse a number, earlier bundle or earlier APK pair",()=>{
+  for(const stale of [info.replace("versionCode='64'","versionCode='65'"),info.replace("versionCode='64'","versionCode='62'"),
+    info.replace(name,"1.0.56-testnet-preview-custody-lab")])assert.throws(()=>check(files,stale));
+  const own="1.0.59-testnet-preview-device-lab",words=[own,"YNXApprovalInspection","YNXIsolatedLedger","tlsPhoneLab","deviceLab"];
+  const data=info.replace(name,own).replace("versionCode='64'","versionCode='65'")+"\nuses-permission: name='android.permission.ACCESS_NETWORK_STATE'";
+  for(const stale of [data.replace("versionCode='65'","versionCode='64'"),data.replace("versionCode='65'","versionCode='63'"),data.replace(own,"1.0.57-testnet-preview-device-lab")])
+    assert.throws(()=>verifyPhoneEntry(files,stale,manifest,()=>Buffer.from(words.join("|"))));
 });

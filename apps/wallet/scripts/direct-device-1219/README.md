@@ -1,7 +1,7 @@
 # 设备隔离链只读入口
 
 仅供 Android 的 `deviceLab` 构建使用。应用 ID 为 `com.ynxweb4.wallet`，版本为
-`1.0.57-testnet-preview-device-lab`（63），禁用调试，原桥名称为 `YNXIsolatedLedger`。
+`1.0.59-testnet-preview-device-lab`（65），禁用调试，原桥名称为 `YNXIsolatedLedger`。
 JS 端需核对上述全部条件及 `transport === "tlsPhoneLab"`，用户选定本地账户并明确发起查询后才调用
 `observe(owner)`。此接口只接收公开地址。它不建立设备身份，不批准交易，不提供发送或自动重试入口。
 
