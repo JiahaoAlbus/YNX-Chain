@@ -91,13 +91,18 @@ export function loadHost(root,digest){
   const inputs=[config,receipt.configSHA256,leaf,receipt.leafSHA256,host,prefix];
   const verified=deviceInputs(inputs);
   assert.deepEqual(verified.receipt,receipt);
-  const keyBytes=bounded(join(root,"server.pem"),2048,true);
-  let key;
-  try{key=createPrivateKey(keyBytes);}finally{keyBytes.fill(0);}
   const x=new X509Certificate(verified.der);
-  assert(publicKey(createPublicKey(key)).equals(publicKey(x.publicKey)));
+  function withKey(consume) {
+    privateDirectory(root);
+    const keyBytes=bounded(join(root,"server.pem"),2048,true);
+    try {
+      assert(publicKey(createPublicKey(createPrivateKey(keyBytes))).equals(publicKey(x.publicKey)));
+      return consume(keyBytes);
+    } finally {keyBytes.fill(0);}
+  }
+  withKey(()=>{});
   const row={host,prefix};
-  return {receipt,inputs,row,key,cert:x.toString(),
+  return {receipt,inputs,row,withKey,cert:x.toString(),
     checkAddress:()=>assert.deepEqual(addressOf(iface),row)};
 }
 
