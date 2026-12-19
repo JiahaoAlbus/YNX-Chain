@@ -96,7 +96,7 @@ function packages(path) {
   return found.map(name=>join(path,name));
 }
 
-async function check(apk,readelf,aapt,variant,work,lab) {
+async function check(apk,readelf,aapt,variant,work,lab,...inputs) {
   assert(lstatSync(apk).isFile());
   const apkSha256 = await sha(apk);
   const entries = text("unzip","-Z","-1",apk).trimEnd().split("\n");
@@ -121,11 +121,15 @@ async function check(apk,readelf,aapt,variant,work,lab) {
   assert.equal(pkg[1],"com.ynxweb4.wallet","Only Wallet debug/release may use custody. Observer and offline APKs cannot transact");
   assert.equal(/^application-debuggable$/m.test(info),variant==="debug","Build type mismatch");
   assert.match(info,/^native-code: 'arm64-v8a'$/m);
+  let labInputs;
   if(variant==="custodyLab"){
-    assert.equal(pkg[2],"43");
-    assert.equal(pkg[3],"1.0.37-testnet-preview-custody-lab");
-    const expected=["assets/isolated-leaf.der","assets/isolated-leaf.sha256","assets/isolated-ledger.txt"];
-    assert.deepEqual(entries.filter(name=>name.startsWith("assets/isolated-")).sort(),expected);
+    assert.equal(pkg[2],"61");
+    assert.equal(pkg[3],"1.0.55-testnet-preview-custody-lab");
+    const {verifyLabAssets,verifyLabEntry,labAssets:expected}=await import("./direct-ledger-1219/verify.mjs");
+    verifyLabEntry(entries,info,text(aapt,"dump","xmltree",apk,"AndroidManifest.xml"),
+      ()=>execFileSync("unzip",["-p",apk,"assets/index.android.bundle"],{maxBuffer:32*1024*1024}));
+    labInputs=verifyLabAssets(inputs,entries,
+      name=>execFileSync("unzip",["-p",apk,name],{maxBuffer:4096}));
     for(const path of [...expected,"lib/arm64-v8a/libynx_lab_runtime.so"]){
       const bytes=execFileSync("unzip",["-p",apk,path],{maxBuffer:262144});
       assert(bytes.equals(readFileSync(join(lab,path.replace(/^lib\//,"libs/")))),"Original HTTPS input mismatch: "+path);
@@ -154,12 +158,12 @@ async function check(apk,readelf,aapt,variant,work,lab) {
   assert.equal(await sha(apk),apkSha256,"APK changed during verification");
   return {apk:basename(apk),apkSha256,variant,versionCode:pkg[2],versionName:pkg[3],abi,
     runtimeSha256:digest,custodySha256:await sha(consumer),needed,enrollmentAsset,
-    installed:false,deviceApprovalVerified:false};
+    labInputs,installed:false,deviceApprovalVerified:false};
 }
 
 async function main([input,original,ndk,tools,variant,...rest]) {
-  assert(input && original && ndk && tools && (["debug","release"].includes(variant) && !rest.length || variant==="custodyLab" && rest.length===1 && rest[0]),
-    "Expected APK or output directory, Core shared library, NDK, build-tools, debug|release");
+  assert(input && original && ndk && tools && (["debug","release"].includes(variant) && !rest.length || variant==="custodyLab" && rest.length===5 && rest.every(Boolean)),
+    "Expected APK or output directory, Core shared library, NDK, build-tools, debug|release|custodyLab [staging config configSHA256 leafDER leafSHA256]");
   assert(lstatSync(original).isFile()&&basename(original)===runtime);
   assert.equal(await sha(original),digest,"Core input does not match the pinned Android runtime");
   const prebuilt = process.platform==="darwin"?"darwin-x86_64":"linux-x86_64";
@@ -167,7 +171,7 @@ async function main([input,original,ndk,tools,variant,...rest]) {
   const snapshots = [];
   for(const apk of packages(resolve(input))){
     const work = mkdtempSync(join(tmpdir(),"ynx-apk-runtime-"));
-    try { snapshots.push(await check(apk,readelf,join(tools,"aapt"),variant,work,rest[0])); }
+    try { snapshots.push(await check(apk,readelf,join(tools,"aapt"),variant,work,...rest)); }
     finally { rmSync(work,{recursive:true,force:true}); }
   }
   assert.equal(await sha(original),digest,"Core input changed during verification");

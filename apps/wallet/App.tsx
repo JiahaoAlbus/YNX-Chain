@@ -141,10 +141,13 @@ const setupInterrupted=Symbol("setup-interrupted");
 const observerQA=walletApplicationId==="com.ynxweb4.wallet.observer";
 // Custody commissioning must never fall back to the legacy sending or
 // approval routes. The actual enrollment and local original picker stay live.
-const custodyLab=walletApplicationId==="com.ynxweb4.wallet"&&nativeApplicationVersion==="1.0.37-testnet-preview-custody-lab";
+// A lab update with a mismatched JS bundle must still stay out of the
+// sending routes. Only the matched build can request a ledger observation.
+const custodyLab=Platform.OS==="android"&&walletApplicationId==="com.ynxweb4.wallet"&&
+  nativeApplicationVersion?.endsWith("-testnet-preview-custody-lab")===true;
 const custodyPreview=Platform.OS==="android"&&walletApplicationId==="com.ynxweb4.wallet"&&
   (custodyLab||nativeApplicationVersion==null||nativeApplicationVersion.endsWith("-testnet-preview-custody"));
-const registeredNetwork=()=>custodyPreview&&!custodyLab?selectedTransferNetwork():null;
+const registeredNetwork=()=>custodyPreview&&!custodyLab&&nativeApplicationVersion!=null?selectedTransferNetwork():null;
 const offlineQA=observerQA||custodyPreview||walletApplicationId==="com.ynxweb4.wallet.offline";
 function WalletApp(){
   const [reducedMotion,setReducedMotion]=useState(false);
@@ -411,8 +414,8 @@ function DeviceApprovalCheck({locale,firstLaunch=false}:{locale:WalletLocale;fir
     });
     return ()=>{revision.current++;sub.remove()};
   },[]);
-  const setup=NativeModules.YNXApprovalSetup;
-  if(!custodyPreview||custodyLab||typeof setup?.inspectDevice!=="function")return null;
+  const setup=custodyLab?NativeModules.YNXApprovalInspection:NativeModules.YNXApprovalSetup;
+  if(!custodyPreview||typeof setup?.inspectDevice!=="function")return null;
   const zh=locale.startsWith("zh");
   async function inspect(){
     if(checking||AppState.currentState!=="active")return;
@@ -424,7 +427,7 @@ function DeviceApprovalCheck({locale,firstLaunch=false}:{locale:WalletLocale;fir
     setChecking(false);
     if(AppState.currentState!=="active")return;
     const details=explainInstallation(facts,zh);
-    const offer=firstLaunch&&setup.available===true&&typeof setup.openRequest==="function"&&canOfferInstallationRequest(facts);
+    const offer=!custodyLab&&firstLaunch&&setup.available===true&&typeof setup.openRequest==="function"&&canOfferInstallationRequest(facts);
     Alert.alert(zh?"交易审批条件":"Transfer approval requirements",explainDeviceCheck(facts,zh),
       details?[
         ...(offer?[{text:zh?"设备请求":"Device request",onPress:()=>{
@@ -553,8 +556,8 @@ function Dashboard({localCode,pickCode,clearCode,openSettings,locale,manifest,se
         <InfoCard title={translate(locale,"accountSafety")} body={walletCopy(locale,selected.backupConfirmed?"Offline backup confirmed. System biometrics protect unlock, authorization, recovery viewing and deletion.":"Backup is not confirmed. Do not receive assets until the recovery key is stored offline.")}/>
         <NativeCustodyStatus locale={locale}/><DeviceApprovalCheck locale={locale}/>
         {custodyPreview&&!custodyLab?<LocalPermissions key={selected.account} account={selected.account} locale={locale}/>:null}
-        {(!offlineQA||custodyPreview&&!custodyLab)?<LocalReviewHistory key={selected.account+"-requests"} account={selected.account} locale={locale}/>:null}
-        {Platform.OS==="android" && NativeModules.YNXApprovalSetup?.available===true
+        {(!offlineQA||custodyPreview)?<LocalReviewHistory key={selected.account+"-requests"} account={selected.account} locale={locale}/>:null}
+        {!custodyLab && Platform.OS==="android" && NativeModules.YNXApprovalSetup?.available===true
           ? <SecondaryButton label={locale==="zh-Hans"?"准备设备审批证明":"Prepare device approval proof"}
               onPress={()=>void NativeModules.YNXApprovalSetup.open().catch(()=>Alert.alert(
                 locale==="zh-Hans"?"无法打开设备证明，请检查签发请求。":"Cannot open device proof. Check the enrollment request."
@@ -762,7 +765,9 @@ function LedgerObservation({account,locale}:{account:string;locale:WalletLocale}
   const operations=useWalletOperations(),scope=useOperationScope(true,account);
   const [state,setState]=useState<ObservationState>("idle");
   const transport=NativeModules.YNXIsolatedLedger?.transport;
-  const admitted=["direct","observer","tlsLab","tlsDevice"].includes(transport);
+  const admitted=custodyLab?
+    nativeApplicationVersion==="1.0.55-testnet-preview-custody-lab"&&transport==="tlsLab":
+    observerQA&&["direct","observer","tlsLab","tlsDevice"].includes(transport);
   const secure=transport==="tlsLab"||transport==="tlsDevice";
   const busy=useRef(false);
   useEffect(()=>operations.subscribe(()=>{busy.current=false;setState("idle")}),[operations]);

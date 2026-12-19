@@ -28,7 +28,13 @@ internal class EnrollmentStore private constructor(
     companion object {
         private val guard = Any()
         private fun requirePackage(ctx: Context) {
-            check(Build.VERSION.SDK_INT >= 28 && BuildConfig.BUILD_TYPE == "release")
+            check(BuildConfig.BUILD_TYPE == "release")
+            requireInspectionPackage(ctx)
+        }
+
+        private fun requireInspectionPackage(ctx: Context) {
+            check(Build.VERSION.SDK_INT >= 28 &&
+                (BuildConfig.BUILD_TYPE == "release" || BuildConfig.BUILD_TYPE == "custodyLab"))
             check(ctx.packageName == "com.ynxweb4.wallet")
             check(ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0)
         }
@@ -39,7 +45,7 @@ internal class EnrollmentStore private constructor(
 
         @Suppress("DEPRECATION")
         fun installation(ctx: Context): Installation {
-            requirePackage(ctx)
+            requireInspectionPackage(ctx)
             val pkg = ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
             val signer = checkNotNull(pkg.signingInfo).apkContentsSigners.single().toByteArray()
             check(pkg.longVersionCode > 0 && signer.isNotEmpty())
@@ -83,7 +89,7 @@ internal class EnrollmentStore private constructor(
         // This projection is not a result lookup or an enrollment decision.
         fun recordPresence(ctx: Context): String = synchronized(guard) {
             try {
-                requirePackage(ctx)
+                requireInspectionPackage(ctx)
                 val directory = ctx.noBackupFilesDir
                 val root = Os.lstat(directory.path)
                 check(OsConstants.S_ISDIR(root.st_mode) && root.st_uid == ctx.applicationInfo.uid)

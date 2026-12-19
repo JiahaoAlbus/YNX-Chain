@@ -7,13 +7,14 @@ import {labCopy} from "./i18n/ledgerLabCopy";
 
 const read=(path:string)=>readFileSync(new URL("../"+path,import.meta.url),"utf8");
 
-function render(transport:string|undefined,state:unknown="idle"){
+function render(transport:string|undefined,state:unknown="idle",nativeApplicationVersion?:string){
   const source=read("App.tsx");
   const component=source.slice(source.indexOf("function LedgerObservation("),source.indexOf("function NativeCustodyStatus("));
   const compiled=ts.transpileModule(component,{fileName:"App.tsx",compilerOptions:{
     target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None,jsx:ts.JsxEmit.React,
   }}).outputText;
   const scope={
+    observerQA:nativeApplicationVersion===undefined,custodyLab:nativeApplicationVersion!==undefined,nativeApplicationVersion,
     NativeModules:{YNXIsolatedLedger:transport===undefined?undefined:{transport}},labCopy,
     useWalletOperations:()=>({}),useOperationScope:()=>({}),useState:()=>[state,()=>{}],
     useEffect:()=>{},useRef:()=>({current:false}),
@@ -62,4 +63,15 @@ test("secure build does not enroll a device from the lab or allow arbitrary redi
   const manifest=read("android/app/src/secure/AndroidManifest.xml");
   assert.match(manifest,/android:allowBackup="false"/);
   assert.doesNotMatch(manifest,/BROWSABLE|VIEW/);
+});
+
+test("custody lab requires both the matching installed version and its dedicated HTTPS transport",()=>{
+  const current="1.0.55-testnet-preview-custody-lab";
+  assert.match(render("tlsLab","idle",current),/Read balance and nonce/);
+  for(const [transport,version] of [["tlsLab","1.0.37-testnet-preview-custody-lab"],
+    ...["tlsDevice","tlsUnavailable","direct","observer",undefined].map(t=>[t,current])] as const){
+    const result=render(transport,{balance:"6789",nonce:"9",height:"13"},version);
+    assert.match(result,/No approved ledger/);
+    assert.doesNotMatch(result,/6789|button|certificate verified/);
+  }
 });

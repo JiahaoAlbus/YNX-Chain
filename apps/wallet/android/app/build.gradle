@@ -213,8 +213,8 @@ android {
         }
         if (variant.buildType.name == "custodyLab") {
             variant.outputs.each { output ->
-                output.versionCodeOverride = 43
-                output.versionNameOverride = "1.0.37-testnet-preview-custody-lab"
+                output.versionCodeOverride = 61
+                output.versionNameOverride = "1.0.55-testnet-preview-custody-lab"
             }
         }
         if (variant.buildType.name == "secure") {
@@ -303,7 +303,11 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
         doFirst {
             commandLine "node", "scripts/check-custody-runtime-apk.mjs",
                 apkDir.get().asFile.absolutePath, runtime, ndk, tools, kind
-            if (kind == "custodyLab") args layout.buildDirectory.dir("generated/custodyLabLedger").get().asFile.absolutePath
+            if (kind == "custodyLab") {
+                args layout.buildDirectory.dir("generated/custodyLabLedger").get().asFile.absolutePath,
+                    project.findProperty("ynxLabConfig") ?: "", project.findProperty("ynxLabConfigSha256") ?: "",
+                    project.findProperty("ynxEmulatorLeaf") ?: "", project.findProperty("ynxEmulatorLeafSha256") ?: ""
+            }
         }
     }
     tasks.matching { it.name == "package${suffix}" }.configureEach { finalizedBy checkRuntime }
@@ -325,6 +329,12 @@ tasks.matching { it.name == "preDirectBuild" }.configureEach { dependsOn prepare
 
 def stageCustodyLabReader = tasks.register("stageCustodyLabReader", Sync) {
     from("src/observerCommon/java") { include "**/LedgerObserver.kt" }
+    // Reuse the read-only device checks. The enrollment activity and
+    // launch methods are not members of this source set.
+    from("src/withCustody/java") {
+        include "**/ApprovalReadiness.kt", "**/EnrollmentStore.kt", "**/EnrollmentRequest.kt",
+            "**/DeviceChallenge.kt", "**/IssuerChallenge.kt"
+    }
     into layout.buildDirectory.dir("generated/custodyLabReader")
 }
 def prepareCustodyLab = tasks.register("prepareCustodyLab", Exec) {

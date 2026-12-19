@@ -30,43 +30,8 @@ internal class ApprovalSetup(private val ctx: ReactApplicationContext) : ReactCo
     override fun getName() = "YNXApprovalSetup"
     override fun getConstants(): MutableMap<String, Any> =
         mutableMapOf("available" to runCatching { EnrollmentStore.open(ctx) }.isSuccess)
-    private val inspecting = java.util.concurrent.atomic.AtomicBoolean()
-    @ReactMethod fun inspectDevice(promise: Promise) {
-        ctx.runOnUiQueueThread {
-            if (!inspecting.compareAndSet(false, true)) {
-                promise.reject("DEVICE_CHECK_BUSY", "A check is already in progress")
-                return@runOnUiQueueThread
-            }
-            fun failed() {
-                inspecting.set(false)
-                promise.reject("DEVICE_CHECK_UNAVAILABLE", "Bring Wallet to the foreground and check again")
-            }
-            try {
-                val host = checkNotNull(ctx.currentActivity)
-                fun active() = ctx.currentActivity === host && ctx.lifecycleState == LifecycleState.RESUMED &&
-                    host.hasWindowFocus() && !host.isFinishing && !host.isDestroyed
-                check(active())
-                val expected = runCatching { EnrollmentStore.installation(host) }.getOrNull()
-                val owner = host.applicationContext
-                // Stream off the UI thread. A split APK, partial read or
-                // replacement must never be shown as the full reviewed APK.
-                Thread {
-                    val hash = expected?.let { runCatching { EnrollmentStore.apkHash(owner, it) }.getOrNull() }
-                    ctx.runOnUiQueueThread {
-                        try {
-                            check(active())
-                            val result = approvalReadiness(host)
-                            if (hash != null && expected == EnrollmentStore.installation(host))
-                                result.putString("apkSha256", hash)
-                            check(active())
-                            inspecting.set(false)
-                            promise.resolve(result)
-                        } catch (_: Exception) { failed() }
-                    }
-                }.start()
-            } catch (_: Exception) { failed() }
-        }
-    }
+    private val inspection = ApprovalInspection(ctx)
+    @ReactMethod fun inspectDevice(promise: Promise) = inspection.inspectDevice(promise)
 
     @ReactMethod fun open(promise: Promise) = launch(false, promise)
     @ReactMethod fun openRequest(promise: Promise) = launch(true, promise)

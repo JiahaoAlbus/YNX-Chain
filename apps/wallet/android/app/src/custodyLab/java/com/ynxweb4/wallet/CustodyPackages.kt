@@ -1,7 +1,10 @@
 package com.ynxweb4.wallet
 
 import com.facebook.react.BaseReactPackage
+import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.module.model.ReactModuleInfo
 import com.facebook.react.module.model.ReactModuleInfoProvider
 
@@ -10,10 +13,25 @@ internal fun registerCustody(packages: MutableList<com.facebook.react.ReactPacka
     packages.add(com.ynx.wallet.pq.YNXPQCustodyPackage())
     packages.add(object : BaseReactPackage() {
         override fun getModule(name: String, reactContext: ReactApplicationContext) =
-            if (name == LedgerObserver.NAME) LedgerObserver(reactContext) else null
+            when (name) {
+                LedgerObserver.NAME -> LedgerObserver(reactContext)
+                LabInspection.NAME -> LabInspection(reactContext)
+                else -> null
+            }
         override fun getReactModuleInfoProvider() = ReactModuleInfoProvider {
-            val name = LedgerObserver.NAME
-            mapOf(name to ReactModuleInfo(name, LedgerObserver::class.java.name, false, false, false, false))
+            mapOf(
+                LedgerObserver.NAME to ReactModuleInfo(LedgerObserver.NAME,
+                    LedgerObserver::class.java.name, false, false, false, false),
+                LabInspection.NAME to ReactModuleInfo(LabInspection.NAME,
+                    LabInspection::class.java.name, false, false, false, false)
+            )
         }
     })
+}
+
+internal class LabInspection(ctx: ReactApplicationContext) : ReactContextBaseJavaModule(ctx) {
+    companion object { const val NAME = "YNXApprovalInspection" }
+    private val inspection = ApprovalInspection(ctx)
+    override fun getName() = NAME
+    @ReactMethod fun inspectDevice(promise: Promise) = inspection.inspectDevice(promise)
 }
