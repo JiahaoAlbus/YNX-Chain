@@ -937,6 +937,7 @@ function LedgerObservation({account,locale}:{account:string;locale:WalletLocale}
     observerQA&&["direct","observer","tlsLab","tlsDevice"].includes(transport);
   const secure=transport==="tlsLab"||transport==="tlsDevice"||transport==="tlsPhoneLab";
   const busy=useRef(false),mounted=useRef(false);
+  useEffect(()=>observations.watchDashboardRead(account,setWorking),[account]);
   useEffect(()=>{
     mounted.current=true;
     const clear=()=>{scope.cancel();setState("idle")};
@@ -976,7 +977,9 @@ function LedgerObservation({account,locale}:{account:string;locale:WalletLocale}
     if(!current()||busy.current)return;
     let lease:WalletOperationLease;
     try{lease=scope.begin({account,ttlMs:ISOLATED_PREVIEW_MS})}catch{return}
-    busy.current=true;setWorking(true);
+    const finishRead=observations.beginDashboardRead(account);
+    if(!finishRead){lease.finish();return}
+    busy.current=true;
     const window=new LabReadWindow(ISOLATED_PREVIEW_MS,Date.now,()=>performance.now());
     const request={account,generation,bridge,transport,mode,window};
     const ready=()=>current()&&lease.isCurrent()&&window.remaining()>0;
@@ -991,8 +994,7 @@ function LedgerObservation({account,locale}:{account:string;locale:WalletLocale}
       if(lease.ownsScope()&&mounted.current)setState(!ready()?"expired":code==="LAB_TLS"?"tlsRejected":code==="LAB_RUNTIME"?"runtime":code==="LAB_TIMEOUT"?"timeout":code==="LAB_UNAVAILABLE"?"disconnected":"invalid");
     }finally{
       // Revoking the lease or timing out is not physical cancellation.
-      lease.finish();busy.current=false;
-      if(mounted.current)setWorking(false);
+      lease.finish();busy.current=false;finishRead();
     }
   };
   if(!admitted)return <View>

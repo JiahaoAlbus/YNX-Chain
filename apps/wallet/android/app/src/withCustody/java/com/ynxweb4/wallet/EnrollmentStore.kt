@@ -221,6 +221,37 @@ internal class EnrollmentStore private constructor(
         } finally { Os.close(fd) }
     }
 
+    // Only shown in the native, user-initiated original request inquiry.
+    // Measure the current Android application root, never any role, slot,
+    // credential, directory listing or path received from another process.
+    private fun installationLocation(requestHash: String, file: StructStat): String {
+        val app = ctx.applicationContext
+        val uid = Os.geteuid()
+        val gid = Os.getegid()
+        fun root(): File {
+            requirePackage(app)
+            check(!app.isDeviceProtectedStorage && app.applicationInfo.uid == uid &&
+                uid == Os.geteuid() && gid == Os.getegid() && installation(app) == Installation(version, signer))
+            return app.dataDir.also { check(it.isAbsolute && it == ctx.noBackupFilesDir.parentFile) }
+        }
+        fun identity(st: StructStat): EnrollmentLocation {
+            check(OsConstants.S_ISDIR(st.st_mode) && st.st_mode and 0xfff == 0x1c0 &&
+                st.st_uid == uid && st.st_nlink > 0)
+            return EnrollmentLocation(st.st_dev, st.st_ino, st.st_uid, st.st_gid, uid, gid)
+        }
+        val path = root()
+        val named = identity(Os.lstat(path.path))
+        val fd = Os.open(path.path, OsConstants.O_RDONLY or OsConstants.O_NONBLOCK or
+            OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 0)
+        try {
+            check(identity(Os.fstat(fd)) == named)
+            check(fingerprint(readForComparison(file)) == requestHash)
+            val comparison = named.binding(requestHash)
+            check(root() == path && named == identity(Os.lstat(path.path)) && named == identity(Os.fstat(fd)))
+            return comparison
+        } finally { Os.close(fd) }
+    }
+
     // Read-only even if key creation previously stopped mid-claim. The
     // request must still match this signer, issuer and an installed build.
     // Never return a ticket, key, raw request or enrollment state here.
@@ -229,9 +260,16 @@ internal class EnrollmentStore private constructor(
         val bytes = originalRequest(true)
         val original = EnrollmentRequest.read(checkNotNull(issuer), version, signer, bytes)
         val query = try { original.inquiry(readApkRecord()) } catch (_: Exception) { original.inquiry() }
-        check(originalRequest(true).contentEquals(bytes))
+        val location = try {
+            val binding = installationLocation(original.hash, file)
+            "\n\n当前安装与原申请的核对码 / Current installation and request\n$binding" +
+                "\n仅供核对，不代表设备已登记。\nFor comparison only. Not proof of registration."
+        } catch (_: Exception) {
+            "\n\n无法核对当前位置。请保留原申请。\nInstallation check unavailable. Keep the original request."
+        }
+        check(readForComparison(file).contentEquals(bytes))
         check(file.same(requestIdentity()))
-        RequestInquiry(query, original, file)
+        RequestInquiry(query + location, original, file)
     }
 
     fun exportRequest(expected: String?, requireCreationDevice: () -> Unit): ByteArray = synchronized(guard) {

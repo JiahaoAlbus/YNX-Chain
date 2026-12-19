@@ -29,7 +29,7 @@ internal object LabTransport {
     const val variant = "deviceLab"
     private val admitted = BuildConfig.APPLICATION_ID == "com.ynxweb4.wallet" &&
         BuildConfig.BUILD_TYPE == variant && !BuildConfig.DEBUG &&
-        BuildConfig.VERSION_CODE == 85 && BuildConfig.VERSION_NAME == "1.0.79-testnet-preview-device-lab" &&
+        BuildConfig.VERSION_CODE == 87 && BuildConfig.VERSION_NAME == "1.0.81-testnet-preview-device-lab" &&
         Build.HARDWARE !in setOf("ranchu", "goldfish")
     val presentation get() = if (admitted) "tlsPhoneLab" else "tlsUnavailable"
     private external fun hasRuntime(): Boolean

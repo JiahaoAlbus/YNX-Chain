@@ -35,3 +35,17 @@ test("check stays on the same release, app-owned request and Android internal-st
   assert.match(comparison,/before\.same\(Os\.fstat\(fd\)\)[^]*open\(\)\.use \{ second/);
   assert.doesNotMatch(source+comparison,forbidden);
 });
+
+test("installation comparison remains native, foreground and bound to the original request",()=>{
+  const source=store.slice(store.indexOf("private fun installationLocation"),store.indexOf("fun exportRequest("));
+  assert.match(source,/requirePackage\(app\)[^]*!app\.isDeviceProtectedStorage[^]*app\.applicationInfo\.uid == uid/);
+  assert.match(source,/installation\(app\) == Installation\(version, signer\)[^]*app\.dataDir/);
+  assert.match(source,/OsConstants\.S_ISDIR[^]*st_mode and 0xfff == 0x1c0[^]*st_uid == uid/);
+  assert.match(source,/identity\(Os\.lstat\(path\.path\)\)[^]*OsConstants\.O_NOFOLLOW[^]*identity\(Os\.fstat\(fd\)\) == named/);
+  assert.match(source,/fingerprint\(readForComparison\(file\)\) == requestHash[^]*named\.binding\(requestHash\)[^]*named == identity\(Os\.lstat\(path\.path\)\)[^]*named == identity\(Os\.fstat\(fd\)\)/);
+  assert.match(source,/installationLocation\(original\.hash, file\)[^]*readForComparison\(file\)\.contentEquals\(bytes\)[^]*RequestInquiry\(query \+ location/);
+  assert.doesNotMatch(source,forbidden);
+  assert.doesNotMatch(source,/listFiles|mkdir|\.renameTo\(|\.delete\(|Intent\(|@ReactMethod/);
+  assert.equal(activity.match(/store\.originalInquiry\(\)/g)?.length,1);
+  assert.match(activity,/store\.originalInquiry\(\)[^]*epoch != start \|\| !hasWindowFocus\(\)[^]*show\(original\.summary/);
+});

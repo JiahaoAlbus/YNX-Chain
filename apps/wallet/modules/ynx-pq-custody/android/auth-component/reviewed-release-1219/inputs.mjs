@@ -171,7 +171,7 @@ export function compareManifest(record,expected){
 // Match archived public inputs only. The unkeyed comparison from EvidenceReview
 // cannot stand in for the independent decision or a live Source. Never copy
 // these lines, reviewer/operation references or APK details into the C++ table.
-export function compareDeviceHandoff(plan,device,lines,receipt){
+export function compareDeviceHandoff(plan,device,lines,receipt,expectedRequest){
   check(device&&digest(device.acceptedEvidenceSHA256)===plan.evidenceSHA256,'ACCEPTED_EVIDENCE');
   const comparison=sha(Buffer.concat([Buffer.from('YNX2-EVIDENCE-COMPARISON/v1\n'),lines]));
   check(comparison===digest(device.comparisonSHA256)&&comparison!==plan.evidenceSHA256,'DEVICE_COMPARISON');
@@ -185,7 +185,8 @@ export function compareDeviceHandoff(plan,device,lines,receipt){
     return values;
   }
   const [level,build,signer,issuer,reviewer,deployment]=line(0,'YNX2-RELEASE',6);
-  line(1,'YNX2-ORIGINAL',3).forEach(digest);
+  const [, ,request]=line(1,'YNX2-ORIGINAL',3).map(digest);
+  if(expectedRequest!==undefined)check(digest(expectedRequest)===request,'DEVICE_REQUEST');
   const evidence=line(2,'YNX2-EVIDENCE',5).map(digest);
   const [approval,floor]=line(3,'YNX2-AUTH-COMPARE',2);
   check(['2','3'].includes(level)&&['1','2','3'].includes(floor)&&
@@ -214,11 +215,11 @@ export function compareDeviceHandoff(plan,device,lines,receipt){
   return Object.freeze({issuer,minimum});
 }
 
-function reviewedDevice(plan){
+function reviewedDevice(plan,expectedRequest){
   const {path,device}=reviewedBuild;
   check(device,'NO_REVIEWED_DEVICE_HANDOFF');
   return compareDeviceHandoff(plan,device,read(path+'.device-pins',2048,true),
-    read(path+'.enrollment-record',65536,true));
+    read(path+'.enrollment-record',65536,true),expectedRequest);
 }
 
 // Only a separately reviewed toolchain may consume a protected row file.
@@ -267,18 +268,21 @@ export function openReviewedBuild(){
   check(reviewedBuild,'NO_INDEPENDENT_AUTH_ROOT_RELEASE');
   const started=Date.now(),tick=performance.now();
   const {path,manifestSHA256,headerSHA256}=reviewedBuild;
-  const load=()=>{
+  const load=expectedRequest=>{
     const raw=read(path,512*1024,true);
     const comparison=compareManifest(raw,manifestSHA256);
     check(comparison.headerSHA256===digest(headerSHA256),'HEADER_PIN');
     const p=validate(raw);
-    const device=reviewedDevice(p);
+    const device=reviewedDevice(p,expectedRequest);
     const now=Date.now();
     check(started>=p.from*1000&&now>=started&&Math.max(now,started+performance.now()-tick)<p.until*1000,'RELEASE_EXPIRED');
     return {p,comparison,device};
   };
   const {p,comparison,device}=load();
   return {comparison:Object.freeze(comparison),header:header(p),checkCompiler,recheck(){load();},
+    // Re-open the same protected decision. No account, operation, request
+    // bytes or device identity leave the owner during a location comparison.
+    checkInstallationRequest(hash){load(digest(hash));},
     checkTarget({variant,build,signer,issuerAsset}){
       check(variant==='release'&&String(build)===p.build&&signer===p.signer,'RELEASE_TARGET');
       const asset=read(issuerAsset,256);

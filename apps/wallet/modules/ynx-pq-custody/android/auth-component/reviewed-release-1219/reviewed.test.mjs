@@ -103,6 +103,11 @@ test('the prior enrollment and independent evidence comparison bind the reviewed
   assert.equal(typeof compareDeviceHandoff,'function');
   const comparison=compareDeviceHandoff(p,independent,pins,receipt);
   assert.deepEqual(comparison,{issuer,minimum});
+  assert.deepEqual(compareDeviceHandoff(p,independent,pins,receipt,h('request')),comparison);
+  for(const wrong of [h('op'),h('account'),h('other request'),h('apk')]){
+    assert.throws(()=>compareDeviceHandoff(p,independent,pins,receipt,wrong),/DEVICE_REQUEST/);
+  }
+  assert.throws(()=>compareDeviceHandoff(p,independent,pins,receipt,'0'.repeat(64)),/DIGEST/);
   for(const change of [{build:'100'},{build:'99'},{signer:h('new')},{issuerAssetSHA256:h('unexpected')},
     {androidApprovalSpkiSHA256:h('other')},{minimumProtection:3},{deployment:h('offline')},
     {evidenceSHA256:h('other approval')}]){

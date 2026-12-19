@@ -83,6 +83,28 @@ export class LabReadWindow {
 export class LabObservations {
   // In-process rollback check only. Never cache the observed balance or nonce.
   private highest?:Pick<Snapshot,"pins"|"height"|"appHash">;
+  // The dashboard remounts on an account change. A cancelled screen lease
+  // cannot release a native read. Share only occupancy, never its result.
+  private readonly dashboardReads=new Map<string,()=>void>();
+  private readonly dashboardListeners=new Set<(account:string,busy:boolean)=>void>();
+  watchDashboardRead(account:string,update:(busy:boolean)=>void){
+    const listener=(owner:string,busy:boolean)=>{if(owner===account)update(busy)};
+    this.dashboardListeners.add(listener);
+    update(this.dashboardReads.has(account));
+    return ()=>{this.dashboardListeners.delete(listener)};
+  }
+  beginDashboardRead(account:string){
+    if(this.dashboardReads.has(account))return null;
+    const finish=()=>{
+      if(this.dashboardReads.get(account)!==finish)return;
+      this.dashboardReads.delete(account);
+      for(const listener of this.dashboardListeners)listener(account,false);
+    };
+    this.dashboardReads.set(account,finish);
+    for(const listener of this.dashboardListeners)listener(account,true);
+    return finish;
+  }
+
   async read(bridge:LabBridge,lease:WalletOperationLease,isCurrent:()=>boolean=()=>true){
     lease.assert();
     if(!lease.account)invalid();

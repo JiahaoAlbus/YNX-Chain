@@ -269,14 +269,14 @@ android {
         }
         if (variant.buildType.name == "deviceLab") {
             variant.outputs.each { output ->
-                output.versionCodeOverride = 85
-                output.versionNameOverride = "1.0.79-testnet-preview-device-lab"
+                output.versionCodeOverride = 87
+                output.versionNameOverride = "1.0.81-testnet-preview-device-lab"
             }
         }
         if (variant.buildType.name == "custodyLab") {
             variant.outputs.each { output ->
-                output.versionCodeOverride = 84
-                output.versionNameOverride = "1.0.78-testnet-preview-custody-lab"
+                output.versionCodeOverride = 86
+                output.versionNameOverride = "1.0.80-testnet-preview-custody-lab"
             }
         }
         if (variant.buildType.name == "secure") {
@@ -478,7 +478,7 @@ def stageCustodyLabReader = tasks.register("stageCustodyLabReader", Sync) {
     // launch methods are not members of this source set.
     from("src/withCustody/java") {
         include "**/ApprovalReadiness.kt", "**/EnrollmentStore.kt", "**/EnrollmentRequest.kt",
-            "**/DeviceChallenge.kt", "**/IssuerChallenge.kt"
+            "**/EnrollmentLocation.kt", "**/DeviceChallenge.kt", "**/IssuerChallenge.kt"
     }
     into layout.buildDirectory.dir("generated/custodyLabReader")
 }

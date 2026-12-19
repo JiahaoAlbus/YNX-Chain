@@ -5,6 +5,22 @@ import ts from "typescript";
 
 const read = path => readFileSync(new URL("../../"+path,import.meta.url),"utf8");
 const app = read("App.tsx");
+
+test("both inspection builds include the original location verifier, without enrollment UI", () => {
+  const gradle=read("android/app/build.gradle");
+  const stage=block(gradle,"def stageCustodyLabReader =", "def prepareDeviceLedger =");
+  for(const kind of ["custodyLab","deviceLab"]) {
+    assert(gradle.includes(kind+'.java.srcDir layout.buildDirectory.dir(\'generated/custodyLabReader\')'));
+  }
+  const inputs=Array.from(stage.matchAll(/"\*\*\/([A-Za-z]+\.kt)"/g), match=>match[1]);
+  assert.deepEqual(inputs.sort(),[
+    "ApprovalReadiness.kt","DeviceChallenge.kt","EnrollmentLocation.kt","EnrollmentRequest.kt",
+    "EnrollmentStore.kt","IssuerChallenge.kt","LedgerObserver.kt"
+  ]);
+  const location=read("android/app/src/withCustody/java/com/ynxweb4/wallet/EnrollmentLocation.kt");
+  assert.match(location,/fun binding\(originalHash: String\)/);
+  assert.doesNotMatch(location,/android\.app\.|startActivity|\.openRequest\(|\.exportRequest\(/);
+});
 const block = (source,start,end) => {
   const left = source.indexOf(start);
   const right = source.indexOf(end,left+start.length);
@@ -36,7 +52,7 @@ function render(version,modules){
   const button = entry.DeviceApprovalCheck({firstLaunch:true,locale:"en"});
   return {...entry,button,alerts,background:()=>change("background")};
 }
-const lab="1.0.78-testnet-preview-custody-lab";
+const lab="1.0.80-testnet-preview-custody-lab";
 const settle = ()=>new Promise(resolve=>setImmediate(resolve));
 
 test("lab never selects the release enrollment module, including stale or unavailable metadata",async()=>{

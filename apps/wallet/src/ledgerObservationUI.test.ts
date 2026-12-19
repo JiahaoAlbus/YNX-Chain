@@ -15,10 +15,10 @@ const component=app.slice(app.indexOf("function LedgerObservation("),app.indexOf
 const code=ts.transpileModule(component,{fileName:"App.tsx",compilerOptions:{
   target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None,jsx:ts.JsxEmit.React}}).outputText;
 const settle=()=>new Promise<void>(resolve=>setImmediate(resolve));
-function wire(absent=false,height="7"){
+function wire(absent=false,height="7",owner=evmAddressFromYNX(a)){
   const nativeGenesisHash="a".repeat(64),cometGenesisSHA256="b".repeat(64),migrationStateHash="c".repeat(64);
   return {pins:nativeGenesisHash+cometGenesisSHA256+migrationStateHash,
-    value:{owner:evmAddressFromYNX(a),...(absent?{absent:true,balance:null,nonce:null}:{balance:"9223372036854775807",nonce:"937"}),
+    value:{owner,...(absent?{absent:true,balance:null,nonce:null}:{balance:"9223372036854775807",nonce:"937"}),
       identity:{version:"ynx-pq-wallet-identity-v1",source:"configured-abci-bootstrap",recordsView:"committed",
       hashAlgorithm:"sha256",nativeChainId:"6423",nativeGenesisHash,cometChainId:"ynx_6423-1",cometGenesisSHA256,
       migrationStateHash,migrationHeight:"1",initialHeight:"2",currentStateHeight:height,currentStateAppHash:"d".repeat(64)}}};
@@ -31,12 +31,12 @@ function fixture(phone=false,locale="en"){
   life.setAccount(a);
   const unlock=()=>{const lease=life.scope().begin({requireUnlocked:false});life.unlock(lease);lease.finish()};
   unlock();
-  const scope=life.scope();
+  let scope=life.scope();
   life.subscribe(()=>scope.cancel());
-  let resolve!:(value:unknown)=>void,reject!:(err:unknown)=>void;
+  const pending:Array<{owner:string;resolve:(value:unknown)=>void;reject:(err:unknown)=>void}>=[];
   const bridge={transport:phone?"tlsPhoneLab":"tlsLab",buildType:phone?"deviceLab":"custodyLab",
-    observe:(owner:string)=>{assert.equal(owner,evmAddressFromYNX(a));calls++;
-      return new Promise((finish,fail)=>{resolve=finish;reject=fail})}};
+    observe:(owner:string)=>{assert.equal(owner,evmAddressFromYNX(life.selectedAccount()!));calls++;
+      return new Promise<unknown>((resolve,reject)=>pending.push({owner,resolve,reject}))}};
   const props={account:a,locale},NativeModules={YNXIsolatedLedger:bridge};
   const slots:any[]=[],effects:Array<()=>void>=[],timers=new Set<()=>void>();
   const listeners=new Set<(state:string)=>void>();
@@ -45,8 +45,8 @@ function fixture(phone=false,locale="en"){
   const context={...ledger,ISOLATED_PREVIEW_MS,phoneLabNotice,labCopy,labFreshness,isolatedLab:true,observerQA:false,deviceLab:phone,
     useWalletOperations:()=>life,useOperationScope:()=>scope,observations:new ledger.LabObservations(),NativeModules,AppState,
     readIsolatedLabMode:()=>admitIsolatedLab({platform:"android",applicationId:"com.ynxweb4.wallet",
-      versionName:phone?"1.0.79-testnet-preview-device-lab":"1.0.78-testnet-preview-custody-lab",
-      versionCode:phone?"85":"84",buildType:NativeModules.YNXIsolatedLedger.buildType,transport:NativeModules.YNXIsolatedLedger.transport}),
+      versionName:phone?"1.0.81-testnet-preview-device-lab":"1.0.80-testnet-preview-custody-lab",
+      versionCode:phone?"87":"86",buildType:NativeModules.YNXIsolatedLedger.buildType,transport:NativeModules.YNXIsolatedLedger.transport}),
     useState(value:unknown){const n=cursor++;slots[n]??={value};
       return [slots[n].value,(v:unknown)=>{updates.push(n);slots[n].value=typeof v==="function"?v(slots[n].value):v}]},
     useRef(value:unknown){const n=cursor++;return slots[n]??(slots[n]={current:value})},
@@ -60,17 +60,80 @@ function fixture(phone=false,locale="en"){
   const fn=new Function(...Object.keys(context),code+"\nreturn LedgerObservation;")(...Object.values(context));
   const render=()=>{cursor=0;const tree=fn(props);for(const effect of effects.splice(0))effect();return tree};
   const button=()=>render().children.find((v:any)=>v?.type==="button").props;
+  const unmount=()=>{for(const slot of slots)slot.cleanup?.();scope.cancel()};
   return {button,props,life,unlock,bridge,NativeModules,timers,listeners,updates,delays,get calls(){return calls},
-    text:()=>JSON.stringify(render()),async complete(absent=false,height="7"){resolve(wire(absent,height));await settle()},
-    async fail(code:string){reject({code});await settle()},
+    text:()=>JSON.stringify(render()),async complete(absent=false,height="7",i=pending.length-1){
+      const request=pending[i]!;request.resolve(wire(absent,height,request.owner));await settle()},
+    async fail(code:string,i=pending.length-1){pending[i]!.reject({code});await settle()},
     clock(available:boolean){clockAvailable=available},
     advance(ms:number,elapsed=ms){wall+=ms;mono+=elapsed},
     tick(){for(const timer of [...timers]){timers.delete(timer);timer()}},
     transition(state:string){AppState.currentState=state;life.setAppState(state);for(const listener of listeners)listener(state)},
-    unmount(){for(const slot of slots)slot.cleanup?.();scope.cancel()}};
+    unmount,remount(account:string){
+      // LedgerObservation is keyed by selected.account. Keep the application,
+      // transport and original physical reads, but recreate all component hooks.
+      unmount();slots.length=0;scope=life.scope();life.setAccount(account);props.account=account;render();
+    }};
 }
 
 const stale=/9223372036854775807|937|Account not recorded|HTTPS certificate verified/;
+test("keyed dashboard remount A to B to A waits for the exact original and never reuses its result",async()=>{
+  assert.match(app,/<LedgerObservation key=\{selected\.account\} account=\{selected\.account\}/);
+  const f=fixture(true);
+  const first=f.button();first.onPress();
+  f.remount(b);const other=f.button();assert.equal(other.disabled,false);other.onPress();
+  assert.equal(f.calls,2);
+  f.remount(a);
+  const returned=f.button();
+  first.onPress();other.onPress();returned.onPress();
+  assert.equal(f.calls,2);assert.equal(returned.disabled,true);
+  await f.fail("LAB_TIMEOUT",1);
+  assert.equal(f.button().disabled,true);assert.doesNotMatch(f.text(),/timed out/);
+  await f.complete(false,"100",0);
+  assert.equal(f.calls,2);assert.equal(f.button().disabled,false);assert.doesNotMatch(f.text(),stale);
+  f.button().onPress();await f.complete(false,"7");
+  assert.equal(f.calls,3);assert.match(f.text(),/9223372036854775807/);
+  f.unmount();assert.equal(f.listeners.size,0);assert.equal(f.timers.size,0);
+});
+test("keyed dashboard remount keeps B usable when the old A read fails",async()=>{
+  const f=fixture(true);
+  f.button().onPress();f.remount(b);f.button().onPress();
+  assert.equal(f.calls,2);assert.equal(f.button().disabled,true);
+  await f.fail("LAB_TLS",0);
+  assert.equal(f.button().disabled,true);assert.doesNotMatch(f.text(),/certificate/);
+  await f.complete(false,"7",1);
+  assert.match(f.text(),/9223372036854775807/);assert.equal(f.button().disabled,false);
+  f.remount(a);assert.doesNotMatch(f.text(),stale);assert.equal(f.button().disabled,false);
+  assert.equal(f.calls,2);f.unmount();
+});
+test("a synchronous bridge refusal does not strand a remounted dashboard or trigger a second read",async()=>{
+  const f=fixture(true),observe=f.bridge.observe;
+  let attempts=0;
+  f.bridge.observe=()=>{attempts++;throw Object.assign(Error(),{code:"LAB_UNAVAILABLE"})};
+  f.button().onPress();await settle();
+  assert.match(f.text(),/unavailable/i);assert.equal(attempts,1);
+  assert.equal(f.button().disabled,false);assert.equal(f.calls,0);
+  f.bridge.observe=observe;f.remount(a);
+  assert.equal(f.calls,0);assert.equal(f.button().disabled,false);
+  f.button().onPress();await f.complete();
+  assert.equal(f.calls,1);assert.match(f.text(),/9223372036854775807/);
+  f.unmount();
+});
+for(const reason of ["background","lock"]){
+  test("keyed dashboard remount after "+reason+" and expiry waits for settlement, then allows only a manual refresh",async()=>{
+    const f=fixture(true);f.button().onPress();f.text();
+    if(reason==="background"){f.transition("background");f.transition("active")}else f.life.lock();
+    f.unlock();f.remount(a);
+    f.advance(ISOLATED_PREVIEW_MS+1);f.tick();
+    f.button().onPress();assert.equal(f.calls,1);assert.equal(f.button().disabled,true);
+    await f.fail("LAB_UNAVAILABLE",0);
+    assert.equal(f.calls,1);assert.equal(f.button().disabled,false);
+    assert.doesNotMatch(f.text(),stale);assert.doesNotMatch(f.text(),/unavailable/i);
+    f.button().onPress();await f.complete();
+    assert.equal(f.calls,2);assert.match(f.text(),/9223372036854775807/);
+    f.unmount();assert.equal(f.listeners.size,0);assert.equal(f.timers.size,0);
+  });
+}
 for(const absent of [false,true])test("dashboard expires "+(absent?"unrecorded status":"balance, nonce and height")+" without a network request",async()=>{
     const f=fixture(absent);
     f.button().onPress();await f.complete(absent);
