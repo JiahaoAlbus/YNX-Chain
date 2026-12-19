@@ -40,13 +40,16 @@ if(previous){
   const fromNine=process.argv.includes('--from-build-nine');
   const fromTen=process.argv.includes('--from-build-ten');
   const fromEleven=process.argv.includes('--from-build-eleven');
+  const fromTwelve=process.argv.includes('--from-build-twelve');
+  if(fromTwelve)assert.ok(!fromNine&&!fromTen&&!fromEleven&&!process.argv.includes('--from-build-eight')&&embeddedInbox&&
+    pairRun&&compareRegistration&&intakeRun&&verifyRemoval&&reviewExport&&process.env.YNX_QA_REQUIRE_NATIVE==='1');
   if(fromEleven)assert.ok(!fromNine&&!fromTen&&embeddedInbox&&pairRun&&compareRegistration&&process.env.YNX_QA_REQUIRE_NATIVE==='1');
   if(fromTen)assert.ok(!fromNine&&reviewExport&&pairRun&&compareRegistration&&process.env.YNX_QA_REQUIRE_NATIVE==='1');
   if(fromNine)assert.ok(pairRun&&compareRegistration&&intakeRun&&process.env.YNX_QA_REQUIRE_NATIVE==='1');
   const fromEight=process.argv.includes('--from-build-eight');
   if(fromEight)assert.ok(pairRun&&compareRegistration&&verifyRemoval&&process.env.YNX_QA_REQUIRE_NATIVE==='1');
   const oldMain=path.join(previous,'Contents/Resources/apps/wallet-desktop/src/main.mjs');
-  assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(oldMain)).digest('hex'),fromEleven?'0d59819fbad35b0e68908af07543f82fcb3cfcfd8be32b70e13b5fd23a3c745b':fromTen?'52384e1f3985fd30caee3a7778bcb66ecca7a6653b9b9c6395ec08fef32c2ed3':fromNine?'ae519d67c5eb6762e8cc33582bad488e00219880956096fbbcad6bcd6edc210f':fromEight?'34f09a64e07a50e9d225582f1731e31b790d7f28d20df2b6eeb2040f21dae40a':process.env.YNX_QA_REQUIRE_NATIVE==='1'?
+  assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(oldMain)).digest('hex'),fromTwelve?'99f441aaf134faa95c28c3b0164846f6b2fd0755680f448bcd898c8f8747f7e0':fromEleven?'0d59819fbad35b0e68908af07543f82fcb3cfcfd8be32b70e13b5fd23a3c745b':fromTen?'52384e1f3985fd30caee3a7778bcb66ecca7a6653b9b9c6395ec08fef32c2ed3':fromNine?'ae519d67c5eb6762e8cc33582bad488e00219880956096fbbcad6bcd6edc210f':fromEight?'34f09a64e07a50e9d225582f1731e31b790d7f28d20df2b6eeb2040f21dae40a':process.env.YNX_QA_REQUIRE_NATIVE==='1'?
     (pairRun&&compareRegistration?'15049b007931a49bebbc82d466eae7b72d02f4704d1bb0516a450eaf00dc18a8':pairRun?'8b9a242f4f38f924296bbc2306fd4bdbc0ee33ac8c9e12ecf37ca3ac45537886':'f7821696603647e323fead3747fba7fb1e3522196175cd281891fcb4dbf18cf5'):'5a410335cee1335052a264f47975466608cbd8d75053219d742f04fb660ea7d2');
 }
 const homes=[0,1].map(()=>fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'ynx-local-account-')));
@@ -81,7 +84,7 @@ async function exercise(mode){
     const waitForWalletFocus=async()=>{
       // Renderer focus can arrive one turn before the OS window event at
       // startup. Require both on this exact window before filling anything.
-      const until=performance.now()+(intakeRun?7000:30000);
+      const until=performance.now()+30000;
       let osFocused=false,rendererFocused=false;
       const focused=()=>app.evaluate(({BrowserWindow})=>{
         const [main]=BrowserWindow.getAllWindows();
@@ -95,7 +98,7 @@ async function exercise(mode){
         rendererFocused=await page.evaluate(()=>document.hasFocus());
         if(osFocused&&rendererFocused&&await focused()){
           since??=performance.now();
-          if(performance.now()-since>=100)return;
+          if(performance.now()-since>=350)return;
         }else since=null;
         await new Promise(resolve=>setTimeout(resolve,100));
       }
@@ -268,7 +271,25 @@ async function exercise(mode){
     }
     async function selectedProposal(expected,original){
       step=mode+' dual key preparation';
-      await click('.nav-item[data-view="security"]');
+      // A prior, completed section may have lost focus and locked Wallet.
+      // Re-enter through the actual lock screen, never retry an effect.
+      const nav='.nav-item[data-view="security"]';
+      const status=()=>page.evaluate(()=>window.ynxWallet.securityStatus());
+      const resume=async()=>{
+        const before=await status();
+        assert.ok(before.locked&&before.lockReason==='focus-lost'&&!before.authenticating);
+        await waitForWalletFocus();await visible('#desktop-unlock');
+        await click('#desktop-unlock');await password(false);
+        await page.waitForFunction(()=>!document.querySelector('#lock-wallet').disabled);
+        const current=await page.evaluate(()=>window.ynxWallet.accountStatus());
+        assert.equal(current.value.ynxAccount,expected);
+        console.log('Security navigation resumed at the original account after focus lock');
+      };
+      if((await status()).locked)await resume();
+      try{await click(nav);}catch(e){
+        if(e.name!=='TimeoutError'||!(await status()).locked)throw e;
+        await resume();await click(nav);
+      }
       await click('#desktop-pq-tools > summary');
       if(!original){
         await click('#prepare-local-pq');await click('#confirm-local-pq');
@@ -365,6 +386,27 @@ async function exercise(mode){
               assert.ok(await page.locator('#client-action').isHidden());
               assert.equal(fs.readdirSync(path.join(profiles[index],'isolated-received-v1')).length,1);
               console.log('Stopped only the embedded inbox, original retained.');
+              if(process.argv.includes('--from-build-twelve')){
+                step='cold offline registration comparison';
+                const source=path.join(home,'application.ynxreview');
+                assert.ok(fs.readFileSync(source).equals(originalPacket));
+                const select=async file=>app.evaluate(({dialog},path)=>{
+                  dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]});
+                },file);
+                for(const button of ['#client-proof-create','#client-proof-read','#client-proof-save'])
+                  assert.ok(await page.locator(button).isHidden());
+                const file=path.join(home,'changed.ynxreview');
+                fs.writeFileSync(file,Buffer.concat([originalPacket,Buffer.of(10)]),{flag:'wx',mode:0o600});
+                await select(file);await click('#client-compare');await wait('File unreadable|无法读取');
+                assert.ok(await page.locator('#client-action').isHidden());
+                await click('#client-inspect');await wait('Original receipt|已核对本机收件');
+                await select(source);await click('#client-compare');await wait('File matches|文件与本机原申请和收件记录一致');
+                assert.deepEqual(await page.locator('#client-details dd').allTextContents(),
+                  [...facts,require('node:crypto').createHash('sha256').update(originalPacket).digest('hex')]);
+                assert.ok(await page.locator('#client-action').isHidden());
+                assert.equal(fs.readdirSync(path.join(profiles[index],'isolated-received-v1')).length,1);
+                console.log('Offline after upgrade and cold start: altered file refused, exact saved application matched. One receipt, no grant.');
+              }
             }
             console.log(checkOnly?'Cold lookup matched original':'Stored application matched receipt',op,'duplicate submit refused, no authority');
           }else console.log('Fresh restored vault has independent device, unchanged keys, no submission.');

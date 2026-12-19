@@ -18,9 +18,7 @@ function point(bytes){
   if(!Buffer.isBuffer(bytes)||bytes.length!==65||bytes.buffer instanceof SharedArrayBuffer)fail('WALLET_CONFIRMATION_UNKNOWN');
   const hex=bytes.toString('hex');inspectPublicConfirmation(hex);return hex;
 }
-export async function reviewDeviceKey({create,operationId,address,guard,stillHere,claim},ask){
-  if(typeof create!=='boolean'||!/^[a-f0-9]{64}$/.test(operationId)||typeof address!=='string'||!address.startsWith('ynx1'))
-    fail('WALLET_CONFIRMATION_ORIGINAL');
+async function currentImage({guard,stillHere}){
   let selected;
   const recheck=async()=>{
     await stillHere();guard.assert();
@@ -30,6 +28,46 @@ export async function reviewDeviceKey({create,operationId,address,guard,stillHer
     selected=original;
   };
   await recheck();
+  return {selected,recheck};
+}
+function validate(create,operationId,address){
+  if(typeof create!=='boolean'||!/^[a-f0-9]{64}$/.test(operationId)||typeof address!=='string'||!address.startsWith('ynx1'))
+    fail('WALLET_CONFIRMATION_ORIGINAL');
+}
+export async function reviewDeviceProof({create,operationId,address,packet,guard,stillHere,inspect,claim},ask){
+  validate(create,operationId,address);
+  const {selected,recheck}=await currentImage({guard,stillHere});
+  const read=method(selected,'originalPQConfirmationProofReadV1');
+  let signed;
+  if(create){
+    const prepare=method(selected,'originalPQConfirmationEnrollmentProbeV1');
+    const start=method(selected,'originalPQConfirmationProveV1');
+    const challenge=await prepare(Buffer.from(packet));
+    const input=inspect(challenge);
+    await stillHere();guard.assert();
+    if(await ask({operationId,address,digest:input.hash,expires:input.end})!==true)return null;
+    await recheck();
+    const current=await prepare(Buffer.from(packet));
+    guard.assert();
+    if(inspect(current).hash!==input.hash||!current.equals(challenge))fail('WALLET_CONFIRMATION_CHANGED');
+    await recheck();
+    claim(challenge);guard.assert();
+    signed=await start(Buffer.from(packet),Buffer.from(input.hash,'ascii'));
+    guard.assert();
+    if(!Buffer.isBuffer(signed)||signed.buffer instanceof SharedArrayBuffer)fail('WALLET_CONFIRMATION_UNKNOWN');
+    await recheck();
+  }
+  // Do not ask the key to produce a second signature if the acknowledgement
+  // was lost. Read and verify the original Keychain result by the same packet.
+  const saved=await read(Buffer.from(packet));
+  await recheck();
+  if(!Buffer.isBuffer(saved)||saved.buffer instanceof SharedArrayBuffer||(signed&&!signed.equals(saved)))
+    fail('WALLET_CONFIRMATION_CHANGED');
+  return Buffer.from(saved);
+}
+export async function reviewDeviceKey({create,operationId,address,guard,stillHere,claim},ask){
+  validate(create,operationId,address);
+  const {selected,recheck}=await currentImage({guard,stillHere});
   const read=method(selected,'originalPQConfirmationPublicV1');
   let created;
   if(create){

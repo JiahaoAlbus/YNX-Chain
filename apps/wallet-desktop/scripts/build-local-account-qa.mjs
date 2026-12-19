@@ -148,7 +148,7 @@ export function verifyQaScope(runtime){
     'native-recipient-camera-ui.mjs','native-recipient-scan-ui.mjs','original-network-fields.mjs',
     'original-journal-validation.mjs','evm-original-read.mjs','legacy-records-ui.mjs','local-transfer-draft.mjs',
     'wallet-client-application.mjs','wallet-client-intake.mjs','wallet-client-intake-ui.mjs','wallet-client-ledger.mjs',
-    'wallet-client-review.mjs','wallet-confirmation-key.mjs','wallet-main-runtime.mjs','wallet-client-session.mjs',
+    'wallet-client-review.mjs','wallet-confirmation-key.mjs','wallet-confirmation-proof.mjs','wallet-main-runtime.mjs','wallet-client-session.mjs',
     'wallet-v4-management.mjs','wallet-v4-management-ui.mjs','wallet-local-inbox.mjs',
     'pq-local-recovery-ui.mjs','pq-local-recovery.mjs','local-wallet-records-ui.mjs','wallet-local-records.mjs','wallet-runtime-readiness.mjs',
     'features/cross-chain/cctp-history.mjs','features/cross-chain/cctp-readonly-recovery.mjs',
@@ -243,6 +243,7 @@ function build(destination,archive,authInputs,nativeInputs,dependencies,currentS
   checkQaLinks(resources);
   if(readFileSync(path.join(engine,'version'),'utf8').trim().replace(/^v/,'')!==electronVersion)throw Error('Electron version mismatch');
   execFileSync(process.execPath,['--no-global-search-paths','--input-type=module','--eval',`
+    ${currentSDK?"await import('./src/wallet-client-intake.mjs'); await import('./src/wallet-confirmation-key.mjs');":""}
     await import('../../packages/wallet-auth/src/product-session-proof-v4.js');
     await import('../../packages/wallet-auth/src/product-session-proof-v5.js');
     await import('@ynx-chain/wallet-auth/original-wallet-main-namespace-bootstrap');
@@ -254,7 +255,7 @@ function build(destination,archive,authInputs,nativeInputs,dependencies,currentS
 <key>CFBundleIdentifier</key><string>com.ynxweb4.wallet.accountqa</string>
 <key>CFBundleExecutable</key><string>WalletLocal</string>
 <key>CFBundleShortVersionString</key><string>${metadata.version}</string>
-<key>CFBundleVersion</key><string>${currentSDK?12:nativeInputs?10:2}</string>
+<key>CFBundleVersion</key><string>${currentSDK?13:nativeInputs?10:2}</string>
 </dict></plist>`);
   if(currentSDK){
     const facts=sealDevelopmentLauncher(app);

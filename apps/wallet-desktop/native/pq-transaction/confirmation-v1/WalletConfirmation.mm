@@ -1,6 +1,7 @@
 // Ordinary Wallet Main only. This key attests one reviewed confirmation
 // envelope. It cannot produce a chain member or issue session permissions.
 #include "WalletConfirmation.h"
+#include "enrollment/Possession.h"
 #include "Proposal.hpp"
 #import <LocalAuthentication/LocalAuthentication.h>
 #include <atomic>
@@ -312,5 +313,7 @@ extern "C" napi_status YNXInstallWalletConfirmationV1(napi_env env,napi_value ex
     {"originalPQConfirmationCreateV1",nullptr,enroll,nullptr,nullptr,nullptr,napi_default,nullptr},
     {"originalPQConfirmationPublicV1",nullptr,point,nullptr,nullptr,nullptr,napi_default,nullptr},
     {"originalPQConfirmationSignV1",nullptr,confirm,nullptr,nullptr,nullptr,napi_default,nullptr}};
-  return napi_define_properties(env,exports,sizeof(entries)/sizeof(*entries),entries);
+  const auto status=napi_define_properties(env,exports,sizeof(entries)/sizeof(*entries),entries);
+  return status==napi_ok?YNXInstallWalletConfirmationEnrollmentV1(env,exports):status;
 }
+#include "enrollment/Possession.inc.mm"

@@ -64,7 +64,7 @@ import { DesktopWalletAuthority,isOriginalPQTransactionReviewBorrow } from "./de
 import {canonicalJSON} from '@ynx-chain/wallet-auth';
 import {walletClientSession} from './wallet-client-session.mjs';
 import {createWalletV4Management} from './wallet-v4-management.mjs';
-import {reviewDeviceKey} from './wallet-confirmation-key.mjs';
+import {reviewDeviceKey,reviewDeviceProof} from './wallet-confirmation-key.mjs';
 import {walletClientIntake} from './wallet-client-intake.mjs';
 import {runtimeReadiness} from './wallet-runtime-readiness.mjs';
 import {isWalletClientReturn,consumeWalletClientReturn} from './wallet-client-return.mjs';
@@ -1341,6 +1341,32 @@ if (singleInstanceLock) app.whenReady().then(async () => {
           filters:[{name:'YNX public device application / 公开审核资料',extensions:['ynxreview']}]});
         return selected.canceled?null:selected.filePath??null;
       }),
+      openReviewFile:()=>keyAccess.withOwnedDialog(async()=>{
+        const selected=await dialog.showOpenDialog(mainWindow,{
+          title:'Compare an existing public review file / 核对已保存的公开审核资料',
+          properties:['openFile'],filters:[{name:'YNX public review / 公开审核资料',extensions:['ynxreview']}]});
+        return selected.canceled?null:selected.filePaths?.[0]??null;
+      }),
+      chooseProofFile:operationId=>keyAccess.withOwnedDialog(async()=>{
+        const selected=await dialog.showSaveDialog(mainWindow,{
+          title:'Save public device proof / 保存本机密钥证明',
+          defaultPath:'ynx-possession-'+operationId.slice(0,16)+'.der',
+          filters:[{name:'Public device proof / 本机密钥证明',extensions:['der']}]});
+        return selected.canceled?null:selected.filePath??null;
+      }),
+      confirmationProof:localAccountQA||!app.isPackaged||isolatedProfile?null:
+        options=>reviewDeviceProof(options,({address,operationId,digest,expires})=>keyAccess.withOwnedDialog(async()=>{
+          const zh=app.getLocale().toLowerCase().startsWith('zh');
+          const answer=await dialog.showMessageBox(mainWindow,{
+            type:'question',defaultId:0,cancelId:0,noLink:true,
+            buttons:zh?['取消','继续系统确认']:['Cancel','Continue to system confirmation'],
+            message:zh?'证明这台 Mac 持有原确认密钥？':'Prove this Mac holds the original confirmation key?',
+            detail:(zh?'仅用于以下设备申请，不会转账或授权登录。继续后只可核对原结果，即使系统确认被取消也无法重试。':
+              'Only for this device request. No transfer or sign-in. After proceeding, only the original result can be checked, even if system confirmation is cancelled.')+
+              '\n\nYNX Testnet · 6423\n'+address+'\n\n'+(zh?'原申请':'Request')+'\n'+operationId+'\n'+
+              (zh?'核对码':'Challenge fingerprint')+'\n'+digest+'\n'+(zh?'有效至 ':'Expires ')+new Date(expires).toLocaleString()});
+          return answer.response===1;
+        })),
       confirmation:localAccountQA||!app.isPackaged||isolatedProfile?null:
         options=>reviewDeviceKey(options,({address,operationId,digest})=>keyAccess.withOwnedDialog(async()=>{
           const zh=app.getLocale().toLowerCase().startsWith('zh');

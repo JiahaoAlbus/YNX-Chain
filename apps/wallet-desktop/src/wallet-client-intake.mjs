@@ -4,6 +4,7 @@ import {createConnection} from 'node:net';
 import {join} from 'node:path';
 import {canonicalJSON} from '@ynx-chain/wallet-auth';
 import {reviewPacket,reconcileReview,inspectPublicConfirmation} from './wallet-client-review.mjs';
+import {deviceProofRecord,handleDeviceProof} from './wallet-confirmation-proof.mjs';
 import {PQBackupFile} from './pq-backup-file.mjs';
 import {walletApplication,clientNetwork} from './wallet-client-application.mjs';
 import {localIntakeEndpoint,protectedIntakeEndpoint,intakePeer,originalJournal} from './wallet-client-ledger.mjs';
@@ -47,13 +48,13 @@ function exchange(path,isolated,row,action,begin) {
     });
   });
 }
-export function walletClientIntake({vault,profilePath,isolated,chooseReviewFile,confirmation,localInbox=null}) {
+export function walletClientIntake({vault,profilePath,isolated,chooseReviewFile,openReviewFile,confirmation,confirmationProof,chooseProofFile,localInbox=null}) {
   const profile=isolated?'isolated-application':'installed-application';
   const busy=new Set();
   return async function handle(action,selected) {
     const changeInbox=action==='start-inbox'||action==='stop-inbox';
     if((changeInbox&&(!isolated||!localInbox))||
-       !['inspect','submit','lookup','export','confirmation-create','confirmation-read','start-inbox','stop-inbox'].includes(action)||(action==='inspect'?selected!==undefined:
+       !['inspect','submit','lookup','export','compare','confirmation-create','confirmation-read','proof-create','proof-read','proof-export','start-inbox','stop-inbox'].includes(action)||(action==='inspect'?selected!==undefined:
         typeof selected!=='string'||!/^[0-9a-f]{64}$/.test(selected)))fail('WALLET_CLIENT_BAD_ACTION');
     const guard=vault.authorization.current();
     const load=async()=>{
@@ -109,6 +110,21 @@ export function walletClientIntake({vault,profilePath,isolated,chooseReviewFile,
         available=false;
         try{intakePeer(path,isolated);available=true;}catch{}
         if(action==='start-inbox'&&(!available||!localInbox.owns()))fail(missing);
+      }else if(action==='compare'){
+        // A saved packet can be compared offline, including after a restart.
+        // The file is never an import, a receipt source or an authorization.
+        if(!ack||!application||!openReviewFile)fail('WALLET_CLIENT_ORIGINAL_REQUIRED');
+        const file=await openReviewFile(operationId);
+        await stillHere();
+        if(file!==null){
+          if(typeof file!=='string'||!file.endsWith('.ynxreview'))fail('WALLET_CLIENT_COMPARE_EXTENSION');
+          const expected=reviewPacket(row,ack,point);
+          const actual=Buffer.from(await new PQBackupFile().read(file,guard));
+          await stillHere();
+          if(!expected.equals(actual))fail('WALLET_CLIENT_REVIEW_MISMATCH');
+          publicFile=reconcileReview(actual,row).packetSHA256;
+          await stillHere();
+        }
       }else if(action==='export'){
         if(!ack||!application||!chooseReviewFile)fail('WALLET_CLIENT_ORIGINAL_REQUIRED');
         const file=await chooseReviewFile(operationId);
@@ -123,6 +139,10 @@ export function walletClientIntake({vault,profilePath,isolated,chooseReviewFile,
           publicFile=reconcileReview(saved,row).packetSHA256;
           await stillHere();
         }
+      }else if(action.startsWith('proof-')){
+        if(isolated||!confirmation||!ack||!application)fail('WALLET_CLIENT_CONFIRMATION_UNAVAILABLE');
+        publicFile=await handleDeviceProof({action,row,ack,point,guard,stillHere,record,journal,
+          confirmationProof,chooseProofFile,storage:new PQBackupFile()});
       }else if(action==='confirmation-create'||action==='confirmation-read'){
         if(isolated||!ack||!application||!confirmation)fail('WALLET_CLIENT_CONFIRMATION_UNAVAILABLE');
         const create=action==='confirmation-create';
@@ -167,9 +187,14 @@ export function walletClientIntake({vault,profilePath,isolated,chooseReviewFile,
         if((await load()).original!==row.original)fail('WALLET_CLIENT_CHANGED');
       }
       guard.assert();
+      const proof=isolated?null:deviceProofRecord({row,record,ack,point:keyFromRecord()});
       return Object.freeze({account:guard.account,address:body.identity.account,networkId:clientNetwork,
         binding:body.publicBindingSHA256,operationId,status,available,isolated,registered:false,authorized:false,
         ...(isolated&&localInbox?{canStartInbox:!available,ownsInbox:available&&localInbox.owns()}:{}),
+        ...(proof&&confirmation&&confirmationProof&&confirmationSHA256&&status==='received'?{
+          canProve:!proof.attempted,proofPending:!!proof.attempted&&!proof.saved,
+          proofSHA256:proof.fingerprint,proofExported:action==='proof-export'&&!!publicFile}:{}),
+        ...(action==='compare'&&publicFile?{compared:true}:{}),
         publicFile,confirmationSHA256,canInspectKey:!!confirmation&&!isolated&&status==='received',
         keyAttempted:!isolated&&!!record('confirmation-started')});
     }finally{busy.delete(operationId);}
