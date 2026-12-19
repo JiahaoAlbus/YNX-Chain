@@ -139,6 +139,18 @@ android {
         custodyLab.res.srcDir 'src/secure/res'
         custodyLab.jniLibs.srcDir layout.buildDirectory.dir('generated/custodyLabLedger/libs')
         custodyLab.assets.srcDir layout.buildDirectory.dir('generated/custodyLabLedger/assets')
+        // Physical phone, private Wi-Fi, read-only. The endpoint is sealed
+        // into this build alone. Do not compile the emulator transport here.
+        deviceLab.manifest.srcFile 'src/custodyLab/AndroidManifest.xml'
+        deviceLab.java.srcDir 'src/custodyLab/java'
+        deviceLab.java.srcDir 'src/verifiedRuntime/java'
+        deviceLab.java.srcDir new File(projectRoot, 'scripts/direct-device-1219/java')
+        deviceLab.java.srcDir layout.buildDirectory.dir('generated/custodyLabReader')
+        deviceLab.java.srcDir layout.buildDirectory.dir('generated/deviceLabDeployment/java')
+        deviceLab.res.srcDir 'src/secure/res'
+        deviceLab.jniLibs.srcDir layout.buildDirectory.dir('generated/deviceLabLedger/libs')
+        deviceLab.assets.srcDir layout.buildDirectory.dir('generated/deviceLabLedger/assets')
+        deviceLab.assets.srcDir layout.buildDirectory.dir('generated/deviceLabDeployment/assets')
         debug.java.srcDir 'src/withCustody/java'
         release.java.srcDir 'src/withCustody/java'
         observer.java.srcDir 'src/observerCommon/java'
@@ -154,6 +166,10 @@ android {
         direct.assets.srcDir layout.buildDirectory.dir('generated/directLedger/assets')
     }
     buildTypes {
+        deviceLab {
+            matchingFallbacks = ["release"]
+            debuggable false
+        }
         custodyLab {
             matchingFallbacks = ["release"]
             debuggable false
@@ -209,6 +225,12 @@ android {
             variant.outputs.each { output ->
                 output.versionCodeOverride = 60
                 output.versionNameOverride = "1.0.54-testnet-preview-custody"
+            }
+        }
+        if (variant.buildType.name == "deviceLab") {
+            variant.outputs.each { output ->
+                output.versionCodeOverride = 63
+                output.versionNameOverride = "1.0.57-testnet-preview-device-lab"
             }
         }
         if (variant.buildType.name == "custodyLab") {
@@ -283,8 +305,8 @@ if (splitCore) {
 // Never strip or substitute the pinned arm64 c-shared Core. Keep the
 // qualified combined archive path independent of the split runtime check.
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
-    if (!(variant.buildType in ["debug", "release", "custodyLab"])) return
-    if (variant.buildType == "custodyLab") variant.packaging.jniLibs.keepDebugSymbols.add("**/libynx_lab_runtime.so")
+    if (!(variant.buildType in ["debug", "release", "custodyLab", "deviceLab"])) return
+    if (variant.buildType in ["custodyLab", "deviceLab"]) variant.packaging.jniLibs.keepDebugSymbols.add("**/libynx_lab_runtime.so")
     variant.packaging.jniLibs.keepDebugSymbols.add("**/libynx_artifact_release.so")
     def runtime = project.findProperty("ynxAuthMobileCoreRuntime")
     if (!runtime) return
@@ -303,6 +325,13 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
         doFirst {
             commandLine "node", "scripts/check-custody-runtime-apk.mjs",
                 apkDir.get().asFile.absolutePath, runtime, ndk, tools, kind
+            if (kind == "deviceLab") {
+                args layout.buildDirectory.dir("generated/deviceLabLedger").get().asFile.absolutePath,
+                    layout.buildDirectory.dir("generated/deviceLabDeployment").get().asFile.absolutePath,
+                    project.findProperty("ynxLabConfig") ?: "", project.findProperty("ynxLabConfigSha256") ?: "",
+                    project.findProperty("ynxDeviceLeaf") ?: "", project.findProperty("ynxDeviceLeafSha256") ?: "",
+                    project.findProperty("ynxDeviceHost") ?: "", project.findProperty("ynxDevicePrefix") ?: ""
+            }
             if (kind == "custodyLab") {
                 args layout.buildDirectory.dir("generated/custodyLabLedger").get().asFile.absolutePath,
                     project.findProperty("ynxLabConfig") ?: "", project.findProperty("ynxLabConfigSha256") ?: "",
@@ -337,6 +366,34 @@ def stageCustodyLabReader = tasks.register("stageCustodyLabReader", Sync) {
     }
     into layout.buildDirectory.dir("generated/custodyLabReader")
 }
+def prepareDeviceLedger = tasks.register("prepareDeviceLedger", Exec) {
+    workingDir projectRoot
+    def runtime = findProperty("ynxAuthMobileCoreRuntime")
+    def ledger = findProperty("ynxLabRuntime")
+    doFirst {
+        if (!ledger || !runtime || file(runtime).canonicalFile != new File(ledger, "libynx_artifact_release.so").canonicalFile)
+            throw new GradleException("The phone laboratory requires the original shared Core")
+        if (project.hasProperty("ynxEmulatorLeaf") || project.hasProperty("ynxEmulatorLeafSha256"))
+            throw new GradleException("An emulator deployment cannot be used on a physical device")
+    }
+    commandLine "node", "scripts/prepare-direct-ledger.mjs",
+        findProperty("ynxLabConfig") ?: "", findProperty("ynxLabConfigSha256") ?: "",
+        ledger ?: "", android.ndkDirectory.absolutePath,
+        layout.buildDirectory.dir("generated/deviceLabLedger").get().asFile.absolutePath,
+        findProperty("reactNativeArchitectures") ?: ""
+}
+def prepareDeviceDeployment = tasks.register("prepareDeviceDeployment", Exec) {
+    workingDir projectRoot
+    commandLine "node", "scripts/direct-device-1219/prepare.mjs",
+        findProperty("ynxLabConfig") ?: "", findProperty("ynxLabConfigSha256") ?: "",
+        findProperty("ynxDeviceLeaf") ?: "", findProperty("ynxDeviceLeafSha256") ?: "",
+        findProperty("ynxDeviceHost") ?: "", findProperty("ynxDevicePrefix") ?: "",
+        layout.buildDirectory.dir("generated/deviceLabDeployment").get().asFile.absolutePath
+}
+tasks.matching { it.name == "preDeviceLabBuild" }.configureEach {
+    dependsOn prepareDeviceLedger, prepareDeviceDeployment, stageCustodyLabReader
+}
+
 def prepareCustodyLab = tasks.register("prepareCustodyLab", Exec) {
     workingDir projectRoot
     def runtime = findProperty("ynxAuthMobileCoreRuntime")
@@ -421,5 +478,6 @@ dependencies {
     debugImplementation project(':ynx-pq-custody')
     releaseImplementation project(':ynx-pq-custody')
     custodyLabImplementation project(':ynx-pq-custody')
+    deviceLabImplementation project(':ynx-pq-custody')
 }
 // YNX_PQ_NATIVE_DEPENDENCY_END

@@ -34,7 +34,8 @@ internal class EnrollmentStore private constructor(
 
         private fun requireInspectionPackage(ctx: Context) {
             check(Build.VERSION.SDK_INT >= 28 &&
-                (BuildConfig.BUILD_TYPE == "release" || BuildConfig.BUILD_TYPE == "custodyLab"))
+                (BuildConfig.BUILD_TYPE == "release" || BuildConfig.BUILD_TYPE == "custodyLab" ||
+                    BuildConfig.BUILD_TYPE == "deviceLab"))
             check(ctx.packageName == "com.ynxweb4.wallet")
             check(ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0)
         }

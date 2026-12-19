@@ -29,7 +29,9 @@ internal class LedgerObserver(context: ReactApplicationContext) : ReactContextBa
     }
 
     override fun getName() = NAME
-    override fun getConstants() = mutableMapOf<String, Any>("transport" to LabTransport.presentation)
+    override fun getConstants() = mutableMapOf<String, Any>(
+        "transport" to LabTransport.presentation, "buildType" to BuildConfig.BUILD_TYPE
+    )
 
     @ReactMethod
     fun observe(owner: String, promise: Promise) {

@@ -1,0 +1,15 @@
+// Public build/transport metadata only. Native transport still owns its pinned
+// endpoint/certificate and device checks; this grants no account authority.
+export type IsolatedLabMode="emulator"|"phone";
+export function admitIsolatedLab(input:{platform:unknown;applicationId:unknown;versionName:unknown;versionCode:unknown;buildType:unknown;transport:unknown}):IsolatedLabMode|null{
+  if(input.platform!=="android"||input.applicationId!=="com.ynxweb4.wallet")return null;
+  if(input.versionName==="1.0.57-testnet-preview-device-lab"&&input.versionCode==="63"&&input.buildType==="deviceLab"&&input.transport==="tlsPhoneLab")return "phone";
+  // Keep the already installed emulator build's exact existing pair. It did
+  // not expose buildType; a supplied conflicting type must not be accepted.
+  if(input.versionName==="1.0.56-testnet-preview-custody-lab"&&input.transport==="tlsLab"&&
+    (input.buildType===undefined||input.buildType==="custodyLab"))return "emulator";
+  return null;
+}
+export function phoneLabNotice(locale:string):string{
+  return locale.startsWith("zh")?"仅限指定局域网，离开该网络后不可用。只读，不发送。":"Works only on the configured local network. Read only; no sending.";
+}

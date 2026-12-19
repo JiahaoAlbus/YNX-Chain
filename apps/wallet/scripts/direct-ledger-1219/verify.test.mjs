@@ -4,7 +4,7 @@ import {createHash} from "node:crypto";
 import {mkdtempSync,writeFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {labInputs,verifyLabEntry} from "./verify.mjs";
+import {labInputs,verifyLabEntry,verifyPhoneEntry} from "./verify.mjs";
 
 // Packaging metadata controls only. No enrollment, issuer or TLS credentials.
 const name = "1.0.56-testnet-preview-custody-lab";
@@ -27,6 +27,25 @@ test("require same application, installed version and embedded lab JS",()=>{
   for (const invalid of [info.replace("62","61"),info.replace("62","43"),info.replace(".wallet'",".wallet.observer'"),
     info+"\napplication-debuggable",info.replace("INTERNET","VIBRATE")]) assert.throws(()=>check(files,invalid));
   for (const invalid of [[],[...files,...files],[...files,"assets/lab.key"]]) assert.throws(()=>check(invalid));
+});
+
+test("only the phone-specific read-only version and network contract match deviceLab",()=>{
+  const own = "1.0.57-testnet-preview-device-lab";
+  const data = info.replace(name,own).replace("versionCode='62'","versionCode='63'")+
+    "\nuses-permission: name='android.permission.ACCESS_NETWORK_STATE'";
+  const required = [own,"YNXApprovalInspection","YNXIsolatedLedger","tlsPhoneLab","deviceLab"];
+  const phone = (meta=data,words=required,body=manifest,entries=files) =>
+    verifyPhoneEntry(entries,meta,body,()=>Buffer.from(words.join("|")));
+  phone();
+  for(const word of required) assert.throws(()=>phone(data,required.filter(w=>w!==word)));
+  for(const stale of [info,data.replace("63","62"),data.replace(own,name),
+    data.replace("ACCESS_NETWORK_STATE","ACCESS_WIFI_STATE"), data+"\napplication-debuggable"])
+    assert.throws(()=>phone(stale));
+  assert.throws(()=>phone(data,markers));
+  assert.throws(()=>verifyLabEntry(files,data,manifest,()=>Buffer.from(required.join("|"))));
+  for(const bad of ["android.intent.action.VIEW","android.intent.category.BROWSABLE",
+    "android:scheme","ApprovalEnrollmentActivity"])assert.throws(()=>phone(data,required,manifest+"\n"+bad));
+  assert.throws(()=>phone(data,required,manifest,[...files,"assets/server.pem"]));
 });
 
 test("distinguish outbound queries from exposed handlers and refuse backup or HTTP",()=>{

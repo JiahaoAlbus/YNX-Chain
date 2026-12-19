@@ -21,7 +21,7 @@ test("only the selected public enrollment asset can ship and substitutions fail"
     ["assets/nested/"+name],entries.concat("assets/"+legacy)])assert.throws(()=>check(list));
   assert.throws(()=>check(entries,empty));
   assert.throws(()=>check(entries,new Map([...assets,[legacy,bytes]])));
-  for(const variant of ["custodyLab","debug"])assert.throws(()=>check(entries,assets,bytes,variant));
+  for(const variant of ["custodyLab","deviceLab","debug"])assert.throws(()=>check(entries,assets,bytes,variant));
   assert.throws(()=>check(entries,assets,Buffer.from("YNX2-ISSUER 2 "+key+"\n")));
   for(const invalid of [Buffer.from("YNX2-ISSUER 3 "+key.slice(0,54)+"0".repeat(128)+"\n"),
       Buffer.concat([bytes,Buffer.from("\n")]),bytes.subarray(0,-1)])

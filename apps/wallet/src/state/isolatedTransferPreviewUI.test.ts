@@ -5,6 +5,7 @@ import ts from 'typescript';
 import {evmAddressFromYNX,ynxAddressFromEVM} from '@ynx-chain/wallet-auth';
 import {WalletOperationLifecycle} from '../security/operationLifecycle';
 import {LabObservations} from '../chain/isolatedAccount';
+import {admitIsolatedLab,phoneLabNotice} from '../chain/isolatedLabAdmission';
 import {IsolatedTransferPreview} from './isolatedTransferPreview';
 import {reviewLocalDraft} from './localDraft';
 
@@ -16,12 +17,12 @@ function wire(){return{pins:'a'.repeat(64)+'b'.repeat(64)+'c'.repeat(64),value:{
   version:'ynx-pq-wallet-identity-v1',source:'configured-abci-bootstrap',recordsView:'committed',hashAlgorithm:'sha256',
   nativeChainId:'6423',nativeGenesisHash:'a'.repeat(64),cometChainId:'ynx_6423-1',cometGenesisSHA256:'b'.repeat(64),migrationStateHash:'c'.repeat(64),
   migrationHeight:'1',initialHeight:'2',currentStateHeight:'7',currentStateAppHash:'d'.repeat(64)}}}}
-function fixture(locale='en'){
+function fixture(locale='en',phone=false){
   const life=new WalletOperationLifecycle();life.setAccount(a);
   const unlock=life.scope().begin({requireUnlocked:false});life.unlock(unlock);unlock.finish();
   const scope=life.scope();let calls=0,cursor=0;
   let finish!:(value:unknown)=>void,fail!:(error:Error)=>void;
-  const bridge={transport:'tlsLab',observe:()=>{calls++;return new Promise((resolve,reject)=>{finish=resolve;fail=reject})}};
+  const bridge={transport:phone?'tlsPhoneLab':'tlsLab',buildType:phone?'deviceLab':'custodyLab',observe:()=>{calls++;return new Promise((resolve,reject)=>{finish=resolve;fail=reject})}};
   const slots:any[]=[],effects:Array<()=>void>=[],timers=new Set<()=>void>();
   const props={account:a,draft:reviewLocalDraft(a,b,'5') as ReturnType<typeof reviewLocalDraft>|null,locale};
   const same=(x:unknown[]|undefined,y:unknown[])=>x&&x.length===y.length&&x.every((v,i)=>Object.is(v,y[i]));
@@ -32,7 +33,8 @@ function fixture(locale='en'){
     useEffect(fn:()=>unknown,deps:unknown[]){const n=cursor++,s=slots[n];if(!s||!same(s.deps,deps))effects.push(()=>{s?.cleanup?.();slots[n]={deps,cleanup:fn()}})},
   };
   const context={...hooks,useWalletOperations:()=>life,useOperationScope:()=>scope,IsolatedTransferPreview,observations:new LabObservations(),
-    NativeModules:{YNXIsolatedLedger:bridge},custodyLab:true,nativeApplicationVersion:'1.0.56-testnet-preview-custody-lab',
+    NativeModules:{YNXIsolatedLedger:bridge},isolatedLab:true,phoneLabNotice,
+    readIsolatedLabMode:()=>admitIsolatedLab({platform:'android',applicationId:'com.ynxweb4.wallet',versionName:phone?'1.0.57-testnet-preview-device-lab':'1.0.56-testnet-preview-custody-lab',versionCode:phone?'63':'62',buildType:bridge.buildType,transport:bridge.transport}),
     AppState:{currentState:'active'},View:'View',Text:'Text',ReviewRow:'ReviewRow',SecondaryButton:'button',styles:{},
     React:{createElement:(type:unknown,props:unknown,...children:unknown[])=>({type,props,children})},
     setTimeout:(fn:()=>void)=>{timers.add(fn);return fn},clearTimeout:(fn:()=>void)=>timers.delete(fn)};
@@ -82,7 +84,7 @@ test('lock, account replacement, missing draft, changed transport and unmount di
 test('production draft hosts only the independent read-only component; no approval or registered network relaxation',()=>{
   const draft=source.slice(source.indexOf('function OfflineDraftModal('),source.indexOf('function NativeReceiveModal('));
   assert.match(draft,/<IsolatedDraftObservation account=\{account.account\} draft=\{review\}/);
-  assert.match(source,/const registeredNetwork=\(\)=>custodyPreview&&!custodyLab/);
+  assert.match(source,/const registeredNetwork=\(\)=>custodyPreview&&!isolatedLab/);
   assert.doesNotMatch(component,/reviewSelectedTransfer|signOnce|submit|authorize|repository|fetch\(/);
 });
 test('already displayed data is fenced during the very first account-change or lock render, before effects clear state',async()=>{
@@ -92,4 +94,11 @@ test('already displayed data is fenced during the very first account-change or l
     if(action==='account'){f.life.setAccount(b);f.props.account=b}else if(action==='lock')f.life.lock();else f.props.draft=reviewLocalDraft(a,b,'8');
     assert.doesNotMatch(JSON.stringify(f.render()),/9 YNXT/,action);f.unmount();
   }
+});
+
+test('Build63 actual preview is lazy, read-only, local-network only and refuses a changed phone transport',async()=>{
+  const f=fixture('zh',true);let tree=f.render();assert.equal(f.calls,0);assert.match(JSON.stringify(tree),/指定局域网/);
+  const read=f.button(tree).onPress();assert.equal(f.calls,1);f.complete();await read;assert.match(JSON.stringify(f.render()),/9 YNXT/);
+  const pending=f.button(f.render()).onPress();f.bridge.transport='tlsLab';assert.equal(f.render(),null);f.complete();await pending;
+  f.bridge.transport='tlsPhoneLab';tree=f.render();assert.doesNotMatch(JSON.stringify(tree),/9 YNXT/);f.unmount();
 });

@@ -1,6 +1,6 @@
 import {recoveryChoices} from "./src/i18n/recoveryChoices";
 import {canOfferInstallationRequest,explainDeviceCheck,explainInstallation} from "./src/i18n/approvalReadiness";
-import {applicationId as walletApplicationId,nativeApplicationVersion} from "expo-application";
+import {applicationId as walletApplicationId,nativeApplicationVersion,nativeBuildVersion} from "expo-application";
 import { createContext, useContext, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { NativeModules, AccessibilityInfo, ActivityIndicator, Alert, AppState, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
@@ -12,9 +12,11 @@ import QRCodeView from "react-native-qrcode-svg";
 import {pickReceivingCode,receivePNGAvailable,saveReceivePNG} from "./modules/ynx-receive-png";
 import {LocalCodeSelection,reviewLocalDraft,type LocalCode} from "./src/state/localDraft";
 import {LabObservations} from "./src/chain/isolatedAccount";
+import {admitIsolatedLab,phoneLabNotice} from "./src/chain/isolatedLabAdmission";
 import {IsolatedTransferPreview,type IsolatedDraft,type IsolatedPreviewState} from "./src/state/isolatedTransferPreview";
 import {labCopy} from "./src/i18n/ledgerLabCopy";
 import {draftCopy} from "./src/i18n/localDraftCopy";
+import {isolatedLabCopy} from "./src/i18n/isolatedLabCopy";
 import {readPQNativeHostStatus,querySelectedOriginal,reviewSelectedTransfer,selectedTransferNetwork,type SignedTransferView,type OriginalObservation} from "./native/selected-original-host/runtime";
 import {exportReceivePNG} from "./src/state/receivePNG";
 import {receivePNGCopy} from "./src/i18n/receivePNGCopy";
@@ -146,9 +148,15 @@ const observerQA=walletApplicationId==="com.ynxweb4.wallet.observer";
 // sending routes. Only the matched build can request a ledger observation.
 const custodyLab=Platform.OS==="android"&&walletApplicationId==="com.ynxweb4.wallet"&&
   nativeApplicationVersion?.endsWith("-testnet-preview-custody-lab")===true;
+const deviceLab=Platform.OS==="android"&&walletApplicationId==="com.ynxweb4.wallet"&&
+  (nativeApplicationVersion?.endsWith("-testnet-preview-device-lab")===true||NativeModules.YNXIsolatedLedger?.buildType==="deviceLab");
+const isolatedLab=custodyLab||deviceLab;
+const readIsolatedLabMode=()=>admitIsolatedLab({platform:Platform.OS,applicationId:walletApplicationId,
+  versionName:nativeApplicationVersion,versionCode:nativeBuildVersion,
+  buildType:NativeModules.YNXIsolatedLedger?.buildType,transport:NativeModules.YNXIsolatedLedger?.transport});
 const custodyPreview=Platform.OS==="android"&&walletApplicationId==="com.ynxweb4.wallet"&&
-  (custodyLab||nativeApplicationVersion==null||nativeApplicationVersion.endsWith("-testnet-preview-custody"));
-const registeredNetwork=()=>custodyPreview&&!custodyLab&&nativeApplicationVersion!=null?selectedTransferNetwork():null;
+  (isolatedLab||nativeApplicationVersion==null||nativeApplicationVersion.endsWith("-testnet-preview-custody"));
+const registeredNetwork=()=>custodyPreview&&!isolatedLab&&nativeApplicationVersion!=null?selectedTransferNetwork():null;
 const offlineQA=observerQA||custodyPreview||walletApplicationId==="com.ynxweb4.wallet.offline";
 function WalletApp(){
   const [reducedMotion,setReducedMotion]=useState(false);
@@ -383,7 +391,7 @@ function WalletApp(){
   return <WalletOperationsContext.Provider value={operations}><WalletLocaleContext.Provider value={locale}><WalletRecoveryContext.Provider value={()=>{lock();setError(null);void beginSetup("recover")}}><SafeAreaView edges={["top","left","right"]} style={[styles.safe,isRTL(locale)&&styles.rtl]}>
     <StatusBar style="dark"/>
     <View style={styles.header}><Image source={require("../../assets/brand/ynx-logo.png")} style={styles.brandLogo} resizeMode="contain" accessibilityLabel="YNX"/><View style={styles.headerBrand}><Text style={styles.brand}>YNX Wallet</Text><Text style={styles.network}>YNX TESTNET · ynx_6423-1</Text></View><View style={styles.headerActions}><Pressable accessibilityRole="button" accessibilityLabel={translate(locale,"settingsTitle")} onPress={()=>setSettings(true)} style={styles.iconButton}><Languages size={19} color={ACTIVE_COLORS.ink}/></Pressable><Pressable accessibilityRole="button" accessibilityLabel={translate(locale,"lockWallet")} onPress={lock} style={styles.iconButton}><Lock size={19} color={ACTIVE_COLORS.ink}/></Pressable></View></View>
-    {offlineQA?<Text accessibilityRole="alert" style={styles.offlineBanner}>{custodyLab?(locale.startsWith("zh")?"隔离测试链 · 余额与原交易查询，不发送资金":"Isolated ledger · Balance and original lookup only"):custodyPreview&&registeredNetwork()?(locale.startsWith("zh")?"登记网络 · 转账须逐笔核对与批准":"Registered network · Review each transfer on device"):custodyPreview?(locale.startsWith("zh")?"设备登记测试版 · 可查本机原交易，付款未启用":"Device setup · Local transaction lookup only. Payments disabled."):observerQA?labCopy(locale,"banner"):walletDashboardCopy(locale,"offlineWarning")}</Text>:null}
+    {offlineQA?<Text accessibilityRole="alert" style={styles.offlineBanner}>{isolatedLab?(deviceLab?phoneLabNotice(locale):locale.startsWith("zh")?"隔离测试链 · 余额与原交易查询，不发送资金":"Isolated ledger · Balance and original lookup only"):custodyPreview&&registeredNetwork()?(locale.startsWith("zh")?"登记网络 · 转账须逐笔核对与批准":"Registered network · Review each transfer on device"):custodyPreview?(locale.startsWith("zh")?"设备登记测试版 · 可查本机原交易，付款未启用":"Device setup · Local transaction lookup only. Payments disabled."):observerQA?labCopy(locale,"banner"):walletDashboardCopy(locale,"offlineWarning")}</Text>:null}
     {error&&manifest?<><Text style={styles.error}>{error}</Text><RecoveryRequiredNotice error={error}/></>:null}
     {notice?<Pressable accessibilityLabel="Dismiss Wallet notice" onPress={()=>setNotice(null)} style={styles.notice}><Text style={styles.noticeText}>{notice===accountSavedNotice?walletDashboardCopy(locale,"accountSaved"):notice===setupInterrupted?setupCopy(locale,"interrupted"):notice}</Text><X size={16} color={ACTIVE_COLORS.blue}/></Pressable>:null}
     {authorizationError?<View style={styles.bannerError}><Text style={styles.error}>{authorizationError}</Text><Pressable accessibilityLabel="Dismiss invalid authorization" onPress={()=>setAuthorizationError(null)}><X size={17} color={ACTIVE_COLORS.danger}/></Pressable></View>:null}
@@ -415,7 +423,7 @@ function DeviceApprovalCheck({locale,firstLaunch=false}:{locale:WalletLocale;fir
     });
     return ()=>{revision.current++;sub.remove()};
   },[]);
-  const setup=custodyLab?NativeModules.YNXApprovalInspection:NativeModules.YNXApprovalSetup;
+  const setup=isolatedLab?NativeModules.YNXApprovalInspection:NativeModules.YNXApprovalSetup;
   if(!custodyPreview||typeof setup?.inspectDevice!=="function")return null;
   const zh=locale.startsWith("zh");
   async function inspect(){
@@ -428,7 +436,7 @@ function DeviceApprovalCheck({locale,firstLaunch=false}:{locale:WalletLocale;fir
     setChecking(false);
     if(AppState.currentState!=="active")return;
     const details=explainInstallation(facts,zh);
-    const offer=!custodyLab&&firstLaunch&&setup.available===true&&typeof setup.openRequest==="function"&&canOfferInstallationRequest(facts);
+    const offer=!isolatedLab&&firstLaunch&&setup.available===true&&typeof setup.openRequest==="function"&&canOfferInstallationRequest(facts);
     Alert.alert(zh?"交易审批条件":"Transfer approval requirements",explainDeviceCheck(facts,zh),
       details?[
         ...(offer?[{text:zh?"设备请求":"Device request",onPress:()=>{
@@ -509,7 +517,7 @@ function Dashboard({localCode,pickCode,clearCode,openSettings,locale,manifest,se
       <Pressable accessibilityRole="button" accessibilityLabel={walletCopy(locale,"Switch Wallet account")} accessibilityState={{expanded:accountsOpen}} onPress={()=>setAccountsOpen(!accountsOpen)} style={styles.accountPicker} accessibilityValue={{text:selected.label+" · "+short(selected.account)}}><View style={styles.accountName}><Text style={styles.accountLabel}>{selected.label}</Text><Text style={styles.address}>{short(selected.account)}</Text></View><ChevronDown color={ACTIVE_COLORS.ink}/></Pressable>
       {accountsOpen?<View style={styles.accountMenu}>{manifest.accounts.map((item)=><Pressable accessibilityRole="radio" accessibilityState={{checked:item.account===selected.account}} accessibilityLabel={`${translate(locale,"account")} ${item.label}`} key={item.account} onPress={()=>{select(item.account);setAccountsOpen(false)}} style={styles.accountRow}><View style={styles.accountName}><Text style={styles.accountLabel}>{item.label}</Text><Text style={styles.smallAddress}>{short(item.account)}</Text></View>{item.account===selected.account?<Check color={ACTIVE_COLORS.blue}/>:null}</Pressable>)}<Pressable accessibilityLabel={translate(locale,"createAnother")} onPress={create} style={styles.accountRow}><Plus color={ACTIVE_COLORS.blue}/><Text style={styles.link}>{translate(locale,"createAnother")}</Text></Pressable><Pressable accessibilityLabel={translate(locale,"importAnother")} onPress={add} style={styles.accountRow}><KeyRound color={ACTIVE_COLORS.blue}/><Text style={styles.link}>{translate(locale,"importAnother")}</Text></Pressable></View>:null}
       {section==="assets"?<>
-        {observerQA||custodyLab?<LedgerObservation key={selected.account} account={selected.account} locale={locale}/>:offlineQA?<View style={styles.balanceCard}>
+        {observerQA||isolatedLab?<LedgerObservation key={selected.account} account={selected.account} locale={locale}/>:offlineQA?<View style={styles.balanceCard}>
           <Text style={styles.balanceLabel}>YNX Testnet · ynx_6423-1</Text>
           <Text style={styles.balance}>YNXT</Text>
           <Text style={styles.balanceMeta}>{walletDashboardCopy(locale,"offlineBalance")}</Text>
@@ -527,8 +535,8 @@ function Dashboard({localCode,pickCode,clearCode,openSettings,locale,manifest,se
         {offlineQA?<>
           <SecondaryButton label={draftCopy(locale,"image")} disabled={localCode==="reading"} onPress={pickCode}/>
           {localCode==="failed"?<Text accessibilityRole="alert" style={styles.error}>{draftCopy(locale,"invalidQR")}</Text>:null}
-          <SecondaryButton label={custodyPreview&&registeredNetwork()?translate(locale,"send"):draftCopy(locale,recipient?"selected":"draft")} disabled={localCode==="reading"} onPress={()=>{setDraft(recipient);clearCode()}}/>
-          <Text style={styles.footnote}>{draftCopy(locale,"help")}</Text>
+          <SecondaryButton label={custodyPreview&&registeredNetwork()?translate(locale,"send"):isolatedLab?isolatedLabCopy(locale,"review"):draftCopy(locale,recipient?"selected":"draft")} disabled={localCode==="reading"} onPress={()=>{setDraft(recipient);clearCode()}}/>
+          <Text style={styles.footnote}>{isolatedLab?isolatedLabCopy(locale,"help"):draftCopy(locale,"help")}</Text>
         </>:null}
         {copyError?<Text accessibilityRole="alert" style={styles.error}>{copyError}</Text>:null}
       </>:null}
@@ -556,9 +564,9 @@ function Dashboard({localCode,pickCode,clearCode,openSettings,locale,manifest,se
       {section==="account"?<>
         <InfoCard title={translate(locale,"accountSafety")} body={walletCopy(locale,selected.backupConfirmed?"Offline backup confirmed. System biometrics protect unlock, authorization, recovery viewing and deletion.":"Backup is not confirmed. Do not receive assets until the recovery key is stored offline.")}/>
         <NativeCustodyStatus locale={locale}/><DeviceApprovalCheck locale={locale}/>
-        {custodyPreview&&!custodyLab?<LocalPermissions key={selected.account} account={selected.account} locale={locale}/>:null}
+        {custodyPreview&&!isolatedLab?<LocalPermissions key={selected.account} account={selected.account} locale={locale}/>:null}
         {(!offlineQA||custodyPreview)?<LocalReviewHistory key={selected.account+"-requests"} account={selected.account} locale={locale}/>:null}
-        {!custodyLab && Platform.OS==="android" && NativeModules.YNXApprovalSetup?.available===true
+        {!isolatedLab && Platform.OS==="android" && NativeModules.YNXApprovalSetup?.available===true
           ? <SecondaryButton label={locale==="zh-Hans"?"准备设备审批证明":"Prepare device approval proof"}
               onPress={()=>void NativeModules.YNXApprovalSetup.open().catch(()=>Alert.alert(
                 locale==="zh-Hans"?"无法打开设备证明，请检查签发请求。":"Cannot open device proof. Check the enrollment request."
@@ -766,20 +774,21 @@ function LedgerObservation({account,locale}:{account:string;locale:WalletLocale}
   const operations=useWalletOperations(),scope=useOperationScope(true,account);
   const [state,setState]=useState<ObservationState>("idle");
   const transport=NativeModules.YNXIsolatedLedger?.transport;
-  const admitted=custodyLab?
-    nativeApplicationVersion==="1.0.56-testnet-preview-custody-lab"&&transport==="tlsLab":
+  const mode=readIsolatedLabMode();
+  const admitted=isolatedLab?mode!==null:
     observerQA&&["direct","observer","tlsLab","tlsDevice"].includes(transport);
-  const secure=transport==="tlsLab"||transport==="tlsDevice";
+  const secure=transport==="tlsLab"||transport==="tlsDevice"||transport==="tlsPhoneLab";
   const busy=useRef(false);
   useEffect(()=>operations.subscribe(()=>{busy.current=false;setState("idle")}),[operations]);
   const refresh=async()=>{
-    if(!(observerQA||(custodyLab&&transport==="tlsLab"))||!admitted||busy.current||!operations.isUnlocked()||AppState.currentState!=="active")return;
+    if(!(observerQA||isolatedLab)||!admitted||busy.current||!operations.isUnlocked()||AppState.currentState!=="active")return;
     let lease:WalletOperationLease;
     try{lease=scope.begin({account})}catch{return}
     busy.current=true;setState("loading");
     try{
-      const result=await observations.read(NativeModules.YNXIsolatedLedger,lease);
-      if(lease.isCurrent())setState(result);
+      const bridge=NativeModules.YNXIsolatedLedger;
+      const result=await observations.read(bridge,lease);
+      if(lease.isCurrent()&&NativeModules.YNXIsolatedLedger===bridge&&(!isolatedLab||readIsolatedLabMode()===mode))setState(result);
     }catch(error){
       const code=(error as {code?:string})?.code;
       if(lease.isCurrent())setState(code==="LAB_TLS"?"tlsRejected":code==="LAB_RUNTIME"?"runtime":code==="LAB_TIMEOUT"?"timeout":code==="LAB_UNAVAILABLE"?"disconnected":"invalid");
@@ -796,6 +805,7 @@ function LedgerObservation({account,locale}:{account:string;locale:WalletLocale}
   return <>
     <View style={styles.balanceCard}>
       <Text style={styles.balanceLabel}>{labCopy(locale,"title")}</Text>
+      {deviceLab?<Text style={styles.balanceMeta}>{phoneLabNotice(locale)}</Text>:null}
       {snapshot?<>{snapshot.absent?<Text style={styles.balanceMeta}>{labCopy(locale,"absent")}</Text>:<>
         <Text selectable style={styles.balance}>{snapshot.balance} YNXT</Text>
         <Text selectable style={styles.balanceMeta}>Nonce {snapshot.nonce}</Text>
@@ -1023,7 +1033,7 @@ function IsolatedDraftObservation({account,draft,locale}:{account:string;draft:I
   const [working,setWorking]=useState(false),[expired,setExpired]=useState(false);
   const flight=useRef(false);
   const bridge=NativeModules.YNXIsolatedLedger;
-  const admitted=custodyLab&&nativeApplicationVersion==="1.0.56-testnet-preview-custody-lab"&&bridge?.transport==="tlsLab";
+  const mode=readIsolatedLabMode(),admitted=isolatedLab&&mode!==null;
   const current=useRef({account,draft,bridge,admitted});current.current={account,draft,bridge,admitted};
   const mounted=useRef(true);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;scope.cancel()}},[scope]);
@@ -1039,7 +1049,7 @@ function IsolatedDraftObservation({account,draft,locale}:{account:string;draft:I
     if(!draft||!admitted||flight.current)return;
     const original=draft,generation=operations.capture();
     const valid=()=>mounted.current&&current.current.account===account&&current.current.draft===original&&
-      current.current.bridge===bridge&&current.current.admitted&&NativeModules.YNXIsolatedLedger===bridge&&bridge.transport==="tlsLab"&&
+      current.current.bridge===bridge&&current.current.admitted&&NativeModules.YNXIsolatedLedger===bridge&&readIsolatedLabMode()===mode&&
       operations.capture()===generation&&operations.selectedAccount()===account&&operations.isUnlocked()&&operations.isActive()&&AppState.currentState==="active";
     if(!valid())return;
     flight.current=true;setWorking(true);setExpired(false);
@@ -1053,6 +1063,7 @@ function IsolatedDraftObservation({account,draft,locale}:{account:string;draft:I
   const value=state?.kind==="ready"&&!expired&&Date.now()<state.value.expiresAt?state.value:null;
   return <View style={styles.auditRow}>
     <Text style={styles.sheetText}>{c("Isolated chain estimate · Sending off","隔离链估算 · 未开放发送")}</Text>
+    {mode==="phone"?<Text style={styles.sheetText}>{phoneLabNotice(locale)}</Text>:null}
     <Text style={styles.sheetText}>{c("Pinned HTTPS observation. Not approval or final confirmation. Recheck before any future transfer.","来源为固定 HTTPS 观察，非授权或最终确认；后续转账仍须重新核对。")}</Text>
     {value?<>
       <ReviewRow label={c("Observed balance","观察余额")} value={value.balance===null?c("Unavailable — account not recorded","不可用 — 账户尚未入账"):value.balance+" YNXT"}/>
@@ -1070,15 +1081,14 @@ function IsolatedDraftObservation({account,draft,locale}:{account:string;draft:I
 function OfflineDraftModal({account,initialRecipient,close}:{account:WalletAccount;initialRecipient:string;close:()=>void}){
   const locale=useContext(WalletLocaleContext);
   const [network]=useState(registeredNetwork);
-  const isolated=custodyLab&&nativeApplicationVersion==="1.0.56-testnet-preview-custody-lab"&&NativeModules.YNXIsolatedLedger?.transport==="tlsLab";
   const [recipient,setRecipient]=useState(initialRecipient),[amount,setAmount]=useState("");
   const [review,setReview]=useState<ReturnType<typeof reviewLocalDraft>|null>(null),[invalid,setInvalid]=useState(false);
   const edit=()=>{setReview(null);setInvalid(false)};
   const check=()=>{try{setReview(reviewLocalDraft(account.account,recipient,amount));setInvalid(false)}catch{setReview(null);setInvalid(true)}};
   if(!offlineQA)return null;
   return <Modal visible transparent animationType={MODAL_ANIMATION} onRequestClose={close}>
-    <Sheet title={network?translate(locale,"send"):isolated?(locale.startsWith("zh")?"转账预览":"Transfer preview"):draftCopy(locale,"draft")} close={close}>
-      <Text style={styles.sheetText}>{network?(locale.startsWith("zh")?"仅签署与已登记请求一致的转账。请核对网络、地址和费用。":"Only a matching registered transfer can be signed. Check network, recipient and fee."):isolated?(locale.startsWith("zh")?"核对金额和估算费用，可在下方读取隔离余额。不签名、不提交。":"Check the amount and estimated fee. Read the isolated balance below. No signature or submission."):draftCopy(locale,"help")}</Text>
+    <Sheet title={network?translate(locale,"send"):isolatedLab?isolatedLabCopy(locale,"review"):draftCopy(locale,"draft")} close={close}>
+      <Text style={styles.sheetText}>{network?(locale.startsWith("zh")?"仅签署与已登记请求一致的转账。请核对网络、地址和费用。":"Only a matching registered transfer can be signed. Check network, recipient and fee."):isolatedLab?isolatedLabCopy(locale,"help"):draftCopy(locale,"help")}</Text>
       <ReviewRow label={translate(locale,"account")} value={account.label+"\n"+account.account}/>
       <ReviewRow label={translate(locale,"network")} value="ynx_6423-1 · YNXT"/>
       {!review||!network?<>

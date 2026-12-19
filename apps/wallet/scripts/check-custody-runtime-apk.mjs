@@ -122,21 +122,31 @@ async function check(apk,readelf,aapt,variant,work,lab,...inputs) {
   assert.equal(/^application-debuggable$/m.test(info),variant==="debug","Build type mismatch");
   assert.match(info,/^native-code: 'arm64-v8a'$/m);
   let labInputs;
-  if(variant==="custodyLab"){
-    assert.equal(pkg[2],"62");
-    assert.equal(pkg[3],"1.0.56-testnet-preview-custody-lab");
-    const {verifyLabAssets,verifyLabEntry,labAssets:expected}=await import("./direct-ledger-1219/verify.mjs");
-    verifyLabEntry(entries,info,text(aapt,"dump","xmltree",apk,"AndroidManifest.xml"),
+  if(variant==="custodyLab"||variant==="deviceLab"){
+    const phone=variant==="deviceLab";
+    const deployment=phone?inputs.shift():undefined;
+    const {verifyLabAssets,verifyLabEntry,verifyPhoneEntry,labAssets:expected}=await import("./direct-ledger-1219/verify.mjs");
+    (phone?verifyPhoneEntry:verifyLabEntry)(entries,info,text(aapt,"dump","xmltree",apk,"AndroidManifest.xml"),
       ()=>execFileSync("unzip",["-p",apk,"assets/index.android.bundle"],{maxBuffer:32*1024*1024}));
-    labInputs=verifyLabAssets(inputs,entries,
-      name=>execFileSync("unzip",["-p",apk,name],{maxBuffer:4096}));
+    const asset=name=>execFileSync("unzip",["-p",apk,name],{maxBuffer:4096});
+    if(phone){
+      const {verifyDeviceAssets,verifyDeviceDex}=await import("./direct-device-1219/prepare.mjs");
+      labInputs=verifyDeviceAssets(inputs,entries,asset);
+      assert.equal(new Set(entries).size,entries.length,"Device package contains overlapping files");
+      const deployed=verifyDeviceDex(inputs,entries,
+        name=>execFileSync("unzip",["-p",apk,name],{maxBuffer:64*1024*1024}));
+      assert.deepEqual(deployed,labInputs,"Device TLS evidence changed");
+    }else{
+      labInputs=verifyLabAssets(inputs,entries,asset);
+    }
     for(const path of [...expected,"lib/arm64-v8a/libynx_lab_runtime.so"]){
       const bytes=execFileSync("unzip",["-p",apk,path],{maxBuffer:262144});
-      assert(bytes.equals(readFileSync(join(lab,path.replace(/^lib\//,"libs/")))),"Original HTTPS input mismatch: "+path);
+      const base=phone&&path.startsWith("assets/isolated-leaf.")?deployment:lab;
+      assert(bytes.equals(readFileSync(join(base,path.replace(/^lib\//,"libs/")))),"Original HTTPS input mismatch: "+path);
     }
     assert.deepEqual(libraries.filter(name=>name.startsWith("libynx")).sort(),[runtime,"libynx_lab_runtime.so",custody]);
   }else{
-    assert(!pkg[3].endsWith("-custody-lab"));
+    assert(!pkg[3].endsWith("-custody-lab")&&!pkg[3].endsWith("-device-lab"));
     assert(!entries.some(name=>name.startsWith("assets/isolated-")),"Observer assets");
     assert.deepEqual(libraries.filter(name=>name.startsWith("libynx")).sort(),[runtime,custody]);
   }
@@ -162,8 +172,8 @@ async function check(apk,readelf,aapt,variant,work,lab,...inputs) {
 }
 
 async function main([input,original,ndk,tools,variant,...rest]) {
-  assert(input && original && ndk && tools && (["debug","release"].includes(variant) && !rest.length || variant==="custodyLab" && rest.length===5 && rest.every(Boolean)),
-    "Expected APK or output directory, Core shared library, NDK, build-tools, debug|release|custodyLab [staging config configSHA256 leafDER leafSHA256]");
+  assert(input && original && ndk && tools && (["debug","release"].includes(variant) && !rest.length || ((variant==="custodyLab" && rest.length===5) || (variant==="deviceLab" && rest.length===8)) && rest.every(Boolean)),
+    "Expected APK or output directory, Core shared library, NDK, build-tools, debug|release|custodyLab|deviceLab [staging [phoneDeployment] config configSHA256 leafDER leafSHA256 [host prefix]]");
   assert(lstatSync(original).isFile()&&basename(original)===runtime);
   assert.equal(await sha(original),digest,"Core input does not match the pinned Android runtime");
   const prebuilt = process.platform==="darwin"?"darwin-x86_64":"linux-x86_64";

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import ts from "typescript";
 import {draftCopy} from "../i18n/localDraftCopy";
+import {isolatedLabCopy} from "../i18n/isolatedLabCopy";
 import {walletDashboardCopy} from "../i18n/dashboardCopy";
 import {translate, walletCopy} from "../i18n/i18n";
 import {controlCopy} from "../control/controlCopy";
@@ -15,12 +16,12 @@ const compiled=ts.transpileModule(dashboard+"\nreturn Dashboard;",{
 
 // Render the production JSX and exercise only tab/modal choices. No effects,
 // authorization, keys, storage, host, network or signing capabilities are supplied.
-function renderDashboard(offlineQA:boolean,observerQA=false,custodyPreview=false,custodyLab=false){
+function renderDashboard(offlineQA:boolean,observerQA=false,custodyPreview=false,custodyLab=false,deviceLab=false){
   const states:unknown[]=[],nodes:Array<{type:string;props:Record<string,any>}>=[];
   let index=0;
   const components=Object.fromEntries([...dashboard.matchAll(/<([A-Z]\w*)[ />]/g)].map(([,name])=>[name,name]));
   const scope={
-    Platform:{OS:"android"},NativeModules:{},registeredNetwork:()=>null,...components,offlineQA,observerQA,custodyPreview,custodyLab,draftCopy,translate,walletDashboardCopy,walletCopy,controlCopy,styles:{},ACTIVE_COLORS:{},MODAL_ANIMATION:"none",
+    Platform:{OS:"android"},NativeModules:{},registeredNetwork:()=>null,...components,offlineQA,observerQA,custodyPreview,custodyLab,deviceLab,isolatedLab:custodyLab||deviceLab,isolatedLabCopy,draftCopy,translate,walletDashboardCopy,walletCopy,controlCopy,styles:{},ACTIVE_COLORS:{},MODAL_ANIMATION:"none",
     Wallet:"Wallet",UserRound:"UserRound",LayoutGrid:"LayoutGrid",History:"History",
     React:{Fragment:"Fragment",createElement:(type:string,props:any)=>nodes.push({type,props:props??{}})},
     useState:(value:unknown)=>{
@@ -34,7 +35,7 @@ function renderDashboard(offlineQA:boolean,observerQA=false,custodyPreview=false
   const run=new Function(...Object.keys(scope),compiled)(...Object.values(scope));
   function render(){
     index=0;nodes.length=0;
-    run({selected:{label:"Controlled",account:"local-public-account",backupConfirmed:true},locale:"en"});
+    run({selected:{label:"Controlled",account:"local-public-account",backupConfirmed:true},locale:"en",clearCode:()=>{}});
   }
   function press(value:string){
     const node=nodes.find(({props})=>props.testID===value||props.label===value);
@@ -131,4 +132,14 @@ test("the installed custody account page exposes local request history without s
   assert.ok(page.has("LocalReviewHistory"));
   assert.equal(page.nodes.find(n=>n.type==="LocalReviewHistory")?.props.account,"local-public-account");
   assert.equal(page.has("WalletConnectButton"),false);
+});
+
+test('phone lab shows the same check-transfer copy and original records with all approval/send controls absent',()=>{
+  const page=renderDashboard(true,false,true,false,true);
+  assert.ok(page.has('LedgerObservation'));page.press('Check transfer');assert.ok(page.has('OfflineDraftModal'));
+  page.nodes.find(n=>n.type==='OfflineDraftModal')!.props.close();
+  page.press('wallet-tab-account');
+  for(const name of ['LocalPermissions','SendModal','RegisteredTransfer','WalletConnectButton','WalletScanner'])assert.equal(page.has(name),false,name);
+  assert.ok(page.has('DeviceApprovalCheck'));assert.ok(page.has('LocalReviewHistory'));
+  page.press('wallet-tab-records');assert.ok(page.has('OriginalLookup'));
 });
