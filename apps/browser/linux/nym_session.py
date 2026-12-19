@@ -48,8 +48,8 @@ ROOTS = [
 BOOTSTRAP_SOURCE = '596d541b58fdfe26082f858437165969a3933316482c279efbd21f5494b55a7b'
 PINS = dict(schema='P05_NYM_LINUX_RUNTIME_INPUTS_V3', clientVersion='1.1.88',
     sourceCommit='f92749c5f45bf1fdaacb824f9796bca2d641c6f9',
-    sourceTreeSHA256='09fc2c93a66bb94885a1d1bf6b40e3b1396700b3116602399203adf3a67ce773',
-    directoryRecoveryPatchSHA256='5afe91f5c0293c707a87e19e1da1f533cda54793aa5f46ca4514e42b816d56ed',
+    sourceTreeSHA256='599a79d9188a00e0a114bfda5fb3a413b6ecd8533cc3c7018eada0c010ea9b39',
+    directoryRecoveryPatchSHA256='d662ea584669fa66c8cc53842a82603814b182177a085513938f818897e161c1',
     runtimeDiagnosticsPatchSHA256='67eb20c54991882cb8c328743da9780b51d25a2d7378204f67ab317a35f58cff',
     sourceFiles=6614, cargoLockSHA256='29275bf9e41f6d6acad87f4737b5640e89ada39e0d7752a9211d04fec7871558',
     baseOverlaySHA256='382895ca68660776a0d92ad99e448c4289c8234e8075d24fb4c199cdbb6e69a3',
@@ -527,6 +527,32 @@ def process_birth(pid):
     fields = text.rsplit(')', 1)[1].split()
     return int(fields[1]), int(fields[2]), fields[19]
 
+def directory_http_record(raw):
+    # Fixed metadata only, after reqwest's automatic decoding. This never
+    # supplies readiness, a directory, a retry or an HTTP-cache permission.
+    if len(raw) > 512:
+        return None
+    match = re.fullmatch(
+        rb'YNX_DIRECTORY_HTTP endpoint=(basic|described|epoch) page=(None|Some\(([0-9]{1,3})\)) '
+        rb'length_hint=(unavailable|[0-9]{1,8}) encoding_view=(unavailable|identity|gzip|br|deflate|zstd|other) '
+        rb'age=(unavailable|[0-9]{1,8}) cache=(unavailable|no_store|no_cache|private|public|other) '
+        rb'validator=(unavailable|weak|strong|other) wire_bytes=unavailable', raw)
+    if match is None:
+        return None
+    endpoint, page, number, length, encoding, age, cache, validator = match.groups()
+    endpoint = endpoint.decode('ascii')
+    page = None if page == b'None' else int(number)
+    length = None if length == b'unavailable' else int(length)
+    age = None if age == b'unavailable' else int(age)
+    if ((endpoint == 'epoch') != (page is None)
+            or (page is not None and page >= (400 if endpoint == 'described' else 80))
+            or (length is not None and length > 67108864)
+            or (age is not None and age > 31536000)):
+        return None
+    return dict(event='directory_http', endpoint=endpoint, page=page,
+                length_hint=length, encoding_view=encoding.decode('ascii'), age=age,
+                cache=cache.decode('ascii'), validator=validator.decode('ascii'), wire_bytes=None)
+
 class Diagnostics:
     """Only the exact upstream fixed vocabulary; never retain an SDK line."""
     record = re.compile(
@@ -709,8 +735,7 @@ class Child:
         self.limit = limit
         self.startup = startup
         self.diagnostics = Diagnostics()
-        self.diagnostic_budget = (512 if startup is not None and
-                                  owner.environment.get('YNX_RUNTIME_DIAGNOSTICS') == '1' else 0)
+        self.diagnostic_budget = (512 if owner.environment.get('YNX_RUNTIME_DIAGNOSTICS') == '1' else 0)
         self.data = bytearray()
         self.failure = None
         self.eof = [False, False]
@@ -794,6 +819,16 @@ class Child:
                 self.data.clear()
                 return
             if terminated:
+                if index == 1 and line.startswith(b'YNX_DIRECTORY_HTTP '):
+                    item = directory_http_record(line)
+                    if item is not None and getattr(self, 'diagnostic_budget', 0):
+                        self.diagnostic_budget -= 1
+                        item['boottime'] = round(time.clock_gettime(time.CLOCK_BOOTTIME), 3)
+                        try:
+                            os.write(2, encoded(item) + b'\n')
+                        except OSError:
+                            pass
+                    return
                 if index == 1 and line.startswith(b'YNX_FLOW_STATE '):
                     item = flow_record(line)
                     if item is not None and getattr(self, 'diagnostic_budget', 0):
@@ -1204,7 +1239,7 @@ class Session:
              self.last_directory if state == 'blocked' else None, self.port,
              self.terminal_result if state == 'blocked' else None,
              self.last_freshness if state == 'blocked' else None)
-    def check(self, deadline):
+    def check(self, deadline, *, timeout_reason=None):
         if self.cancelled.is_set():
             raise Cancelled
         if self.upstream_owner is not None:
@@ -1214,6 +1249,8 @@ class Session:
         if self.parent_pid != os.getppid() or self.owner.poll(0):
             raise Blocked('owner_closed')
         if time.monotonic() >= deadline:
+            if timeout_reason == 'directory_total_timeout':
+                raise Blocked(self.directory_deadline_reason(timeout_reason))
             raise Blocked('policy_expired' if self.ready else 'bootstrap_timeout')
         if self.supply:
             self.supply.require_current()
@@ -1242,6 +1279,18 @@ class Session:
                 match = re.search(r'^VmRSS:\s+([0-9]+) kB$', status, re.M)
                 if match and int(match[1]) * 1024 > MAX_RSS:
                     raise Blocked('backend_rss_limit')
+    def directory_deadline_reason(self, fallback):
+        if self.child is not None:
+            self.child.require_output()
+            with self.child.lock:
+                # Only a decoded error from this child's directory operation
+                # can precede the controller deadline. Retry notices cannot.
+                reason = self.child.diagnostics.reason
+            if reason is not None and reason.startswith('directory_'):
+                return reason
+        # The absolute budget is not evidence of idle transport or failure
+        # at the last observed HTTP phase. Keep that frame unchanged.
+        return fallback
     def policy(self, directory=False):
         run_id = str(uuid.uuid4())
         issued = int(time.time())
@@ -1274,7 +1323,8 @@ class Session:
         if failure is not None:
             self.last_directory = failure
     def command(self, arguments, until, limit, phase, directory=False, local=False):
-        self.check(until)
+        timeout_reason = 'directory_total_timeout' if directory else None
+        self.check(until, timeout_reason=timeout_reason)
         if local:
             prefix, deadline, wall_end = ['--no-banner'], until, None
         else:
@@ -1286,9 +1336,10 @@ class Session:
         self.notify('bootstrapping', phase=phase)
         while child.process.poll() is None:
             self.observations(child)
-            self.check(deadline)
+            self.check(deadline, timeout_reason=timeout_reason)
             if wall_end is not None and time.time() >= wall_end:
-                raise Blocked('policy_expired')
+                raise Blocked(self.directory_deadline_reason('directory_policy_expired')
+                              if phase == 'directory' else 'policy_expired')
             self.cancelled.wait(.05)
         code, raw = self.finish_child(child, phase, deadline, wall_end)
         if code != 0:
@@ -1297,10 +1348,12 @@ class Session:
         return raw, child.process.pid
     def finish_child(self, child, phase, deadline, wall_end=None):
         code = child.process.wait()
+        timeout_reason = 'directory_total_timeout' if phase == 'directory' else None
         def current():
-            self.check(deadline)
+            self.check(deadline, timeout_reason=timeout_reason)
             if wall_end is not None and time.time() >= wall_end:
-                raise Blocked('policy_expired')
+                raise Blocked(self.directory_deadline_reason('directory_policy_expired')
+                              if phase == 'directory' else 'policy_expired')
         finished = False
         try:
             raw = child.reaped_output(current)
@@ -1342,9 +1395,9 @@ class Session:
                 self.notify('bootstrapping', 'directory_publication_pending', 'directory')
                 pause = min(deadline, time.monotonic() + 5)
                 while time.monotonic() < pause:
-                    self.check(deadline)
+                    self.check(deadline, timeout_reason='directory_total_timeout')
                     self.cancelled.wait(min(.05, max(0, pause - time.monotonic())))
-                self.check(deadline)
+                self.check(deadline, timeout_reason='directory_total_timeout')
                 continue
             self.selection = candidate
             # Preserve the directory observations already emitted. A recovered
@@ -1512,6 +1565,8 @@ class Session:
         self.scratch = Path(tempfile.mkdtemp(prefix='session-', dir=self.root))
         self.environment = dict(PATH='/usr/bin:/bin', HOME=str(self.root), NYM_HOME_DIR=str(self.root),
             TMPDIR=str(self.scratch), RUST_LOG='info', NO_COLOR='1', LANG='C.UTF-8')
+        if os.environ.get('YNX_RUNTIME_DIAGNOSTICS') == '1':
+            self.environment['YNX_RUNTIME_DIAGNOSTICS'] = '1'
         self.notify('starting', 'preparing', 'directory')
         plan, plan_raw = self.planned()
         self.profile_id = plan['profileID']

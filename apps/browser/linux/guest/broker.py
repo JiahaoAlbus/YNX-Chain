@@ -122,6 +122,9 @@ def directory_progress(record):
                 r"body=(?:true|false),decode=(?:true|false)", failure):
             return
     log("directory", **record)
+    # Only bounded progress data is intended for the UI. No reader output,
+    # network identities, URLs or authentication data cross this channel.
+    return {k: record[k] for k in ("endpoint", "phase", "body_bytes")}
 
 
 def directory_freshness(value):
@@ -136,6 +139,7 @@ def directory_freshness(value):
         return
     log("directory_freshness", **{k: round(value[k], 3) for k in fields},
         epoch_delta=value["epoch_delta"])
+    return value["epoch_remaining_s"]
 
 
 def terminal_progress(mode, value):
@@ -162,6 +166,7 @@ class Broker:
         self.channel = control
         self.state = "starting"
         self.progress = 0
+        self.directory_hint = self.rollover_at = None
         self.phase = ""
         self.reason = ""
         self.relay = Relay(mode, self.ready, self.identity, bridge_target)
@@ -219,8 +224,14 @@ class Broker:
             return False
 
     def emit(self):
-        blob = json.dumps({"mode": self.mode, "state": self.state, "reason": self.reason,
-                           "progress": self.progress, "phase": self.phase, "stamp": uptime()}).encode("ascii")
+        packet = {"mode": self.mode, "state": self.state, "reason": self.reason,
+                  "progress": self.progress, "phase": self.phase, "stamp": uptime()}
+        if self.mode == "nym":
+            if self.state == "bootstrapping" and self.phase == "directory" and self.directory_hint:
+                packet["directory"] = self.directory_hint
+            if self.state == "blocked" and self.reason == "directory_rollover" and self.rollover_at:
+                packet["next_epoch"] = self.rollover_at
+        blob = json.dumps(packet).encode("ascii")
         try:
             if self.channel.send(blob, socket.MSG_NOSIGNAL) != len(blob):
                 raise BrokenPipeError()
@@ -258,6 +269,7 @@ class Broker:
         self.last = uptime()
         self.nonce += 1
         self.progress, self.reason, self.phase = 0, "", ""
+        self.directory_hint = self.rollover_at = None
         self.last_transport = 0.0
         self.host_key = host_link.snapshot() if self.watch_host else None
         self.last_link = 0.0
@@ -386,10 +398,12 @@ class Broker:
                     log("directory_seed", mode=self.mode, seeded=msg["directorySeeded"])
                 if (self.transport == "nym" and "directory" in msg
                         and last_snapshot != msg["directory"]):
-                    directory_progress(msg["directory"])
+                    self.directory_hint = directory_progress(msg["directory"])
                     last_snapshot = msg["directory"]
                 if self.transport == "nym" and state == "bootstrapping" and "freshness" in msg:
-                    directory_freshness(msg["freshness"])
+                    remaining = directory_freshness(msg["freshness"])
+                    self.rollover_at = (uptime() + remaining
+                                        if remaining is not None and 0 < remaining <= 300 else None)
                 if state == "heartbeat":
                     if (self.state not in ("ready", "checking") or type(msg.get("pid")) is not int
                             or msg["pid"] != self.child or not self.identity()
@@ -412,6 +426,8 @@ class Broker:
                     return
                 if state in ("starting", "bootstrapping") and self.state not in ("ready", "checking"):
                     phase = msg.get("phase")
+                    if phase != "directory" or msg.get("reason") == "directory_publication_pending":
+                        self.directory_hint = None
                     allowed_phases = (("initializing", "bridge", "relay", "handshake", "directory",
                                        "consensus", "certificates", "descriptors", "circuit")
                                       if self.transport == "tor" else ("gateway", "directory", "initializing"))

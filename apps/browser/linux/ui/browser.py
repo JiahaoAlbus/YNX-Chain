@@ -485,8 +485,6 @@ class Browser:
         self.window.connect('key-press-event', self._key)
         self._layout()
         self.timer = GLib.timeout_add(500, self._poll)
-        if self._ready():
-            self._make_context()
         restored = self.store.data['tabs'][:MAX_TABS] if self.store else []
         self.restoring = True
         for row in restored:
@@ -497,10 +495,13 @@ class Browser:
             tab.title = str(row.get('title') or row['url'])[:160]
             tab.label.set_text(tab.title[:22])
             if row.get('safe') is True and self.search.allows(tab.url):
-                if self.context is None:
-                    tab.restore_target = tab.url
-                else:
-                    self._load(tab, tab.url)
+                # Keep the saved GET and its place in the strip. Only the
+                # selected tab may start WebKit or send a request on restore.
+                tab.restore_target = tab.url
+                tab.home = False
+                tab.safe_restore = True
+                tab.loading_label.set_text('等待打开上次的网页…')
+                tab.stack.set_visible_child_name('loading')
             else:
                 self._error(tab, '已保留上次页面地址。原始请求无法安全重放；请返回来源页再次提交表单。\n如需仅打开此地址，请在地址栏按回车。', retry=False)
         if not self.tabs:
@@ -509,14 +510,24 @@ class Browser:
             active = self.store.data.get('active', 0)
             self.notebook.set_current_page(active if isinstance(active, int) and 0 <= active < len(self.tabs) else 0)
         self.restoring = False
-        self._poll()
         self.window.show_all()
         self.controller.attach(self.window)
-        self._poll()
+        if self.current() is not None:
+            GLib.idle_add(self._reveal_tab, self.current())
+        # Show the shell and accept input before touching the WebKit library,
+        # data store or the first web process. GTK frame work has priority
+        # over this one-shot idle. No request is queued across a lost route.
+        self._poll(shell_only=True)
+        if self.current() and self.current().home:
+            self._focus_address()
         if self.store and self.store.error:
             self._notice(self.store.error)
-        if not self.private:
-            GLib.idle_add(self._warm_standard_view)
+        GLib.idle_add(self._start_web)
+
+    def _start_web(self):
+        if not self.destroying:
+            self._poll()
+        return False
 
     def _warm_standard_view(self):
         # Construct only a local, blank view. No DNS, default homepage, or
@@ -692,9 +703,14 @@ class Browser:
         return self.context is not None
 
     def _make_context(self):
-        W = self.W
         if not self._ready():
             return
+        if self.W is None:
+            from gi.repository import WebKit2
+            self.W = WebKit2
+            if not self._ready():
+                return
+        W = self.W
         if self.private:
             context = W.WebContext.new_ephemeral()
             manager = context.get_website_data_manager()
@@ -834,7 +850,8 @@ class Browser:
         self.tab_strip.pack_start(header, False, False, 0)
         header.show_all()
         page.show_all()
-        self.notebook.set_current_page(len(self.tabs) - 1)
+        if not self.restoring:
+            self.notebook.set_current_page(len(self.tabs) - 1)
         if related is not None:
             self._view(tab, related)
             tab.home = False
@@ -845,7 +862,10 @@ class Browser:
             stack.set_visible_child_name('home')
             if not self.private and not self.restoring:
                 self.GLib.idle_add(self._warm_standard_view)
-        self._sync()
+        if not self.restoring:
+            self._sync()
+            if related is None and self.current() is tab:
+                self._focus_address()
         return tab
 
     def _select_tab(self, tab):
@@ -919,7 +939,41 @@ class Browser:
         index = self.notebook.get_current_page()
         return self.tabs[index] if 0 <= index < len(self.tabs) else None
 
+    def _resume_selected(self, tab):
+        # Switches can queue multiple idle callbacks. Re-check current selection,
+        # the restored origin and the active context before consuming it once.
+        if (self.destroying or self.revoking or self.restoring or self.private
+                or self.route != 'standard' or self.context is None
+                or tab is None or tab not in self.tabs or self.current() is not tab
+                or not tab.restore_target or tab.lost_route):
+            return False
+        url = tab.restore_target
+        if (tab.home or tab.internal or tab.pending_url or tab.committed
+                or tab.failed or tab.stopped or tab.view is not None or tab.url != url):
+            tab.restore_target = ''
+            return False
+        if tab.editing:
+            # A new draft wins a race with a scheduled restore. Keep the
+            # original saved GET on disk until the new navigation commits.
+            tab.restore_target = ''
+            tab.home = True
+            tab.stack.set_visible_child_name('home')
+            self._sync()
+            return False
+        if tab.safe_restore is not True or not web_address(url) or not self.search.allows(url):
+            tab.restore_target = ''
+            tab.safe_restore = False
+            self._error(tab, '无法自动恢复此地址，请检查后手动打开。', retry=False)
+            return False
+        if not self._available():
+            return False
+        tab.restore_target = ''
+        self._load(tab, url)
+        return False
+
     def _switch(self, notebook, page, index):
+        if getattr(self, 'restoring', False):
+            return
         # Clear the previous tab's transport/status synchronously, before any paint.
         for old in self.tabs:
             if old.page is not page and old.prior is not None:
@@ -927,6 +981,8 @@ class Browser:
         self.status.set_text('')
         if 0 <= index < len(self.tabs):
             self.GLib.idle_add(self._reveal_tab, self.tabs[index])
+            if self.tabs[index].restore_target:
+                self.GLib.idle_add(self._resume_selected, self.tabs[index])
         self.GLib.idle_add(self._sync)
         self._persist()
 
@@ -954,14 +1010,16 @@ class Browser:
             self.reload.set_image(self.Gtk.Image.new_from_icon_name(icon, self.Gtk.IconSize.MENU))
             self.reload_icon = icon
             self.reload.set_tooltip_text('停止加载 Esc' if loading else '刷新 Ctrl+R')
-        ready = self._ready()
-        self.address.set_sensitive(ready)
+        # Editing a draft is local. The submission path checks _available()
+        # before even resolving the input and never queues text for reconnection.
+        editable = not (self.destroying or self.revoking)
+        self.address.set_sensitive(editable)
         engine = self.search.engines().get(self.temporary_engine or self.search.default(), '搜索') + ' ▾'
         if getattr(self, 'engine_label', None) != engine:
             self.engine.set_label(engine)
             self.engine_label = engine
         if tab.home_field is not None:
-            tab.home_field.set_sensitive(ready)
+            tab.home_field.set_sensitive(editable)
         for item in self.tabs:
             if item.toggle is not None:
                 # GtkToggleButton.set_active() emits 'clicked' too. A
@@ -982,8 +1040,18 @@ class Browser:
 
     def submit(self, text, tab=None, engine_id=None):
         tab = tab or self.current()
+        if (tab and self.route == 'standard' and not self.private
+                and self.context is None and not self.destroying and not self.revoking
+                and self._ready()):
+            # Enter can beat the first idle. An explicit navigation wins over
+            # a dormant restore, without auto-submitting any future draft.
+            try:
+                self._make_context()
+            except Exception as error:
+                self._notice('无法创建浏览上下文：' + str(error))
+                return
         if not tab or not self._available():
-            self._notice('当前模式未就绪，未发送请求')
+            self._notice('未发送请求。连接就绪后，请再按回车。')
             return
         try:
             kind, value = self.search.resolve(text, engine_id or self.temporary_engine)
@@ -992,6 +1060,7 @@ class Browser:
                 self._notice(value)
                 return
             if kind == 'local':
+                tab.restore_target = ''
                 self._discard_opening(tab)
                 view = self._view(tab)
                 if view is None:
@@ -1304,6 +1373,7 @@ class Browser:
         if not web_address(url) or not self.search.allows(url) or not self._available():
             self._notice('当前模式不允许打开此地址', tab)
             return
+        tab.restore_target = ''
         self._release_prior(tab)
         tab.lost_route = False
         self._discard_opening(tab)
@@ -1830,6 +1900,7 @@ class Browser:
     def show_home(self):
         tab = self.current()
         if tab:
+            tab.restore_target = ''
             tab.lost_route = False
             self._release_prior(tab)
             if tab.opening:
@@ -2180,7 +2251,7 @@ class Browser:
         if tab is self.current():
             self._notice(tab.message, tab)
 
-    def _poll(self):
+    def _poll(self, *, shell_only=False):
         if self.destroying:
             return False
         if getattr(self, 'store', None) and self.store.take_error():
@@ -2226,15 +2297,15 @@ class Browser:
                     self._check_private_wait(tab, tab.private_wait, now)
                 if tab.opening and tab.opening.presentation is not None:
                     self._request_private_paint(tab, tab.view, tab.opening, now)
-        elif ready and self.context is None:
+        elif ready and self.context is None and not shell_only:
             try:
                 self._make_context()
                 for tab in list(self.tabs):
                     if getattr(tab, 'lost_route', False):
                         self._reconnected_tab(tab)
-                    elif tab.restore_target:
-                        target, tab.restore_target = tab.restore_target, ''
-                        self._load(tab, target)
+                current = self.current()
+                if current is not None and current.restore_target:
+                    self._resume_selected(current)
             except Exception as error:
                 self._notice('无法创建浏览上下文：' + str(error))
             if not self.private:
@@ -2575,8 +2646,8 @@ def run(route, controller):
     import gi
     gi.require_version('Gtk', '3.0')
     gi.require_version('WebKit2', '4.1')
-    from gi.repository import Gtk, Gdk, GLib, WebKit2
+    from gi.repository import Gtk, Gdk, GLib
     from search.engines import Search
-    browser = Browser(route, controller, Gtk, Gdk, GLib, WebKit2, Search)
+    browser = Browser(route, controller, Gtk, Gdk, GLib, None, Search)
     Gtk.main()
     return browser

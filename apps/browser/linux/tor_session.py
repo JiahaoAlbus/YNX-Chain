@@ -1231,7 +1231,10 @@ class Session:
             if self.directory:
                 if (graceful and self.public and self.child and self.child.returncode == 0
                         and self.bootstrap and self.bootstrap.ready):
-                    self.public.refresh(self.directory, deadline)
+                    # A live checkpoint may have replaced the startup seed.
+                    # Revalidate its current inode before publishing the final
+                    # public files flushed by this positively reaped Tor.
+                    self.public.checkpoint(self.directory, deadline)
                 shutil.rmtree(self.directory)
             return True
         except OSError:

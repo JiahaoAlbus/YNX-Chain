@@ -1,0 +1,77 @@
+# YNX Browser · Linux 完整离线包
+
+完整包内有同版工具、原只读 Debian arm64 系统盘及空资料模板，不含任何人的浏览资料。
+原工具 release.json 与接受过的运行结果原样保留。本包“组装成功”只说明摘要及文件齐全，不表示已在你的 Linux/KVM/TCG 上实际启动。
+先从可信发行者核对 PACKAGE.json 中 archiveSHA256；包内摘要提供完整性，不替代发行者身份认证。
+
+## 普通用户安装与使用
+
+使用普通 Linux 用户，勿用 root/sudo。需要已安装 Python3.10+、官方 QEMU8.2+（aarch64系统模拟、GTK显示、用户网络、qemu-img）及 ARM64 UEFI 固件。
+本包不联网安装依赖、不修改系统权限或安全设置。系统盘保持只读基底，每次用临时 overlay；浏览资料存入独立 Profiles-v1.qcow2。
+
+在全新目录解压，拒绝覆盖已有解压目录。下面文件名以实际发行版本为准：
+
+```sh
+mkdir -m 700 ynx-offline
+cd ynx-offline
+tar --no-same-owner -xf /path/to/YNX-Browser-Linux-Offline-VERSION.tar
+cd YNX-Browser-Linux-Offline-VERSION
+./ynx-browser verify
+./ynx-browser install
+./ynx-browser start
+```
+
+`verify` 会流式读取两盘核对摘要，不启动VM。`install` 调用同包原 launcher.py，再做真实 qcow2 检查后安装。
+默认安装和资料位置是 `~/.local/share/ynx-browser-vm`。如需自定义，所有命令一致使用 `./ynx-browser --root /absolute/private/location ...`，
+原启动器要求仅本人可访问的资料目录，不修改异常已有权限。`--qemu-img /path/to/qemu-img` 也是动作前的公共参数。
+现有同版本不会覆盖；已安装后使用 start。升级前先在来宾内正常关机并备份资料。
+
+`start` 只读取已安装的标准 ARM64 固件位置（Debian AAVMF或QEMU edk2）；找不到时明确停止，不猜用x86固件：
+
+```sh
+./ynx-browser start --firmware-code /actual/ARM64/code.fd --firmware-vars /actual/ARM64/vars.fd
+```
+
+ARM64 主机必须实际可访问 KVM 才用硬件虚拟化；不会自动回退。没有KVM、或x86_64运行ARM64来宾时，只有用户明确选择才软件模拟：
+
+```sh
+./ynx-browser start --allow-tcg
+```
+
+TCG可能非常慢，其实际验收状态见同包原tools/release.json及另附的真实运行回执，不能把ARM64 KVM或Mac成绩冒作TCG通过。
+
+## 状态、关机、升级与资料
+
+```sh
+./ynx-browser status
+./ynx-browser stop
+./ynx-browser backup --output /private/backup/Profiles-before-update.qcow2
+./ynx-browser upgrade
+./ynx-browser rollback
+```
+
+stop只走原QMP正常关机请求，不强杀；也可在来宾内 Ctrl+Alt+0 →「关闭虚拟机」。下载仍保存在来宾，没有自动宿主共享文件夹。
+backup目标必须不存在且VM已关机。rollback只回系统版本，不覆盖或倒退资料。
+upgrade是install的明确别名：使用解压后的新版本完整包运行，保留旧系统与资料；相同版本拒绝覆盖。
+首次安装需镜像大小加至少3GiB可用空间，启动需原启动器的至少3GiB可用内存/磁盘门槛。
+包的payload可留存作恢复输入；start/status/stop不会再次校验payload大文件，但每次会校验所执行工具，原启动器启动时核对已安装系统盘。
+保持解压后的目录供此入口使用。不会创建全局自动启动、桌面替身、下载环境、安装证书或修改其它应用。
+详细故障保全与隐私边界继续见 tools/README.md，不清理已有Profiles、失败目录或用户文件。
+
+## 发行者：从既有同版工具与原制品生成完整包
+
+此入口位于原 linux/vm/linux_host/full_package.py。不要传开发VM、已启动系统overlay或用户Profiles。
+必须先给独立核过的tools/release.json摘要；三份原输入不被修改，包中仅固定白名单文件，目录内额外文件不会被带入。
+
+```sh
+python3 full_package.py --tools /path/to/verified-tools-folder \
+  --release-sha256 EXACT_RELEASE_JSON_SHA256 \
+  --image /path/to/original/Browser.qcow2 \
+  --template /path/to/original/EmptyProfiles.qcow2 \
+  --output /owned/existing/parent/new-output
+```
+
+默认tar不重压qcow2；仅明确加 `--gzip` 才额外压缩。此步骤会流式核验、读取两盘并写完整归档，需要实际磁盘空间与正常资源排程。
+先核对两盘再创建输出，归档流再核对输入字节及读取期间变化；失配不会生成可交付最终包。
+失败保留FAILED.json与自有partial，不覆盖原件；使用全新输出路径纠正后重做，不把partial发给用户。
+最终目录的PACKAGE.json与完整tar必须同时存在且摘要一致。真实大包生成、Linux安装和冷启动由发行owner另行验收。

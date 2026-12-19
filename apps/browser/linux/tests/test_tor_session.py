@@ -558,8 +558,14 @@ class PublicDirectoryTests(unittest.TestCase):
         self.save()
         self.assertEqual(stat.S_IMODE(self.file.stat().st_mode), 0o600)
         raw = self.file.read_bytes()
+        # The binary digest and lengths may contain any byte, including '@'.
+        # Check the entire frame against the exact expected public payload,
+        # then scan only the document bytes for unwanted text and annotations.
+        documents = b"".join(self.docs)
+        payload = tor.PUBLIC_SIZES.pack(*map(len, self.docs)) + documents
+        self.assertEqual(raw, tor.PUBLIC_MAGIC + hashlib.sha256(payload).digest() + payload)
         for excluded in (b"private", b"Guard", b"unrelated", b"unlisted", b"partial", b"unconfirmed", b"@"):
-            self.assertNotIn(excluded, raw)
+            self.assertNotIn(excluded, raw[-len(documents):])
         other = self.root / "s-other"
         other.mkdir(mode=0o700)
         seed = self.fresh()

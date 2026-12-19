@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import array
 import json
+import math
 import os
 from pathlib import Path
 import pwd
@@ -76,7 +77,8 @@ REASON = {
     "directory_ambiguous": "节点信息相互矛盾，已停止连接",
     "directory_body_idle_timeout": "节点目录传输停滞，请稍后重试",
     "directory_step_timeout": "节点目录响应超时，请重试",
-    "directory_policy_expired": "获取节点目录超时，请重新连接",
+    "directory_policy_expired": "本次节点目录的读取授权已到期，请重新连接",
+    "directory_total_timeout": "未在时限内读完节点目录，请重新连接",
     "directory_http_status": "Nym 目录服务暂时无法提供节点信息",
     "directory_json_invalid": "Nym 目录内容无法识别",
     "gateway_failed": "未能连接 Nym 网关",
@@ -128,6 +130,29 @@ for code in ("reply_storage_failed", "credential_storage_failed", "key_storage_f
 
 def uptime():
     return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def directory_status(hint):
+    generic = "正在获取 Nym 节点目录"
+    if not isinstance(hint, dict):
+        return generic
+    endpoint = hint.get("endpoint")
+    phase = hint.get("phase")
+    size = hint.get("body_bytes")
+    if (endpoint not in ("epoch", "basic", "described") or type(size) is not int
+            or not 0 <= size <= 4194304):
+        return generic
+    if endpoint == "epoch":
+        return "正在核对节点更新时间"
+    subject = "节点列表" if endpoint == "basic" else "节点详情"
+    if phase in ("Json", "Complete"):
+        return "正在校验" + subject
+    if phase == "Body":
+        return ("正在读取" + subject +
+                (f" · 已读 {size // 1024} KiB" if size >= 1024 else ""))
+    if phase == "AwaitHeaders":
+        return "正在等待" + subject + "响应"
+    return generic
 
 
 def peer(s):
@@ -207,6 +232,7 @@ class Controller:
             self.channel = None
 
     def _start(self):
+        self.connect_started = uptime()
         self._requested_stop = False
         self._had_loss = False
         self._connected = False
@@ -239,7 +265,12 @@ class Controller:
         if self.channel is None:
             return
         try:
-            for _ in range(40):
+            # Cold GTK/WebKit initialization may hold the Standard UI thread
+            # longer than one lease. Drain only a continuous sequence from
+            # this same authenticated socket. Never admit a stale tail, a
+            # missing heartbeat interval, or an intervening revocation.
+            catching_up = False
+            for index in range(41):
                 try:
                     packet = self.channel.recv(2048)
                 except BlockingIOError:
@@ -249,8 +280,15 @@ class Controller:
                     return
                 msg = json.loads(packet)
                 stamp = float(msg["stamp"])
-                if (msg["mode"] != self.mode or stamp < self.last or stamp > uptime() + 0.1
-                        or uptime() - stamp >= STALE):
+                now = uptime()
+                catching_up = catching_up or now - stamp >= STALE
+                if (index == 40 or msg["mode"] != self.mode or not math.isfinite(stamp)
+                        or stamp < self.last or stamp > now + 0.1
+                        or catching_up and (
+                            self.mode != "standard" or stamp - self.last >= STALE
+                            or msg["state"] not in ("starting", "ready")
+                            or self._connected and msg["state"] != "ready"
+                            or self._had_loss or self._requested_stop)):
                     self._drop("expired")
                     return
                 self.last = stamp
@@ -307,6 +345,15 @@ class Controller:
 
     def status(self):
         self._poll()
+        text = self._stage()
+        if (self.mode != "standard" and not self._connected and not self._requested_stop
+                and self.message.get("state") in ("starting", "bootstrapping", "checking")):
+            seconds = int(uptime() - self.connect_started)
+            if seconds >= 1:
+                text += f" · {seconds} 秒"
+        return text
+
+    def _stage(self):
         state = self.message.get("state")
         if self._connected:
             return ("普通网络" if self.mode == "standard" else LABEL[self.mode] + " · 已连接")
@@ -327,11 +374,18 @@ class Controller:
                           "certificates": "正在验证目录签名", "descriptors": "正在获取 Tor 中继信息",
                           "circuit": "正在建立 Tor 线路"}.get(self.message.get("phase"), "正在连接 Tor")
                 return detail + (f" · {pct}%" if pct else "…")
-            return {"gateway": "正在连接 Nym 网关", "directory": "正在获取 Nym 节点目录",
+            if self.message.get("phase") == "directory":
+                return directory_status(self.message.get("directory"))
+            return {"gateway": "正在连接 Nym 网关",
                     "initializing": "正在初始化 Nym 会话"}.get(self.message.get("phase"), "Nym 正在连接…")
         if state == "checking":
             return LABEL[self.mode] + " · 正在验证 HTTPS 连接"
         reason = self.message.get("reason", "")
+        if self.mode == "nym" and reason == "directory_rollover":
+            boundary = self.message.get("next_epoch")
+            now = uptime()
+            if type(boundary) in (float, int) and now < boundary <= now + 300:
+                return f"Nym 节点换期还需约 {max(1, int(boundary - now))} 秒，目录更新后请重试"
         if isinstance(reason, str) and reason.startswith("control_") and reason != "control_lost":
             return REASON["tor_control"] if self.mode in ("tor", "chain") else "连接控制已中断"
         return REASON.get(reason, "连接中断，请重试")
@@ -365,6 +419,7 @@ class Controller:
             return
         try:
             self._had_loss = self._requested_stop = self._connected = False
+            self.connect_started = uptime()
             self.message = {"state": "starting"}
             self.channel.send(b"connect")
         except OSError:

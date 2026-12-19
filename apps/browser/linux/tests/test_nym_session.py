@@ -875,6 +875,189 @@ class TerminalControls(unittest.TestCase):
         self.assertIsNone(session.selection)
 
 
+class DirectoryDeadlineControls(unittest.TestCase):
+    temporary = ControllerControls.temporary
+    child_reader = ControllerControls.child_reader
+
+    def expired_session(self, line=None):
+        session = nym.Session(self.temporary(), 180)
+        session.owner = mock.Mock()
+        session.owner.poll.return_value = []
+        session.child = self.child_reader()
+        session.child.process = SimpleNamespace(pid=12345)
+        if line is not None:
+            session.child.diagnostics.line(line)
+        return session
+
+    def test_total_deadline_during_body_is_not_idle_or_generic_bootstrap(self):
+        session = self.expired_session(b'directory endpoint=described page=Some(0) phase=Body elapsed_ms=18000 status=Some(200) body_bytes=0')
+        with mock.patch.object(nym.time, 'monotonic', return_value=110):
+            with self.assertRaisesRegex(nym.Blocked, '^directory_total_timeout$'):
+                session.check(110, timeout_reason='directory_total_timeout')
+        self.assertEqual(session.child.diagnostics.last['phase'], 'Body')
+        self.assertEqual(session.child.diagnostics.last['body_bytes'], 0)
+        self.assertIsNone(session.child.diagnostics.reason)
+        self.assertFalse(session.ready)
+
+    def test_actual_directory_failure_precedes_controller_deadline(self):
+        session = self.expired_session(b'directory endpoint=described page=Some(0) phase=Body elapsed_ms=20000 status=Some(200) body_bytes=1024 failure=BodyIdleTimedOut')
+        with mock.patch.object(nym.time, 'monotonic', return_value=110):
+            with self.assertRaisesRegex(nym.Blocked, '^directory_body_idle_timeout$'):
+                session.check(110, timeout_reason='directory_total_timeout')
+
+    def test_cancel_owner_and_runtime_deadline_semantics_remain(self):
+        session = self.expired_session()
+        session.cancelled.set()
+        with self.assertRaises(nym.Cancelled):
+            session.check(0, timeout_reason='directory_total_timeout')
+        session.cancelled.clear()
+        session.owner.poll.return_value = [1]
+        with self.assertRaisesRegex(nym.Blocked, '^owner_closed$'):
+            session.check(0, timeout_reason='directory_total_timeout')
+        session.owner.poll.return_value = []
+        with self.assertRaisesRegex(nym.Blocked, '^bootstrap_timeout$'):
+            session.check(0)
+        session.ready = True
+        with self.assertRaisesRegex(nym.Blocked, '^policy_expired$'):
+            session.check(0)
+
+    def test_actual_command_uses_directory_deadline_and_keeps_original_budget(self):
+        session = nym.Session(self.temporary(), 180)
+        session.supply = mock.Mock()
+        session.check = mock.Mock(side_effect=[None, nym.Blocked('directory_total_timeout')])
+        session.policy = mock.Mock(return_value=(['--no-banner'], 110, 9999999999))
+        session.notify = mock.Mock()
+        child = self.child_reader()
+        child.process = mock.Mock(pid=12345)
+        child.process.poll.return_value = None
+        with mock.patch.object(nym, 'Child', return_value=child):
+            with self.assertRaisesRegex(nym.Blocked, '^directory_total_timeout$'):
+                session.command(['ynx-reviewed-directory'], 120, 4096, 'directory', directory=True)
+        self.assertEqual(session.check.call_args_list, [mock.call(120, timeout_reason='directory_total_timeout'), mock.call(110, timeout_reason='directory_total_timeout')])
+        self.assertIsNone(session.selection)
+
+    def test_directory_policy_expiry_is_distinct(self):
+        session = nym.Session(self.temporary(), 180)
+        session.supply = mock.Mock()
+        session.check = mock.Mock()
+        session.policy = mock.Mock(return_value=(['--no-banner'], 110, 10))
+        session.notify = mock.Mock()
+        child = self.child_reader()
+        child.process = mock.Mock(pid=12345)
+        child.process.poll.return_value = None
+        with mock.patch.object(nym, 'Child', return_value=child), mock.patch.object(nym.time, 'time', return_value=10):
+            with self.assertRaisesRegex(nym.Blocked, '^directory_policy_expired$'):
+                session.command(['ynx-reviewed-directory'], 120, 4096, 'directory', directory=True)
+        self.assertFalse(session.ready)
+
+    def test_reaped_directory_drain_keeps_same_deadline_classification(self):
+        session = self.expired_session()
+        child = session.child
+        child.process = mock.Mock(returncode=0)
+        child.process.wait.return_value = 0
+        child.terminal = mock.Mock(return_value={'phase': 'directory', 'reaped': True})
+        child.reaped_output = lambda current: current()
+        with self.assertRaisesRegex(nym.Blocked, '^directory_total_timeout$'):
+            session.finish_child(child, 'directory', 0)
+        child.process.wait.assert_called_once_with()
+        self.assertEqual(session.terminal_result, {'phase': 'directory', 'reaped': True})
+
+    def test_output_failure_and_existing_policy_failure_remain_first(self):
+        session = self.expired_session()
+        session.child.failure = 'backend_output_limit'
+        with self.assertRaisesRegex(nym.Blocked, '^backend_output_limit$'):
+            session.check(0, timeout_reason='directory_total_timeout')
+        session.child.failure = None
+        session.child.diagnostics.reason = 'directory_body_limit'
+        self.assertEqual(session.directory_deadline_reason('directory_policy_expired'), 'directory_body_limit')
+
+    def test_retry_notice_is_not_a_terminal_failure_at_deadline(self):
+        session = self.expired_session(b'directory endpoint=described page=Some(0) phase=Body elapsed_ms=20000 status=Some(200) body_bytes=1024 failure=BodyIdleTimedOut event=retry')
+        with self.assertRaisesRegex(nym.Blocked, '^directory_total_timeout$'):
+            session.check(0, timeout_reason='directory_total_timeout')
+        self.assertIsNone(session.child.diagnostics.first_failure)
+
+
+class FiniteDiagnosticControls(unittest.TestCase):
+    child_reader = ControllerControls.child_reader
+
+    @staticmethod
+    def actual_budget(environment, startup):
+        # Evaluate only the actual constructor's assignment, without Process.run,
+        # identity impersonation or a fake supply. The output callee below is real.
+        import ast
+        tree = ast.parse(SOURCE.read_text())
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'Child')
+        init = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == '__init__')
+        for node in ast.walk(init):
+            if (isinstance(node, ast.Assign) and any(isinstance(t, ast.Attribute) and t.attr == 'diagnostic_budget' for t in node.targets)):
+                value = ast.Expression(node.value)
+                return eval(compile(ast.fix_missing_locations(value), str(SOURCE), 'eval'),
+                            {}, dict(owner=SimpleNamespace(environment=environment), startup=startup))
+        raise AssertionError('actual constructor budget assignment required')
+
+    def test_finite_child_explicit_diagnostics_has_same_bounded_budget(self):
+        for startup in [None, object()]:
+            self.assertEqual(self.actual_budget({'YNX_RUNTIME_DIAGNOSTICS': '1'}, startup), 512)
+            for env in [{}, {'YNX_RUNTIME_DIAGNOSTICS': '0'}, {'YNX_RUNTIME_DIAGNOSTICS': True}]:
+                self.assertEqual(self.actual_budget(env, startup), 0)
+
+    def test_actual_finite_child_metadata_forwarding_remains_bounded(self):
+        child = self.child_reader()
+        child.diagnostic_budget = self.actual_budget({'YNX_RUNTIME_DIAGNOSTICS': '1'}, None)
+        line = DirectoryTransferControls.line
+        with mock.patch.object(nym.os, 'write') as write, mock.patch.object(nym.time, 'clock_gettime', return_value=10, create=True), mock.patch.object(nym.time, 'CLOCK_BOOTTIME', 7, create=True):
+            child.line(1, line, True)
+            self.assertEqual(write.call_count, 1)
+            self.assertEqual(child.diagnostic_budget, 511)
+            child.diagnostic_budget = 0
+            child.line(1, line, True)
+            child.line(1, line+b' secret', True)
+            self.assertEqual(write.call_count, 1)
+        self.assertIsNone(child.diagnostics.reason)
+        self.assertEqual(child.data, b'')
+
+
+class DirectoryTransferControls(unittest.TestCase):
+    child_reader = ControllerControls.child_reader
+    line = b'YNX_DIRECTORY_HTTP endpoint=described page=Some(0) length_hint=unavailable encoding_view=unavailable age=3 cache=public validator=strong wire_bytes=unavailable'
+
+    def test_post_decode_metadata_does_not_claim_encoded_size(self):
+        item = nym.directory_http_record(self.line)
+        self.assertEqual(item['age'], 3)
+        self.assertIsNone(item['length_hint'])
+        self.assertIsNone(item['wire_bytes'])
+        self.assertEqual(item['validator'], 'strong')
+
+    def test_unknown_extra_values_newlines_and_large_metadata_reject(self):
+        for line in (self.line+b' secret', self.line+b'\n', self.line.replace(b'age=3', b'age=99999999'),
+                     self.line.replace(b'strong', b'"opaque-tag"'), self.line.replace(b'Some(0)', b'Some(400)'),
+                     self.line.replace(b'described', b'epoch'), self.line.replace(b'unavailable encoding', b'67108865 encoding')):
+            self.assertIsNone(nym.directory_http_record(line))
+
+    def test_actual_child_sends_only_allowlisted_metadata_without_readiness(self):
+        child = self.child_reader()
+        child.diagnostic_budget = 1
+        with mock.patch.object(nym.os, 'write') as write, mock.patch.object(nym.time, 'clock_gettime', return_value=10, create=True), mock.patch.object(nym.time, 'CLOCK_BOOTTIME', 7, create=True):
+            child.line(1, self.line, True)
+            child.line(1, self.line, True)
+        self.assertEqual(write.call_count, 1)
+        item = json.loads(write.call_args.args[1])
+        self.assertEqual(item['event'], 'directory_http')
+        self.assertEqual(child.data, b'')
+        self.assertIsNone(child.diagnostics.reason)
+        self.assertIsNone(child.diagnostics.first_failure)
+
+    def test_body_progress_frames_update_count_without_terminal_failure(self):
+        diagnostics = nym.Diagnostics()
+        for elapsed, amount in [(100, 1), (5100, 2048), (10100, 100000)]:
+            diagnostics.line(f'directory endpoint=described page=Some(0) phase=Body elapsed_ms={elapsed} status=Some(200) body_bytes={amount}'.encode())
+        self.assertEqual(diagnostics.last['body_bytes'], 100000)
+        self.assertEqual(diagnostics.last['elapsed_ms'], 10100)
+        self.assertIsNone(diagnostics.reason)
+        self.assertIsNone(diagnostics.first_failure)
+
+
 class SDKControlControls(unittest.TestCase):
     temporary = ControllerControls.temporary
     child_reader = ControllerControls.child_reader
