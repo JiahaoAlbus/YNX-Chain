@@ -3,10 +3,10 @@
 export type IsolatedLabMode="emulator"|"phone";
 export function admitIsolatedLab(input:{platform:unknown;applicationId:unknown;versionName:unknown;versionCode:unknown;buildType:unknown;transport:unknown}):IsolatedLabMode|null{
   if(input.platform!=="android"||input.applicationId!=="com.ynxweb4.wallet")return null;
-  if(input.versionName==="1.0.59-testnet-preview-device-lab"&&input.versionCode==="65"&&input.buildType==="deviceLab"&&input.transport==="tlsPhoneLab")return "phone";
+  if(input.versionName==="1.0.61-testnet-preview-device-lab"&&input.versionCode==="67"&&input.buildType==="deviceLab"&&input.transport==="tlsPhoneLab")return "phone";
   // Keep emulator and phone build numbers distinct. A supplied conflicting
   // native type must never be accepted as the emulator transport.
-  if(input.versionName==="1.0.58-testnet-preview-custody-lab"&&input.versionCode==="64"&&input.transport==="tlsLab"&&
+  if(input.versionName==="1.0.60-testnet-preview-custody-lab"&&input.versionCode==="66"&&input.transport==="tlsLab"&&
     (input.buildType===undefined||input.buildType==="custodyLab"))return "emulator";
   return null;
 }
