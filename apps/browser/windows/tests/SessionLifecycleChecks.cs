@@ -100,6 +100,129 @@ static class Checks
     {
         root = Path.GetFullPath(Environment.GetCommandLineArgs()[1]);
         Directory.CreateDirectory(root);
+        await Case("queued-removal-does-not-stall-visible-tab", async file =>
+        {
+            var w = new MainWindow(file);
+            var gate = Gate();
+            w.TestHoldWriter(gate.Task);
+            await w.TestOpen("https://qa.invalid/first");
+            await w.TestOpen("https://qa.invalid/second");
+            // A synchronous drain would deadlock the simulated UI. This
+            // watchdog releases it only so the old implementation can fail.
+            using var rescue = new Timer(_ => gate.TrySetResult(), null, 2000, Timeout.Infinite);
+            await w.TestCloseTab();
+            w.TestDraft("仍可编辑");
+            Assert(!gate.Task.IsCompleted && !w.TestWrites().IsCompleted && w.TestSelected == 0 &&
+                w.TestAddressText == "仍可编辑" && w.TestIdentity == "Standard · qa.invalid",
+                "tab close stalled behind an earlier recovery write");
+            gate.SetResult();
+            await w.TestWrites();
+            Assert(Urls(file).SequenceEqual(new[] { "https://qa.invalid/first" }), "removed tab returned after queued navigation");
+            var history = File.ReadAllLines(Path.Combine(Path.GetDirectoryName(file)!, "history.jsonl"));
+            Assert(history.Length == 2 && history[0].Contains("/first") && history[1].Contains("/second"),
+                "tab removal lost or duplicated history");
+            w.TestClose();
+        });
+        await Case("empty-tab-close-leaves-no-recovery-file", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            await w.TestOpen(AddressPolicy.Blank);
+            await w.TestCloseTab();
+            await w.TestWrites();
+            w.TestClose();
+            Assert(!File.Exists(file), "closing an untouched local tab wrote a recovery snapshot");
+        });
+        await Case("switch-is-layout-only-and-never-replays", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen("https://qa.invalid/standard");
+            var ordinary = w.TestCore(0);
+            w.TestDraft("ordinary draft");
+            await w.TestOpen("https://qa.invalid/private", true);
+            var hidden = w.TestCore(1);
+            w.TestDraft("private draft");
+            for (int i = 0; i < 12; i++)
+            {
+                int selected = i % 2;
+                w.TestShow(selected);
+                var views = w.ViewHost.Children;
+                Assert(views[selected].Visibility == System.Windows.Visibility.Visible &&
+                    views[1 - selected].Visibility == System.Windows.Visibility.Collapsed,
+                    "inactive controller remained in the layout pass");
+                Assert(w.TestAddressText == (selected == 0 ? "ordinary draft" : "private draft") &&
+                    w.TestIdentity == (selected == 0 ? "Standard · qa.invalid" : "InPrivate · qa.invalid"),
+                    "switch copied a draft or profile identity");
+            }
+            Assert(ReferenceEquals(w.TestCore(0), ordinary) && ReferenceEquals(w.TestCore(1), hidden) &&
+                TestHost.ControllerCalls == 2 && TestHost.NavigatedUrls.Count == 2, "switch allocated or replayed");
+            w.TestClose();
+            Assert(Urls(file).SequenceEqual(new[] { "https://qa.invalid/standard" }), "private recovery after switch");
+        });
+        await Case("completion-preserves-live-identity-without-rewriting-label", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            var core = w.TestCore(0);
+            core.AutoComplete = false;
+            core.NavigateFromPage("https://fresh.invalid/source", true);
+            int touched = w.Identity.Writes;
+            w.TestDraft("中文草稿");
+            core.Complete(core.Latest);
+            Assert(touched == w.Identity.Writes && w.TestIdentity == "Standard · fresh.invalid" &&
+                w.TestAddressText == "中文草稿", "same live source republished the identity on completion");
+            core.NavigateFromPage("https://fresh.invalid/next", true);
+            core.CurrentUri = new Uri("https://other.invalid/final");
+            core.Complete(core.Latest);
+            Assert(w.TestIdentity == "Standard · other.invalid" && w.TestAddressText == "中文草稿",
+                "changed completion failed to refresh identity or lost a draft");
+            core.NavigateFromPage("https://other.invalid/intermediate", true);
+            core.CurrentUri = new Uri("https://blocked.onion/");
+            core.Complete(core.Latest);
+            w.TestClose();
+            Assert(Urls(file).SequenceEqual(new[] { "https://other.invalid/final" }) &&
+                !w.TestIdentity.Contains(".onion"), "completion trusted an unvalidated source");
+        });
+        await Case("retry-last-record-removal-after-transient-write-error", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen("https://qa.invalid/remove");
+            await w.TestWrites();
+            File.Move(file, file + ".blocked");
+            Directory.CreateDirectory(file);
+            await w.TestCloseTab();
+            await w.TestWrites();
+            await Wait(() => w.TestStatus.Contains("could not be saved"));
+            Directory.Delete(file);
+            File.Move(file + ".blocked", file);
+            w.TestClose();
+            Assert(Urls(file).Length == 0, "last removed record survived exit after a transient error");
+        });
+        await Case("queued-removal-cannot-recreate-cleared-state", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen("https://qa.invalid/first");
+            await w.TestOpen("https://qa.invalid/last");
+            await w.TestCloseTab();
+            await w.TestClear();
+            w.TestClose();
+            Assert(!File.Exists(file), "queued tab close recreated cleared data on exit");
+        });
+        await Case("starter-retires-before-controller-creation", async file =>
+        {
+            var w = new MainWindow(file);
+            var exited = Gate();
+            TestHost.EnvironmentSteps.Enqueue(() =>
+            {
+                SynchronizationContext.Current!.Post(_ => { w.TestClose(); exited.SetResult(); }, null);
+                return Task.CompletedTask;
+            });
+            var opening = w.TestOpen(AddressPolicy.Blank);
+            await exited.Task;
+            await opening;
+            Assert(TestHost.ControllerCalls == 0 && TestHost.NavigatedUrls.Count == 0 &&
+                w.ViewHost.Children.Count == 0, "queued close did not stop native controller setup");
+        });
         await Case("cold-local-tab-accepts-draft-before-engine", async file =>
         {
             var environment = Gate();
@@ -828,6 +951,7 @@ static class Checks
             await w.TestCloseTab();
             Assert(w.TestSelected == 0 && w.TestAddressText == "https://background.invalid/change", "closed tab still controls address");
             await w.TestCloseTab();
+            await w.TestWrites();
             Assert(w.TestCount == 1 && w.TestAddressText == "" && Urls(file).Length == 0, "last closed URL returned in recovery");
             int seen = TestHost.NavigatedUrls.Count;
             w.TestClose();

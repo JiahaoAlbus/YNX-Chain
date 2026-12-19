@@ -10,11 +10,13 @@ New InPrivate tabs and their popups use named, isolated WebView2 profiles. The h
 
 A Standard link that requests another window uses an unvisited WebView2 controller with the opener's validated environment and profile. WebView2 handles the original request and redirects. Cancelling the popup, closing its source, clearing data, losing the renderer or waiting 20 seconds without a controller releases the request. A late target cannot replace an active draft. InPrivate popups continue to open a validated address in an independent private profile. They cannot share the opener window object across profiles.
 
-Successful ordinary visits queue immutable history and recovery records on one ordered writer. Clearing data and closing the tab or app drain pending writes before touching recovery. Private visits and unsuccessful navigation do not enqueue a record.
+Successful ordinary visits queue immutable history and recovery records on one ordered writer. Closing a saved tab queues its removal on that same writer, including an empty recovery list on last close. Unused local tabs and InPrivate tabs make no such write. Clearing and exiting still drain pending writes. Exit retries the removal if storage had failed. The writer retains its 16-operation backpressure limit, so a saturated disk can still delay the UI.
+
+Startup reads and validates recovery data while WPF creates the window. All WebView2 operations remain on the UI dispatcher. The first local tab lets pending input run between runtime setup steps. Switching tabs takes inactive controllers out of the layout pass, keeps their original profiles and pages, and avoids replaying requests. This does not suspend background sites or downloads.
 
 The Downloads button opens the current page's WebView2 transfer panel. Menu > Download history lists completed ordinary downloads. A transfer interrupted before completion is not recorded as successful. Clearing site data removes the ordinary recovery snapshot and requests a WebView2 site-data clear. The command preserves the separate bookmark, history, download and search preference files as well as downloaded files.
 
-## Windows QA 4
+## Windows QA 5
 
 Use the .NET 8 SDK with WebView2 SDK 1.0.3537.50. The two supported build targets for this candidate are win-arm64 and win-x64. Run this from the Windows source directory, substituting the selected architecture in both places.
 
@@ -28,7 +30,7 @@ Cross-publish checks can verify PE architecture and the runtime files. A Windows
 
 ## Optional recovery check
 
-The disposable Windows test host accepts YNX_WINDOWS_QA_DEFERRED_RESTORE=1. It opens one additional non-cacheable loopback page through the native browser controls and counts exact requests across the existing restart. The real IANA page remains first. The secondary must receive one request initially, none during restart and one more when selected. The probe closes it and verifies ordinary records again. The switch is off by default. This check cannot establish public website availability.
+The disposable Windows test host accepts YNX_WINDOWS_QA_DEFERRED_RESTORE=1. It opens one additional non-cacheable loopback page through the native browser controls and counts exact requests across the existing restart. The real IANA page remains first. The secondary must receive one request initially, none during restart and one more when selected. The probe closes it and verifies ordinary records again. It records the return of the reference tab and the observation of its single remaining recovery record separately. The switch is off by default. This check cannot establish public website availability.
 
 ## Optional Windows timing comparison
 

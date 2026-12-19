@@ -278,7 +278,10 @@ namespace YNXBrowser.Windows
     public class FakeText
     {
         public System.Windows.Visibility Visibility;
-        public string Text = ""; public void Focus()
+        string text = "";
+        public int Writes;
+        public string Text { get => text; set { text = value; Writes++; } }
+        public void Focus()
         {
         }
         public void SelectAll()

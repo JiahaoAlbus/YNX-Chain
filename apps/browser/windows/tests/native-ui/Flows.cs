@@ -623,13 +623,17 @@ sealed partial class Probe
         Require(Label("Identity") == "Standard · New tab" && Address() == "qa-check.onion", "UnexpectedOnionNavigation");
     }
 
-    bool SnapshotHasIana()
+    bool SnapshotHasIana(bool soleTab = false)
     {
         string path = Path.Combine(profile, "state.json");
         if (!File.Exists(path)) return false;
         Regular(path, false);
         Require(new FileInfo(path).Length < 512 * 1024, "StateFileTooLarge");
-        using var json = JsonDocument.Parse(File.ReadAllBytes(path));
+        // Observe whole old/new snapshots without blocking the browser's
+        // atomic replace on Windows while a tab-close write is outstanding.
+        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        using var json = JsonDocument.Parse(input);
+        if (soleTab && json.RootElement.GetArrayLength() != 1) return false;
         return json.RootElement.EnumerateArray().Any(tab => !tab.GetProperty("Private").GetBoolean() &&
             ExactIana(tab.GetProperty("Url").GetString()!));
     }
@@ -704,8 +708,12 @@ sealed partial class Probe
         Metric("secondarySelectToRenderedMs", watch.ElapsedMilliseconds - chosen);
         Metric("secondaryRequestsAfterSelection", origin.ExactRequests);
         Require(origin.Healthy && origin.ExactRequests == 2, "MissingOrRepeatedSecondaryNavigation");
+        long closeStart = watch.ElapsedMilliseconds;
         Click("CloseTab");
         Wait(() => ExactIana(Address()) && Label("Identity") == "Standard · www.iana.org", "ReferenceTabNotRestored", 4000);
+        Metric("secondaryCloseToReferenceUiMs", watch.ElapsedMilliseconds - closeStart);
+        Wait(() => SnapshotHasIana(soleTab: true), "RemovedSecondaryStillRecoverable", 4000, 50);
+        Metric("secondaryCloseToSingleRecordObservedMs", watch.ElapsedMilliseconds - closeStart);
         VerifyRecords(true, requireDownload);
         Require(origin.ExactRequests == 2, "SecondaryReplayedAfterClose");
     }

@@ -105,15 +105,24 @@ internal static class AddressPolicy
         catch (Exception error) when (error is ArgumentException or UriFormatException) { return true; }
     }
 
-    internal static bool IsWeb(string? value)
+    internal static bool IsWeb(string? value) => TryWeb(value, out _);
+
+    internal static bool TryWeb(string? value, out Uri page)
     {
+        page = null!;
         if (string.IsNullOrWhiteSpace(value) || value.Length > 32768 || value.Contains('\\') ||
             value.Any(char.IsControl) || !Uri.TryCreate(value, UriKind.Absolute, out var uri) ||
             (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp) ||
             uri.Host.Length == 0 || uri.UserInfo.Length != 0 || uri.HostNameType == UriHostNameType.Unknown)
             return false;
-        try { return !HasOnion(uri.IdnHost) && !HasOnion(uri.Host); }
+        try
+        {
+            string ascii = uri.IdnHost;
+            if (HasOnion(ascii) || (uri.Host != ascii && HasOnion(uri.Host))) return false;
+        }
         catch (UriFormatException) { return false; }
+        page = uri;
+        return true;
     }
 
     internal static bool CanOpen(string value) => value == Blank || IsWeb(value);
@@ -129,7 +138,7 @@ internal static class AddressPolicy
         bool absolute = value.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
                         value.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
         string candidate = absolute ? value : "https://" + value;
-        if (IsWeb(candidate) && Uri.TryCreate(candidate, UriKind.Absolute, out var page) &&
+        if (TryWeb(candidate, out var page) &&
             (absolute || page.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6 ||
              page.IsLoopback || page.IdnHost.Contains('.')))
         {

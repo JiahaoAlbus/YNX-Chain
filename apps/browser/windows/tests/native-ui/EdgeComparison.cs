@@ -234,11 +234,14 @@ sealed partial class Probe
         Wait(() => StartLink(baseline, origin) != null, "TimingAnchorUnavailable", 8000);
         IntPtr window = baseline ? edgeHwnd : main;
         var foreground = GetForegroundWindow();
-        // Request activation only between these two verified, disposable windows.
+        // Do not identify unrelated windows. A headless session can return
+        // zero. Leave activation to Windows and keep the foreground gate.
+        Metric(key + "FocusAtStart", foreground == window ? "target" :
+            foreground == IntPtr.Zero ? "none" : foreground == main || foreground == edgeHwnd ? "peer" : "external");
         if (foreground != window && (foreground == main || foreground == edgeHwnd))
         {
             ComparisonRoot(baseline);
-            SetForegroundWindow(window);
+            Metric(key + "ActivationAccepted", SetForegroundWindow(window));
         }
         var link = StartLink(baseline, origin) ?? throw new Rejected("TimingAnchorChanged");
         if (link.Current.IsKeyboardFocusable) link.SetFocus();
@@ -345,6 +348,7 @@ sealed partial class Probe
                 Click("CloseTab");
                 Wait(() => ExactIana(Address()) && Label("Identity") == "Standard · www.iana.org",
                     "RestoredReferenceTabUnavailable", 4500);
+                Wait(() => SnapshotHasIana(soleTab: true), "RemovedComparisonTabStillRecoverable", 4000, 50);
             }
         }
     }
