@@ -1,0 +1,17 @@
+{
+  "role": "Public DATA schema/binding port only; no SDK/custody/Source admission or authority supplied",
+  "sourcePins": {
+    "invoice-product-intent.mjs": {
+      "path": "apps/wallet-desktop/src/native-pay-client/invoice-product-intent.mjs",
+      "sha256": "e3c8fb1a9dc76f94e4794098ea5314a57bf6a92d00382b061ae33eb0589e9163"
+    },
+    "archive-receipt.mjs": {
+      "path": "apps/wallet-desktop/src/native-pay-client/archive-receipt.mjs",
+      "sha256": "d3e896682d1bb598905a08c7169f34d1bff42f227e9b8d695282b0df653b60f4"
+    },
+    "pay-business-client.mjs": {
+      "path": "apps/wallet-desktop/src/native-pay-client/pay-business-client.mjs",
+      "sha256": "261857dd70c38fda2ee4992521a8825961ab0a4026af5326b34c9435e2194dda"
+    }
+  }
+}
