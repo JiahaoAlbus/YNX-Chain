@@ -340,8 +340,9 @@ sealed partial class Probe
         Require(Selected("Engine") == "Bing", "BingNotSelected");
         long start = watch.ElapsedMilliseconds;
         nextScroll = start + 3500;
-        Submit(Query);
+        long submitted = Submit(Query);
         Wait(() => Result() != null, "RenderedBingResultNotFound", 33000);
+        Metric("bingSubmitToRenderedMs", watch.ElapsedMilliseconds - submitted);
         Metric("bingRenderedResultMs", watch.ElapsedMilliseconds - start);
     }
 
@@ -560,6 +561,7 @@ sealed partial class Probe
             if (!Step("freshRunnerAndPayload", 30, Preflight)) return exit = 2;
             if (!Step("installAndVerifyShortcut", 52, Install)) return 1;
             if (!Step("coldStart", 35, () => Launch(false))) return 1;
+            Step("coldNativeEntry", 29, ColdEntry);
             Step("ownedLocalWindowCapture", 6, CaptureLocalTab);
             if (Step("bingRenderedResult", 36, Bing))
                 Step("bingResultToIana", 46, ClickResult);
@@ -572,8 +574,13 @@ sealed partial class Probe
             bool clean = Step("closedProfile", 5, () => VerifyRecords(direct, downloadOk));
             if (clean && retired && direct && Step("restartFromShortcut", 35, () => Launch(true)))
             {
-                Step("restoredIanaDocument", 38, () => WaitForIana("restored"));
-                Step("restoredRecords", 6, () => VerifyRecords(true, downloadOk));
+                bool restored = Step("restoredIanaDocument", 38, () => WaitForIana("restored"));
+                bool records = Step("restoredRecords", 6, () => VerifyRecords(true, downloadOk));
+                if (Env("YNX_WINDOWS_QA_EDGE_COMPARE") == "1" && restored && records)
+                {
+                    Step("edgePairedIana", 105, CompareEdge);
+                    Step("postComparisonRecords", 6, () => VerifyRecords(true, downloadOk));
+                }
                 Step("exitAfterRestart", 13, Close);
             }
             else failed = true;

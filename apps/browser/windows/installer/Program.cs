@@ -9,7 +9,7 @@ namespace YNXBrowser.Setup;
 
 static class Program
 {
-    const string Caption = "YNX Browser · Windows QA 1";
+    const string Caption = "YNX Browser · Windows QA 2";
     [STAThread]
     static int Main()
     {
@@ -31,7 +31,7 @@ static class Program
                 throw new DirectoryNotFoundException("Windows could not locate the current user's application folders.");
             string parent = Path.Combine(local, "Programs", "YNXBrowserQA");
             string target = Path.Combine(parent, payload.Version + "-" + rid);
-            string shortcut = Path.Combine(menu, "YNX Browser Windows QA 1 (" + rid + ").lnk");
+            string shortcut = Path.Combine(menu, "YNX Browser Windows QA 2 (" + rid + ").lnk");
             if (File.Exists(shortcut) || Directory.Exists(target))
                 throw new IOException("An install folder or shortcut already exists. It was not changed.\n" + target);
             if (MessageBox.Show($"Install this unsigned Windows QA build for the current user?\n\n{target}\n\nA Start menu shortcut will be created. "
@@ -41,7 +41,7 @@ static class Program
             payload.InstallFiles(AppContext.BaseDirectory, parent, target);
             installed = target;
             SaveShortcut(target, shortcut);
-            MessageBox.Show("Installed for the current user. Start YNX Browser Windows QA 1 from the Start menu.\n\n"
+            MessageBox.Show("Installed for the current user. Start YNX Browser Windows QA 2 from the Start menu.\n\n"
                 + target + "\n\n已安装。请从开始菜单启动。", Caption);
             return 0;
         }

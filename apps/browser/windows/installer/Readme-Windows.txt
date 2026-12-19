@@ -1,16 +1,18 @@
-YNX Browser Windows QA 1   0.4.3-windows-qa1
+YNX Browser Windows QA 2   0.4.3-windows-qa2
 适用于 Windows 10 版本 2004（内部版本 19041）及更高版本。请使用与你的电脑架构相符的包。
 这是未经正式签名的测试版本。请遵守 Windows 和组织的应用控制要求。
 
 使用方法
 1. 先核对收到的压缩包 SHA-256，再将整个 ZIP 解压到新文件夹。请保留所有子目录。
 2. 便携运行时打开 YNXBrowser.exe。若需安装，打开 Install-YNXBrowserQA.exe 并确认。
-3. 安装只复制当前用户需要的文件，并在开始菜单创建 YNX Browser Windows QA 1 快捷方式。
+3. 安装只复制当前用户需要的文件，并在开始菜单创建 YNX Browser Windows QA 2 快捷方式。
    已有同名目录或快捷方式会阻止覆盖。本包不修改系统默认浏览器或注册钱包协议。
 4. 浏览器已经包含 .NET 和 WPF。Windows 还需安装 Microsoft Edge WebView2 Evergreen Runtime。
    如缺少该组件，请通过微软官方渠道获取并遵守系统权限要求。
    https://developer.microsoft.com/microsoft-edge/webview2/
 5. 新标签页不发送搜索请求。用 Ctrl+L 输入网址或搜索词，再按回车。
+   普通标签准备期间可以输入。按回车后只保留最后一次提交，编辑、按 Stop 或切换标签可取消。
+   若启动失败，草稿会保留，确认后再次按回车重试。
    Bing 为新资料默认搜索引擎。可选 Google、Yandex、DuckDuckGo 和 Custom。
    自定义入口须采用 HTTPS，路径或查询部分使用一个 {query} 作为占位符。
 6. 点击 Downloads 可查看本标签的原生传输面板。菜单中的 Download history 只列普通模式已完成的下载。
@@ -18,7 +20,7 @@ YNX Browser Windows QA 1   0.4.3-windows-qa1
    私密下载会留下普通文件。关闭标签或清除浏览数据不会删除这些文件。
 
 当前用户路径
-程序安装到 %LOCALAPPDATA%\Programs\YNXBrowserQA\0.4.3-windows-qa1-<架构>。
+程序安装到 %LOCALAPPDATA%\Programs\YNXBrowserQA\0.4.3-windows-qa2-<架构>。
 便携和安装方式共享 %LOCALAPPDATA%\YNXBrowser\WindowsQA 下的测试资料。
 卸载时先退出程序，只移除对应版本的安装目录和开始菜单快捷方式。保留资料目录即可保留普通会话和偏好。
 

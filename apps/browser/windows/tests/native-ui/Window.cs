@@ -78,6 +78,7 @@ sealed partial class Probe
 
     void RequestOwnedClose()
     {
+        CloseComparisonWindow();
         if (app != null && Owns(main, app.Id, MainTitle))
             PostMessage(main, 0x0010, IntPtr.Zero, IntPtr.Zero);
         if (installerPid > 0 && Owns(setupWindow, installerPid, SetupTitle))
@@ -327,7 +328,30 @@ sealed partial class Probe
         {
             Require(Label("Identity") == "Standard · New tab" && Address() == "", "InitialStateMismatch");
             MustBeAbsent(Path.Combine(profile, "state.json"));
+            firstLaunch = start;
         }
+    }
+
+    long firstLaunch;
+
+    void ColdEntry()
+    {
+        // Exercise the native field itself. An early label is insufficient.
+        var value = Pattern<ValuePattern>(Field("Address"), ValuePattern.Pattern);
+        Require(!value.Current.IsReadOnly, "ColdAddressUnavailable");
+        long before = watch.ElapsedMilliseconds;
+        value.SetValue(Query);
+        Wait(() => Address() == Query, "ColdDraftNotAccepted", 2500, 30);
+        Metric("firstInputAcceptedMs", watch.ElapsedMilliseconds - firstLaunch);
+        Metric("firstInputRoundTripMs", watch.ElapsedMilliseconds - before);
+        Metric("draftObservedWhileStarting", Label("Security").StartsWith("Starting WebView2", StringComparison.Ordinal));
+        Wait(() => Label("Security") == "Ready", "ColdWebView2NotReady", 24000, 50);
+        Metric("firstEngineReadyObservedMs", watch.ElapsedMilliseconds - firstLaunch);
+        Require(Address() == Query && Label("Identity") == "Standard · New tab", "ColdDraftLost");
+        MustBeAbsent(Path.Combine(profile, "state.json"));
+        MustBeAbsent(Path.Combine(profile, "history.jsonl"));
+        value.SetValue("");
+        Wait(() => Address() == "", "ColdDraftNotReset", 2500, 30);
     }
 
     void Close()

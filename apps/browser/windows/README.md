@@ -2,11 +2,13 @@
 
 This Windows shell uses WPF on .NET 8 and the Microsoft WebView2 runtime. The ordinary profile shares one WebView2 environment between tabs. Empty tabs are local and do not submit a query. The address bar accepts HTTP(S) URLs and UTF-8 searches through Bing, Google, Yandex, DuckDuckGo, or an HTTPS template with one `{query}` in the path or query. Bing is selected on a clean profile. An unreadable saved choice blocks searches until the user chooses a provider. Changing the provider sends no query.
 
+On a fresh launch or Ctrl+T, the Standard address field accepts input while WebView2 starts. Pressing Enter before the controller is ready holds one destination in that tab's memory. Another submission replaces it. Editing the draft, choosing a different search provider, pressing Stop, switching or closing the tab, or clearing data cancels it. Startup failure preserves the draft and requires a new submission. A pending tab cannot stand in for a validated private profile or a saved recovery record.
+
 New InPrivate tabs and their popups use named, isolated WebView2 profiles. The host checks the runtime's InPrivate flag before navigating. Activity in these tabs does not enter YNX history, recovery, bookmarks, download records, or ordinary search preferences. Downloaded files remain on disk. InPrivate uses the ordinary network and supplies no Tor or Nym protection. The app refuses .onion input, top-level destinations, popups and redirects in this browser. It does not assert whole-window network isolation.
 
 The Downloads button opens the current page's WebView2 transfer panel. Menu > Download history lists completed ordinary downloads. A transfer interrupted before completion is not recorded as successful. Clearing site data removes the ordinary recovery snapshot and requests a WebView2 site-data clear. The command preserves the separate bookmark, history, download and search preference files as well as downloaded files.
 
-## Windows QA 1
+## Windows QA 2
 
 Use the .NET 8 SDK with WebView2 SDK 1.0.3537.50. The two supported build targets for this candidate are win-arm64 and win-x64. Run this from the Windows source directory, substituting the selected architecture in both places.
 
@@ -17,6 +19,15 @@ dotnet publish YNXBrowser.Windows/YNXBrowser.Windows.csproj -c Release -p:Enable
 Keep the complete published directory together. Launch YNXBrowser.exe on Windows 10 build 19041 or later with an up-to-date [Microsoft WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). The self-contained build includes .NET and WPF. WebView2 Runtime is supplied by Windows or Microsoft's installer. QA uses %LOCALAPPDATA%\YNXBrowser\WindowsQA and disables Wallet authorization and callback processing. The QA build is unsigned and does not register a protocol handler. Respect Windows application control and signing requirements.
 
 Cross-publish checks can verify PE architecture and the runtime files. A Windows run must separately confirm startup, navigation, private popup isolation, recovery, cancellation, and an actual completed transfer. The project does not claim a built or signed Windows package for public release on the basis of cross-compilation or handler tests.
+
+## Optional Windows timing comparison
+
+Only the separate native UI test host on a disposable GitHub-hosted Windows runner supports this check. In addition to the existing disposable-runner requirement, opt in with `YNX_WINDOWS_QA_EDGE_COMPARE=1`. A 360-second overall deadline leaves room for the extra stage. The desktop app and installer contain no comparison server or Edge launcher.
+
+- `firstUiReadyMs` records when the local tab has a Standard identity. `firstInputAcceptedMs` requires an actual draft read back from the native address field. `firstEngineReadyObservedMs` separately measures when a validated controller is ready. The draft must survive that transition without a history or recovery entry.
+- The opt-in stage follows a verified restart. It starts the installed Edge Stable executable with a fresh, disposable profile under the runner's temporary directory. It operates only on a verified process and a window bearing this run's unique start-page title. Keep that temporary profile out of artifacts.
+- A private loopback page serves a single script-free link with no referrer. Both browsers invoke the same link to the live IANA reserved-domains page. The timer stops on a visible UI Automation document containing the expected title and body markers. The result is accepted only after a separate HTTPS destination check. A verification prompt or unconfirmed destination prevents success.
+- Exclude both warmups. Record two warm visits per browser in Standard, Edge, Edge, Standard order. Poll every 40 ms plus UI Automation work. The means are available only when each measured window was in the foreground at both endpoints. These samples measure observed link-to-content latency on this runner. They cannot establish first paint, a cold-cache comparison or general browser speed parity.
 
 ## Production boundary
 

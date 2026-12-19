@@ -28,6 +28,14 @@ namespace System.Windows
         public static MessageBoxResult Show(string text, string title, MessageBoxButton buttons = MessageBoxButton.OK) => Next;
     }
 }
+namespace System.Windows.Threading
+{
+    public enum DispatcherPriority { Background }
+    public static class Dispatcher
+    {
+        public static System.Runtime.CompilerServices.YieldAwaitable Yield(DispatcherPriority priority) => Task.Yield();
+    }
+}
 namespace System.Windows.Input
 {
     public enum Key

@@ -18,10 +18,10 @@ sealed class Rejected(string code) : Exception(code) { }
 
 sealed partial class Probe
 {
-    const string Version = "0.4.3-windows-qa1";
-    const string MainTitle = "YNX Browser · Windows QA 1 · WebView2";
-    const string SetupTitle = "YNX Browser · Windows QA 1";
-    const string Iana = "https://www.iana.org/domains/reserved";
+    const string Version = "0.4.3-windows-qa2";
+    const string MainTitle = "YNX Browser · Windows QA 2 · WebView2";
+    const string SetupTitle = "YNX Browser · Windows QA 2";
+    internal const string Iana = "https://www.iana.org/domains/reserved";
     const string Csv = "https://www.iana.org/assignments/http-status-codes/http-status-codes-1.csv";
     const string CsvName = "http-status-codes-1.csv";
     const string Query = "IANA reserved domains";
@@ -164,7 +164,7 @@ sealed partial class Probe
         return status == "PASSED";
     }
 
-    void Wait(Func<bool> probe, string failure, int milliseconds = 30000)
+    void Wait(Func<bool> probe, string failure, int milliseconds = 30000, int pollMs = 160)
     {
         long end = Math.Min(phaseEnd, watch.ElapsedMilliseconds + milliseconds);
         string transient = "";
@@ -175,7 +175,7 @@ sealed partial class Probe
                 System.Windows.Automation.ElementNotEnabledException or COMException or InvalidOperationException or
                 IOException or JsonException)
             { transient = Reason(ex); }
-            Thread.Sleep(160);
+            Thread.Sleep(pollMs);
         }
         throw new Rejected(failure + (transient.Length == 0 ? "" : "_" + transient));
     }
@@ -235,7 +235,7 @@ sealed partial class Probe
         Require(local.Length > 0 && menu.Length > 0, "NoProfileFolders");
         profile = Path.Combine(local, "YNXBrowser", "WindowsQA");
         target = Path.Combine(local, "Programs", "YNXBrowserQA", Version + "-" + rid);
-        shortcut = Path.Combine(menu, "YNX Browser Windows QA 1 (" + rid + ").lnk");
+        shortcut = Path.Combine(menu, "YNX Browser Windows QA 2 (" + rid + ").lnk");
         download = Path.Combine(DownloadsFolder(), CsvName);
         MustBeAbsent(Path.Combine(local, "YNXBrowser"));
         MustBeAbsent(Path.Combine(local, "Programs", "YNXBrowserQA"));

@@ -100,6 +100,119 @@ static class Checks
     {
         root = Path.GetFullPath(Environment.GetCommandLineArgs()[1]);
         Directory.CreateDirectory(root);
+        await Case("cold-local-tab-accepts-draft-before-engine", async file =>
+        {
+            var environment = Gate();
+            var controller = Gate();
+            TestHost.EnvironmentSteps.Enqueue(() => environment.Task);
+            TestHost.ControllerSteps.Enqueue(() => controller.Task);
+            var w = new MainWindow(file);
+            var startup = w.TestRestore();
+            await Wait(() => TestHost.EnvironmentCalls == 1);
+            Assert(w.TestCount == 1 && w.TestSelected == 0 && w.TestIdentity == "Standard · New tab" &&
+                w.TestEngine == "Bing" && TestHost.ControllerCalls == 0, "cold local tab waited for engine");
+            w.TestDraft("我的初稿");
+            await w.TestSubmit();
+            environment.SetResult();
+            await Wait(() => TestHost.ControllerCalls == 1);
+            Assert(w.TestAddressText == "我的初稿" && TestHost.NavigatedUrls.Count == 0 && !File.Exists(file),
+                "input lost or sent before controller validation");
+            w.TestDraft("中文搜索");
+            await w.TestSubmit();
+            await w.TestSubmit();
+            controller.SetResult();
+            await startup;
+            var expected = "https://www.bing.com/search?q=" + Uri.EscapeDataString("中文搜索");
+            Assert(TestHost.NavigatedUrls.SequenceEqual(new[] { expected }), "stale or duplicate pending search");
+            Assert(Urls(file).SequenceEqual(new[] { expected }), "approved address did not become recoverable");
+            w.TestClose();
+        });
+        foreach (var action in new[] { "edit", "switch", "stop", "change-engine", "clear", "close-tab", "exit", "onion" })
+        {
+            await Case("pending-submit-cancel-" + action, async file =>
+            {
+                var gate = Gate();
+                TestHost.ControllerSteps.Enqueue(() => gate.Task);
+                var w = new MainWindow(file);
+                var opening = w.TestOpen(AddressPolicy.Blank);
+                await Wait(() => TestHost.ControllerCalls == 1);
+                w.TestDraft("never send");
+                await w.TestSubmit();
+                Assert(w.TestStatus.Contains("Stop"), "no visible cancellation affordance");
+                switch (action)
+                {
+                    case "edit": w.TestDraft("revised draft"); break;
+                    case "switch":
+                        await w.TestOpen(AddressPolicy.Blank, true);
+                        w.TestDraft("private draft");
+                        w.TestShow(0);
+                        w.TestShow(1);
+                        break;
+                    case "stop": w.TestStop(); break;
+                    case "change-engine": w.TestChoose("Yandex"); break;
+                    case "clear":
+                        await w.TestClear();
+                        Assert(w.TestStatus.Contains("could not be cleared"), "missing profile clear was reported as complete");
+                        break;
+                    case "close-tab": await w.TestCloseTab(); break;
+                    case "exit": w.TestClose(); break;
+                    case "onion": w.TestDraft("hidden.onion"); await w.TestSubmit(); break;
+                }
+                gate.SetResult();
+                await opening;
+                Assert(TestHost.NavigatedUrls.Count == 0 && Urls(file).Length == 0, "cancelled submit escaped the local page");
+                if (action == "exit") return;
+                if (action == "edit") Assert(w.TestAddressText == "revised draft", "controller replaced an edit");
+                if (action == "switch")
+                    Assert(w.TestSelected == 1 && w.TestIdentity.StartsWith("InPrivate") &&
+                        w.TestAddressText == "private draft", "late ordinary attachment stole private focus");
+                if (action == "onion")
+                    Assert(w.TestStatus.Contains("Nothing was sent"), "late controller hid onion warning");
+                if (action == "clear")
+                {
+                    await w.TestClear();
+                    Assert(TestHost.ProfileClearCalls == 1, "newly available profile cannot be cleared");
+                    w.TestDraft("https://qa.invalid/fresh");
+                    await w.TestSubmit();
+                    Assert(Urls(file).SequenceEqual(new[] { "https://qa.invalid/fresh" }), "fresh post-clear submit blocked");
+                }
+                w.TestClose();
+            });
+        }
+        await Case("failed-blank-controller-retains-input-until-explicit-retry", async file =>
+        {
+            var gate = Gate();
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
+            var w = new MainWindow(file);
+            var opening = w.TestOpen(AddressPolicy.Blank);
+            await Wait(() => TestHost.ControllerCalls == 1);
+            w.TestDraft("https://qa.invalid/retry");
+            await w.TestSubmit();
+            gate.SetException(new InvalidOperationException("fixture controller failure"));
+            await opening;
+            Assert(w.TestStatus.Contains("press Enter") && w.TestAddressText == "https://qa.invalid/retry" &&
+                TestHost.NavigatedUrls.Count == 0 && TestHost.ControllerCalls == 1, "unavailable controller replayed or discarded input");
+            await w.TestSubmit();
+            Assert(TestHost.ControllerCalls == 2 && TestHost.NavigatedUrls.Single() == "https://qa.invalid/retry", "explicit retry failed");
+            w.TestClose();
+        });
+        await Case("inprivate-never-appears-as-speculative-local-tab", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            w.TestDraft("ordinary input");
+            var gate = Gate();
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
+            var opening = w.TestOpen(AddressPolicy.Blank, true);
+            await Wait(() => TestHost.ControllerCalls == 2);
+            Assert(w.TestCount == 1 && w.TestPrivateCount == 0 && w.TestAddressText == "ordinary input",
+                "unconfirmed private controller published");
+            gate.SetResult();
+            await opening;
+            Assert(w.TestPrivateCount == 1 && w.TestAddressText == "" && w.TestCore(1).Profile.IsInPrivateModeEnabled,
+                "verified private controller unavailable");
+            w.TestClose();
+        });
         await Case("clear-close-restart", async file =>
         {
             var w = new MainWindow(file);

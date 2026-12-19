@@ -53,6 +53,8 @@ public partial class MainWindow {
  public void TestChoose(string name,string template="")=>Choose(new(name,template));
  public void TestShow(int index)=>Show(all[index].State.Id);
  public Task TestCloseTab()=>TestHost.Track(CloseActive());
+ public void TestStop()=>Stop(this,new RoutedEventArgs());
+ public Task TestSubmit()=>TestHost.Track(SubmitAddress());
  public void TestDraft(string text){Address.Text=text;AddressEdited(this,new System.Windows.Controls.TextChangedEventArgs());}
  public Task TestRestore()=>TestHost.Track(Restore());
  public Task TestOpen(string url,bool privacy=false)=>TestHost.Track(Open(url,privacy));
