@@ -54,6 +54,9 @@ POLL_SECONDS = 0.5
 HEARTBEAT_SECONDS = 2.0
 CONTROL_SECONDS = 2.0
 MAX_CONTROL_BYTES = 16384
+PUBLIC_CHECKPOINT_INTERVAL = 300.0
+PUBLIC_CHECKPOINT_BUDGET = 1.0
+PUBLIC_CHECKPOINT_RETRY = 10.0
 
 
 class Blocked(Exception):
@@ -402,8 +405,10 @@ def lock_runtime(root: Path) -> int:
 
 
 # Tor 0.4.9 uses the first three names when reloading a microdesc consensus.
-# Only the newly reaped Tor's two public microdescriptor stores are merged.
-# Never share a CacheDirectory, a DataDirectory, or a raw Tor journal.
+# Only public, consensus-bound microdescriptors are merged from stable owned reads.
+# A healthy authenticated session may checkpoint them before a later failure;
+# cleanup still never publishes from a failed session. Never share a raw
+# CacheDirectory, DataDirectory, guard state, cookie or Tor journal.
 CONSENSUS = "cached-microdesc-consensus"
 CERTS = "cached-certs"
 MICRODESCS = "cached-microdescs"
@@ -580,15 +585,31 @@ class PublicDirectory:
             # An empty private cache remains available for normal bootstrap.
             pass
 
-    def refresh(self, directory: Path, deadline: float) -> None:
+    def checkpoint(self, directory: Path, deadline: float) -> bool:
+        """Refresh only public tmpfs seed; never reuse stale publication ownership.
+
+        A fresh cursor revalidates any existing leaf before optional replacement.
+        Live Tor writes are accepted only through read_public's exact owner,
+        mode, link, size and unchanged-ctime checks; partial journals are filtered
+        by the existing consensus-bound public_documents selection.
+        """
         if not self.writable or time.monotonic() >= deadline:
-            return
+            return False
+        current = PublicDirectory(self.root, self.lock)
+        current.load()
+        if time.monotonic() >= deadline:
+            return False
+        return current.refresh(directory, deadline)
+
+    def refresh(self, directory: Path, deadline: float) -> bool:
+        if not self.writable or time.monotonic() >= deadline:
+            return False
         try:
             parent = os.open(directory / "cache", os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
             try:
                 meta = os.fstat(parent)
                 if meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o700:
-                    return
+                    return False
                 inputs = []
                 names = PUBLIC_FILES + (MICRODESCS + ".new",)
                 for name, limit in zip(names, PUBLIC_LIMITS + (PUBLIC_LIMITS[2],)):
@@ -600,13 +621,13 @@ class PublicDirectory:
             finally:
                 os.close(parent)
             if len(inputs[2]) + len(inputs[3]) > PUBLIC_LIMITS[2] or time.monotonic() >= deadline:
-                return
+                return False
             docs = public_documents(*inputs)
             if time.monotonic() >= deadline:
-                return
+                return False
             payload = PUBLIC_SIZES.pack(*map(len, docs)) + b"".join(docs)
             if time.monotonic() >= deadline:
-                return
+                return False
             with tempfile.TemporaryDirectory(dir=self.root) as stage:
                 name = Path(stage) / "seed"
                 with name.open("xb") as stream:
@@ -617,11 +638,14 @@ class PublicDirectory:
                     if self.previous is None:
                         # Atomic create without replacing an unexpected leaf.
                         os.link(name, PUBLIC_NAME, dst_dir_fd=self.lock)
+                        return True
                     elif self.unchanged():
                         os.replace(name, PUBLIC_NAME, dst_dir_fd=self.lock)
+                        return True
+            return False
         except (ValueError, OverflowError, OSError):
             # Storage is optional. Leave the previous complete seed intact.
-            pass
+            return False
 
 
 def launch(directory: Path, *, seeded: bool = False, via_nym: bool = False) -> subprocess.Popen:
@@ -1149,6 +1173,7 @@ class Session:
         control = self.connect(until)
         self.bridge_options = None
         next_heartbeat = None
+        next_public_checkpoint = None
         try:
             while True:
                 self.check(until)
@@ -1173,6 +1198,21 @@ class Session:
                     # broker lease. Never replay missed intervals after a stall.
                     self.notify("heartbeat")
                     next_heartbeat = now + HEARTBEAT_SECONDS
+                if (self.public and self.bootstrap.ready
+                        and (next_public_checkpoint is None or now >= next_public_checkpoint)):
+                    # All ordinary ownership, control, listener and circuit checks
+                    # above have passed for this observation. A seed is data, never
+                    # a lease: the next attempt still needs its own complete proof.
+                    self.check(until)
+                    saved = False
+                    if self.child.returncode is None and self.child.poll() is None:
+                        saved = self.public.checkpoint(self.directory, time.monotonic() + PUBLIC_CHECKPOINT_BUDGET)
+                    self.check(until)
+                    # Tor may not have finished writing its public cache at the
+                    # first ready observation. Retry only this local snapshot,
+                    # never the connection, and never in a tight polling loop.
+                    next_public_checkpoint = time.monotonic() + (
+                        PUBLIC_CHECKPOINT_INTERVAL if saved else PUBLIC_CHECKPOINT_RETRY)
                 wait = POLL_SECONDS
                 if next_heartbeat is not None:
                     wait = min(wait, max(0.0, next_heartbeat - time.monotonic()))

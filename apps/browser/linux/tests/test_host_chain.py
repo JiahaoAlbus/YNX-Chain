@@ -15,6 +15,27 @@ from guest import broker, chain, host_link, proxy
 from search.engines import Search, ONION
 
 
+class DirectoryDiagnostics(unittest.TestCase):
+    @patch.object(broker, "log")
+    def test_only_relative_times_and_finite_retry(self, log):
+        record = dict(endpoint="basic", page=0, phase="Body", elapsed_ms=42, status=200,
+                      body_bytes=4, failure=None, retry=True)
+        broker.directory_progress(record)
+        log.assert_called_once_with("directory", **record)
+        log.reset_mock()
+        broker.directory_progress(dict(record, retry=1))
+        broker.directory_progress(dict(record, peer="not-permitted"))
+        times = dict(epoch_elapsed_s=12.345, epoch_remaining_s=3587.655,
+                     refresh_age_s=6.5, epoch_delta=0)
+        for bad in (dict(times, name="not-permitted"), dict(times, epoch_delta=False),
+                    dict(times, epoch_elapsed_s=float("nan")), dict(times, epoch_elapsed_s=10**9),
+                    dict(times, refresh_age_s="5"), None):
+            broker.directory_freshness(bad)
+        log.assert_not_called()
+        broker.directory_freshness(times)
+        log.assert_called_once_with("directory_freshness", **times)
+
+
 class HostLinkTests(unittest.TestCase):
     def test_normal_sample_pair_then_lost_or_changed_generation(self):
         for invalid in (b'YNX1 5 2 2600 1', b'YNX1 5 1 2600 0', b'YNX1 4 1 2300 1',

@@ -94,7 +94,12 @@ def log(event, **fields):
 
 def directory_progress(record):
     """Keep only finite, public stage data from the verified directory reader."""
-    if not isinstance(record, dict) or set(record) != {
+    if not isinstance(record, dict):
+        return
+    # The native reader emits this bit only on the fixed second attempt.
+    if "retry" in record and record["retry"] is not True:
+        return
+    if set(record) - {"retry"} != {
         "endpoint", "page", "phase", "elapsed_ms", "status", "body_bytes", "failure"
     }:
         return
@@ -117,6 +122,20 @@ def directory_progress(record):
                 r"body=(?:true|false),decode=(?:true|false)", failure):
             return
     log("directory", **record)
+
+
+def directory_freshness(value):
+    # Anonymous relative times only. The data never affects admission.
+    fields = ("epoch_elapsed_s", "epoch_remaining_s", "refresh_age_s")
+    if not isinstance(value, dict) or set(value) != {*fields, "epoch_delta"}:
+        return
+    if any(type(value[k]) not in (int, float) or not -604800 <= value[k] <= 604800
+           for k in fields):
+        return
+    if type(value["epoch_delta"]) is not int or not -24 <= value["epoch_delta"] <= 24:
+        return
+    log("directory_freshness", **{k: round(value[k], 3) for k in fields},
+        epoch_delta=value["epoch_delta"])
 
 
 def terminal_progress(mode, value):
@@ -369,6 +388,8 @@ class Broker:
                         and last_snapshot != msg["directory"]):
                     directory_progress(msg["directory"])
                     last_snapshot = msg["directory"]
+                if self.transport == "nym" and state == "bootstrapping" and "freshness" in msg:
+                    directory_freshness(msg["freshness"])
                 if state == "heartbeat":
                     if (self.state not in ("ready", "checking") or type(msg.get("pid")) is not int
                             or msg["pid"] != self.child or not self.identity()

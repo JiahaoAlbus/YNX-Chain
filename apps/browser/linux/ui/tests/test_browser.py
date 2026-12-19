@@ -128,6 +128,46 @@ class ControlTests(unittest.TestCase):
         browser.downloads = {}
         return browser
 
+    def test_previous_page_retired_by_current_paint_not_prior_redirect(self):
+        from unittest.mock import Mock
+        browser = self.browser()
+        browser._ready = lambda: True
+        view = Mock()
+        tab = ui.Tab(None, Widget(), Widget(), view=view, committed=True, home=False)
+        browser.tabs = [tab]
+        prior = ui.PreviousPage(view, 'example.org', surface=object(), cover=Mock(), banner=Mock(), committed=True)
+        tab.prior = prior
+        browser._read_prior_paint(tab, prior)
+        stale = view.evaluate_javascript.call_args.args[-2]
+        browser._begin_prior(tab, view)
+        self.assertFalse(prior.committed)
+        view.evaluate_javascript_finish.return_value.to_string.return_value = '{"available":true,"painted":true}'
+        stale(view, object())
+        self.assertIs(tab.prior, prior)
+        prior.committed = True
+        browser._read_prior_paint(tab, prior)
+        current = view.evaluate_javascript.call_args.args[-2]
+        current(view, object())
+        self.assertIsNone(tab.prior)
+        self.assertIsNone(prior.surface)
+        view.set_sensitive.assert_called_once_with(True)
+
+    def test_previous_page_torn_down_on_loss_before_paint(self):
+        from unittest.mock import Mock
+        browser = self.browser()
+        view, cancel, banner, cover = Mock(), Mock(), Mock(), Mock()
+        tab = ui.Tab(None, Widget(), Widget(), view=view, committed=True, home=False)
+        browser.tabs = [tab]
+        old = ui.PreviousPage(view, 'example.org', cancel=cancel, surface=object(), cover=cover, banner=banner)
+        tab.prior = old
+        browser._commit_prior(tab, view)
+        self.assertIsNone(tab.prior)
+        self.assertIsNone(old.surface)
+        cancel.cancel.assert_called_once()
+        banner.destroy.assert_called_once()
+        cover.destroy.assert_called_once()
+        view.evaluate_javascript.assert_not_called()
+
     def test_every_mode_refuses_before_ready(self):
         for private in [False, True]:
             browser = self.browser()
@@ -237,6 +277,21 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(tab.request_methods, {})
         self.assertFalse(tab.safe_restore)
         self.assertEqual(tab.stack.visible, 'error')
+        self.assertTrue(tab.lost_route)
+        self.assertFalse(tab.retry_button.sensitive)
+        browser._ready = lambda: True
+        browser._reconnected_tab(tab)
+        self.assertFalse(tab.retry_button.sensitive)
+        browser.context = object()
+        loads = []
+        browser._load = lambda *args: loads.append(args)
+        browser._reconnected_tab(tab)
+        self.assertTrue(tab.retry_button.sensitive)
+        self.assertFalse(tab.lost_route)
+        self.assertIn('连接已恢复', tab.message)
+        self.assertEqual(loads, [])
+        browser.retry(tab)
+        self.assertEqual(loads, [(tab, 'https://example.org/private')])
 
     def test_background_page_update_preserves_selected_editing_draft(self):
         browser = self.browser()
@@ -445,6 +500,11 @@ class InteractionCompletionTests(unittest.TestCase):
         self.assertFalse(post.retry_button.sensitive)
         self.assertEqual(browser.closed_tabs, [('record', 0)])
         self.assertIsNone(browser.context)
+        browser.context = object()
+        browser._ready = lambda: True
+        browser._reconnected_tab(post)
+        self.assertFalse(post.retry_button.sensitive)
+        self.assertIn('未重发', post.message)
 
     def test_poll_shows_only_actionable_connection_controls_without_replay(self):
         browser = ControlTests().browser()

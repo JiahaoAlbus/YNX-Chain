@@ -974,5 +974,162 @@ class SDKControlControls(unittest.TestCase):
             value.terminal_line(('An error occurred: client-core error: failed to resolve a query to nym API: Protected network rejected: '+suffix).encode())
             self.assertEqual(value.terminal_reason,expected)
 
+
+class R16FreshnessControls(unittest.TestCase):
+    def test_rejection_preserves_exact_reason_and_only_relative_deltas(self):
+        now = 1800000000
+        cases = [(-3610, -30, dict(epoch_elapsed_s=3610, epoch_remaining_s=-10, refresh_age_s=30, epoch_delta=0)),
+                 (30, -10, dict(epoch_elapsed_s=-30, epoch_remaining_s=3630, refresh_age_s=10, epoch_delta=0)),
+                 (-60, -3601, dict(epoch_elapsed_s=60, epoch_remaining_s=3540, refresh_age_s=3601, epoch_delta=0)),
+                 (-60, 61, dict(epoch_elapsed_s=60, epoch_remaining_s=3540, refresh_age_s=-61, epoch_delta=0))]
+        for start_delta, refresh_delta, expected in cases:
+            value = document(now)
+            value['epoch']['current_epoch_start'] = dt.datetime.fromtimestamp(now+start_delta,dt.timezone.utc).isoformat()
+            value['basic']['metadata']['refreshed_at'] = dt.datetime.fromtimestamp(now+refresh_delta,dt.timezone.utc).strftime('%Y-%m-%d %H:%M:%S.%f +00:00:00')
+            with self.subTest(expected=expected), self.assertRaises(nym.DirectoryFreshnessFailure) as caught:
+                nym.Selection(nym.encoded(value),now=now)
+            self.assertEqual(str(caught.exception),'directory_stale')
+            self.assertIsInstance(caught.exception,nym.Blocked)
+            self.assertEqual(caught.exception.freshness,expected)
+            self.assertEqual(set(caught.exception.freshness),{'epoch_elapsed_s','epoch_remaining_s','refresh_age_s','epoch_delta'})
+            self.assertNotIn(ENTRY,json.dumps(caught.exception.freshness))
+            self.assertNotIn('current_epoch_start',json.dumps(caught.exception.freshness))
+
+    def test_valid_selection_and_last_five_minutes_policy_unchanged(self):
+        now = 1800000000
+        current = nym.Selection(nym.encoded(document(now)),now=now)
+        self.assertEqual(current.epoch,1)
+        value = document(now)
+        value['epoch']['current_epoch_start'] = dt.datetime.fromtimestamp(now-3300,dt.timezone.utc).isoformat()
+        with self.assertRaises(nym.DirectoryFreshnessFailure) as caught:
+            nym.Selection(nym.encoded(value),now=now)
+        self.assertEqual(str(caught.exception),'directory_rollover')
+        self.assertEqual(caught.exception.freshness['epoch_remaining_s'],300)
+
+
+class FlowObservationControls(unittest.TestCase):
+    temporary = ControllerControls.temporary
+    child_reader = ControllerControls.child_reader
+    process_reader = TerminalControls.process_reader
+    flow = b'YNX_FLOW_STATE queue_used=12 queue_capacity=32 multiplier=2 pending_packets=40 connection_packets=4 retransmission_packets=30 surb_packets=6'
+
+    def test_flow_gauges_validate_exact_fields_and_totals(self):
+        value = nym.flow_record(self.flow)
+        self.assertEqual(value, dict(event='mixnet_flow', queue_used=12, queue_capacity=32,
+            multiplier=2, pending_packets=40, connection_packets=4, retransmission_packets=30, surb_packets=6))
+        for raw in [self.flow+b' extra', self.flow+b'\n', b' '+self.flow,
+                    self.flow.replace(b'queue_used=12', b'queue_used=33'),
+                    self.flow.replace(b'queue_used=12', b'queue_used=012'),
+                    self.flow.replace(b'queue_capacity=32', b'queue_capacity=0'),
+                    self.flow.replace(b'multiplier=2', b'multiplier=0'),
+                    self.flow.replace(b'multiplier=2', b'multiplier=7'),
+                    self.flow.replace(b'pending_packets=40', b'pending_packets=39'),
+                    self.flow.replace(b'pending_packets=40', b'pending_packets=4294967296'),
+                    self.flow.replace(b'surb_packets=6', b'surb_packets=identity')]:
+            self.assertIsNone(nym.flow_record(raw))
+
+    def test_new_fixed_ack_lane_and_sink_events_are_metadata_only(self):
+        stages = ['ack_invalid', 'ack_cover_received', 'ack_real_received', 'ack_timer_started',
+            'ack_timer_expired', 'ack_pending_removed', 'ack_untracked', 'lane_connection_dequeued',
+            'lane_retransmission_dequeued', 'lane_surb_dequeued', 'lane_other_dequeued',
+            'gateway_write_started', 'gateway_write_completed', 'gateway_write_failed',
+            'gateway_write_abandoned', 'gateway_write_stalled']
+        for stage in stages:
+            raw = f'YNX_RUNTIME_EVENT stage={stage} count=3 amount=1800 peer=na'.encode()
+            self.assertEqual(nym.runtime_record(raw), dict(event='mixnet', stage=stage, count=3, amount=1800, peer='na'))
+        self.assertIsNone(nym.runtime_record(b'YNX_RUNTIME_EVENT stage=gateway_remote_delivered count=1 amount=1 peer=na'))
+
+    def test_partial_wrong_stream_disabled_and_budget_controls(self):
+        child = self.child_reader(nym.Startup(selection(), nym.digest(ADDRESS.encode())))
+        child.diagnostic_budget = 1
+        child.line(0, self.flow, True)
+        child.line(1, self.flow, False)
+        self.assertEqual(child.diagnostic_budget, 1)
+        records = []
+        with mock.patch.object(nym.time, 'CLOCK_BOOTTIME', 7, create=True), \
+                mock.patch.object(nym.time, 'clock_gettime', return_value=42, create=True), \
+                mock.patch.object(nym.os, 'write', side_effect=lambda fd, raw: records.append((fd, json.loads(raw))) or len(raw)):
+            child.line(1, self.flow, True)
+            child.line(1, b'YNX_RUNTIME_EVENT stage=ack_real_received count=1 amount=21 peer=na', True)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0], (2, dict(nym.flow_record(self.flow), boottime=42)))
+        self.assertEqual(child.diagnostic_budget, 0)
+        self.assertEqual(child.data, b'')
+        self.assertIsNone(child.diagnostics.reason)
+        self.assertFalse(child.startup.ready)
+        self.assertIsNone(child.failure)
+
+    def test_real_harmless_child_gauges_never_become_readiness_or_failure(self):
+        program = "import os; os.write(2, " + repr(self.flow+b'\n') + "); raise SystemExit(0)"
+        child = self.process_reader(program, startup=True)
+        child.process.wait(timeout=2)
+        session = nym.Session(self.temporary(), 60)
+        session.child = child
+        session.check = mock.Mock()
+        code, raw = session.finish_child(child, 'runtime', time.monotonic()+2)
+        self.assertEqual(code, 0)
+        self.assertEqual(raw, b'')
+        self.assertEqual(session.exit_reason(child, 'runtime', code), 'backend_exited')
+        self.assertFalse(session.ready)
+        self.assertTrue(session.terminal_result['stdout_eof'])
+        self.assertTrue(session.terminal_result['stderr_eof'])
+
+
+class R16ObservationControls(unittest.TestCase):
+    temporary = ControllerControls.temporary
+    child_reader = ControllerControls.child_reader
+
+    def test_only_exact_anonymous_relative_freshness_frames_are_consumed(self):
+        raw = b'YNX_DIRECTORY_FRESHNESS epoch_elapsed_ms=652000 epoch_remaining_ms=2948000 refresh_age_ms=371000 epoch_delta=0'
+        expected = dict(epoch_elapsed_s=652.0,epoch_remaining_s=2948.0,refresh_age_s=371.0,epoch_delta=0)
+        self.assertEqual(nym.freshness_record(raw),expected)
+        for wrong in [raw+b' extra', b' '+raw, raw+b'\n', raw.replace(b'652000',b'0652000'),
+                      raw.replace(b'epoch_delta=0',b'epoch_delta=-0'),
+                      raw.replace(b'epoch_delta=0',b'epoch_delta=identity')]:
+            self.assertIsNone(nym.freshness_record(wrong))
+        child = self.child_reader()
+        child.process = mock.Mock(pid=12345)
+        child.line(1,raw,False)
+        self.assertIsNone(child.diagnostics.freshness_pending)
+        child.line(1,raw,True)
+        child.line(0,b'An error occurred: Directory freshness stale',True)
+        session = nym.Session(self.temporary(),60)
+        frames = []
+        with mock.patch.object(nym.os,'write',side_effect=lambda fd,raw: frames.append(json.loads(raw)) or len(raw)):
+            session.observations(child)
+        self.assertEqual(frames[0]['freshness'],expected)
+        self.assertEqual(frames[0]['reason'],'directory_freshness')
+        self.assertEqual(nym.Session.exit_reason(child,'directory',1),'directory_stale')
+        self.assertIsNone(child.diagnostics.freshness_pending)
+        self.assertFalse(session.ready)
+
+    def test_completed_retry_is_recorded_without_masking_later_real_rejection(self):
+        raw = b'directory endpoint=basic page=Some(0) phase=Body elapsed_ms=20000 status=Some(200) body_bytes=120 failure=BodyIdleTimedOut'
+        value = nym.Diagnostics()
+        value.line(raw+b' event=retry')
+        self.assertIsNone(value.reason)
+        self.assertIsNone(value.first_failure)
+        self.assertIs(value.take()[0]['retry'],True)
+        value.line(b'directory endpoint=basic page=Some(0) phase=Complete elapsed_ms=1000 status=Some(200) body_bytes=300')
+        value.line(b'An error occurred: Directory freshness stale')
+        self.assertEqual(value.reason,'directory_stale')
+        fatal = nym.Diagnostics()
+        fatal.line(raw)
+        fatal.line(b'An error occurred: Directory freshness stale')
+        self.assertEqual(fatal.reason,'directory_body_idle_timeout')
+        not_retry = nym.Diagnostics()
+        not_retry.line(raw+b' event=retry other')
+        self.assertEqual(not_retry.reason,'directory_body_idle_timeout')
+
+    def test_early_metadata_or_old_epoch_never_grants_late_selection(self):
+        now = 1800000000
+        value = document(now)
+        value['epoch']['current_epoch_start'] = dt.datetime.fromtimestamp(now-3290,dt.timezone.utc).isoformat()
+        nym.Selection(nym.encoded(value),now=now)
+        with self.assertRaisesRegex(nym.Blocked,'directory_rollover'):
+            nym.Selection(nym.encoded(value),now=now+11)
+        with self.assertRaisesRegex(nym.Blocked,'directory_stale'):
+            nym.Selection(nym.encoded(value),now=now+311)
+
 if __name__ == '__main__':
     unittest.main()

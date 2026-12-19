@@ -48,9 +48,9 @@ ROOTS = [
 BOOTSTRAP_SOURCE = '596d541b58fdfe26082f858437165969a3933316482c279efbd21f5494b55a7b'
 PINS = dict(schema='P05_NYM_LINUX_RUNTIME_INPUTS_V3', clientVersion='1.1.88',
     sourceCommit='f92749c5f45bf1fdaacb824f9796bca2d641c6f9',
-    sourceTreeSHA256='48e43294ffb31b9769f3a9bfead888fc5296e228e93c1d196af1ae8fb5a9a5be',
-    directoryRecoveryPatchSHA256='0ce4cdd09a7b9dab5fa52e8089236ff8ea90ef09c9d60abcf43c370797d20bca',
-    runtimeDiagnosticsPatchSHA256='b3056f284b95633cf10da060381204ef267e0530d7a35c9e0269d5e31c7fd783',
+    sourceTreeSHA256='09fc2c93a66bb94885a1d1bf6b40e3b1396700b3116602399203adf3a67ce773',
+    directoryRecoveryPatchSHA256='5afe91f5c0293c707a87e19e1da1f533cda54793aa5f46ca4514e42b816d56ed',
+    runtimeDiagnosticsPatchSHA256='67eb20c54991882cb8c328743da9780b51d25a2d7378204f67ab317a35f58cff',
     sourceFiles=6614, cargoLockSHA256='29275bf9e41f6d6acad87f4737b5640e89ada39e0d7752a9211d04fec7871558',
     baseOverlaySHA256='382895ca68660776a0d92ad99e448c4289c8234e8075d24fb4c199cdbb6e69a3',
     successorPatchSHA256='bd7e793d89ad0beb0647be9de00be1e147ae462229a3a7fe9be1258502aae761',
@@ -71,6 +71,7 @@ RUNTIME_STAGES = frozenset("""
     surb_requested surb_unknown_rejected surb_clamped surb_prepared surb_preparation_failed
     provider_message provider_parse_failed provider_network_data provider_connection_error
     client_channel_queued client_channel_closed local_write local_write_failed remote_error_closed
+    ack_invalid ack_cover_received ack_real_received ack_timer_started ack_timer_expired ack_pending_removed ack_untracked lane_connection_dequeued lane_retransmission_dequeued lane_surb_dequeued lane_other_dequeued gateway_write_started gateway_write_completed gateway_write_failed gateway_write_abandoned gateway_write_stalled
     observation_limit
 """.split())
 RUNTIME_LINE = re.compile(rb"YNX_RUNTIME_EVENT stage=([a-z_]{3,32}) count=([1-9][0-9]{0,18}) "
@@ -127,8 +128,43 @@ def control_record(line):
         return None
     return dict(event='control_http', stage=stage, phase=phase, failure=failure, elapsed_ms=elapsed, status=status)
 
+
+FLOW_LINE = re.compile(rb'YNX_FLOW_STATE queue_used=(0|[1-9][0-9]{0,9}) queue_capacity=(0|[1-9][0-9]{0,9}) '
+    rb'multiplier=([1-6]) pending_packets=(0|[1-9][0-9]{0,9}) connection_packets=(0|[1-9][0-9]{0,9}) '
+    rb'retransmission_packets=(0|[1-9][0-9]{0,9}) surb_packets=(0|[1-9][0-9]{0,9})')
+
+def flow_record(line):
+    match = FLOW_LINE.fullmatch(line)
+    if match is None:
+        return None
+    used, capacity, multiplier, pending, connection, retransmission, surb = map(int, match.groups())
+    if (max(used, capacity, pending, connection, retransmission, surb) > 4294967295
+            or not 1 <= capacity or used > capacity
+            or connection + retransmission + surb > pending):
+        return None
+    return dict(event='mixnet_flow',queue_used=used,queue_capacity=capacity,multiplier=multiplier,
+                pending_packets=pending,connection_packets=connection,retransmission_packets=retransmission,surb_packets=surb)
+
+FRESHNESS_LINE = re.compile(rb'YNX_DIRECTORY_FRESHNESS epoch_elapsed_ms=(-?(?:0|[1-9][0-9]{0,18})) '
+    rb'epoch_remaining_ms=(-?(?:0|[1-9][0-9]{0,18})) refresh_age_ms=(-?(?:0|[1-9][0-9]{0,18})) '
+    rb'epoch_delta=(-?(?:0|[1-9][0-9]{0,18}))')
+
+def freshness_record(line):
+    match = FRESHNESS_LINE.fullmatch(line)
+    if match is None or b'-0' in match.groups():
+        return None
+    elapsed, remaining, age, delta = map(int, match.groups())
+    return dict(epoch_elapsed_s=elapsed/1000, epoch_remaining_s=remaining/1000,
+                refresh_age_s=age/1000, epoch_delta=delta)
+
 class Blocked(Exception):
     """Fixed reason only; never send raw SDK error text to the UI."""
+class DirectoryFreshnessFailure(Blocked):
+    """Same rejection; only anonymous relative data, never a directory/identity."""
+    def __init__(self, reason, freshness):
+        super().__init__(reason)
+        self.freshness = freshness
+
 class Cancelled(Exception):
     pass
 
@@ -290,10 +326,13 @@ class Selection:
                     and start - length['secs'] <= refreshed < start):
                 raise Blocked('directory_epoch')
             end = start + length['secs']
+            freshness = dict(epoch_elapsed_s=round(now-start, 3), epoch_remaining_s=round(end-now, 3),
+                             refresh_age_s=round(now-refreshed, 3),
+                             epoch_delta=m['absolute_epoch_id']-e['total_elapsed_epochs'])
             if start <= now < end and now >= end - 300:
-                raise Blocked('directory_rollover')
+                raise DirectoryFreshnessFailure('directory_rollover', freshness)
             if not start <= now < end or not -60 <= now - refreshed <= length['secs']:
-                raise Blocked('directory_stale')
+                raise DirectoryFreshnessFailure('directory_stale', freshness)
             def bindings(rows, described):
                 by_id, by_key = {}, {}
                 for row in rows:
@@ -372,7 +411,7 @@ class Selection:
             if publication_pending:
                 # All schema, row, identity, role and previous-pair checks ran;
                 # this batch is still rejected, never returned as a selection.
-                raise Blocked('directory_publication_pending')
+                raise DirectoryFreshnessFailure('directory_publication_pending', freshness)
             self.entry = selected_entry[2]
             self.requester = selected_exit[2]
             self.endpoints = ROOTS + [selected_entry[3]]
@@ -500,6 +539,11 @@ class Diagnostics:
     gateway_codes = ('missing-reviewed-gateway-map', 'no-reviewed-peer', 'reviewed-policy-expired',
                      'tls-handshake-timeout', 'normal-tls-or-wss:', 'numeric-connect-timeout', 'numeric-connect:')
     selection_codes = {
+        'Directory freshness stale': 'directory_stale',
+        'Directory epoch rollover': 'directory_rollover',
+        'Directory epoch metadata invalid': 'directory_epoch',
+        'Directory timestamp invalid': 'directory_timestamp',
+        'Protected directory policy expired': 'directory_policy_expired',
         'Missing directory total': 'directory_total_missing',
         'Invalid directory pagination': 'directory_pagination_invalid',
         'Missing directory rows': 'directory_rows_missing',
@@ -518,6 +562,7 @@ class Diagnostics:
         self.reason = None
         self.emitted = 0
         self.terminal_reason = None
+        self.freshness_pending = None
         self.sdk_stage = None
         self.control_failure = None
     def control(self, item):
@@ -588,7 +633,14 @@ class Diagnostics:
                     reason = code
                     break
         self.terminal_reason = self.terminal_reason or reason
+    def take_freshness(self):
+        result, self.freshness_pending = self.freshness_pending, None
+        return result
     def line(self, raw):
+        freshness = freshness_record(raw)
+        if freshness is not None:
+            self.freshness_pending = freshness
+            return
         if len(raw) > 8192:
             return
         try:
@@ -607,6 +659,9 @@ class Diagnostics:
                     or (endpoint == 'epoch' and page != 'None')
                     or (endpoint != 'epoch' and page == 'None')):
                 return
+            retry = text[match.end():].strip() == 'event=retry'
+            if retry:
+                item['retry'] = True
             if failure and failure.startswith('Transport '):
                 # A finite exact bit vocabulary, not an upstream error string.
                 flags = re.findall(r'(timeout|connect|body|decode): (true|false)', failure)
@@ -616,7 +671,7 @@ class Diagnostics:
                 if len(self.pending) < 32 and self.emitted < 512:
                     self.pending.append(item)
                     self.emitted += 1
-            if failure and self.first_failure is None:
+            if failure and not retry and self.first_failure is None:
                 self.first_failure = item
                 self.reason = {
                     'BodyIdleTimedOut': 'directory_body_idle_timeout',
@@ -739,6 +794,16 @@ class Child:
                 self.data.clear()
                 return
             if terminated:
+                if index == 1 and line.startswith(b'YNX_FLOW_STATE '):
+                    item = flow_record(line)
+                    if item is not None and getattr(self, 'diagnostic_budget', 0):
+                        self.diagnostic_budget -= 1
+                        item['boottime'] = round(time.clock_gettime(time.CLOCK_BOOTTIME), 3)
+                        try:
+                            os.write(2, encoded(item) + b'\n')
+                        except OSError:
+                            pass
+                    return
                 if index == 1 and line.startswith((b'YNX_CONTROL_HTTP ', b'YNX_SDK_STAGE ')):
                     item = control_record(line)
                     if item is not None:
@@ -899,7 +964,7 @@ def lock_runtime(root):
         os.close(fd)
         raise
 
-def emit(state, pid, progress, reason='', phase='', directory=None, port=PORT, terminal=None):
+def emit(state, pid, progress, reason='', phase='', directory=None, port=PORT, terminal=None, freshness=None):
     require_port(port)
     value = dict(state=state, pid=pid, progress=progress, reason=reason)
     if phase:
@@ -908,6 +973,8 @@ def emit(state, pid, progress, reason='', phase='', directory=None, port=PORT, t
         value['directory'] = directory
     if terminal is not None:
         value['terminal'] = terminal
+    if freshness is not None:
+        value['freshness'] = freshness
     if state in ['ready', 'heartbeat']:
         value.update(host=HOST, port=port, remoteDNS=True)
     raw = encoded(value) + b'\n'
@@ -1111,6 +1178,7 @@ class Session:
             raise Blocked('session_duration')
         self.session_seconds = session_seconds
         self.last_directory = None
+        self.last_freshness = None
         self.terminal_result = None
         self.mutation_attempted = False
         self.root = root
@@ -1134,7 +1202,8 @@ class Session:
     def notify(self, state, reason='', phase=''):
         emit(state, self.child.process.pid if self.child else None, 100 if state == 'ready' else 0, reason, phase,
              self.last_directory if state == 'blocked' else None, self.port,
-             self.terminal_result if state == 'blocked' else None)
+             self.terminal_result if state == 'blocked' else None,
+             self.last_freshness if state == 'blocked' else None)
     def check(self, deadline):
         if self.cancelled.is_set():
             raise Cancelled
@@ -1195,6 +1264,10 @@ class Session:
         with child.lock:
             records = child.diagnostics.take()
             failure = child.diagnostics.first_failure
+            freshness = child.diagnostics.take_freshness()
+        if freshness is not None:
+            self.last_freshness = freshness
+            emit('bootstrapping', child.process.pid, 0, 'directory_freshness', 'directory', freshness=freshness)
         for record in records:
             self.last_directory = record
             emit('bootstrapping', child.process.pid, 0, 'directory_observation', 'directory', record)
@@ -1254,11 +1327,14 @@ class Session:
         deadline = min(until, time.monotonic() + SESSION_SECONDS)
         remaining = 16 * 1024**2
         for attempt in range(2):
+            self.last_freshness = None
             raw, _ = self.command(['ynx-reviewed-directory'], deadline, remaining, 'directory', directory=True)
             remaining -= len(raw)
             try:
                 candidate = Selection(raw, previous)
             except Blocked as exc:
+                if isinstance(exc, DirectoryFreshnessFailure):
+                    self.last_freshness = exc.freshness
                 if (str(exc) != 'directory_publication_pending' or attempt != 0
                         or self.mutation_attempted or remaining <= 0):
                     raise
@@ -1274,6 +1350,7 @@ class Session:
             # Preserve the directory observations already emitted. A recovered
             # attempt doesn't describe a later gateway or runtime failure.
             self.last_directory = None
+            self.last_freshness = None
             return candidate
         raise Blocked('directory_publication_pending')
     def refresh_if_needed(self, until):

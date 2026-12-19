@@ -213,6 +213,25 @@ class PrivatePresentation:
     method: str = ''
     response_url: str = ''
     status: int = 0
+    fast_poll_pending: bool = False
+    fast_poll_until: float = 0
+
+
+@dataclass(eq=False)
+class PreviousPage:
+    """One transient, non-interactive image of a single visible web view."""
+    view: object
+    origin: str
+    cancel: object = None
+    surface: object = None
+    cover: object = None
+    banner: object = None
+    revision: int = 0
+    committed: bool = False
+    polling: bool = False
+    since: float = 0
+    finished_at: float = 0
+    was_sensitive: bool = True
 
 
 def paint_boolean_result(value):
@@ -393,6 +412,8 @@ class Tab:
     view: object = None
     opening: PrivateNavigation | None = None
     private_wait: PrivateNavigationWait | None = None
+    prior: PreviousPage | None = None
+    lost_route: bool = False
     url: str = ''
     title: str = '新标签页'
     draft: str = ''
@@ -742,7 +763,9 @@ class Browser:
         label.set_ellipsize(3)
         label.set_max_width_chars(22)
         label.set_width_chars(14)
-        tab = Tab(stack, stack, label, request_methods={})
+        page = G.Overlay()
+        page.add(stack)
+        tab = Tab(page, stack, label, request_methods={})
         home = G.Box(orientation=G.Orientation.VERTICAL, spacing=14)
         home.set_border_width(28)
         home.set_halign(G.Align.CENTER)
@@ -807,10 +830,10 @@ class Browser:
         header.pack_start(self._icon_button('window-close-symbolic', lambda *_: self.close_tab(tab), '关闭标签 Ctrl+W', small=True), False, False, 0)
         tab.header, tab.toggle = header, toggle
         self.tabs.append(tab)
-        self.notebook.append_page(stack, None)
+        self.notebook.append_page(page, None)
         self.tab_strip.pack_start(header, False, False, 0)
         header.show_all()
-        stack.show_all()
+        page.show_all()
         self.notebook.set_current_page(len(self.tabs) - 1)
         if related is not None:
             self._view(tab, related)
@@ -898,6 +921,9 @@ class Browser:
 
     def _switch(self, notebook, page, index):
         # Clear the previous tab's transport/status synchronously, before any paint.
+        for old in self.tabs:
+            if old.page is not page and old.prior is not None:
+                self._release_prior(old)
         self.status.set_text('')
         if 0 <= index < len(self.tabs):
             self.GLib.idle_add(self._reveal_tab, self.tabs[index])
@@ -927,11 +953,15 @@ class Browser:
         if getattr(self, 'reload_icon', None) != icon:
             self.reload.set_image(self.Gtk.Image.new_from_icon_name(icon, self.Gtk.IconSize.MENU))
             self.reload_icon = icon
-        self.reload.set_tooltip_text('停止加载 Esc' if loading else '刷新 Ctrl+R')
-        self.address.set_sensitive(self._ready())
-        self.engine.set_label(self.search.engines().get(self.temporary_engine or self.search.default(), '搜索') + ' ▾')
+            self.reload.set_tooltip_text('停止加载 Esc' if loading else '刷新 Ctrl+R')
+        ready = self._ready()
+        self.address.set_sensitive(ready)
+        engine = self.search.engines().get(self.temporary_engine or self.search.default(), '搜索') + ' ▾'
+        if getattr(self, 'engine_label', None) != engine:
+            self.engine.set_label(engine)
+            self.engine_label = engine
         if tab.home_field is not None:
-            tab.home_field.set_sensitive(self._ready())
+            tab.home_field.set_sensitive(ready)
         for item in self.tabs:
             if item.toggle is not None:
                 # GtkToggleButton.set_active() emits 'clicked' too. A
@@ -940,7 +970,10 @@ class Browser:
                     with item.toggle.handler_block(item.select_signal):
                         item.toggle.set_active(item is tab)
                 style = item.header.get_style_context()
-                style.add_class('selected') if item is tab else style.remove_class('selected')
+                if item is tab:
+                    style.add_class('selected')
+                else:
+                    style.remove_class('selected')
         self._sync_status()
         return False
 
@@ -1134,7 +1167,10 @@ class Browser:
                 return
         generation = presentation.generation
         presentation.checking = True
-        presentation.next_check = now + 0.5
+        # One outstanding read, with a short high-frequency window on first
+        # commit. No "success by timeout" and no background JavaScript loop.
+        fast = now < presentation.fast_poll_until and self.current() is tab
+        presentation.next_check = now + (0.044 if fast else 0.48)
         def completed(sender, result, *_):
             try:
                 value = sender.evaluate_javascript_finish(result)
@@ -1149,6 +1185,15 @@ class Browser:
                     self._present_private(tab, sender, opening, presentation, confirmed=True)
                 else:
                     self._presentation_hint(tab, opening, presentation)
+                    if (fast and data['available'] and not presentation.fast_poll_pending
+                            and hasattr(getattr(self, 'GLib', None), 'timeout_add')):
+                        presentation.fast_poll_pending = True
+                        def next_frame():
+                            presentation.fast_poll_pending = False
+                            if self._presentation_current(tab, sender, opening, presentation, generation):
+                                self._request_private_paint(tab, sender, opening, time.monotonic())
+                            return False
+                        self.GLib.timeout_add(50, next_frame)
             except Exception:
                 if self._presentation_current(tab, sender, opening, presentation, generation):
                     presentation.checking = False
@@ -1259,6 +1304,8 @@ class Browser:
         if not web_address(url) or not self.search.allows(url) or not self._available():
             self._notice('当前模式不允许打开此地址', tab)
             return
+        self._release_prior(tab)
+        tab.lost_route = False
         self._discard_opening(tab)
         view = None if self.private else self._view(tab)
         if not self.private and view is None:
@@ -1492,6 +1539,8 @@ class Browser:
             self._drop_private_wait(tab, opening=opening, view=view)
             presentation.generation += 1
             presentation.committed = True
+            presentation.fast_poll_until = time.monotonic() + 1.4
+            presentation.next_check = 0
             presentation.finished = presentation.checking = False
             presentation.uri = uri
             presentation.method, presentation.response_url, presentation.status = tab.response_method, tab.response_url, tab.response_status
@@ -1504,6 +1553,168 @@ class Browser:
         if self.current() is tab:
             self._sync()
 
+    def _release_prior(self, tab, expected=None):
+        prior = getattr(tab, 'prior', None)
+        if prior is None or (expected is not None and prior is not expected):
+            return
+        tab.prior = None
+        prior.revision += 1
+        if prior.cancel:
+            prior.cancel.cancel()
+            prior.cancel = None
+        for widget in (prior.banner, prior.cover):
+            if widget is not None:
+                widget.destroy()
+        if prior.cover is not None and tab.view is prior.view:
+            prior.view.set_sensitive(prior.was_sensitive)
+        prior.banner = prior.cover = prior.surface = None
+
+    def _prior_current(self, tab, prior):
+        return (tab.prior is prior and prior.view is tab.view and tab in self.tabs
+                and tab is self.current() and not self.destroying and not self.revoking
+                and not tab.opening and not tab.home and not tab.failed and not tab.stopped
+                and self._ready())
+
+    def _begin_prior(self, tab, view):
+        # In-place link navigations keep native POST, frame, referrer and
+        # history semantics. Never intercept or reissue the user's request.
+        if tab.prior is not None:
+            prior = tab.prior
+            if prior.cover is not None and self._prior_current(tab, prior):
+                # An intermediate redirect document can itself navigate. Invalidate
+                # its paint callback without replacing the last visible content.
+                prior.revision += 1
+                prior.polling = prior.committed = False
+                prior.finished_at = 0
+                return
+            self._release_prior(tab)
+        if (not tab.committed or not web_address(tab.url) or tab.internal or tab.home
+                or not hasattr(view, 'get_snapshot') or self.current() is not tab
+                or not view.get_mapped() or not view.get_sensitive()
+                or view.get_allocated_width() * view.get_allocated_height()
+                    * view.get_scale_factor() ** 2 > 4096 * 2160):
+            return
+        prior = PreviousPage(view, urlsplit(tab.url).hostname or '上一页')
+        tab.prior = prior
+        def received(sender, result, *_):
+            try:
+                surface = sender.get_snapshot_finish(result)
+                if (not self._prior_current(tab, prior) or prior.committed or sender is not view
+                        or surface is None or not 0 < surface.get_width() * surface.get_height() <= 4096 * 2160):
+                    self._release_prior(tab, prior)
+                    return
+                prior.surface = surface
+                prior.cancel = None
+            except Exception:
+                self._release_prior(tab, prior)
+        try:
+            from gi.repository import Gio
+            prior.cancel = Gio.Cancellable.new()
+            view.get_snapshot(self.W.SnapshotRegion.VISIBLE, self.W.SnapshotOptions.NONE,
+                              prior.cancel, received, None)
+        except Exception:
+            self._release_prior(tab, prior)
+
+    def _show_prior(self, tab, prior):
+        # The UI owns only an in-memory surface, never a window capture or
+        # second request. No previous-page controls can accept input.
+        G = self.Gtk
+        prior.was_sensitive = prior.view.get_sensitive()
+        prior.cover = G.EventBox()
+        prior.cover.set_above_child(True)
+        prior.cover.set_halign(G.Align.FILL)
+        prior.cover.set_valign(G.Align.FILL)
+        canvas = G.DrawingArea()
+        def draw(widget, cr):
+            cr.set_source_rgb(1, 1, 1)
+            cr.paint()
+            if prior.surface is not None:
+                cr.set_source_surface(prior.surface, 0, 0)
+                cr.paint()
+            return True
+        canvas.connect('draw', draw)
+        prior.cover.add(canvas)
+        prior.cover.set_tooltip_text('上一页的静态预览，无法操作')
+        prior.banner = G.Box(spacing=9)
+        prior.banner.get_style_context().add_class('render-hint')
+        prior.banner.set_halign(G.Align.CENTER)
+        prior.banner.set_valign(G.Align.START)
+        prior.banner.set_margin_top(8)
+        label = G.Label(label='正在打开新页，暂时保留 ' + prior.origin + ' 的预览')
+        label.set_max_width_chars(58)
+        label.set_ellipsize(3)
+        prior.banner.pack_start(label, False, False, 0)
+        prior.banner.pack_start(self._button('显示新页', lambda *_: self._release_prior(tab, prior)),
+                                False, False, 0)
+        prior.view.set_sensitive(False)
+        for child in (prior.cover, prior.banner):
+            tab.page.add_overlay(child)
+            tab.page.set_overlay_pass_through(child, False)
+            child.show_all()
+        prior.since = time.monotonic()
+        def observe():
+            if not self._prior_current(tab, prior):
+                self._release_prior(tab, prior)
+                return False
+            now = time.monotonic()
+            if (now - prior.since >= 40 or
+                    prior.finished_at and now - prior.finished_at >= 1.0):
+                # Drop a visual cover on a genuinely empty/unresponsive document.
+                # This never declares navigation, TLS, or painting successful.
+                self._release_prior(tab, prior)
+                return False
+            if not prior.polling and prior.committed:
+                self._read_prior_paint(tab, prior)
+            return tab.prior is prior
+        self.GLib.timeout_add(95, observe)
+
+    def _read_prior_paint(self, tab, prior):
+        if prior.polling or not prior.committed or not self._prior_current(tab, prior):
+            return
+        revision = prior.revision
+        prior.polling = True
+        def completed(sender, result, *_):
+            try:
+                value = sender.evaluate_javascript_finish(result)
+                if tab.prior is not prior or prior.revision != revision:
+                    return
+                prior.polling = False
+                if sender is not prior.view or not self._prior_current(tab, prior):
+                    self._release_prior(tab, prior)
+                    return
+                info = paint_boolean_result(value.to_string())
+                if info['painted'] or not info['available']:
+                    self._release_prior(tab, prior)
+            except Exception:
+                if prior.revision == revision:
+                    self._release_prior(tab, prior)
+        try:
+            prior.view.evaluate_javascript(PAINT_BOOLEAN_SCRIPT, -1, PAINT_WORLD,
+                                           'ynx-local-presentation', None, completed, None)
+        except Exception:
+            self._release_prior(tab, prior)
+
+    def _commit_prior(self, tab, view):
+        prior = tab.prior
+        if not prior:
+            return
+        if prior.surface is None or not self._prior_current(tab, prior) or not web_address(view.get_uri()):
+            self._release_prior(tab, prior)
+            return
+        prior.revision += 1
+        prior.committed = True
+        prior.finished_at = 0
+        prior.polling = False
+        try:
+            if not view.get_settings().get_property('enable-javascript'):
+                self._release_prior(tab, prior)
+                return
+            if prior.cover is None:
+                self._show_prior(tab, prior)
+            self._read_prior_paint(tab, prior)
+        except Exception:
+            self._release_prior(tab, prior)
+
     def _load_changed(self, view, event, tab):
         if tab not in self.tabs or view is not tab.view or not self._available():
             view.stop_loading()
@@ -1515,6 +1726,7 @@ class Browser:
         if event == W.LoadEvent.STARTED:
             tab.stopped = False
             tab.failed = False
+            self._begin_prior(tab, view)
             tab.response_method = ''
             tab.response_url = ''
             tab.response_status = 0
@@ -1522,8 +1734,15 @@ class Browser:
                 tab.stack.set_visible_child_name('loading')
                 tab.spinner.start()
         elif event == W.LoadEvent.COMMITTED:
+            self._commit_prior(tab, view)
             self._commit_document(view, tab)
         elif event == W.LoadEvent.FINISHED and not tab.failed and not tab.stopped:
+            if tab.prior:
+                if tab.prior.committed:
+                    tab.prior.finished_at = time.monotonic()
+                    self._read_prior_paint(tab, tab.prior)
+                elif tab.prior.cover is None:
+                    self._release_prior(tab)
             tab.pending_url = ''
             self._title(tab)
             if self.store and tab.committed and not tab.internal:
@@ -1560,6 +1779,7 @@ class Browser:
     def _error(self, tab, message, retry=True):
         if tab not in self.tabs:
             return
+        self._release_prior(tab)
         self._discard_opening(tab)
         tab.failed, tab.home = True, False
         tab.message = message
@@ -1610,6 +1830,8 @@ class Browser:
     def show_home(self):
         tab = self.current()
         if tab:
+            tab.lost_route = False
+            self._release_prior(tab)
             if tab.opening:
                 self.reload_stop()
             tab.home = True
@@ -1646,6 +1868,7 @@ class Browser:
         tab = self.current()
         if not tab or not tab.view or tab.home or not self._available():
             return
+        self._release_prior(tab)
         if tab.opening or tab.view.is_loading():
             tab.stopped = True
             if tab.opening:
@@ -1938,6 +2161,25 @@ class Browser:
         except Exception as error:
             self._notice('重连失败：' + str(error))
 
+    def _reconnected_tab(self, tab):
+        # The old WebView was destroyed. A fresh route permits an explicit
+        # safe retry only, never a replay of the interrupted request.
+        if not getattr(tab, 'lost_route', False) or self.context is None or not self._ready():
+            return
+        allowed = (tab.pending_method == 'GET' and web_address(tab.pending_url) and
+                   self.search.allows(tab.pending_url))
+        tab.lost_route = False
+        if self.private:
+            tab.title = '连接已恢复'
+            tab.label.set_text(tab.title)
+        tab.message = ('连接已恢复。点「重试」重新打开网页。' if allowed else
+                       '连接已恢复。请重新输入网址或搜索词，之前的操作未重发。')
+        tab.error_label.set_text(tab.message)
+        tab.error_label.set_tooltip_text(tab.message)
+        tab.retry_button.set_sensitive(bool(allowed))
+        if tab is self.current():
+            self._notice(tab.message, tab)
+
     def _poll(self):
         if self.destroying:
             return False
@@ -1987,8 +2229,10 @@ class Browser:
         elif ready and self.context is None:
             try:
                 self._make_context()
-                for tab in self.tabs:
-                    if tab.restore_target:
+                for tab in list(self.tabs):
+                    if getattr(tab, 'lost_route', False):
+                        self._reconnected_tab(tab)
+                    elif tab.restore_target:
                         target, tab.restore_target = tab.restore_target, ''
                         self._load(tab, target)
             except Exception as error:
@@ -2012,6 +2256,7 @@ class Browser:
         for download in list(self.downloads):
             self._cancel_download(download)
         for tab in list(self.tabs):
+            self._release_prior(tab)
             self._discard_opening(tab, revoke=True)
             if tab.view is not None:
                 tab.view.stop_loading()
@@ -2037,7 +2282,8 @@ class Browser:
             tab.request_methods.clear()
             message = '连接已中断，当前窗口已停止联网。'
             message += '重新连接后，点「重试」打开原网页。' if candidate else '重新连接后，请返回来源页再次提交。'
-            self._error(tab, message, retry=bool(candidate))
+            tab.lost_route = True
+            self._error(tab, message, retry=False)
         if self.context is not None and self.context_signal is not None:
             self.context.disconnect(self.context_signal)
         self.context_signal = None
@@ -2048,6 +2294,7 @@ class Browser:
     def close_tab(self, tab):
         if tab not in self.tabs:
             return
+        self._release_prior(tab)
         self._discard_opening(tab)
         index = self.tabs.index(tab)
         active = self.current()
@@ -2306,6 +2553,7 @@ class Browser:
         for download in list(self.downloads):
             self._cancel_download(download)
         for tab in self.tabs:
+            self._release_prior(tab)
             self._discard_opening(tab)
             if tab.view:
                 tab.view.stop_loading()
