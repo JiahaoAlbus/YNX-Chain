@@ -1,0 +1,33 @@
+[Unit]
+Description=YNX Browser %i transport
+After=network.target
+Requires=ynx-net@%i.socket
+
+[Service]
+User=ynx-net-%i
+Group=ynx-net-%i
+RuntimeDirectory=ynx-%i
+RuntimeDirectoryMode=0700
+Environment=HOME=/run/ynx-%i
+Environment=TMPDIR=/run/ynx-%i
+ExecStart=/usr/bin/python3 -I -B /usr/lib/ynx-browser/guest/broker.py %i
+TimeoutStopSec=16
+KillMode=mixed
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictSUIDSGID=yes
+LockPersonality=yes
+InaccessiblePaths=-/var/lib/ynx-browser-standard -/var/lib/ynx-browser-tor -/var/lib/ynx-browser-nym

@@ -1,0 +1,413 @@
+"""Client half of the guest's per-mode network boundary. No privileged operations."""
+from __future__ import annotations
+
+import array
+import json
+import os
+from pathlib import Path
+import pwd
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import time
+
+MODES = frozenset(("standard", "tor", "nym"))
+BIND = ("127.0.0.1", 19050)
+STALE = 4.0
+_NETNS_COOKIE = getattr(socket, "SO_NETNS_COOKIE", 71)
+LABEL = {"standard": "Standard", "tor": "Tor", "nym": "Nym"}
+REASON = {
+    "cancelled": "已取消连接",
+    "bootstrap_timeout": "连接超时，网络可能无法访问入口节点",
+    "circuit_lost": "线路中断，网页请求已停止",
+    "transport_exit": "网络客户端已退出",
+    "transport_unresponsive": "网络客户端已停止响应，已中断连接",
+    "transport_unavailable": "此安装包缺少对应的网络客户端",
+    "listener_lost": "本地连接已中断",
+    "listener_changed": "本地连接已变更",
+    "network_changed": "网络发生变化，请重新连接",
+    "resumed": "设备已唤醒，请重新连接",
+    "control_lost": "保护进程已退出，请重新连接",
+    "expired": "连接状态已过期",
+    "policy_expired": "连接配置已过期",
+    "policy_unavailable": "缺少有效的会话配置",
+    "cleanup_unknown": "上次连接的清理状态不明，请关闭这个窗口后再试",
+    "identity": "本地网络组件身份不符",
+    "bootstrap": "无法建立线路",
+    "bridge_config": "网桥配置无法使用，请检查配置后重试",
+    "bridge_selection_conflict": "有多份网桥配置，请保留一种连接方式",
+    "bridge_tls_trust": "系统信任列表不符合网桥要求，未建立连接",
+    "bridge_bootstrap_timeout": "网桥连接超时。请稍后重试或检查已配置的网桥。",
+    "tor_control": "Tor 未能建立控制连接",
+    "gateway": "无法连接到网关",
+    "directory": "无法获取可用网关",
+    "directory_transport": "与 Nym 节点目录的连接中断，请稍后重试",
+    "directory_connect_timeout": "连接 Nym 节点目录超时，请检查网络后重试",
+    "directory_rollover": "Nym 节点即将换期，请在 5 分钟后重新连接",
+    "directory_epoch": "Nym 节点列表正在更新，请稍后重试",
+    "directory_expired": "Nym 连接信息已过期，请重新获取",
+    "directory_stale": "节点列表已过期或时钟不同步，请核对时间后重试",
+    "directory_changed_during_pagination": "Nym 在加载时更新了节点列表，请重试",
+    "directory_page_mismatch": "Nym 返回了不一致的节点列表，请重试",
+    "directory_ambiguous": "节点信息相互矛盾，已停止连接",
+    "directory_body_idle_timeout": "节点目录传输停滞，请稍后重试",
+    "directory_step_timeout": "节点目录响应超时，请重试",
+    "directory_policy_expired": "获取节点目录超时，请重新连接",
+    "directory_http_status": "Nym 目录服务暂时无法提供节点信息",
+    "directory_json_invalid": "Nym 目录内容无法识别",
+    "gateway_failed": "未能连接 Nym 网关",
+    "gateway_policy_expired": "网关连接授权到期，请重新连接",
+    "gateway_tcp_timeout": "连接网关超时，请检查网络后重试",
+    "gateway_tcp_failed": "连接网关失败，请稍后重试",
+    "gateway_tls_timeout": "与网关建立安全连接超时，请稍后重试",
+    "gateway_tls_or_wss_failed": "未能与网关建立安全连接",
+    "initialization_failed": "Nym 未能完成首次连接",
+    "provisioning_unknown": "上次网关注册结果尚未确认，已停止重复注册",
+    "proof": "线路已建立，但未能确认 HTTPS 响应",
+    "isolation": "浏览器网络隔离未生效，已停止请求",
+    "unavailable": "网络服务未就绪，请重试",
+}
+for code in ("bridge_owner", "bridge_input", "bridge_public_digest", "bridge_rejected"):
+    REASON[code] = REASON["bridge_config"]
+for code in ("bridge_plugin_missing", "bridge_plugin", "bridge_supervision"):
+    REASON[code] = "网桥组件不可用，请检查安装版本"
+for code in ("tor_missing", "tor_binary", "tor_launch_denied"):
+    REASON[code] = "Tor 客户端无法启动，请检查安装版本"
+
+
+def uptime():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def peer(s):
+    return struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+
+
+def activated_socket(kind, path):
+    if os.environ.get("LISTEN_PID") != str(os.getpid()) or os.environ.get("LISTEN_FDS") != "1":
+        raise RuntimeError("only systemd socket activation can start a session")
+    fd = socket.socket(fileno=3)
+    fd.set_inheritable(False)
+    if (fd.family != socket.AF_UNIX or fd.type != kind or fd.getsockname() != path
+            or not fd.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)):
+        raise RuntimeError("unexpected service endpoint")
+    return fd
+
+
+def frontend_path(mode):
+    if mode not in MODES:
+        raise ValueError("unsupported mode")
+    return "/run/ynx-open-" + mode + ".sock"
+
+
+def network_path(mode):
+    if mode not in MODES:
+        raise ValueError("unsupported mode")
+    return "/run/ynx-net-" + mode + ".sock"
+
+
+def check_isolated():
+    if os.geteuid() == 0 or os.getuid() != os.geteuid():
+        raise RuntimeError("unprivileged user required")
+    if [name for _, name in socket.if_nameindex()] != ["lo"]:
+        raise RuntimeError("unexpected external interface")
+    flags = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines() if ":" in line)
+    if (int(flags["NoNewPrivs"]) != 1 or int(flags["CapEff"], 16)
+            or int(flags["CapPrm"], 16) or int(flags["CapBnd"], 16)):
+        raise RuntimeError("isolation privileges")
+    if any(os.access(p, os.W_OK) for p in ("/proc/sys/net/ipv4/ip_forward",
+                                             "/proc/sys/kernel/hostname", "/sys", "/usr/lib")):
+        raise RuntimeError("unexpected writable system setting")
+    for filename in ("tcp", "tcp6", "udp", "udp6"):
+        # A brand new view namespace has no pre-existing network sockets.
+        p = Path("/proc/net") / filename
+        if p.exists() and p.read_text().splitlines()[1:]:
+            raise RuntimeError("unexpected network endpoint")
+
+
+def cookie(s):
+    return s.getsockopt(socket.SOL_SOCKET, _NETNS_COOKIE, 8)
+
+
+class Controller:
+    def __init__(self, mode):
+        self.mode = mode
+        self.opener = activated_socket(socket.SOCK_STREAM, frontend_path(mode))
+        self.opener.setblocking(False)
+        self.channel = None
+        self.last = 0
+        self.window = None
+        self.message = {"state": "blocked", "reason": "unavailable"}
+        self._connected = False
+        self._requested_stop = False
+        self._had_loss = False
+        self._start()
+
+    def _block(self, cause):
+        self._connected = False
+        self.message = {"state": "blocked", "reason": cause}
+
+    def _drop(self, cause):
+        self._block(cause)
+        if self.channel is not None:
+            self.channel.close()
+            self.channel = None
+
+    def _start(self):
+        self._requested_stop = False
+        self._had_loss = False
+        self._connected = False
+        self.message = {"state": "starting"}
+        ch = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        try:
+            ch.settimeout(1)
+            path = network_path(self.mode)
+            meta = os.lstat(path)
+            if (not stat.S_ISSOCK(meta.st_mode) or meta.st_mode & 0o077
+                    or meta.st_uid != os.getuid()):
+                raise PermissionError("untrusted channel path")
+            ch.connect(path)
+            # Peer is PID 1 because the listening socket was created by systemd.
+            if peer(ch)[:2] != (1, 0):
+                raise PermissionError("invalid activator")
+            self.last = uptime()
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+                listener.bind(BIND)
+                listener.listen(64)
+                ch.sendmsg([b"attach:" + self.mode.encode("ascii")],
+                           [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [listener.fileno()]))])
+            ch.setblocking(False)
+            self.channel = ch
+        except (OSError, ValueError):
+            ch.close()
+            self._block("unavailable")
+
+    def _poll(self):
+        if self.channel is None:
+            return
+        try:
+            for _ in range(40):
+                try:
+                    packet = self.channel.recv(2048)
+                except BlockingIOError:
+                    break
+                if not packet:
+                    self._drop("control_lost")
+                    return
+                msg = json.loads(packet)
+                stamp = float(msg["stamp"])
+                if (msg["mode"] != self.mode or stamp < self.last or stamp > uptime() + 0.1
+                        or uptime() - stamp >= STALE):
+                    self._drop("expired")
+                    return
+                self.last = stamp
+                if self._connected and msg["state"] != "ready":
+                    self._had_loss = True
+                self._connected = msg["state"] == "ready" and not self._requested_stop and not self._had_loss
+                self.message = msg
+            if uptime() - self.last >= STALE:
+                self._drop("expired")
+        except (OSError, ValueError, TypeError, KeyError, OverflowError):
+            self._drop("control_lost")
+
+    def attach(self, window):
+        self.window = window
+        from gi.repository import GLib
+        GLib.timeout_add(180, self._present)
+
+    def _present(self):
+        if self.window is None:
+            return False
+        for _ in range(8):
+            try:
+                conn, _ = self.opener.accept()
+            except BlockingIOError:
+                break
+            conn.close()
+            self.window.present()
+            self._focus()
+        self._poll()
+        return True
+
+    def _focus(self):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notifier:
+                notifier.setblocking(False)
+                notifier.sendto(self.mode.encode("ascii"), "/run/ynx-focus.sock")
+        except OSError:
+            # The seat has keyboard shortcuts as an independent focus mechanism.
+            pass
+
+    def ready(self):
+        self._poll()
+        return self._connected
+
+    def can_retry(self):
+        self._poll()
+        return self.message.get("state") == "blocked" and self.message.get("reason") != "cleanup_unknown"
+
+    def is_connecting(self):
+        self._poll()
+        return not self._requested_stop and self.message.get("state") in {
+            "starting", "bootstrapping", "checking"
+        }
+
+    def status(self):
+        self._poll()
+        state = self.message.get("state")
+        if self._connected:
+            return ("普通网络" if self.mode == "standard" else LABEL[self.mode] + " · 已连接")
+        if self._requested_stop and state != "blocked":
+            return "正在停止连接…"
+        if state == "starting":
+            return "正在启动 " + LABEL[self.mode]
+        if state == "bootstrapping":
+            pct = int(self.message.get("progress", 0))
+            if self.mode == "tor":
+                return "Tor 正在建立线路" + (f" · {pct}%" if pct else "…")
+            return {"gateway": "正在连接 Nym 网关", "directory": "正在获取 Nym 节点目录",
+                    "initializing": "正在初始化 Nym 会话"}.get(self.message.get("phase"), "Nym 正在连接…")
+        if state == "checking":
+            return LABEL[self.mode] + " · 正在验证 HTTPS 连接"
+        reason = self.message.get("reason", "")
+        if isinstance(reason, str) and reason.startswith("control_") and reason != "control_lost":
+            return REASON["tor_control"] if self.mode == "tor" else "连接控制已中断"
+        return REASON.get(reason, "连接中断，请重试")
+
+    def launch(self, mode):
+        if mode == self.mode and self.window is not None:
+            self.window.present()
+            self._focus()
+            return
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(1.0)
+            client.connect(frontend_path(mode))
+
+    def cancel(self):
+        self._connected = False
+        self._requested_stop = True
+        if self.channel is not None:
+            try:
+                self.channel.send(b"cancel")
+                return
+            except OSError:
+                pass
+        self._drop("cancelled")
+
+    def reconnect(self):
+        self._poll()
+        if self.channel is None:
+            self._start()
+            return
+        if self.message.get("state") != "blocked":
+            return
+        try:
+            self._had_loss = self._requested_stop = self._connected = False
+            self.message = {"state": "starting"}
+            self.channel.send(b"connect")
+        except OSError:
+            self._drop("control_lost")
+
+    def close(self):
+        self._drop("cancelled")
+        self.opener.close()
+        self.window = None
+
+
+def start_input():
+    """Pinyin per window, on its own session bus and with no input history on disk."""
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"]) / "ime"
+    config = runtime / "config"
+    profile = config / "fcitx5"
+    for directory in (runtime, config, profile, runtime / "data", runtime / "cache"):
+        directory.mkdir(exist_ok=True, mode=0o700)
+        info = directory.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o700):
+            raise RuntimeError("invalid input method directory")
+    with (profile / "profile").open("x", encoding="utf-8") as handle:
+        handle.write("""[Groups/0]
+Name=YNX
+Default Layout=us
+DefaultIM=pinyin
+
+[Groups/0/Items/0]
+Name=keyboard-us
+Layout=
+
+[Groups/0/Items/1]
+Name=pinyin
+Layout=
+
+[GroupOrder]
+0=YNX
+""")
+    env = dict(os.environ, HOME=str(runtime), XDG_CONFIG_HOME=str(config),
+               XDG_DATA_HOME=str(runtime / "data"), XDG_CACHE_HOME=str(runtime / "cache"))
+    # Only the local dictionary and the GTK D-Bus frontend are used. In
+    # particular, do not enable shared compositor input or network suggestions.
+    proc = subprocess.Popen(["/usr/bin/fcitx5", "-D", "--disable", "all", "--enable",
+                              "keyboard,dbus,dbusfrontend,pinyin,punctuation,classicui,wayland",
+                              "--verbose", "*=2"], env=env, close_fds=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    os.environ["GTK_IM_MODULE"] = "fcitx5"
+    return proc
+
+
+def close_helper(proc):
+    if proc is None:
+        return
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def main():
+    mode, = sys.argv[1:]
+    if mode not in MODES or pwd.getpwuid(os.getuid()).pw_name != "ynx-" + mode:
+        raise SystemExit("unexpected browser identity")
+    check_isolated()
+    if not stat.S_ISSOCK(os.stat(os.environ["WAYLAND_DISPLAY"]).st_mode):
+        raise SystemExit("unexpected display")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    # Do not share a session bus with the other modes or any desktop services.
+    # A portal accessible on the user's desktop could open a URI externally.
+    bus = subprocess.Popen(["/usr/bin/dbus-daemon", "--session", "--nofork",
+                            "--print-address=1", "--nopidfile", "--nosyslog"],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, close_fds=True)
+    address = bus.stdout.readline(4096).strip().decode("ascii")
+    if not address.startswith("unix:") or ";" in address:
+        bus.terminate()
+        raise RuntimeError("private bus unavailable")
+    bus.stdout.close()
+    os.environ["DBUS_SESSION_BUS_ADDRESS"] = address
+    os.environ["XDG_CACHE_HOME"] = os.environ["XDG_RUNTIME_DIR"] + "/cache"
+    for path in (Path.home() / "Downloads", Path(os.environ["XDG_CACHE_HOME"])):
+        path.mkdir(mode=0o700, exist_ok=True)
+    from gi.repository import GLib
+    GLib.set_prgname("ynx-" + mode)
+    GLib.set_application_name("YNX Browser")
+    controller = Controller(mode)
+    ime = None
+    try:
+        try:
+            ime = start_input()
+        except (OSError, RuntimeError):
+            # An unavailable keyboard must not break normal Latin input.
+            os.environ["GTK_IM_MODULE"] = "wayland"
+        from ui.browser import run
+        run(mode, controller)
+    finally:
+        controller.close()
+        close_helper(ime)
+        close_helper(bus)
+
+
+if __name__ == "__main__":
+    main()

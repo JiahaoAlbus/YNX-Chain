@@ -1,0 +1,1146 @@
+#!/usr/bin/python3 -I
+"""Foreground Linux QA Nym owner. Source pins are DATA, never privacy qualification.
+The privileged browser owner supplies the approved ELF/configuration and isolates
+browser traffic. This process never publishes a system proxy or a direct fallback.
+"""
+from __future__ import annotations
+import argparse
+import datetime as dt
+import errno
+import fcntl
+import hashlib
+import ipaddress
+import json
+import math
+import os
+from pathlib import Path
+import re
+import select
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tomllib
+import uuid
+
+BINARY = Path('/usr/lib/ynx-browser/nym-socks5-client')
+CONFIGURATION = Path('/usr/lib/ynx-browser/nym-runtime.json')
+HOST, PORT = '127.0.0.1', 19052
+SESSION_SECONDS = 110
+MAX_SESSION_SECONDS = 3600
+CAPTURE_FRESH_SECONDS = 120
+ROOTS = [
+    dict(purpose='directoryHTTPS', scheme='https', host='validator.nymtech.net', port=443, addresses=['92.39.63.14']),
+    dict(purpose='chainRPC', scheme='https', host='rpc.nymtech.net', port=443,
+         addresses=['194.182.169.49', '91.92.200.116', '2a04:c43:e00:6f28:400:d8ff:fe00:1483', '2a04:c46:e00:6f28:4b3:68ff:fe00:460']),
+]
+BOOTSTRAP_SOURCE = '596d541b58fdfe26082f858437165969a3933316482c279efbd21f5494b55a7b'
+PINS = dict(schema='P05_NYM_LINUX_RUNTIME_INPUTS_V1', clientVersion='1.1.88',
+    sourceCommit='f92749c5f45bf1fdaacb824f9796bca2d641c6f9',
+    sourceTreeSHA256='a48996f92bf421b14a7f5cbab12fbd37b9bc301f8365e02063b9aaed210f3e66',
+    sourceFiles=6612, cargoLockSHA256='29275bf9e41f6d6acad87f4737b5640e89ada39e0d7752a9211d04fec7871558',
+    baseOverlaySHA256='382895ca68660776a0d92ad99e448c4289c8234e8075d24fb4c199cdbb6e69a3',
+    successorPatchSHA256='bd7e793d89ad0beb0647be9de00be1e147ae462229a3a7fe9be1258502aae761',
+    runtimeContract='ynx-protected-numeric-v2')
+BASE58 = r'[1-9A-HJ-NP-Za-km-z]{32,44}'
+RECIPIENT = re.compile(BASE58 + r'\.' + BASE58 + '@' + BASE58)
+DNS = re.compile(r'(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?')
+PRIVATE = re.compile(rb'PRIVATE KEY|SecretKey|private_key|secret_key', re.I)
+MAX_OWNED_BYTES = 64 * 1024**2
+MAX_RSS = 1024**3
+
+class Blocked(Exception):
+    """Fixed reason only; never send raw SDK error text to the UI."""
+class Cancelled(Exception):
+    pass
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+def encoded(value) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode()
+
+def parse_json(raw):
+    def unique(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise Blocked('json_duplicate_field')
+            value[key] = item
+        return value
+    try:
+        return json.loads(raw, object_pairs_hook=unique, parse_constant=lambda _: (_ for _ in ()).throw(Blocked('json_nonfinite')))
+    except (ValueError, UnicodeError) as exc:
+        raise Blocked('json_invalid') from exc
+
+def file_bytes(path: Path, maximum: int, uid: int, mode: int | None = None):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    try:
+        before = os.fstat(fd)
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != uid or before.st_nlink != 1
+                or before.st_mode & 0o022 or (mode is not None and stat.S_IMODE(before.st_mode) != mode)
+                or not 0 <= before.st_size <= maximum):
+            raise Blocked('unsafe_file')
+        chunks = []
+        size = 0
+        while True:
+            chunk = os.read(fd, min(65536, maximum + 1 - size))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > maximum:
+                raise Blocked('file_limit')
+        after = os.fstat(fd)
+        fields = ('st_dev', 'st_ino', 'st_uid', 'st_mode', 'st_nlink', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
+        if any(getattr(before, key) != getattr(after, key) for key in fields) or size != before.st_size:
+            raise Blocked('file_changed')
+        return b''.join(chunks), before
+    finally:
+        os.close(fd)
+
+def private_directory(path: Path) -> None:
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o700 or Path(os.path.realpath(path)) != path):
+        raise Blocked('runtime_owner')
+
+def write_new(path: Path, value) -> bytes:
+    raw = encoded(value)
+    private_directory(path.parent)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        offset = 0
+        while offset < len(raw):
+            count = os.write(fd, raw[offset:])
+            if count <= 0:
+                raise Blocked('state_write')
+            offset += count
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        os.fsync(parent)
+    finally:
+        os.close(parent)
+    return raw
+
+def runtime_configuration(value):
+    if (not isinstance(value, dict) or set(value) != set(PINS) | {'runtimeSHA256'}
+            or any(type(value.get(key)) is not type(expected) or value[key] != expected for key, expected in PINS.items())
+            or not re.fullmatch(r'[a-f0-9]{64}', value.get('runtimeSHA256', ''))
+            or value['runtimeSHA256'] in {'0' * 64,
+              '9cf0324880bdb8d8b8909581c81b91f750174b6ff0569e4f5270426c0dacb5a6',
+              'bfcf8838bf48e452917d543554c5366c750c10ccd4bd2619b5d038a10bf0a928'}):
+        raise Blocked('runtime_configuration')
+    return value
+
+class Supply:
+    def __init__(self):
+        if os.getuid() == 0 or os.getuid() != os.geteuid():
+            raise Blocked('wrong_user')
+        raw, self.config_stat = file_bytes(CONFIGURATION, 16384, 0)
+        self.configuration = runtime_configuration(parse_json(raw))
+        if os.path.realpath(BINARY) != str(BINARY) or os.path.realpath(CONFIGURATION) != str(CONFIGURATION):
+            raise Blocked('runtime_path')
+        self.fd = os.open(BINARY, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            self.stat = os.fstat(self.fd)
+            if (not stat.S_ISREG(self.stat.st_mode) or self.stat.st_uid != 0 or self.stat.st_nlink != 1
+                    or self.stat.st_mode & (0o022 | stat.S_ISUID | stat.S_ISGID)
+                    or not self.stat.st_mode & 0o111 or not 64 <= self.stat.st_size <= 128 * 1024**2):
+                raise Blocked('runtime_binary')
+            hasher = hashlib.sha256()
+            header = b''
+            while True:
+                chunk = os.read(self.fd, 65536)
+                if not chunk:
+                    break
+                if not header:
+                    header = chunk[:64]
+                hasher.update(chunk)
+            if (header[:6] != b'\x7fELF\x02\x01' or struct.unpack_from('<H', header, 18)[0] != 183
+                    or hasher.hexdigest() != self.configuration['runtimeSHA256']):
+                raise Blocked('runtime_binary')
+            self.require_current()
+        except BaseException:
+            os.close(self.fd)
+            raise
+    def require_current(self):
+        fields = ('st_dev', 'st_ino', 'st_uid', 'st_mode', 'st_nlink', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
+        for path, expected in [(BINARY, self.stat), (CONFIGURATION, self.config_stat)]:
+            current = path.lstat()
+            if any(getattr(current, key) != getattr(expected, key) for key in fields):
+                raise Blocked('runtime_changed')
+    def close(self):
+        os.close(self.fd)
+
+class Selection:
+    def __init__(self, raw: bytes, previous=None, now=None):
+        now = time.time() if now is None else now
+        value = parse_json(raw)
+        if not isinstance(value, dict) or set(value) != {'schema', 'basic', 'described', 'epoch'} or value['schema'] != 'YNX_NYM_DIRECTORY_V1':
+            raise Blocked('directory_schema')
+        try:
+            b, d, e = value['basic'], value['described'], value['epoch']
+            def page(p):
+                if (type(p['pagination']['page']) is not int or p['pagination']['page'] != 0
+                        or type(p['pagination']['total']) is not int or p['pagination']['total'] != len(p['data'])
+                        or not isinstance(p['data'], list) or not 1 <= len(p['data']) <= 20000):
+                    raise Blocked('directory_incomplete')
+                return p['data']
+            nodes, descriptions = page(b['nodes']), page(d)
+            m, length = b['metadata'], e['epoch_length']
+            pieces = m['refreshed_at'].split(' ')
+            if len(pieces) != 3 or pieces[2] != '+00:00:00':
+                raise Blocked('directory_timestamp')
+            refreshed = dt.datetime.fromisoformat(pieces[0] + 'T' + pieces[1] + '+00:00').timestamp()
+            epoch_start = dt.datetime.fromisoformat(e['current_epoch_start'].replace('Z', '+00:00'))
+            if epoch_start.tzinfo is None or epoch_start.utcoffset() != dt.timedelta(0):
+                raise Blocked('directory_timestamp')
+            start = epoch_start.timestamp()
+            if (m['status'] is not None or type(m['absolute_epoch_id']) is not int
+                    or type(m['rotation_id']) is not int or type(e['total_elapsed_epochs']) is not int
+                    or m['absolute_epoch_id'] != e['total_elapsed_epochs']
+                    or type(length['secs']) is not int or not 600 <= length['secs'] <= 86400
+                    or type(length['nanos']) is not int or length['nanos'] != 0):
+                raise Blocked('directory_epoch')
+            end = start + length['secs']
+            if start <= now < end and now >= end - 300:
+                raise Blocked('directory_rollover')
+            if not start <= now < end or not -60 <= now - refreshed <= length['secs']:
+                raise Blocked('directory_stale')
+            def bindings(rows, described):
+                by_id, by_key = {}, {}
+                for row in rows:
+                    if not isinstance(row, dict):
+                        raise Blocked('directory_invalid')
+                    identifier = row.get('node_id')
+                    if type(identifier) is not int:
+                        continue
+                    if described:
+                        description = row.get('description')
+                        information = description.get('host_information') if isinstance(description, dict) else None
+                        keys = information.get('keys') if isinstance(information, dict) else None
+                        key = keys.get('ed25519') if isinstance(keys, dict) else None
+                    else:
+                        key = row.get('ed25519_identity_pubkey')
+                    if identifier in by_id or (isinstance(key, str) and key in by_key):
+                        raise Blocked('directory_ambiguous')
+                    by_id[identifier] = (key, row)
+                    if isinstance(key, str):
+                        by_key[key] = identifier
+                return by_id, by_key
+            basic_ids, basic_keys = bindings(nodes, False)
+            described_ids, described_keys = bindings(descriptions, True)
+            entries, exits = [], []
+            for identifier, (identity, node) in basic_ids.items():
+                if not isinstance(identity, str) or not re.fullmatch(BASE58, identity):
+                    continue
+                if (identifier in described_ids and isinstance(described_ids[identifier][0], str)
+                        and described_ids[identifier][0] != identity):
+                    raise Blocked('directory_ambiguous')
+                if identity in described_keys and described_keys[identity] != identifier:
+                    raise Blocked('directory_ambiguous')
+                if identifier not in described_ids or described_ids[identifier][0] != identity:
+                    continue
+                description = described_ids[identifier][1]['description']
+                information = description['host_information']
+                if ('ip_addresses' in node and 'ip_address' in information
+                        and set(node['ip_addresses']) != set(information['ip_address'])):
+                    raise Blocked('directory_inconsistent')
+                try:
+                    if type(node['performance']) not in [str, int, float]:
+                        continue
+                    score = float(node['performance'])
+                    if not math.isfinite(score) or not 0 <= score <= 1:
+                        continue
+                    if node['role'] == 'EntryGateway' and node['supported_roles']['entry'] is True:
+                        entry = node['entry']
+                        host, port, addresses = entry['hostname'], entry['wss_port'], node['ip_addresses']
+                        described_host = information.get('hostname')
+                        sockets = description.get('mixnet_websockets')
+                        described_port = sockets.get('wss_port') if isinstance(sockets, dict) else None
+                        if ((isinstance(host, str) and isinstance(described_host, str) and host != described_host)
+                                or (type(port) is int and type(described_port) is int and port != described_port)):
+                            raise Blocked('directory_inconsistent')
+                        if (not isinstance(host, str) or not DNS.fullmatch(host) or host != host.lower()
+                                or not isinstance(described_host, str) or type(described_port) is not int
+                                or type(port) is not int or not 1 <= port <= 65535
+                                or not isinstance(addresses, list) or not 1 <= len(addresses) <= 8
+                                or len(set(addresses)) != len(addresses)
+                                or not all(ipaddress.ip_address(address).is_global for address in addresses)):
+                            continue
+                        entries.append((-score, identifier, identity, dict(purpose='gatewayWSS', scheme='wss', host=host, port=port, addresses=addresses)))
+                    if node['role'] == 'ExitGateway' and node['supported_roles']['exit_nr'] is True:
+                        requester = description['network_requester']['address']
+                        if isinstance(requester, str) and RECIPIENT.fullmatch(requester) and requester.split('@')[1] == identity:
+                            exits.append((-score, identifier, requester))
+                except (ValueError, KeyError, TypeError):
+                    continue
+            if previous is not None:
+                entries = [row for row in entries if digest(row[2].encode()) == previous['entrySHA256']]
+                exits = [row for row in exits if digest(row[2].encode()) == previous['requesterSHA256']]
+            if not entries or not exits:
+                raise Blocked('directory_no_current_pair')
+            selected_entry, selected_exit = min(entries), min(exits)
+            self.entry = selected_entry[2]
+            identity_bytes(self.entry)
+            self.requester = selected_exit[2]
+            self.endpoints = ROOTS + [selected_entry[3]]
+            self.epoch = e['total_elapsed_epochs']
+            self.expires = int(end - 60)
+            self.parts = [digest(encoded(value[name])) for name in ['basic', 'described', 'epoch']]
+            self.fingerprints = dict(entrySHA256=digest(self.entry.encode()), requesterSHA256=digest(self.requester.encode()))
+            self.captured = time.monotonic()
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise Blocked('directory_invalid') from exc
+    def require_current(self):
+        if time.monotonic() - self.captured > CAPTURE_FRESH_SECONDS or time.time() >= self.expires:
+            raise Blocked('directory_expired')
+
+def identity_bytes(value: str) -> list[int]:
+    if not re.fullmatch(BASE58, value):
+        raise Blocked('gateway_identity')
+    alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+    number = 0
+    for character in value:
+        number = number * 58 + alphabet.index(character)
+    raw = b'\0' * (len(value) - len(value.lstrip('1'))) + (number.to_bytes((number.bit_length() + 7) // 8, 'big') if number else b'')
+    if len(raw) != 32:
+        raise Blocked('gateway_identity')
+    return list(raw)
+
+def gateway_state(raw: bytes, selection: Selection):
+    rows = parse_json(raw)
+    if not isinstance(rows, list) or len(rows) > 4096:
+        raise Blocked('gateway_readback')
+    expected = identity_bytes(selection.entry)
+    matches = []
+    seen = set()
+    for row in rows:
+        identity = row.get('identity') if isinstance(row, dict) else None
+        if (not isinstance(identity, list) or len(identity) != 32
+                or not all(type(v) is int and 0 <= v <= 255 for v in identity)
+                or tuple(identity) in seen):
+            raise Blocked('gateway_readback')
+        seen.add(tuple(identity))
+        if identity == expected:
+            matches.append(row)
+    if not matches:
+        return dict(registered=False, active=False)
+    row = matches[0]
+    gateway = selection.endpoints[-1]
+    host, port = gateway['host'], gateway['port']
+    authorities = [f'wss://{host}:{port}'] + ([f'wss://{host}'] if port == 443 else [])
+    if (row.get('typ') != 'remote' or type(row.get('active')) is not bool
+            or row.get('fallback_endpoint', 'missing') is not None
+            or row.get('endpoint') not in [p + suffix for p in authorities for suffix in ['', '/']]):
+        raise Blocked('gateway_binding')
+    return dict(registered=True, active=row['active'])
+
+class Startup:
+    def __init__(self, selection, address_sha256):
+        self.selection = selection
+        self.address_sha256 = address_sha256
+        self.marker = self.address = self.consumed = self.listener = self.provider = False
+        self.failure = None
+    def line(self, raw):
+        try:
+            text = raw.decode('utf-8', 'strict').strip()
+        except UnicodeError:
+            self.failure = 'backend_output_invalid'
+            return
+        if PRIVATE.search(raw):
+            self.failure = 'backend_output_invalid'
+            return
+        if text.endswith('Client startup finished!'):
+            self.marker = True
+        token = 'The address of this client is: '
+        if token in text:
+            value = text.split(token, 1)[1].strip()
+            if not RECIPIENT.fullmatch(value) or value.split('@')[1] != self.selection.entry or digest(value.encode()) != self.address_sha256:
+                self.failure = 'profile_identity_changed'
+            else:
+                self.address = True
+        token = 'YNX runtime contract ynx-mixnet-v1 applied; provider='
+        if token in text:
+            if text.split(token, 1)[1].strip() != self.selection.requester:
+                self.failure = 'requester_changed'
+            else:
+                self.provider = True
+        token = 'YNX_LISTENER_CONFIG '
+        if token in text:
+            expected = ('anon=true bind=127.0.0.1:19052 connection_start_surbs=20 per_request_surbs=3 packet=Mix '
+                'provider_interface={"type":"Versioned","version":3} socks_protocol={"type":"Versioned","version":3}')
+            if text.split(token, 1)[1] != expected:
+                self.failure = 'listener_configuration'
+            else:
+                self.listener = True
+        token = 'YNX_CONSUMED_CONFIG '
+        if token in text:
+            fields = text.split(token, 1)[1].split()
+            parsed = dict(part.split('=', 1) for part in fields if '=' in part)
+            expected = dict(anon='true', credentials_enabled='false', dkg_client_created='false', bind='127.0.0.1:19052',
+                            packet='Mix', poisson_disabled='false', loop_cover_disabled='false')
+            if (len(fields) != len(parsed) or set(parsed) != set(expected) | {'per_hop_ms', 'send_ms', 'cover_ms'}
+                    or any(parsed.get(key) != value for key, value in expected.items())
+                    or not all(parsed[key].isdigit() for key in ['per_hop_ms', 'send_ms', 'cover_ms'])):
+                self.failure = 'runtime_configuration'
+            else:
+                self.consumed = True
+    @property
+    def ready(self):
+        return not self.failure and all((self.marker, self.address, self.consumed, self.listener, self.provider))
+
+def process_birth(pid):
+    text = (Path('/proc') / str(pid) / 'stat').read_text('ascii')
+    fields = text.rsplit(')', 1)[1].split()
+    return int(fields[1]), int(fields[2]), fields[19]
+
+class Diagnostics:
+    """Only the exact upstream fixed vocabulary; never retain an SDK line."""
+    record = re.compile(
+        r'directory endpoint=(basic|described|epoch) page=(None|Some\(([0-9]{1,3})\)) '
+        r'phase=(Policy|ClientBuild|RequestBuild|AwaitHeaders|Body|Json|Complete) '
+        r'elapsed_ms=([0-9]{1,9}) status=(None|Some\(([0-9]{3})\)) body_bytes=([0-9]{1,7})'
+        r'(?: failure=(PolicyExpired|StepTimedOut|BodyIdleTimedOut|ClientBuild|RequestBuild|Status|BodyLimit|Json|'
+        r'Transport \{ timeout: (?:true|false), connect: (?:true|false), body: (?:true|false), decode: (?:true|false) \}))?'
+        r'(?=$|[\s\x1b])')
+    gateway_codes = ('missing-reviewed-gateway-map', 'no-reviewed-peer', 'reviewed-policy-expired',
+                     'tls-handshake-timeout', 'normal-tls-or-wss:', 'numeric-connect-timeout', 'numeric-connect:')
+    selection_codes = {
+        'Missing directory total': 'directory_total_missing',
+        'Invalid directory pagination': 'directory_pagination_invalid',
+        'Missing directory rows': 'directory_rows_missing',
+        'Directory count overflow': 'directory_count_overflow',
+        'Directory changed during pagination': 'directory_changed_during_pagination',
+        'Directory page mismatch': 'directory_page_mismatch',
+        'Missing directory page rows': 'directory_page_rows_missing',
+        'Incomplete directory': 'directory_incomplete',
+        'Incomplete bounded directory': 'directory_bounded_incomplete',
+        'Oversized directory snapshot': 'directory_snapshot_limit',
+    }
+    def __init__(self):
+        self.pending = []
+        self.last = None
+        self.first_failure = None
+        self.reason = None
+        self.emitted = 0
+    def line(self, raw):
+        if len(raw) > 8192:
+            return
+        try:
+            text = raw.decode('ascii')
+        except UnicodeDecodeError:
+            return
+        match = self.record.search(text)
+        if match:
+            endpoint, page, number, phase, elapsed, status, code, size, failure = match.groups()
+            item = dict(endpoint=endpoint, page=None if page == 'None' else int(number), phase=phase,
+                        elapsed_ms=int(elapsed), status=None if status == 'None' else int(code),
+                        body_bytes=int(size), failure=failure)
+            if ((item['page'] is not None and item['page'] >= (400 if endpoint == 'described' else 80))
+                    or item['body_bytes'] > 4194304
+                    or (item['status'] is not None and not 100 <= item['status'] <= 599)
+                    or (endpoint == 'epoch' and page != 'None')
+                    or (endpoint != 'epoch' and page == 'None')):
+                return
+            if failure and failure.startswith('Transport '):
+                # A finite exact bit vocabulary, not an upstream error string.
+                flags = re.findall(r'(timeout|connect|body|decode): (true|false)', failure)
+                item['failure'] = 'Transport:' + ','.join(k + '=' + v for k, v in flags)
+            if item != self.last:
+                self.last = item
+                if len(self.pending) < 32 and self.emitted < 512:
+                    self.pending.append(item)
+                    self.emitted += 1
+            if failure and self.first_failure is None:
+                self.first_failure = item
+                self.reason = {
+                    'BodyIdleTimedOut': 'directory_body_idle_timeout',
+                    'StepTimedOut': 'directory_step_timeout', 'PolicyExpired': 'directory_policy_expired',
+                    'Status': 'directory_http_status', 'BodyLimit': 'directory_body_limit',
+                    'Json': 'directory_json_invalid', 'ClientBuild': 'directory_client_build',
+                    'RequestBuild': 'directory_request_build',
+                }.get(failure, 'directory_transport')
+                if item['failure'] == 'Transport:timeout=true,connect=true,body=false,decode=false':
+                    self.reason = 'directory_connect_timeout'
+            return
+        # These are fixed upstream errors. Only their static codes leave this class.
+        for literal, reason in self.selection_codes.items():
+            if text.strip() in (literal, 'Error: ' + literal, 'An error occurred: ' + literal):
+                self.reason = self.reason or reason
+                return
+        for literal in self.gateway_codes:
+            if literal in text:
+                self.reason = self.reason or {
+                    'reviewed-policy-expired': 'gateway_policy_expired',
+                    'tls-handshake-timeout': 'gateway_tls_timeout',
+                    'normal-tls-or-wss:': 'gateway_tls_or_wss_failed',
+                    'numeric-connect-timeout': 'gateway_tcp_timeout',
+                    'numeric-connect:': 'gateway_tcp_failed',
+                }.get(literal, 'gateway_policy_invalid')
+                return
+    def take(self):
+        result, self.pending = self.pending, []
+        return result
+
+class Child:
+    """One original Popen, independent bounded streams, no exported SDK log."""
+    def __init__(self, owner, argv, limit, startup=None):
+        self.owner = owner
+        self.limit = limit
+        self.startup = startup
+        self.diagnostics = Diagnostics()
+        self.data = bytearray()
+        self.failure = None
+        self.eof = [False, False]
+        self.counts = [0, 0]
+        self.lock = threading.Lock()
+        self.threads = []
+        self.process = subprocess.Popen(argv, executable='/proc/self/fd/' + str(owner.supply.fd),
+            pass_fds=(owner.supply.fd,), env=owner.environment, cwd=owner.root,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            close_fds=True, umask=0o077, start_new_session=False, bufsize=0)
+        # Adopt before identity checks or reader creation can fail. No shell,
+        # grandchild, separate session or detached process is ever introduced.
+        owner.child = self
+        self.birth = process_birth(self.process.pid)
+        if self.birth[:2] != (os.getpid(), os.getpgrp()):
+            raise Blocked('backend_identity')
+        try:
+            actual = (Path('/proc') / str(self.process.pid) / 'exe').stat()
+            if actual.st_dev != owner.supply.stat.st_dev or actual.st_ino != owner.supply.stat.st_ino:
+                raise Blocked('backend_identity')
+        except FileNotFoundError:
+            # Exact verified-fd exec already succeeded (Popen's exec-error pipe).
+            # A finite command may be reaped before /proc/exe can be inspected.
+            # Runtime never receives this finite-success exception.
+            if startup is not None or self.process.poll() is None:
+                raise Blocked('backend_identity')
+        for index, stream in enumerate([self.process.stdout, self.process.stderr]):
+            worker = threading.Thread(target=self.drain, args=(index, stream), daemon=True)
+            self.threads.append(worker)
+            worker.start()
+    def drain(self, index, stream):
+        partial = bytearray()
+        cap = self.limit if index == 0 and self.startup is None else 1024**2
+        try:
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                with self.lock:
+                    self.counts[index] += len(chunk)
+                    if self.counts[index] > cap:
+                        self.failure = self.failure or 'backend_output_limit'
+                partial.extend(chunk)
+                while b'\n' in partial:
+                    position = partial.index(10)
+                    line = bytes(partial[:position])
+                    del partial[:position + 1]
+                    self.line(index, line, True)
+                line_limit = self.limit if self.startup is None and index == 0 else 8192
+                if len(partial) > line_limit:
+                    with self.lock:
+                        self.failure = self.failure or 'backend_output_limit'
+                    partial.clear()
+            if partial:
+                self.line(index, bytes(partial), False)
+        except (OSError, ValueError):
+            with self.lock:
+                self.failure = self.failure or 'backend_output_read_failed'
+        finally:
+            stream.close()
+            with self.lock:
+                self.eof[index] = True
+    def line(self, index, line, terminated):
+        with self.lock:
+            if self.failure:
+                return
+            if PRIVATE.search(line):
+                self.failure = 'backend_output_invalid'
+                self.data.clear()
+                return
+            if terminated:
+                # Upstream main logs stderr AND prints its terminal error to stdout.
+                # Parse each complete stream line independently, never concatenate.
+                self.diagnostics.line(line)
+            if self.startup is not None:
+                if not terminated:
+                    return  # Partial EOF cannot become official readiness.
+                self.startup.line(line)
+            elif index == 0:
+                value = line + (b'\n' if terminated else b'')
+                if len(self.data) + len(value) > self.limit:
+                    self.failure = 'backend_output_limit'
+                else:
+                    self.data.extend(value)
+    def require_output(self):
+        with self.lock:
+            if self.failure:
+                raise Blocked(self.failure)
+            if self.startup and self.startup.failure:
+                raise Blocked(self.startup.failure)
+    def reaped_output(self):
+        if self.process.poll() is None:
+            raise Blocked('backend_not_reaped')
+        for worker in self.threads:
+            worker.join(timeout=2)
+        self.require_output()
+        with self.lock:
+            if not all(self.eof) or any(worker.is_alive() for worker in self.threads):
+                raise Blocked('backend_output_unknown')
+            result = bytes(self.data)
+            self.data.clear()
+            return result
+    def stop(self):
+        forced = False
+        for number, seconds in [(signal.SIGINT, 2), (signal.SIGTERM, 1), (signal.SIGKILL, 1)]:
+            if self.process.poll() is not None:
+                break
+            try:
+                self.process.send_signal(number)
+            except ProcessLookupError:
+                pass
+            try:
+                self.process.wait(timeout=seconds)
+            except subprocess.TimeoutExpired:
+                continue
+            if number == signal.SIGKILL:
+                forced = True
+        if self.process.poll() is None:
+            return False
+        for worker in self.threads:
+            worker.join(timeout=.5)
+        with self.lock:
+            return not forced and all(self.eof) and not any(worker.is_alive() for worker in self.threads)
+
+def listener_inode(rows, uid):
+    found = None
+    expected = f'0100007F:{PORT:04X}'
+    for row in rows:
+        fields = row.split()
+        if not fields or fields[0] == 'sl':
+            continue
+        if len(fields) < 10:
+            raise Blocked('listener_unconfirmed')
+        if fields[3] != '0A' or fields[1].rsplit(':', 1)[1] != f'{PORT:04X}':
+            continue
+        if (found is not None or fields[1] != expected or fields[7] != str(uid)
+                or not fields[9].isdigit() or int(fields[9]) == 0):
+            raise Blocked('listener_conflict')
+        found = int(fields[9])
+    return found
+
+def kernel_listener(child=None):
+    try:
+        with open('/proc/net/tcp', encoding='ascii') as rows:
+            inode = listener_inode(rows, os.geteuid())
+        with open('/proc/net/tcp6', encoding='ascii') as rows:
+            for row in rows:
+                fields = row.split()
+                if not fields or fields[0] == 'sl':
+                    continue
+                if len(fields) < 10:
+                    raise Blocked('listener_unconfirmed')
+                if fields[3] == '0A' and fields[1].rsplit(':', 1)[1] == f'{PORT:04X}':
+                    raise Blocked('listener_conflict')
+        if child is not None and inode is not None:
+            pid = child.process.pid
+            if child.process.poll() is not None or process_birth(pid) != child.birth:
+                raise Blocked('backend_exited')
+            target = f'socket:[{inode}]'
+            matched = False
+            for path in (Path('/proc') / str(pid) / 'fd').iterdir():
+                try:
+                    matched |= os.readlink(path) == target
+                except FileNotFoundError:
+                    continue
+            if not matched or process_birth(pid) != child.birth or child.process.poll() is not None:
+                raise Blocked('listener_identity')
+        return inode
+    except (OSError, ValueError, IndexError) as exc:
+        raise Blocked('listener_unconfirmed') from exc
+
+def lock_runtime(root):
+    if os.geteuid() == 0 or os.getuid() != os.geteuid():
+        raise Blocked('wrong_user')
+    private_directory(root)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise Blocked('session_in_use') from exc
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+def emit(state, pid, progress, reason='', phase='', directory=None):
+    value = dict(state=state, pid=pid, progress=progress, reason=reason)
+    if phase:
+        value['phase'] = phase
+    if directory is not None:
+        value['directory'] = directory
+    if state in ['ready', 'heartbeat']:
+        value.update(host=HOST, port=PORT, remoteDNS=True)
+    raw = encoded(value) + b'\n'
+    if len(raw) > 4096:
+        raise Blocked('owner_closed')
+    try:
+        if os.write(1, raw) != len(raw):
+            raise Blocked('owner_closed')
+    except OSError as exc:
+        raise Blocked('owner_closed') from exc
+
+def profile_config(root, profile_id):
+    profile = root / '.nym/socks5-clients' / profile_id
+    for directory in [root, root / '.nym', root / '.nym/socks5-clients', profile, profile / 'config', profile / 'data']:
+        private_directory(directory)
+    raw, _ = file_bytes(profile / 'config/config.toml', 131072, os.geteuid(), 0o600)
+    try:
+        value = tomllib.loads(raw.decode())
+        client, socks, paths = value['core']['client'], value['core']['socks5'], value['storage_paths']
+        if (client['id'] != profile_id or client['disabled_credentials_mode'] is not True
+                or socks['bind_address'] != f'{HOST}:{PORT}' or socks['send_anonymously'] is not True):
+            raise Blocked('profile_configuration')
+        names = dict(private_identity_key_file='private_identity.pem', public_identity_key_file='public_identity.pem',
+                     private_encryption_key_file='private_encryption.pem', public_encryption_key_file='public_encryption.pem', ack_key_file='ack_key.pem')
+        for key, name in names.items():
+            if paths['keys'][key] != str(profile / 'data' / name):
+                raise Blocked('profile_path')
+            # Attribute metadata only. Never open, read or hash private key files.
+            info = (profile / 'data' / name).lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
+                    or stat.S_IMODE(info.st_mode) != 0o600):
+                raise Blocked('profile_metadata')
+        for key, name in dict(credentials_database='credentials_database.db', credential_requests_database='credential_requests.db',
+                              reply_surb_database='persistent_reply_store.sqlite', gateway_registrations='gateways_registrations.sqlite').items():
+            if paths[key] != str(profile / 'data' / name):
+                raise Blocked('profile_path')
+        return digest(raw)
+    except (KeyError, TypeError, ValueError, UnicodeError) as exc:
+        raise Blocked('profile_configuration') from exc
+
+class Session:
+    def __init__(self, root, timeout, session_seconds=SESSION_SECONDS):
+        if type(session_seconds) is not int or not 1 <= session_seconds <= MAX_SESSION_SECONDS:
+            raise Blocked('session_duration')
+        self.session_seconds = session_seconds
+        self.last_directory = None
+        self.root = root
+        self.timeout = timeout
+        self.cancelled = threading.Event()
+        self.parent_pid = os.getppid()
+        self.child = None
+        self.supply = None
+        self.lock = None
+        self.scratch = None
+        self.selection = None
+        self.profile_id = None
+        self.complete = None
+        self.ready = False
+        self.refreshes = 0
+        self.last_heartbeat = 0.0
+        self.last_resource = 0.0
+        self.owner = select.poll()
+        self.owner.register(1, select.POLLHUP | select.POLLERR | select.POLLNVAL)
+        self.environment = None
+    def notify(self, state, reason='', phase=''):
+        emit(state, self.child.process.pid if self.child else None, 100 if state == 'ready' else 0, reason, phase,
+             self.last_directory if state == 'blocked' else None)
+    def check(self, deadline):
+        if self.cancelled.is_set():
+            raise Cancelled
+        if self.parent_pid != os.getppid() or self.owner.poll(0):
+            raise Blocked('owner_closed')
+        if time.monotonic() >= deadline:
+            raise Blocked('policy_expired' if self.ready else 'bootstrap_timeout')
+        if self.supply:
+            self.supply.require_current()
+        if self.child:
+            self.child.require_output()
+        if time.monotonic() - self.last_resource >= 1:
+            self.last_resource = time.monotonic()
+            if shutil_free(self.root) < 128 * 1024**2:
+                raise Blocked('runtime_space')
+            owned = 0
+            for directory, names, files in os.walk(self.root, followlinks=False):
+                for name in names + files:
+                    path = Path(directory) / name
+                    try:
+                        info = path.lstat()
+                    except FileNotFoundError:
+                        continue
+                    if stat.S_ISLNK(info.st_mode):
+                        raise Blocked('runtime_path')
+                    if stat.S_ISREG(info.st_mode):
+                        owned += info.st_blocks * 512
+                if owned > MAX_OWNED_BYTES:
+                    raise Blocked('runtime_disk_limit')
+            if self.child and self.child.process.poll() is None:
+                status = (Path('/proc') / str(self.child.process.pid) / 'status').read_text('ascii')
+                match = re.search(r'^VmRSS:\s+([0-9]+) kB$', status, re.M)
+                if match and int(match[1]) * 1024 > MAX_RSS:
+                    raise Blocked('backend_rss_limit')
+    def policy(self, directory=False):
+        run_id = str(uuid.uuid4())
+        issued = int(time.time())
+        expires = issued + (SESSION_SECONDS if directory else self.session_seconds)
+        value = dict(schema='YNX_NYM_REVIEWED_NETWORK_V1', runID=run_id,
+                     stage='directory-bootstrap' if directory else 'route-runtime',
+                     issuedAt=issued, expiresAt=expires, endpoints=ROOTS if directory else self.selection.endpoints)
+        if directory:
+            value['networkDefaultsSHA256'] = BOOTSTRAP_SOURCE
+        else:
+            self.selection.require_current()
+            expires = min(expires, self.selection.expires)
+            value.update(expiresAt=expires, directoryEpoch=self.selection.epoch,
+                         directorySHA256=self.selection.parts, entryIdentity=self.selection.entry)
+        path = self.scratch / ('policy-' + run_id + '.json')
+        raw = write_new(path, value)
+        end = time.monotonic() + max(0, expires - time.time())
+        return ['--no-banner', '--ynx-reviewed-network', str(path), '--ynx-reviewed-network-sha256', digest(raw), '--ynx-reviewed-run-id', run_id], end, expires
+    def observations(self, child):
+        with child.lock:
+            records = child.diagnostics.take()
+            failure = child.diagnostics.first_failure
+        for record in records:
+            self.last_directory = record
+            emit('bootstrapping', child.process.pid, 0, 'directory_observation', 'directory', record)
+        if failure is not None:
+            self.last_directory = failure
+    def command(self, arguments, until, limit, phase, directory=False, local=False):
+        self.check(until)
+        if local:
+            prefix, deadline, wall_end = ['--no-banner'], until, None
+        else:
+            prefix, policy_end, wall_end = self.policy(directory)
+            deadline = min(until, policy_end)
+        self.supply.require_current()
+        child = Child(self, [str(BINARY), *prefix, *arguments], limit)
+        self.notify('bootstrapping', phase=phase)
+        while child.process.poll() is None:
+            self.observations(child)
+            self.check(deadline)
+            if wall_end is not None and time.time() >= wall_end:
+                raise Blocked('policy_expired')
+            self.cancelled.wait(.05)
+        code = child.process.wait()
+        raw = child.reaped_output()
+        self.observations(child)
+        self.check(deadline)
+        if code != 0:
+            raise Blocked(child.diagnostics.reason or {'directory': 'directory_transport', 'initializing': 'initialization_failed', 'gateway': 'gateway_failed'}.get(phase, 'backend_failed'))
+        self.child = None
+        return raw, child.process.pid
+    def directory(self, until, previous=None):
+        self.selection = None
+        raw, _ = self.command(['ynx-reviewed-directory'], until, 16 * 1024**2, 'directory', directory=True)
+        self.selection = Selection(raw, previous)
+        return self.selection
+    def refresh_if_needed(self, until):
+        self.selection.require_current()
+        if time.monotonic() - self.selection.captured >= 75:
+            if self.refreshes >= 1:
+                raise Blocked('directory_expired')
+            previous = self.selection.fingerprints
+            self.refreshes += 1
+            self.directory(until, previous)
+    def planned(self):
+        path = self.root / 'profile-planned.json'
+        if path.exists():
+            raw, _ = file_bytes(path, 4096, os.geteuid(), 0o600)
+            plan = parse_json(raw)
+            if (set(plan) != {'schema', 'profileID', 'operation'} or plan['schema'] != 'YNX_NYM_LINUX_PROFILE_PLANNED_1'
+                    or not re.fullmatch(r'ynx-route-bundled-[a-f0-9-]{36}', plan['profileID'])
+                    or str(uuid.UUID(plan['profileID'][18:])) != plan['profileID'][18:]
+                    or str(uuid.UUID(plan['operation'])) != plan['operation']):
+                raise Blocked('profile_state')
+            return plan, raw
+        plan = dict(schema='YNX_NYM_LINUX_PROFILE_PLANNED_1', profileID='ynx-route-bundled-' + str(uuid.uuid4()), operation=str(uuid.uuid4()))
+        return plan, write_new(path, plan)
+    def prepare_profile(self, plan, plan_raw, until):
+        profile = self.root / '.nym/socks5-clients' / self.profile_id
+        complete_path = self.root / 'profile-complete.json'
+        unknown_path = self.root / 'profile-init-unknown.json'
+        if complete_path.exists():
+            raw, _ = file_bytes(complete_path, 8192, os.geteuid(), 0o600)
+            value = parse_json(raw)
+            expected = {'schema', 'profileID', 'planSHA256', 'intentSHA256', 'configSHA256', 'addressSHA256',
+                        'sourceTreeSHA256', 'entrySHA256', 'requesterSHA256', 'initPID', 'initExitCode', 'childReaped'}
+            if (not isinstance(value, dict) or set(value) != expected or value['schema'] != 'YNX_NYM_LINUX_PROFILE_COMPLETE_1'
+                    or value['profileID'] != self.profile_id or value['planSHA256'] != digest(plan_raw)
+                    or value['sourceTreeSHA256'] != PINS['sourceTreeSHA256'] or value['childReaped'] is not True
+                    or type(value['initExitCode']) is not int or value['initExitCode'] != 0
+                    or type(value['initPID']) is not int or value['initPID'] < 2
+                    or not all(isinstance(value[name], str) and re.fullmatch(r'[a-f0-9]{64}', value[name])
+                               for name in ['planSHA256', 'intentSHA256', 'configSHA256', 'addressSHA256', 'entrySHA256', 'requesterSHA256'])):
+                raise Blocked('profile_state')
+            intent, _ = file_bytes(unknown_path, 8192, os.geteuid(), 0o600)
+            if digest(intent) != value['intentSHA256'] or profile_config(self.root, self.profile_id) != value['configSHA256']:
+                raise Blocked('profile_changed')
+            self.complete = value
+            self.directory(until, dict(entrySHA256=value['entrySHA256'], requesterSHA256=value['requesterSHA256']))
+            return
+        if unknown_path.exists() or profile.exists():
+            raise Blocked('provisioning_unknown')
+        self.directory(until)
+        self.selection.require_current()
+        self.check(until)
+        intent = write_new(unknown_path, dict(schema='YNX_NYM_PROFILE_INIT_UNKNOWN_1', profileID=self.profile_id,
+            operation=plan['operation'], planSHA256=digest(plan_raw)))
+        arguments = ['init', '--id', self.profile_id, '--provider', self.selection.requester,
+            '--gateway', self.selection.entry, '--host', HOST, '--port', str(PORT), '--force-tls-gateway',
+            '--enabled-credentials-mode', 'false', '--use-reply-surbs', 'true', '--output', 'json']
+        raw, pid = self.command(arguments, until, 65536, 'initializing')
+        value = parse_json(raw)
+        address = value.get('client_address') if isinstance(value, dict) else None
+        if (not isinstance(value, dict) or value.get('id') != self.profile_id or value.get('gateway_id') != self.selection.entry
+                or value.get('version') != '1.1.88' or value.get('fallback_listener', 'missing') is not None
+                or value.get('socks5_listening_address') != f'{HOST}:{PORT}'
+                or not isinstance(address, str) or not RECIPIENT.fullmatch(address) or address.split('@')[1] != self.selection.entry):
+            raise Blocked('initialization_binding')
+        config_sha = profile_config(self.root, self.profile_id)
+        complete = dict(schema='YNX_NYM_LINUX_PROFILE_COMPLETE_1', profileID=self.profile_id,
+            planSHA256=digest(plan_raw), intentSHA256=digest(intent), configSHA256=config_sha,
+            addressSHA256=digest(address.encode()), sourceTreeSHA256=PINS['sourceTreeSHA256'],
+            initPID=pid, initExitCode=0, childReaped=True, **self.selection.fingerprints)
+        write_new(complete_path, complete)
+        self.complete = complete
+    def list_gateways(self, until):
+        self.selection.require_current()
+        raw, pid = self.command(['list-gateways', '--id', self.profile_id, '--output', 'json'], until, 1024**2, 'gateway', local=True)
+        return gateway_state(raw, self.selection), raw, pid
+    def reconcile_gateways(self, state, raw, pid):
+        pending = []
+        names = list(self.root.glob('gateway-*-intent.json'))
+        if len(names) > 128:
+            raise Blocked('gateway_state_limit')
+        for path in names:
+            intent_raw, _ = file_bytes(path, 8192, os.geteuid(), 0o600)
+            intent = parse_json(intent_raw)
+            if (set(intent) != {'schema', 'profileID', 'entrySHA256', 'operation', 'kind'}
+                    or intent['schema'] != 'YNX_NYM_GATEWAY_UNKNOWN_1' or intent['profileID'] != self.profile_id
+                    or intent['entrySHA256'] != self.selection.fingerprints['entrySHA256']
+                    or str(uuid.UUID(intent['operation'])) != intent['operation']
+                    or intent['kind'] not in ['add-gateway', 'switch-gateway']
+                    or path.name != 'gateway-' + intent['operation'] + '-intent.json'):
+                raise Blocked('gateway_state')
+            stem = self.root / ('gateway-' + intent['operation'])
+            effect_path = Path(str(stem) + '-effect.json')
+            reconciled_path = Path(str(stem) + '-reconciled.json')
+            if not effect_path.exists():
+                raise Blocked('provisioning_unknown')
+            effect_raw, _ = file_bytes(effect_path, 8192, os.geteuid(), 0o600)
+            effect = parse_json(effect_raw)
+            if (set(effect) != {'schema', 'intentSHA256', 'pid', 'exitCode', 'childReaped'}
+                    or effect['schema'] != 'YNX_NYM_GATEWAY_EFFECT_EXIT_1'
+                    or effect['intentSHA256'] != digest(intent_raw) or effect['childReaped'] is not True
+                    or type(effect['pid']) is not int or effect['pid'] < 2
+                    or type(effect['exitCode']) is not int or effect['exitCode'] != 0):
+                raise Blocked('gateway_state')
+            if reconciled_path.exists():
+                saved_raw, _ = file_bytes(reconciled_path, 8192, os.geteuid(), 0o600)
+                saved = parse_json(saved_raw)
+                if (set(saved) != {'schema', 'intentSHA256', 'effectSHA256', 'readbackSHA256', 'pid'}
+                        or saved['schema'] != 'YNX_NYM_GATEWAY_RECONCILED_1'
+                        or saved['intentSHA256'] != digest(intent_raw) or saved['effectSHA256'] != digest(effect_raw)
+                        or not re.fullmatch(r'[a-f0-9]{64}', saved['readbackSHA256'])
+                        or type(saved['pid']) is not int or saved['pid'] < 2):
+                    raise Blocked('gateway_state')
+            elif state['registered'] and state['active']:
+                write_new(reconciled_path, dict(schema='YNX_NYM_GATEWAY_RECONCILED_1', intentSHA256=digest(intent_raw),
+                    effectSHA256=digest(effect_raw), readbackSHA256=digest(raw), pid=pid))
+            else:
+                pending.append(path)
+        if pending:
+            raise Blocked('provisioning_unknown')
+    def ensure_gateway(self, until):
+        self.refresh_if_needed(until)
+        state, raw, pid = self.list_gateways(until)
+        self.reconcile_gateways(state, raw, pid)
+        if state['registered'] and state['active']:
+            return
+        operation = str(uuid.uuid4())
+        kind = 'switch-gateway' if state['registered'] else 'add-gateway'
+        intent = dict(schema='YNX_NYM_GATEWAY_UNKNOWN_1', profileID=self.profile_id,
+            entrySHA256=self.selection.fingerprints['entrySHA256'], operation=operation, kind=kind)
+        path = self.root / ('gateway-' + operation + '-intent.json')
+        self.selection.require_current()
+        self.check(until)
+        intent_raw = write_new(path, intent)
+        args = [kind, '--id', self.profile_id, '--gateway-id', self.selection.entry]
+        if kind == 'add-gateway':
+            args += ['--force-tls-gateway', '--output', 'json']
+        _, pid = self.command(args, until, 65536, 'gateway')
+        write_new(self.root / ('gateway-' + operation + '-effect.json'), dict(schema='YNX_NYM_GATEWAY_EFFECT_EXIT_1',
+            intentSHA256=digest(intent_raw), pid=pid, exitCode=0, childReaped=True))
+        state, raw, pid = self.list_gateways(until)
+        self.reconcile_gateways(state, raw, pid)
+        if not state['registered'] or not state['active']:
+            raise Blocked('gateway_not_active')
+    def run(self):
+        until = time.monotonic() + self.timeout
+        self.lock = lock_runtime(self.root)
+        if (self.root / 'cleanup-unknown.json').exists():
+            raise Blocked('cleanup_unconfirmed')
+        self.supply = Supply()
+        self.check(until)
+        if kernel_listener() is not None:
+            raise Blocked('listener_conflict')
+        self.scratch = Path(tempfile.mkdtemp(prefix='session-', dir=self.root))
+        self.environment = dict(PATH='/usr/bin:/bin', HOME=str(self.root), NYM_HOME_DIR=str(self.root),
+            TMPDIR=str(self.scratch), RUST_LOG='info', NO_COLOR='1', LANG='C.UTF-8')
+        self.notify('starting', 'preparing', 'directory')
+        plan, plan_raw = self.planned()
+        self.profile_id = plan['profileID']
+        self.prepare_profile(plan, plan_raw, until)
+        self.ensure_gateway(until)
+        self.refresh_if_needed(until)
+        if profile_config(self.root, self.profile_id) != self.complete['configSHA256']:
+            raise Blocked('profile_changed')
+        prefix, policy_end, wall_end = self.policy()
+        startup = Startup(self.selection, self.complete['addressSHA256'])
+        args = ['run', '--ynx-runtime-contract', 'ynx-protected-numeric-v2', '--id', self.profile_id,
+            '--provider', self.selection.requester, '--host', HOST, '--port', str(PORT),
+            '--enabled-credentials-mode', 'false', '--use-anonymous-replies', 'true']
+        child = Child(self, [str(BINARY), *prefix, *args], 1024**2, startup)
+        self.notify('bootstrapping', 'connecting', 'gateway')
+        listener = None
+        while True:
+            self.check(policy_end if self.ready else min(until, policy_end))
+            if time.time() >= wall_end:
+                raise Blocked('policy_expired')
+            if child.process.poll() is not None:
+                raise Blocked('backend_exited')
+            with child.lock:
+                observed = startup.ready
+                if all(child.eof):
+                    raise Blocked('backend_output_closed')
+            if observed:
+                inode = kernel_listener(child)
+                if inode is None:
+                    if self.ready:
+                        raise Blocked('listener_lost')
+                elif listener is not None and inode != listener:
+                    raise Blocked('listener_changed')
+                elif not self.ready:
+                    # Protocol greeting only. No remote CONNECT/hostname/website request.
+                    with socket.create_connection((HOST, PORT), timeout=.5) as proxy:
+                        proxy.settimeout(.5)
+                        proxy.sendall(b'\x05\x01\x00')
+                        response = b''
+                        while len(response) < 2:
+                            block = proxy.recv(2 - len(response))
+                            if not block:
+                                raise Blocked('socks_handshake')
+                            response += block
+                        if response != b'\x05\x00':
+                            raise Blocked('socks_handshake')
+                    self.check(min(until, policy_end))
+                    if child.process.poll() is not None or kernel_listener(child) != inode:
+                        raise Blocked('listener_changed')
+                    listener = inode
+                    self.ready = True
+                    self.last_heartbeat = time.monotonic()
+                    self.notify('ready', 'bootstrap_complete')
+                if self.ready and time.monotonic() - self.last_heartbeat >= 1:
+                    # This is a lease on the same original process/listener only.
+                    # The SDK has no authenticated current-gateway status API.
+                    self.check(policy_end)
+                    if child.process.poll() is not None or kernel_listener(child) != listener:
+                        raise Blocked('listener_changed')
+                    self.last_heartbeat = time.monotonic()
+                    emit('heartbeat', child.process.pid, 100, 'process_listener_live')
+            self.cancelled.wait(.1)
+    def cleanup(self):
+        clean = False
+        try:
+            clean = self.child is None or self.child.stop()
+            if not clean and self.lock is not None and not (self.root / 'cleanup-unknown.json').exists():
+                write_new(self.root / 'cleanup-unknown.json', dict(schema='YNX_NYM_CLEANUP_UNKNOWN_1',
+                    pid=self.child.process.pid if self.child else None))
+        except (OSError, ValueError, Blocked):
+            clean = False
+        finally:
+            if self.supply:
+                try:
+                    self.supply.close()
+                except OSError:
+                    clean = False
+                self.supply = None
+            if self.lock is not None:
+                os.close(self.lock)
+                self.lock = None
+        # Keep profile, policies and immutable UNKNOWN/effect records for explicit
+        # reconnect and failure reconciliation. Never delete an identity on stop.
+        return clean
+    def supervise(self):
+        failure = None
+        try:
+            self.run()
+            failure = 'unexpected_stop'
+        except Cancelled:
+            pass
+        except Blocked as exc:
+            failure = str(exc)
+        except (OSError, ValueError, TypeError):
+            failure = 'system_error'
+        except Exception:
+            failure = 'internal_error'
+        if failure:
+            try:
+                self.notify('blocked', failure)
+            except Blocked:
+                pass
+        clean = self.cleanup()
+        if not clean:
+            try:
+                self.notify('blocked', failure or 'cleanup_unconfirmed')
+            except Blocked:
+                pass
+            return 2
+        if failure:
+            return 1
+        try:
+            self.notify('stopped', 'cancelled')
+        except Blocked:
+            return 1
+        return 0
+
+def shutil_free(path):
+    value = os.statvfs(path)
+    return value.f_bavail * value.f_frsize
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--runtime-dir', type=Path, required=True)
+    parser.add_argument('--bootstrap-timeout', type=int, default=180)
+    parser.add_argument('--session-seconds', type=int, default=SESSION_SECONDS,
+                        help='Explicit new runtime lease, 1..3600 seconds; always clamped to the verified epoch. No live renewal.')
+    args = parser.parse_args()
+    if (not sys.platform.startswith('linux') or not args.runtime_dir.is_absolute()
+            or not 1 <= args.bootstrap_timeout <= 600
+            or not 1 <= args.session_seconds <= MAX_SESSION_SECONDS):
+        emit('blocked', None, 0, 'unsupported_runtime')
+        return 1
+    os.umask(0o077)
+    if stat.S_ISFIFO(os.fstat(1).st_mode):
+        os.set_blocking(1, False)
+    session = Session(args.runtime_dir, args.bootstrap_timeout, args.session_seconds)
+    for number in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(number, lambda *_: session.cancelled.set())
+    return session.supervise()
+
+if __name__ == '__main__':
+    raise SystemExit(main())

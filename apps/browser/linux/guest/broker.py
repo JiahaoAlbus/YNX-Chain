@@ -1,0 +1,468 @@
+"""Linux guest network broker. Runs as one unprivileged service account per mode."""
+from __future__ import annotations
+
+import array
+import asyncio
+from contextlib import suppress
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import signal
+import socket
+import sys
+import time
+
+BASE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BASE))
+from guest.proxy import Relay, PORTS, verify_https
+from guest.route import BIND, MODES, activated_socket, network_path, peer, cookie, uptime
+
+
+def receive_listener(control, mode):
+    fds = array.array("i")
+    message, anc, flags, _ = control.recvmsg(80, socket.CMSG_SPACE(4 * fds.itemsize),
+                                            socket.MSG_CMSG_CLOEXEC)
+    try:
+        for level, typ, data in anc:
+            if (level, typ) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
+                fds.frombytes(data[:len(data) - len(data) % fds.itemsize])
+        if (flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or len(fds) != 1
+                or message != b"attach:" + mode.encode("ascii")):
+            raise ValueError("invalid attachment")
+        listen = socket.socket(fileno=fds.pop())
+        try:
+            # The accepted UNIX socket can be allocated in the caller's netns.
+            # Only a locally created socket identifies this process's namespace.
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as own:
+                local_net, remote_net = cookie(own), cookie(listen)
+                log("attachment-check", own_distinct=local_net != remote_net,
+                    control_matches_listener=cookie(control) == remote_net)
+            if (listen.family != socket.AF_INET or listen.type != socket.SOCK_STREAM
+                    or listen.getsockname() != BIND
+                    or not listen.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
+                    or local_net == remote_net):
+                raise ValueError("missing dedicated browser namespace")
+            listen.setblocking(False)
+            return listen
+        except BaseException:
+            listen.close()
+            raise
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def socket_owner(port):
+    # The account is private to a single supervised backend and its children.
+    # Reject replacement sockets, wildcard binds and other listeners on the port.
+    owners = []
+    for family in ("tcp", "tcp6"):
+        path = Path("/proc/net") / family
+        if family == "tcp6" and not path.exists():
+            continue
+        for line in path.read_text().splitlines()[1:]:
+            fields = line.split()
+            ip, hexport = fields[1].split(":")
+            if fields[3] == "0A" and int(hexport, 16) == port:
+                if ip != "0100007F" or int(fields[7]) != os.geteuid():
+                    return None
+                owners.append(int(fields[9]))
+    return owners[0] if len(owners) == 1 and owners[0] else None
+
+
+def uplink():
+    # Interface and default gateway are observed in the guest's backend namespace.
+    v4 = [l.split()[:4] for l in Path("/proc/net/route").read_text().splitlines()[1:]
+          if l.split()[1] == "00000000"]
+    route6 = Path("/proc/net/ipv6_route")
+    v6 = [x.split()[4:6] + x.split()[-1:] for x in route6.read_text().splitlines()
+          if x.split()[1] == "00" and x.split()[-1] != "lo"] if route6.exists() else []
+    links = [(p.name, (p / "carrier").read_text().strip()) for p in Path("/sys/class/net").iterdir()
+             if p.name != "lo" and (p / "operstate").read_text().strip() == "up"]
+    return (v4, v6, sorted(links))
+
+
+def log(event, **fields):
+    # No navigation URLs, search strings, external addresses or credentials.
+    print(json.dumps(dict(event=event, boottime=round(uptime(), 3), **fields),
+                     separators=(",", ":")), flush=True)
+
+
+def directory_progress(record):
+    """Keep only finite, public stage data from the verified directory reader."""
+    if not isinstance(record, dict) or set(record) != {
+        "endpoint", "page", "phase", "elapsed_ms", "status", "body_bytes", "failure"
+    }:
+        return
+    if record["endpoint"] not in ("basic", "described", "epoch") or record["phase"] not in (
+        "Policy", "ClientBuild", "RequestBuild", "AwaitHeaders", "Body", "Json", "Complete"
+    ):
+        return
+    for k, lo, hi in (("page", 0, 999), ("status", 100, 599),
+                      ("elapsed_ms", 0, 120000), ("body_bytes", 0, 4194304)):
+        num = record[k]
+        if num is None and k in ("page", "status"):
+            continue
+        if type(num) is not int or not lo <= num <= hi:
+            return
+    failure = record["failure"]
+    if failure not in (None, "PolicyExpired", "StepTimedOut", "BodyIdleTimedOut",
+                       "ClientBuild", "RequestBuild", "Status", "BodyLimit", "Json"):
+        if not isinstance(failure, str) or not re.fullmatch(
+                r"Transport:timeout=(?:true|false),connect=(?:true|false),"
+                r"body=(?:true|false),decode=(?:true|false)", failure):
+            return
+    log("directory", **record)
+
+
+class Broker:
+    def __init__(self, mode, control):
+        self.mode = mode
+        self.channel = control
+        self.state = "starting"
+        self.progress = 0
+        self.phase = ""
+        self.reason = ""
+        self.relay = Relay(mode, self.ready, self.identity)
+        self.supervisor = self.worker = None
+        self.child = self.start_id = self.inode = None
+        self.unsafe = False
+        self.closing = asyncio.Event()
+        self.end = asyncio.Event()
+        self.last = uptime()
+        self.network = None
+        self.nonce = 0
+        self.proof = None
+        self.supervisor_reported = asyncio.Event()
+        self.supervisor_stopping = False
+        self.last_transport = 0.0
+
+    def ready(self):
+        return (self.state == "ready" and not self.end.is_set() and uptime() - self.last < 3.0
+                and (self.mode == "standard" or uptime() - self.last_transport < 8.0))
+
+    def identity(self):
+        if self.mode == "standard":
+            return True
+        try:
+            if (not self.supervisor or self.supervisor.returncode is not None
+                    or not self.child or not self.inode):
+                return False
+            proc = Path("/proc") / str(self.child)
+            return (proc.stat().st_uid == os.geteuid() and self.start_id == process_start(self.child)
+                    and process_parent(self.child) == self.supervisor.pid
+                    and self.inode == socket_owner(PORTS[self.mode]))
+        except (OSError, IndexError, ValueError):
+            return False
+
+    def emit(self):
+        blob = json.dumps({"mode": self.mode, "state": self.state, "reason": self.reason,
+                           "progress": self.progress, "phase": self.phase, "stamp": uptime()}).encode("ascii")
+        try:
+            if self.channel.send(blob, socket.MSG_NOSIGNAL) != len(blob):
+                raise BrokenPipeError()
+        except OSError:
+            self.stop("control_lost")
+            self.closing.set()
+
+    def mark(self, state, **fields):
+        if self.end.is_set() and state != "blocked":
+            return
+        if state != self.state or fields.get("progress", self.progress) != self.progress:
+            log("route", mode=self.mode, state=state, **fields)
+        self.state = state
+        self.progress = fields.get("progress", self.progress)
+        self.phase = fields.get("phase", self.phase)
+        self.emit()
+
+    def stop(self, reason):
+        if not self.end.is_set():
+            self.end.set()
+            self.reason = reason
+            self.state = "stopping"
+            self.relay.stop()
+            log("stop", mode=self.mode, reason=reason,
+                connections=self.relay.total, rejected=self.relay.rejected)
+
+    def begin(self):
+        if self.unsafe or self.worker is not None and not self.worker.done():
+            return
+        self.end = asyncio.Event()
+        self.supervisor_reported = asyncio.Event()
+        self.supervisor_stopping = False
+        self.last = uptime()
+        self.nonce += 1
+        self.progress, self.reason, self.phase = 0, "", ""
+        self.last_transport = 0.0
+        self.mark("starting")
+        self.worker = asyncio.create_task(self.drive())
+
+    async def commands(self):
+        loop = asyncio.get_running_loop()
+        try:
+            while True:
+                cmd = await loop.sock_recv(self.channel, 24)
+                if not cmd:
+                    break
+                if cmd == b"cancel":
+                    self.stop("cancelled")
+                elif cmd == b"connect" and self.state == "blocked":
+                    self.begin()
+                elif cmd != b"connect":
+                    break
+        finally:
+            self.stop("control_lost")
+            self.closing.set()
+
+    async def heartbeat(self):
+        try:
+            while not self.closing.is_set():
+                now = uptime()
+                if self.mode != "standard" and not self.end.is_set():
+                    if now - self.last > 3.0:
+                        self.stop("resumed")
+                    elif self.state in ("checking", "ready") and now - self.last_transport >= 8.0:
+                        self.stop("transport_unresponsive")
+                    elif self.state in ("checking", "ready") and not self.identity():
+                        self.stop("listener_lost")
+                    elif self.network is not None and self.network != uplink():
+                        self.stop("network_changed")
+                self.last = now
+                self.emit()
+                await asyncio.sleep(0.45)
+        except (OSError, ValueError, IndexError):
+            self.stop("isolation")
+            self.closing.set()
+
+    async def check(self):
+        generation = self.nonce
+        def current():
+            return (generation == self.nonce and not self.end.is_set() and
+                    self.state == "checking" and uptime() - self.last_transport < 8.0 and
+                    uptime() - self.last < 3.0 and self.identity())
+
+        async def attempt(host, uri, delay):
+            if delay:
+                await asyncio.sleep(delay)
+            if not current():
+                return False
+            started = uptime()
+            stage = "start"
+            def phase(value):
+                nonlocal stage
+                stage = value
+                log("https_stage", mode=self.mode, target=host, phase=value,
+                    ms=int(1000*(uptime()-started)))
+            try:
+                async with asyncio.timeout(105):
+                    await verify_https(self.mode, host, uri, current, phase)
+                if not current():
+                    return False
+                log("https", mode=self.mode, target=host, tls=True, status=200, expected_body=True,
+                    ms=int(1000*(uptime()-started)))
+                return True
+            except (OSError, ValueError, IndexError, asyncio.IncompleteReadError,
+                    asyncio.LimitOverrunError) as exc:
+                log("https_error", mode=self.mode, target=host, category=type(exc).__name__,
+                    phase=stage, ms=int(1000*(uptime()-started)))
+                return False
+
+        # Only the two fixed TLS checks may race. No navigation, download,
+        # search or form submission is replayed. A slow site needn't consume
+        # the entire budget before checking an independent destination.
+        jobs = [asyncio.create_task(attempt("www.iana.org", "/domains/reserved", 0)),
+                asyncio.create_task(attempt("example.com", "/", 12))]
+        try:
+            for job in asyncio.as_completed(jobs):
+                if await job and current():
+                    self.mark("ready")
+                    return
+        except Exception as exc:
+            log("https_error", mode=self.mode, category=type(exc).__name__, phase="internal")
+        finally:
+            for job in jobs:
+                job.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)
+        if generation == self.nonce:
+            self.stop("proof")
+
+    async def watch(self):
+        stream = self.supervisor.stdout
+        last_snapshot = None
+        try:
+            while True:
+                data = await stream.readline()
+                self.supervisor_reported.set()
+                if self.end.is_set():
+                    return
+                if not data:
+                    self.stop("transport_exit")
+                    return
+                msg = json.loads(data)
+                state = msg["state"]
+                if (self.mode == "nym" and "directory" in msg
+                        and last_snapshot != msg["directory"]):
+                    directory_progress(msg["directory"])
+                    last_snapshot = msg["directory"]
+                if state == "heartbeat":
+                    if (self.state not in ("ready", "checking") or type(msg.get("pid")) is not int
+                            or msg["pid"] != self.child or not self.identity()
+                            or (self.mode == "tor" and (type(msg.get("progress")) is not int
+                                                        or msg["progress"] != 100))
+                            or uptime() - self.last_transport >= 8.0):
+                        self.stop("transport_unresponsive")
+                        return
+                    self.last_transport = uptime()
+                    continue
+                if state in ("blocked", "stopped"):
+                    # A controller announces a failure before cleaning up. Let
+                    # its own orderly shutdown report the real wait status.
+                    self.supervisor_stopping = True
+                    reason = str(msg.get("reason") or "transport_exit")
+                    self.stop(reason if reason.isascii() and reason.replace("_", "").isalnum()
+                              and len(reason) < 62 else "transport_exit")
+                    return
+                if state in ("starting", "bootstrapping") and self.state not in ("ready", "checking"):
+                    phase = msg.get("phase")
+                    self.mark(state, progress=max(0, min(100, int(msg.get("progress", 0)))),
+                              phase=phase if phase in ("gateway", "directory", "initializing") else "")
+                    continue
+                if (state != "ready" or self.state in ("ready", "checking")
+                        or msg["host"] != "127.0.0.1" or msg["port"] != PORTS[self.mode]
+                        or msg["remoteDNS"] is not True or self.mode == "tor" and msg.get("onion") is not True
+                        or type(msg["pid"]) is not int or msg["pid"] < 2):
+                    self.stop("identity")
+                    return
+                self.child = msg["pid"]
+                self.start_id = process_start(self.child)
+                if (os.getpgid(self.child) != self.supervisor.pid or
+                        process_parent(self.child) != self.supervisor.pid):
+                    self.stop("identity")
+                    return
+                self.inode = socket_owner(PORTS[self.mode])
+                if not self.identity():
+                    self.stop("identity")
+                    return
+                self.last_transport = uptime()
+                self.mark("checking")
+                self.proof = asyncio.create_task(self.check())
+        except (OSError, ValueError, TypeError, OverflowError, KeyError, IndexError,
+                asyncio.IncompleteReadError, RecursionError):
+            self.stop("identity")
+
+    async def drive(self):
+        monitor = None
+        try:
+            if self.mode == "standard":
+                self.mark("ready")
+                await self.end.wait()
+                return
+            self.network = uplink()
+            if not self.network[2] or not (self.network[0] or self.network[1]):
+                self.stop("network_changed")
+                return
+            exe = BASE / (self.mode + "_session.py")
+            if not exe.is_file() or (self.mode == "nym" and not (BASE / "nym-socks5-client").is_file()):
+                self.stop("transport_unavailable")
+                return
+            root = "/run/ynx-" + self.mode
+            options = (("--session-seconds", "3600") if self.mode == "nym"
+                       else ("--bootstrap-timeout", "420"))
+            self.supervisor = await asyncio.create_subprocess_exec(
+                "/usr/bin/python3", "-I", "-B", str(exe), "--runtime-dir", root, *options,
+                env={"PATH": "/usr/bin:/bin", "HOME": root, "LANG": "C.UTF-8", "TMPDIR": root},
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, start_new_session=True, limit=4096)
+            monitor = asyncio.create_task(self.watch())
+            await self.end.wait()
+        except (OSError, RuntimeError):
+            self.stop("transport_exit")
+        finally:
+            self.stop("transport_exit")
+            # The page relay is already shut. Give a just-spawned controller
+            # time to install signal handlers before requesting orderly stop.
+            if monitor is not None and not self.supervisor_reported.is_set():
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(self.supervisor_reported.wait(), 0.6)
+            for task in (self.proof, monitor):
+                if task is not None:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+            self.proof = None
+            p = self.supervisor
+            if p is not None:
+                if p.returncode is None:
+                    if not self.supervisor_stopping:
+                        with suppress(ProcessLookupError):
+                            p.terminate()
+                    try:
+                        await asyncio.wait_for(p.wait(), timeout=9)
+                    except TimeoutError:
+                        self.unsafe = True
+                if p.returncode not in (0, 1):
+                    self.unsafe = True
+                if self.child and self.start_id is not None:
+                    with suppress(OSError, ValueError, IndexError):
+                        if process_start(self.child) == self.start_id:
+                            self.unsafe = True
+                log("controller_exit", mode=self.mode, exit=p.returncode,
+                    announced=self.supervisor_stopping, cleanup_confirmed=not self.unsafe)
+            self.child = self.start_id = self.inode = self.network = self.supervisor = None
+            if self.unsafe:
+                self.reason = "cleanup_unknown"
+            self.mark("blocked", reason=self.reason)
+            if self.unsafe:
+                # Let systemd reap the entire cgroup. A fresh activation
+                # must never inherit a child of an unconfirmed shutdown.
+                self.closing.set()
+
+    async def serve(self, listener):
+        await self.relay.serve(listener)
+        self.begin()
+        tasks = [asyncio.create_task(self.commands()), asyncio.create_task(self.heartbeat())]
+        try:
+            await self.closing.wait()
+        finally:
+            self.stop("control_lost")
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            if self.worker:
+                await self.worker
+            await self.relay.shutdown()
+
+
+def process_start(pid):
+    return (Path("/proc") / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[19]
+
+
+def process_parent(pid):
+    return int((Path("/proc") / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[1])
+
+
+async def main():
+    mode, = sys.argv[1:]
+    if mode not in MODES or pwd.getpwuid(os.getuid()).pw_name != "ynx-net-" + mode:
+        raise SystemExit("unexpected network user")
+    server = activated_socket(socket.SOCK_SEQPACKET, network_path(mode))
+    loop = asyncio.get_running_loop()
+    server.settimeout(4.0)
+    control, _ = server.accept()
+    server.close()
+    with control:
+        if peer(control)[1] != pwd.getpwnam("ynx-" + mode).pw_uid:
+            raise PermissionError("unexpected browser user")
+        control.settimeout(4.0)
+        listener = receive_listener(control, mode)
+        control.setblocking(False)
+        broker = Broker(mode, control)
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, broker.closing.set)
+        log("isolated-attachment", mode=mode)
+        await broker.serve(listener)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

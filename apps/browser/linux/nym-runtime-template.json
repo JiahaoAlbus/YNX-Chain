@@ -1,0 +1,12 @@
+{
+  "schema": "P05_NYM_LINUX_RUNTIME_INPUTS_V1",
+  "clientVersion": "1.1.88",
+  "sourceCommit": "f92749c5f45bf1fdaacb824f9796bca2d641c6f9",
+  "sourceTreeSHA256": "a48996f92bf421b14a7f5cbab12fbd37b9bc301f8365e02063b9aaed210f3e66",
+  "sourceFiles": 6612,
+  "cargoLockSHA256": "29275bf9e41f6d6acad87f4737b5640e89ada39e0d7752a9211d04fec7871558",
+  "baseOverlaySHA256": "382895ca68660776a0d92ad99e448c4289c8234e8075d24fb4c199cdbb6e69a3",
+  "successorPatchSHA256": "bd7e793d89ad0beb0647be9de00be1e147ae462229a3a7fe9be1258502aae761",
+  "runtimeContract": "ynx-protected-numeric-v2",
+  "runtimeSHA256": "REPLACE_WITH_ACTUAL_LINUX_ELF_SHA256_FROM_BUILD_RESULT"
+}

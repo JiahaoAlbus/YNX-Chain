@@ -1,0 +1,790 @@
+#!/usr/bin/python3 -I
+"""One foreground, fail-closed Tor backend for an isolated Debian browser.
+
+The privileged owner supplies a private runtime directory and fences the
+browser at the network layer. Only that owner may publish the 19050 relay.
+stdout is an untrusted-data-free JSON lines lease, never a Tor log stream.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+from contextlib import ExitStack
+import errno
+import fcntl
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import select
+import shutil
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from typing import NamedTuple
+
+
+TOR = "/usr/bin/tor"
+OBFS4 = "/usr/bin/obfs4proxy"
+LYREBIRD = "/usr/lib/ynx-browser/lyrebird"
+LYREBIRD_SHA256 = "7c6025f929cb747f73e561df20565b4699ac437ff5e7af0818836df3ae725936"
+DEBIAN_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
+ISRG_X1_SHA256 = "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6"
+# The reviewed Expert Bundle 16.0 pt_config.json. Trust only the explicitly
+# selected bridge list, never executable paths, commands or a recommended default.
+PUBLIC_BRIDGES_SHA256 = "2f7cf039710e96b70ea7d45473b905f9a6ce9a8b65e9f03e2507135ae8c75407"
+BRIDGE_LIMIT = 65536
+HOST = "127.0.0.1"
+PORT = 19051
+LISTENER = f"{HOST}:{PORT}"
+POLL_SECONDS = 0.5
+HEARTBEAT_SECONDS = 2.0
+CONTROL_SECONDS = 2.0
+MAX_CONTROL_BYTES = 16384
+
+
+class Blocked(Exception):
+    """Only fixed local reason codes may reach the parent."""
+
+
+class Cancelled(Exception):
+    pass
+
+
+class BridgeSelection(NamedTuple):
+    method: str
+    options: bytes
+
+    def __repr__(self) -> str:
+        return f"BridgeSelection(method={self.method!r}, options=<redacted>)"
+
+
+def numeric_endpoint(endpoint: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    match = re.fullmatch(r"([0-9.]+|\[[0-9A-Fa-f:]+\]):([1-9][0-9]{0,4})", endpoint)
+    if not match or int(match[2]) > 65535:
+        raise Blocked("bridge_config")
+    try:
+        address = ipaddress.ip_address(match[1].strip("[]"))
+    except ValueError:
+        raise Blocked("bridge_config") from None
+    if address.version == 6 and address.ipv4_mapped is not None:
+        raise Blocked("bridge_config")
+    return address
+
+
+def bridge_line(raw: str) -> str:
+    """Canonical subset of obfs4 bridge lines, safe for a quoted control value."""
+    if (not isinstance(raw, str) or len(raw) > 4096 or not raw.isascii()
+            or not raw.isprintable()):
+        raise Blocked("bridge_config")
+    parts = raw.split()
+    if parts and parts[0].lower() == "bridge":
+        parts = parts[1:]
+    if len(parts) != 5 or parts[0] != "obfs4":
+        raise Blocked("bridge_config")
+    _, endpoint, fingerprint, cert, mode = parts
+    fingerprint = fingerprint.removeprefix("$")
+    address = numeric_endpoint(endpoint)
+    if not address.is_global or address.is_multicast or address.is_reserved:
+        raise Blocked("bridge_config")
+    if (not re.fullmatch(r"[0-9A-Fa-f]{40}", fingerprint)
+            or not re.fullmatch(r"cert=[A-Za-z0-9+/]{70}", cert)
+            or mode not in {"iat-mode=0", "iat-mode=1", "iat-mode=2"}):
+        raise Blocked("bridge_config")
+    encoded = cert[5:].encode("ascii")
+    if base64.b64encode(base64.b64decode(encoded + b"==")).rstrip(b"=") != encoded:
+        raise Blocked("bridge_config")
+    return f"obfs4 {endpoint} {fingerprint} {cert} {mode}"
+
+
+def check_https_host(host: str) -> None:
+    labels = host.lower().split(".")
+    if (len(host) > 253 or len(labels) < 2 or not re.fullmatch(r"[a-z]{2,63}", labels[-1])
+            or labels[-1] in {"local", "localhost", "internal", "onion", "arpa", "lan"}
+            or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", s) for s in labels)):
+        raise Blocked("bridge_config")
+
+
+def https_bridge_line(raw: str, method: str) -> str:
+    """Permit one publisher-pinned meek profile or an administrator's WebTunnel."""
+    if (not isinstance(raw, str) or len(raw) > 4096 or not raw.isascii()
+            or not raw.isprintable()):
+        raise Blocked("bridge_config")
+    fields = raw.split()
+    if method == "meek_lite":
+        # Pinning the complete publisher file in bridge_settings is mandatory.
+        if (len(fields) != 5 or fields[0] != method or fields[4] != "utls=HelloRandomizedALPN"
+                or not fields[2].startswith("url=https://") or not fields[3].startswith("front=")
+                or " ".join(fields) != raw):
+            raise Blocked("bridge_config")
+        numeric_endpoint(fields[1])
+        check_https_host(fields[2].removeprefix("url=https://"))
+        check_https_host(fields[3].removeprefix("front="))
+        return raw
+
+    if fields and fields[0].lower() == "bridge":
+        fields = fields[1:]
+    if (method != "webtunnel" or len(fields) not in (4, 5) or fields[0] != method
+            or not re.fullmatch(r"[A-Fa-f0-9]{40}", fields[2])
+            or (len(fields) == 5 and not re.fullmatch(r"(?:ver|version)=[0-9]{1,3}(?:\.[0-9]{1,3}){2}", fields[4]))):
+        raise Blocked("bridge_config")
+    # WebTunnel uses a placeholder OR address. Its TLS destination, certificate
+    # name and HTTP host must all come from the same explicit HTTPS URL.
+    address = numeric_endpoint(fields[1])
+    if (address.is_loopback or address.is_multicast or address.is_unspecified
+            or address.is_link_local or address.is_reserved):
+        raise Blocked("bridge_config")
+    match = re.fullmatch(r"url=https://([a-zA-Z0-9.-]+)(?::([1-9][0-9]{0,4}))?/([a-zA-Z0-9_~./-]+)", fields[3])
+    if (not match or (match[2] is not None and int(match[2]) > 65535)
+            or any(s in {"", ".", ".."} for s in match[3].split("/"))):
+        raise Blocked("bridge_config")
+    check_https_host(match[1])
+    return " ".join(fields)
+
+
+def bridge_settings(blob: bytes, *, public: bool, method: str = "obfs4") -> bytes:
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise Blocked("bridge_config")
+        return obj
+
+    if (not 0 < len(blob) <= BRIDGE_LIMIT
+            or method not in ("obfs4", "meek_lite" if public else "webtunnel")):
+        raise Blocked("bridge_config")
+    if public and hashlib.sha256(blob).hexdigest() != PUBLIC_BRIDGES_SHA256:
+        raise Blocked("bridge_public_digest")
+    try:
+        obj = json.loads(blob.decode("utf-8"), object_pairs_hook=unique)
+        if public:
+            lines = obj["bridges"]["meek" if method == "meek_lite" else "obfs4"]
+        else:
+            schema = "ynx-private-tor-webtunnel-v1" if method == "webtunnel" else "ynx-private-tor-bridges-v1"
+            if (not isinstance(obj, dict) or set(obj) != {"schema", method}
+                    or obj["schema"] != schema):
+                raise Blocked("bridge_config")
+            lines = obj[method]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise Blocked("bridge_config") from None
+    if not isinstance(lines, list) or not 1 <= len(lines) <= 32:
+        raise Blocked("bridge_config")
+    if method == "meek_lite" and len(lines) != 1:
+        raise Blocked("bridge_config")
+    executable = OBFS4 if method == "obfs4" else LYREBIRD
+    canonical = [bridge_line(line) if method == "obfs4" else https_bridge_line(line, method) for line in lines]
+    entries = " ".join(f'Bridge="{line}"' for line in canonical)
+    return f'UseBridges=1 ClientTransportPlugin="{method} exec {executable}" {entries}'.encode("ascii")
+
+
+def read_bridge_settings() -> BridgeSelection | None:
+    """Only a missing administrator selection permits normal unbridged Tor."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    with ExitStack() as stack:
+        def directory(name, parent=None):
+            fd = os.open(name, flags | os.O_DIRECTORY, dir_fd=parent)
+            stack.callback(os.close, fd)
+            info = os.fstat(fd)
+            if info.st_uid != 0 or info.st_mode & 0o022:
+                raise Blocked("bridge_owner")
+            return fd
+
+        try:
+            etc = directory("/etc")
+            try:
+                config = directory("ynx-browser", etc)
+            except FileNotFoundError:
+                return None
+            before = os.fstat(config).st_ctime_ns
+            selected = []
+            for name in ("tor-bridges.json", "tor-https-bridges.json"):
+                try:
+                    fd = os.open(name, flags | os.O_NONBLOCK, dir_fd=config)
+                except FileNotFoundError:
+                    continue
+                stack.callback(os.close, fd)
+                selected.append((name, fd))
+            if os.fstat(config).st_ctime_ns != before:
+                raise Blocked("bridge_input")
+            if not selected:
+                return None
+            if len(selected) != 1:
+                raise Blocked("bridge_selection_conflict")
+            name, fd = selected[0]
+            info = os.fstat(fd)
+            mode = stat.S_IMODE(info.st_mode)
+            public = mode in (0o444, 0o644) and info.st_gid == 0
+            private = mode in (0o440, 0o640) and info.st_gid == os.getegid()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+                    or not (public or private)):
+                raise Blocked("bridge_owner")
+            blob = os.read(fd, BRIDGE_LIMIT + 1)
+            if len(blob) != info.st_size or os.fstat(fd).st_ctime_ns != info.st_ctime_ns:
+                raise Blocked("bridge_config")
+            method = "obfs4" if name == "tor-bridges.json" else ("meek_lite" if public else "webtunnel")
+            return BridgeSelection(method, bridge_settings(blob, public=public, method=method))
+        except OSError:
+            raise Blocked("bridge_input") from None
+
+
+def verify_lyrebird() -> None:
+    """Only the pinned, administrator-installed program may be run by Tor."""
+    try:
+        for parent in Path(LYREBIRD).parents:
+            directory = os.stat(parent, follow_symlinks=False)
+            if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != 0
+                    or directory.st_mode & 0o022):
+                raise Blocked("bridge_plugin")
+        fd = os.open(LYREBIRD, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+                    or info.st_mode & 0o6022 or not 0 < info.st_size <= 80 * 1024 * 1024
+                    or not os.access(LYREBIRD, os.X_OK)):
+                raise Blocked("bridge_plugin")
+            digest = hashlib.sha256()
+            remaining = info.st_size
+            while remaining:
+                chunk = os.read(fd, min(remaining, 256 * 1024))
+                if not chunk:
+                    raise Blocked("bridge_plugin_digest")
+                digest.update(chunk)
+                remaining -= len(chunk)
+            current = os.stat(LYREBIRD, follow_symlinks=False)
+            if (not os.path.samestat(info, current) or current.st_ctime_ns != info.st_ctime_ns
+                    or digest.hexdigest() != LYREBIRD_SHA256):
+                raise Blocked("bridge_plugin_digest")
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        raise Blocked("bridge_plugin_missing") from None
+    except OSError:
+        raise Blocked("bridge_plugin") from None
+
+
+def check_guest_trust(method: str) -> None:
+    # Upstream meek_lite appends ISRG Root X1 for legacy Android. Require that
+    # same certificate to be trusted already by the Debian guest.
+    try:
+        import ssl
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_verify_locations(cafile=DEBIAN_CA_BUNDLE)
+        anchors = context.get_ca_certs(binary_form=True)
+    except (ImportError, OSError, ValueError):
+        raise Blocked("bridge_tls_trust") from None
+    if not anchors or (method == "meek_lite"
+                       and not any(hashlib.sha256(der).hexdigest() == ISRG_X1_SHA256 for der in anchors)):
+        raise Blocked("bridge_tls_trust")
+
+
+def verify_obfs4() -> None:
+    try:
+        info = os.stat(OBFS4, follow_symlinks=False)
+    except FileNotFoundError:
+        raise Blocked("bridge_plugin_missing") from None
+    except OSError:
+        raise Blocked("bridge_plugin") from None
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o6022
+            or not os.access(OBFS4, os.X_OK)):
+        raise Blocked("bridge_plugin")
+
+
+def prepare_transport(method: str = "obfs4") -> None:
+    """Verify one selected plugin and adopt orphaned transports on Linux."""
+    if method == "obfs4":
+        verify_obfs4()
+    elif method in ("meek_lite", "webtunnel"):
+        verify_lyrebird()
+        check_guest_trust(method)
+    else:
+        raise Blocked("bridge_config")
+    # This foreground supervisor is dedicated to exactly one Tor child. If
+    # Tor exits first, its managed plugin must be reaped before directory removal.
+    import ctypes
+    pr_set_child_subreaper = 36
+    if ctypes.CDLL(None).prctl(pr_set_child_subreaper, 1, 0, 0, 0) != 0:
+        raise Blocked("bridge_supervision")
+
+
+def transports_reaped(deadline: float) -> bool:
+    while time.monotonic() < deadline:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return True
+        if pid == 0:
+            time.sleep(0.025)
+    return False
+
+
+def torrc(directory: Path) -> str:
+    # The template never contains a bridge line, target, profile or shell input.
+    if (not re.fullmatch(r"/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+", str(directory))
+            or os.path.realpath(directory) != str(directory)
+            or len(os.fsencode(directory / "control")) > 107):
+        raise Blocked("runtime_path")
+    return f"""DataDirectory {directory}/data
+CacheDirectory {directory}/cache
+ControlSocket {directory}/control
+CookieAuthentication 1
+CookieAuthFile {directory}/cookie
+DisableNetwork 1
+RunAsDaemon 0
+ClientOnly 1
+AvoidDiskWrites 1
+SafeLogging 1
+SocksPort {LISTENER} IsolateSOCKSAuth
+SocksPolicy accept 127.0.0.1/32
+SocksPolicy reject *
+SafeSocks 1
+DNSPort 0
+TransPort 0
+Log warn stderr
+"""
+
+
+def lock_runtime(root: Path) -> int:
+    if os.geteuid() == 0 or os.geteuid() != os.getuid():
+        raise Blocked("wrong_user")
+    if not root.is_absolute() or os.path.realpath(root) != str(root):
+        raise Blocked("runtime_path")
+    fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise Blocked("runtime_owner")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise Blocked("session_in_use") from exc
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def launch(directory: Path) -> subprocess.Popen:
+    try:
+        binary = os.stat(TOR)
+    except FileNotFoundError:
+        raise Blocked("tor_missing") from None
+    except OSError:
+        raise Blocked("tor_binary") from None
+    if (not stat.S_ISREG(binary.st_mode) or binary.st_uid != 0
+            or binary.st_mode & (stat.S_IWGRP | stat.S_IWOTH | stat.S_ISUID | stat.S_ISGID)):
+        raise Blocked("tor_binary")
+    # Ignore host defaults, services and profiles. Keep every writable file
+    # under this newly allocated session, including during early cancellation.
+    (directory / "data").mkdir(mode=0o700)
+    (directory / "cache").mkdir(mode=0o700)
+    defaults = directory / "defaults"
+    config = directory / "torrc"
+    defaults.touch(mode=0o600, exist_ok=False)
+    with config.open("x", encoding="ascii") as stream:
+        stream.write(torrc(directory))
+    return subprocess.Popen(
+        [TOR, "--defaults-torrc", str(defaults), "-f", str(config),
+         "--__OwningControllerProcess", str(os.getpid())],
+        cwd=directory, env={"PATH": "/usr/bin:/bin", "HOME": str(directory), "LC_ALL": "C"},
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        close_fds=True, umask=0o077,
+    )
+
+
+def reap(child: subprocess.Popen) -> bool:
+    """Reap only the Popen child, never a port holder or PID from a file."""
+    for stop, budget in ((child.terminate, 3), (child.kill, 2)):
+        if child.poll() is not None:
+            return True
+        try:
+            stop()
+        except ProcessLookupError:
+            pass
+        try:
+            child.wait(timeout=budget)
+            return True
+        except subprocess.TimeoutExpired:
+            pass
+    return child.poll() is not None
+
+
+def read_cookie(path: Path) -> bytes:
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise Blocked("control_cookie")
+        value = os.read(fd, 33)
+        if len(value) != 32:
+            raise Blocked("control_cookie")
+        return value
+    finally:
+        os.close(fd)
+
+
+def listener_inode(rows, uid: int) -> int | None:
+    # /proc/net/tcp shows this network namespace. A competing wildcard
+    # listener or a second SO_REUSEPORT owner makes the lease ambiguous.
+    found = None
+    expected = f"0100007F:{PORT:04X}"
+    for row in rows:
+        fields = row.split()
+        if not fields or fields[0] == "sl":
+            continue
+        if len(fields) < 10:
+            raise Blocked("listener_unconfirmed")
+        if fields[3] != "0A" or fields[1] not in (expected, f"00000000:{PORT:04X}"):
+            continue
+        if (found is not None or fields[1] != expected or fields[7] != str(uid)
+                or not fields[9].isdigit() or int(fields[9]) == 0):
+            raise Blocked("listener_conflict")
+        found = int(fields[9])
+    return found
+
+
+def kernel_listener() -> int | None:
+    try:
+        with open("/proc/net/tcp", "r", encoding="ascii") as rows:
+            return listener_inode(rows, os.geteuid())
+    except (OSError, ValueError) as exc:
+        raise Blocked("listener_unconfirmed") from exc
+
+
+def check_peer(sock: socket.socket, pid: int) -> None:
+    size = struct.calcsize("3i")
+    peer_pid, peer_uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, size))
+    if peer_pid != pid or peer_uid != os.geteuid():
+        raise Blocked("control_identity")
+
+
+class Control:
+    """Strict request/response subset, with no event subscriptions or data blocks."""
+
+    def __init__(self, sock: socket.socket):
+        self.sock = sock
+
+    def command(self, request: bytes, deadline: float) -> dict[str, str]:
+        if any(ch in request for ch in (b"\r", b"\n", b"\0")):
+            raise Blocked("control_protocol")
+
+        def remaining():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise Blocked("control_timeout")
+            return left
+
+        try:
+            self.sock.settimeout(remaining())
+            self.sock.sendall(request + b"\r\n")
+            buffer = bytearray()
+            while not buffer.endswith(b"250 OK\r\n"):
+                self.sock.settimeout(remaining())
+                chunk = self.sock.recv(4096)
+                if not chunk:
+                    raise Blocked("control_closed")
+                buffer.extend(chunk)
+                if len(buffer) > MAX_CONTROL_BYTES:
+                    raise Blocked("control_limit")
+                if len(buffer) >= 4 and buffer[:4] not in (b"250-", b"250 "):
+                    raise Blocked("control_rejected")
+        except TimeoutError as exc:
+            raise Blocked("control_timeout") from exc
+        except OSError as exc:
+            raise Blocked("control_closed") from exc
+        try:
+            lines = bytes(buffer).decode("ascii", "strict").split("\r\n")
+        except UnicodeDecodeError as exc:
+            raise Blocked("control_protocol") from exc
+        if lines[-2:] != ["250 OK", ""]:
+            raise Blocked("control_protocol")
+        result = {}
+        for line in lines[:-2]:
+            key, eq, value = line[4:].partition("=")
+            if not line.startswith("250-") or not eq or not key or key in result:
+                raise Blocked("control_protocol")
+            result[key] = value
+        return result
+
+    def authorize(self, pid: int, cookie: bytes, deadline: float, check,
+                  bridge_options: bytes | None = None) -> None:
+        if self.command(b"AUTHENTICATE " + cookie.hex().encode("ascii"), deadline):
+            raise Blocked("control_protocol")
+        if self.command(b"GETINFO process/pid", deadline) != {"process/pid": str(pid)}:
+            raise Blocked("control_identity")
+        if self.command(b"TAKEOWNERSHIP", deadline):
+            raise Blocked("control_protocol")
+        # All-or-nothing SETCONF. Neither argv nor torrc contains bridge data.
+        # Never follow a rejected bridge configuration with unbridged Tor.
+        command = b"SETCONF "
+        if bridge_options is not None:
+            command += bridge_options + b" "
+        check()
+        try:
+            if self.command(command + b"DisableNetwork=0", deadline):
+                raise Blocked("control_protocol")
+        except Blocked as exc:
+            if bridge_options is not None and str(exc) == "control_rejected":
+                raise Blocked("bridge_rejected") from None
+            raise
+
+
+STATUS = ("process/pid", "net/listeners/socks", "status/bootstrap-phase", "status/circuit-established")
+QUERY = ("GETINFO " + " ".join(STATUS)).encode("ascii")
+
+
+class Bootstrap:
+    def __init__(self, pid: int):
+        self.pid = pid
+        self.inode = None
+        self.ready = False
+        self.progress = 0
+        self.announced = False
+
+    def observe(self, fields: dict[str, str], inode: int | None) -> str | None:
+        if set(fields) != set(STATUS) or fields["process/pid"] != str(self.pid):
+            raise Blocked("control_identity")
+        endpoint = fields["net/listeners/socks"]
+        if not endpoint and self.inode is None and inode is None:
+            return None  # DisableNetwork has just been cleared.
+        if endpoint not in (LISTENER, f'"{LISTENER}"') or not inode:
+            raise Blocked("listener_lost")
+        if self.inode is not None and self.inode != inode:
+            raise Blocked("listener_changed")
+        self.inode = inode
+        match = re.match(
+            r"^(?:NOTICE|WARN|ERR) BOOTSTRAP PROGRESS=([0-9]{1,3}) TAG=([a-z0-9_]+)(?: |$)",
+            fields["status/bootstrap-phase"],
+        )
+        circuit = fields["status/circuit-established"]
+        if not match or int(match[1]) > 100 or circuit not in ("0", "1"):
+            raise Blocked("bootstrap_protocol")
+        previous = self.progress
+        self.progress = int(match[1])
+        complete = self.progress == 100 and match[2] == "done" and circuit == "1"
+        if self.ready:
+            if not complete:
+                raise Blocked("circuit_lost")
+            return None
+        if complete:
+            self.ready = True
+            return "ready"
+        if self.progress != previous or not self.announced:
+            self.announced = True
+            return "bootstrapping"
+        return None
+
+
+def emit(state: str, pid: int | None, progress: int, **details) -> None:
+    data = dict(state=state, pid=pid, progress=progress, **details)
+    if state == "ready":
+        data.update(host=HOST, port=PORT, remoteDNS=True, onion=True)
+    # Each message fits PIPE_BUF. Never hang at shutdown on a stalled reader.
+    message = (json.dumps(data, separators=(",", ":")) + "\n").encode("ascii")
+    try:
+        if os.write(1, message) != len(message):
+            raise Blocked("owner_closed")
+    except OSError as exc:
+        raise Blocked("owner_closed") from exc
+
+
+class Session:
+    def __init__(self, root: Path, timeout: int):
+        self.root = root
+        self.timeout = timeout
+        self.cancelled = threading.Event()
+        self.parent_pid = os.getppid()
+        self.child = None
+        self.bootstrap = None
+        self.bridged = False
+        self.bridge_options = None
+        self.directory = None
+        self.lock = None
+        self.watcher = select.poll()
+        self.watcher.register(1, select.POLLHUP | select.POLLERR | select.POLLNVAL)
+
+    def notify(self, state: str, **details) -> None:
+        emit(state, self.child.pid if self.child else None,
+             self.bootstrap.progress if self.bootstrap else 0, **details)
+
+    def check(self, until: float) -> None:
+        if self.cancelled.is_set():
+            raise Cancelled
+        if self.parent_pid != os.getppid() or self.watcher.poll(0):
+            raise Blocked("owner_closed")
+        if self.child and self.child.poll() is not None:
+            raise Blocked("tor_exited")
+        if not (self.bootstrap and self.bootstrap.ready) and time.monotonic() >= until:
+            raise Blocked("bridge_bootstrap_timeout" if self.bridged else "bootstrap_timeout")
+
+    def deadline(self, until: float) -> float:
+        end = time.monotonic() + CONTROL_SECONDS
+        return end if self.bootstrap.ready else min(end, until)
+
+    def connect(self, until: float) -> Control:
+        path = self.directory / "control"
+        while True:
+            self.check(until)
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                info = path.lstat()
+                if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
+                    raise Blocked("control_identity")
+                cookie = read_cookie(self.directory / "cookie")
+                sock.settimeout(max(0.001, min(0.5, self.deadline(until) - time.monotonic())))
+                sock.connect(str(path))
+                break
+            except OSError as exc:
+                sock.close()
+                if exc.errno not in (errno.ENOENT, errno.ECONNREFUSED):
+                    raise Blocked("control_unavailable") from exc
+                self.cancelled.wait(0.1)
+            except BaseException:
+                sock.close()
+                raise
+        try:
+            self.check(until)
+            check_peer(sock, self.child.pid)
+            control = Control(sock)
+            control.authorize(self.child.pid, cookie, self.deadline(until),
+                              lambda: self.check(until), self.bridge_options)
+            return control
+        except BaseException:
+            sock.close()
+            raise
+
+    def run(self) -> None:
+        until = time.monotonic() + self.timeout
+        self.check(until)
+        try:
+            self.lock = lock_runtime(self.root)
+        except OSError:
+            raise Blocked("runtime_unavailable") from None
+        if kernel_listener() is not None:
+            raise Blocked("listener_conflict")
+        selection = read_bridge_settings()
+        if selection is not None:
+            prepare_transport(selection.method)
+            self.bridge_options = selection.options
+            self.bridged = True
+        del selection
+        self.check(until)
+        self.directory = Path(tempfile.mkdtemp(dir=self.root, prefix="s-"))
+        self.check(until)
+        try:
+            self.child = launch(self.directory)
+        except PermissionError:
+            raise Blocked("tor_launch_denied") from None
+        self.bootstrap = Bootstrap(self.child.pid)
+        self.notify("starting")
+        control = self.connect(until)
+        self.bridge_options = None
+        next_heartbeat = None
+        try:
+            while True:
+                self.check(until)
+                fields = control.command(QUERY, self.deadline(until))
+                self.check(until)
+                inode = kernel_listener()
+                self.check(until)
+                transition = self.bootstrap.observe(fields, inode)
+                self.check(until)
+                now = time.monotonic()
+                if transition:
+                    self.notify(transition)
+                    if transition == "ready":
+                        next_heartbeat = now + HEARTBEAT_SECONDS
+                elif self.bootstrap.ready and next_heartbeat is not None and now >= next_heartbeat:
+                    # Only a fresh, fully verified observation can renew the
+                    # broker lease. Never replay missed intervals after a stall.
+                    self.notify("heartbeat")
+                    next_heartbeat = now + HEARTBEAT_SECONDS
+                wait = POLL_SECONDS
+                if next_heartbeat is not None:
+                    wait = min(wait, max(0.0, next_heartbeat - time.monotonic()))
+                self.cancelled.wait(wait)
+        finally:
+            control.sock.close()
+
+    def cleanup(self) -> bool:
+        self.bridge_options = None
+        deadline = time.monotonic() + 6
+        try:
+            if self.child and not reap(self.child):
+                return False  # Keep the exact directory for unresolved ownership.
+            if self.child and self.bridged and not transports_reaped(deadline):
+                return False
+            if self.directory:
+                shutil.rmtree(self.directory)
+            return True
+        except OSError:
+            return False
+        finally:
+            if self.lock is not None:
+                os.close(self.lock)
+
+    def supervise(self) -> int:
+        failure = None
+        try:
+            self.run()
+            failure = "unexpected_stop"
+        except Cancelled:
+            pass
+        except Blocked as exc:
+            if not self.cancelled.is_set() or str(exc) not in {"control_closed", "control_timeout", "tor_exited"}:
+                failure = str(exc)
+        except OSError:
+            if not self.cancelled.is_set():
+                failure = "system_error"
+        except Exception:
+            failure = "internal_error"
+        finally:
+            # Withdraw the lease before waiting for the child. Only a positive
+            # reap allows deletion, and only of this instance's fresh directory.
+            if failure:
+                info = {"reason": failure}
+                if self.child and self.child.poll() is not None:
+                    info["exitCode"] = self.child.returncode
+                try:
+                    self.notify("blocked", **info)
+                except Blocked:
+                    pass
+            clean = self.cleanup()
+        try:
+            if not clean:
+                self.notify("blocked", reason="cleanup_unconfirmed")
+                return 2
+            if not failure:
+                self.notify("stopped", reason="cancelled")
+                return 0
+        except Blocked:
+            return 2 if not clean else 1
+        return 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runtime-dir", type=Path, required=True)
+    parser.add_argument("--bootstrap-timeout", type=int, default=240)
+    args = parser.parse_args()
+    if not sys.platform.startswith("linux") or not 1 <= args.bootstrap_timeout <= 600:
+        emit("blocked", None, 0, reason="unsupported_runtime")
+        return 1
+    os.umask(0o077)
+    if stat.S_ISFIFO(os.fstat(1).st_mode):
+        os.set_blocking(1, False)
+    session = Session(args.runtime_dir, args.bootstrap_timeout)
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, lambda *_: session.cancelled.set())
+    return session.supervise()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,12 @@
+[Unit]
+Description=YNX Browser %i window activation
+
+[Socket]
+ListenStream=/run/ynx-open-%i.sock
+SocketGroup=ynxsessions
+SocketMode=0660
+Backlog=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

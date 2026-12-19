@@ -1,0 +1,61 @@
+{
+  "rightsHolder": "Python Software Foundation",
+  "licenseUrl": "https://docs.python.org/3/license.html",
+  "documents": [
+    {
+      "url": "https://docs.python.org/3/library/zoneinfo.html",
+      "title": "zoneinfo — IANA time zone support — Python 3.15.3 documentation",
+      "fetchedAt": "2026-12-12T07:10:45.004Z"
+    },
+    {
+      "url": "https://docs.python.org/3/library/asyncio.html",
+      "title": "asyncio — Asynchronous I/O — Python 3.15.3 documentation",
+      "fetchedAt": "2026-12-12T07:26:33.793Z"
+    },
+    {
+      "url": "https://docs.python.org/3/library/csv.html",
+      "title": "csv — CSV file reading and writing — Python 3.15.3 documentation",
+      "fetchedAt": "2026-12-12T07:26:35.676Z"
+    },
+    {
+      "url": "https://docs.python.org/3/library/decimal.html",
+      "title": "decimal — Decimal fixed-point and floating-point arithmetic — Python 3.15.3 documentation",
+      "fetchedAt": "2026-12-12T07:26:36.706Z"
+    },
+    {
+      "url": "https://docs.python.org/3/library/graphlib.html",
+      "title": "graphlib — Functionality to operate with graph-like structures — Python 3.15.3 documentation",
+      "fetchedAt": "2026-12-12T07:26:38.100Z"
+    },
+    {
+      "url": "https://docs.python.org/3/library/logging.html",
+      "title": "logging — Logging facility for Python — Python 3.15.3 documentation",
+      "fetchedAt": "2026-12-12T07:26:39.528Z"
+    },
+    {
+      "url": "https://docs.python.org/3/library/pathlib.html",
+      "title": "pathlib — Object-oriented filesystem paths — Python 3.15.3 documentation",
+      "fetchedAt": "2026-12-12T07:26:40.963Z"
+    },
+    {
+      "url": "https://docs.python.org/3/library/sqlite3.html",
+      "title": "sqlite3 — DB-API 2.0 interface for SQLite databases — Python 3.15.3 documentation",
+      "fetchedAt": "2026-12-12T07:26:41.740Z"
+    },
+    {
+      "url": "https://docs.python.org/3/library/statistics.html",
+      "title": "statistics — Mathematical statistics functions — Python 3.15.3 documentation",
+      "fetchedAt": "2026-12-12T07:26:42.668Z"
+    },
+    {
+      "url": "https://docs.python.org/3/library/tomllib.html",
+      "title": "tomllib — Parse TOML files — Python 3.15.3 documentation",
+      "fetchedAt": "2026-12-12T07:26:43.492Z"
+    },
+    {
+      "url": "https://docs.python.org/3/library/zipfile.html",
+      "title": "zipfile — Work with ZIP archives — Python 3.15.3 documentation",
+      "fetchedAt": "2026-12-12T07:26:44.291Z"
+    }
+  ]
+}

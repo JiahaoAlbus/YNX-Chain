@@ -1,0 +1,56 @@
+[Unit]
+Description=YNX Browser %i window
+After=ynx-net@%i.socket
+Requires=ynx-open@%i.socket ynx-net@%i.socket
+ConditionPathExists=/run/ynx-seat/display
+
+[Service]
+User=ynx-%i
+Group=ynx-%i
+SupplementaryGroups=ynxsessions
+UMask=0077
+StateDirectory=ynx-browser-%i
+StateDirectoryMode=0700
+RuntimeDirectory=ynx-ui-%i
+RuntimeDirectoryMode=0700
+Environment=HOME=/var/lib/ynx-browser-%i
+Environment=XDG_RUNTIME_DIR=/run/ynx-ui-%i
+Environment=WAYLAND_DISPLAY=/run/ynx-display
+Environment=LANG=C.UTF-8
+Environment=GDK_BACKEND=wayland
+Environment=GSETTINGS_BACKEND=memory
+Environment=GTK_IM_MODULE=wayland
+Environment=LIBGL_ALWAYS_SOFTWARE=1
+Environment=WEBKIT_DISABLE_DMABUF_RENDERER=1
+ExecStart=/usr/bin/python3 -I -B /usr/lib/ynx-browser/guest/route.py %i
+TimeoutStopSec=14
+KillMode=mixed
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+ProtectSystem=strict
+ProtectHome=yes
+ProtectClock=yes
+# WebKit creates a nested PID namespace and mounts its own procfs. Partial
+# mounts over /proc would prevent construction of that child sandbox. With
+# no capabilities, use a read-only sysfs and deny kernel log access directly.
+ReadOnlyPaths=/sys
+ProtectKernelModules=yes
+SystemCallFilter=~syslog
+ProtectControlGroups=yes
+RestrictRealtime=yes
+# Debian 13 systemd 257 denies openat2 when RestrictSUIDSGID is used.
+# WebKit's bubblewrap requires openat2 to construct its own sandbox.
+# The UID is fixed, every capability is dropped and NoNewPrivileges is
+# inherited. Prevent the view from executing content in writable paths.
+NoExecPaths=/tmp /var/tmp /dev/shm /var/lib/ynx-browser-%i /run/ynx-ui-%i
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LockPersonality=yes
+TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=/run/ynx-seat/display:/run/ynx-display /run/ynx-seat/focus.sock:/run/ynx-focus.sock
+BindReadOnlyPaths=/run/ynx-open-standard.sock /run/ynx-open-tor.sock /run/ynx-open-nym.sock /run/ynx-net-%i.sock

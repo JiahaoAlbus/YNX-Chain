@@ -1,0 +1,96 @@
+"""Linux address policy and real local Search regression. Network is never needed."""
+import base64
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from urllib.parse import urlsplit, parse_qs
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from search.engines import Search, ONION, onion_domain, _assets
+
+
+class EnginesTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.s, self.t, self.n = [Search(x, self.home) for x in ("standard", "tor", "nym")]
+
+    def test_real_addresses_and_modes(self):
+        self.assertEqual(self.s.resolve("iana.org/domains/reserved"), ("url", "https://iana.org/domains/reserved"))
+        self.assertTrue(self.s.resolve("例子.中国/检索?q=词")[1].startswith("https://xn--fsqu00a.xn--fiqs8s/"))
+        self.assertTrue(onion_domain(ONION))
+        self.assertEqual(self.t.resolve(ONION)[1], "https://" + ONION)
+        self.assertEqual(self.t.resolve("http://" + ONION + "/a?b=1")[1], "http://" + ONION + "/a?b=1")
+        self.assertEqual(self.t.resolve("HTTPS://WWW." + ONION.upper() + "/q")[1], "https://www." + ONION + "/q")
+        self.assertFalse(self.t.allows("https://" + ONION.replace("duck", "luck", 1)))
+        for search in (self.s, self.n):
+            for text in [ONION, "//" + ONION, "foo " + ONION, "http://x.onion/", "x.onion.:80",
+                         "A.OnIoN", "x。onion", "x%252eoni%6fn", "x.ONI%6fn", "http://x.onion@host.net",
+                         "https://example.org/?url=http%3A%2F%2Fx.onion", "x%EF%BC%8Eonion", "x. onion"]:
+                self.assertIn(search.resolve(text)[0], ("error", "onion"), text)
+                self.assertFalse(search.allows(text))
+        self.assertNotEqual(self.t.resolve("look up " + ONION)[0], "url")
+        self.assertTrue(self.s.allows("https://www.iana.org/"))
+        for url in ("javascript:alert(1)", "file:///var/tmp", "http://user:pass@host.org",
+                    "http://[::1]/", "http://2130706433/", "http://127.1", "https://169.254.169.254"):
+            self.assertFalse(self.n.allows(url))
+            self.assertFalse(self.s.allows(url))
+
+    def test_pref_and_query(self):
+        self.assertEqual((self.s.default(), self.t.default(), self.n.default()), ("bing", "onion", "ddg"))
+        text = "中文   & +?#% /é=完整"
+        for s, host in [(self.s, "www.bing.com"), (self.t, ONION), (self.n, "duckduckgo.com")]:
+            kind, target = s.resolve(text)
+            self.assertEqual(kind, "url")
+            self.assertEqual(urlsplit(target).hostname, host)
+            self.assertEqual(parse_qs(urlsplit(target).query)["q"], [text])
+        self.t.set_default("google")
+        self.assertEqual(self.t.default(), "google")
+        self.assertEqual(urlsplit(self.t.resolve(text, "yandex")[1]).hostname, "yandex.com")
+        self.assertEqual(parse_qs(urlsplit(self.t.resolve(text, "yandex")[1]).query)["text"], [text])
+        self.assertEqual(Search("tor", self.home).default(), "google")
+        self.assertEqual(Search("standard", self.home).default(), "bing")
+        self.assertEqual(Search("nym", self.home).default(), "ddg")
+        self.assertNotIn("onion", self.n.engines())
+        self.assertNotIn("firefox", self.s.engines())
+
+    def test_custom(self):
+        for t in ("http://example.org/?q={query}", "https://evil.org/{query}?q=f",
+                  "https://example.org/?q={query}&%71=a", "https://example.org/?q=a{query}",
+                  "https://example.org/?q={query}#ref", "https://not.onion/?q={query}",
+                  "https://user@example.org/?q={query}"):
+            with self.assertRaises(ValueError, msg=t):
+                self.s.set_custom("自选搜索", t)
+        self.s.set_custom("我的搜索", "https://example.org/search?ref=test&text={query}")
+        self.s.set_default("custom")
+        self.assertEqual(Search("standard", self.home).resolve("test + ?")[1],
+                         "https://example.org/search?ref=test&text=test%20%2B%20%3F")
+        self.assertEqual(self.n.custom(), ("", ""))
+        self.s.pref.write_text("{}")
+        self.assertEqual(Search("standard", self.home).resolve("sensitive text")[0], "error")
+
+    def test_static_metadata(self):
+        engine, catalog = _assets()
+        self.assertIn("YNXSearchDocs", engine)
+        self.assertEqual(len(json.loads(catalog)["documents"]), 11)
+
+    @unittest.skipUnless(sys.platform == "linux", "requires the actual Linux JavaScriptCore runtime")
+    def test_real_local_search(self):
+        for q, text in (("数据库", "sqlite3.html"), ("time zone", "zoneinfo.html"),
+                        ("zip archive", "zipfile.html"), ("ynx空结果zzzzxxxx", "未找到匹配结果")):
+            kind, contents = self.s.resolve(q, "local")
+            self.assertEqual(kind, "local", contents[:160])
+            self.assertIn(text, contents)
+            self.assertNotIn("<script", contents)
+            self.assertNotIn("https://www.bing.com", contents)
+        self.s.root.mkdir(parents=True, exist_ok=True)
+        self.s.observed.touch()
+        self.assertEqual(self.s.resolve("数据库", "local")[0], "error")
+
+
+if __name__ == "__main__":
+    unittest.main()

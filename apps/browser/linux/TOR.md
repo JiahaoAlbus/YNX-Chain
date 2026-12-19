@@ -1,0 +1,80 @@
+# Private Tor backend for Debian 13 arm64
+
+The guest needs Debian's `tor` executable at `/usr/bin/tor` and Python 3 with its standard library. The controller never starts, stops or configures a system Tor unit. It uses a new private directory for each explicit session. It accepts no proxy, destination, user profile or bridge arguments.
+
+Run the foreground controller as a dedicated, non-root user with its own real 0700 directory under `/run`. Use a short ASCII absolute path. The browser's supervisor must start a new process session, capture stdout through a pipe and track this exact process through exit.
+
+```sh
+/usr/bin/python3 -I /usr/lib/ynx-browser/tor_session.py --runtime-dir /run/ynx-tor --bootstrap-timeout 240
+```
+
+The timeout is in seconds and may range from 1 to 600. The launcher passes fresh defaults and a generated private torrc to Debian Tor. It enables Tor networking only after Unix peer PID and UID, cookie authentication, process PID and controller ownership have been checked. No system proxy, shell, second Tor process or fallback route is used.
+
+## Optional administrator selection
+
+The default is Tor with its own guards when both administrator files are absent. Install only one selection in a stopped guest image. Keep the selection, controller and plugin together on upgrades and rollbacks. An older controller cannot recognize the HTTPS selection. The current controller rejects simultaneous selections, unsafe permissions, unexpected content and changes during the read. It only reads the selection at startup. It never edits the file, imports a browser profile, requests bridges from a service or switches routes on failure.
+
+| Selection in /etc/ynx-browser | Owner and mode | Method |
+| --- | --- | --- |
+| tor-bridges.json | root:root 0644 or 0444 | Public obfs4 |
+| tor-bridges.json | root:ynx-net-tor 0640 or 0440 | Private obfs4 |
+| tor-https-bridges.json | root:root 0644 or 0444 | Public meek_lite over HTTPS |
+| tor-https-bridges.json | root:ynx-net-tor 0640 or 0440 | Private WebTunnel over HTTPS |
+
+### obfs4
+
+Use the signed Debian 13 `main` package [obfs4proxy for arm64](https://packages.debian.org/trixie/arm64/obfs4proxy/download). The reviewed package version is `0.0.14-2+b5`, archive SHA-256 `65d37ce72d2c73a193caf57d1276bdbb632231c6a68a2093d151da3646b83f1a`. Verify the installed package against the guest's signed Debian index. The [Debian file list](https://packages.debian.org/trixie/arm64/obfs4proxy/filelist) includes `/usr/bin/obfs4proxy` and `/usr/share/doc/obfs4proxy/copyright`. Preserve the [package notices](https://metadata.ftp-master.debian.org/changelogs/main/o/obfs4proxy/obfs4proxy_0.0.14-2_copyright), including BSD-2-Clause, BSD-3-Clause and Debian packaging terms.
+
+The configuration must be a single regular root-owned file with one link. Both parent directories must be root-owned and unwritable by group and others. Symlinks and files larger than 65,536 bytes are rejected. Two input forms are supported.
+
+- **Public** — `root:root` with mode `0644` or `0444`. Use the byte-exact reviewed Tor Expert Bundle 16.0 `pt_config.json` (also named `public-bridges.json` in the existing supply). Its SHA-256 is `2f7cf039710e96b70ea7d45473b905f9a6ce9a8b65e9f03e2507135ae8c75407`. Only `bridges.obfs4` is read. Commands, binaries and recommendations in the metadata have no effect. A new publisher version needs a new review.
+- **Private** — `root:ynx-net-tor` with mode `0640` or `0440`. The group must be the controller's effective group. An authorized administrator supplies exactly the JSON keys `schema` (value `ynx-private-tor-bridges-v1`) and `obfs4` (an array of 1 to 32 bridge lines). Each line follows the [Tor bridge format](https://support.torproject.org/little-t-tor/circumvention/using-bridges/) with optional `Bridge`, `obfs4`, a public numeric address and port, a 40-hex fingerprint, `cert` and `iat-mode`. Use brackets for IPv6. Only printable ASCII up to 4096 bytes per line is accepted. Keep all private lines out of source control, logs and command arguments.
+
+### HTTPS transports
+
+Install the separately reviewed Debian arm64 QA executable as `/usr/lib/ynx-browser/lyrebird` with root:root ownership and mode 0755. The controller checks the real directory chain, ownership and SHA-256 `7c6025f929cb747f73e561df20565b4699ac437ff5e7af0818836df3ae725936` before launching Tor. This executable is a local, static Go 1.26.10 build from [upstream commit 362a60bb4e3f](https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird/-/tree/362a60bb4e3fa434130ef81a9990d83d6d8eaea5), identified as `0.9.0-ynx-362a60bb4e3f`. No Tor Project release signature is claimed for this build. A different executable, including a future [official Linux ARM64 Expert Bundle](https://www.torproject.org/download/tor/), requires its own verification and pin review. Keep the corresponding sources, exact build instructions, dependency notices, BSD terms and GPLv3 text with the QA binary. The meek transport contains GPL-3.0-or-later source.
+
+Both HTTPS methods require Debian's ca-certificates bundle. Upstream meek_lite includes an Android compatibility root. The controller requires the identical ISRG Root X1 to be trusted already in Debian's bundle. It never installs a certificate or relaxes verification.
+
+- **Public HTTPS** uses the identical reviewed Expert Bundle 16.0 file and SHA-256 above, at the HTTPS selection path only. It selects only the single original `bridges.meek` entry. Its HTTPS URL, front and TLS profile stay unchanged. The controller ignores executable and recommendation fields, all other transports and the Snowflake configuration. It never selects STUN or WebRTC. Public metadata does not establish current reachability.
+- **Private HTTPS** requires an operator-authorized WebTunnel endpoint. The reviewed public metadata contains no WebTunnel entry. Supply only the JSON keys `schema` with value `ynx-private-tor-webtunnel-v1` and `webtunnel` with an array of 1 to 32 authorized lines. The accepted subset is an optional `Bridge`, then `webtunnel`, a numeric placeholder address and port, a 40-hex fingerprint, a `url=https://<DNS-name>[:port]/<path>` field and optionally `ver=x.y.z` or `version=x.y.z`. Each path segment must use unescaped ASCII letters, digits, dot, underscore, tilde or hyphen. The client uses the URL's host for TLS and HTTP. No credentials, query, fragment, alternate dial address, certificate override, SNI override or extra argument is accepted. Keep these lines out of source control, logs and arguments.
+
+Only the dedicated Tor backend may resolve a selected entry's transport hostname and reach its TLS endpoint. Browser destination names must still travel through SOCKS. Keep the browser's DNS and direct egress isolation intact. An upstream Lyrebird executable includes other methods, but only the method explicitly requested by Tor is selected here. No plugin command or transport data is accepted from the browser.
+
+### Activation
+
+The authenticated Unix control connection sends the entire selection and enables networking in one [atomic SETCONF](https://spec.torproject.org/control-spec/commands.html#setconf). No bridge line is written to the generated torrc, process arguments or JSON status stream. Tor manages the fixed plugin itself under the [Debian Tor client configuration](https://manpages.debian.org/trixie/tor/tor.1.en.html). Invalid input, missing plugin or rejected settings stop the attempt. The controller never retries without the selected bridges. The startup deadline and cancellation contract apply equally to each method. No second launch command is required.
+
+## Lease
+
+One JSON object per line includes `state`, `progress` and `pid`. The PID is the Tor child PID, or null before launch. State transitions are as follows.
+
+- `starting` and `bootstrapping` grant no browser access, even at 100 percent.
+- `ready` is emitted once. It requires the exact listener, a complete bootstrap and an established circuit. Its other fields are `host="127.0.0.1"`, `port=19051`, `remoteDNS=true`, `onion=true`. These describe a SOCKS5 hostname route and its policy. They cannot attest to a particular site's availability, browser DNS behavior or leak safety.
+- `heartbeat` follows `ready` about every two seconds, including while the broker checks HTTPS. Each pulse carries only `state`, the same `pid` and `progress=100`. It requires a fresh successful control query, an unchanged listener and a live circuit. Missed intervals are never replayed. The broker must revoke the relay on an invalid pulse or eight seconds without renewal.
+- `blocked`, malformed output, EOF, owner loss or controller exit immediately invalidate the lease. The owner must then close its relay and every stream, including downloads. A reason code identifies the first detected failure. `cleanup_unconfirmed` requires owner review of that exact process and session before another attempt.
+- On cancellation first close the relay, then send SIGTERM or SIGINT to the controller, including during bootstrap. Successful cleanup emits `stopped` and exits 0. Failure exits 1, unconfirmed cleanup exits 2. Allow nine seconds for a pending control request and cleanup. In bridge mode this dedicated controller also [adopts](https://man7.org/linux/man-pages/man2/pr_set_child_subreaper.2const.html) and waits for any orphaned plugin before removing the new session directory.
+
+The monitor cross-checks the live control connection and process ID against the reported SOCKS listener and the kernel's listening UID and socket inode. It polls every 0.5 seconds with a two-second control deadline. It leaves Tor's anti-debugging policy intact. If startup is incomplete and the control socket has not appeared yet, it waits within the same startup deadline. It never reattaches a lost authenticated connection.
+
+## Recovery
+
+After confirmed cleanup, an explicit reconnect starts a fresh controller and reads the selection again. Never replay a previous request automatically.
+
+| Failure | Next action |
+| --- | --- |
+| `bridge_config`, `bridge_input`, `bridge_owner`, `bridge_public_digest`, `bridge_rejected` | Have the administrator check the selected file, origin and permissions. |
+| `bridge_selection_conflict` | Resolve the two administrator selections before a fresh activation. |
+| `bridge_plugin_missing`, `bridge_plugin`, `bridge_plugin_digest`, `bridge_supervision` | Check the reviewed executable, its digest, ownership and Linux child supervision support. |
+| `bridge_tls_trust` | Verify the guest's normal CA package and trust policy. Stop this method if its required trust is absent. |
+| `bootstrap_timeout`, `bridge_bootstrap_timeout` | Check connectivity and the selected entry before requesting a new session. A timeout alone does not identify its cause. |
+| `listener_conflict`, `listener_changed`, `control_closed`, `circuit_lost` | Revoke access. Never attach to an existing port or process. Start a fresh session only after the old one is confirmed stopped. |
+| `cleanup_unconfirmed` | Preserve the session and let the service owner resolve process ownership before any retry. |
+
+## Browser boundary
+
+The guest supervisor owns the network namespace and firewall. Keep the Standard browser separate. Only the isolated browser's 127.0.0.1:19050 relay may reach this dedicated 127.0.0.1:19051 endpoint. Enforce this continuously at the OS boundary, including during teardown and port reuse. A polling monitor alone cannot enforce it. Keep the relay closed until the matching live lease. Forward SOCKS5 requests with the original DNS name (including v3 onion hostnames). Deny direct IPv4, IPv6, UDP, DNS and fallback paths even while bootstrapping. Do not share browser storage, history or service workers with Standard.
+
+## Validation scope
+
+`python3 -I -B tests/test_tor_session.py -v` checks configuration, local permissions, bridge selection, control protocol, launch arguments, heartbeats, cancellation and recovery offline. It does not start Tor or open network sockets. Debian package configuration acceptance, actual process attribution, live bootstrap, HTTPS, onion, cancellation, restart, namespace enforcement and browser leak checks require the intended guest with authorized network access.
