@@ -9,6 +9,8 @@ import sys
 SEAT = Path("/run/ynx-seat")
 FOCUS = SEAT / "focus.sock"
 MODES = {"standard": ("Standard", 1), "tor": ("Tor", 2), "nym": ("Nym", 3)}
+if Path("/usr/lib/ynx-browser/experimental-chain").is_file():
+    MODES["chain"] = ("Nym＋Tor · 实验", 5)
 
 
 def focus(mode):
@@ -81,7 +83,7 @@ def run():
     row = Gtk.Box(spacing=12)
     row.set_halign(Gtk.Align.CENTER)
     wrap.add(row)
-    note = Gtk.Label(label="Ctrl + Alt + 0 返回此处   ·   1、2、3 切换窗口")
+    note = Gtk.Label(label="Ctrl + Alt + 0 返回此处   ·   " + ("1、2、3、4" if "chain" in MODES else "1、2、3") + " 切换窗口")
     note.set_name("detail")
 
     def start(mode):

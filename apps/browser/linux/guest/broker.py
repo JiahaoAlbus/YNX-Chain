@@ -16,11 +16,13 @@ import time
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE))
+from guest import host_link
+from guest.chain import Coupling
 from guest.proxy import Relay, PORTS, verify_https
 from guest.route import BIND, MODES, activated_socket, network_path, peer, cookie, uptime
 
 
-def receive_listener(control, mode):
+def receive_listener(control, mode, address=BIND):
     fds = array.array("i")
     message, anc, flags, _ = control.recvmsg(80, socket.CMSG_SPACE(4 * fds.itemsize),
                                             socket.MSG_CMSG_CLOEXEC)
@@ -40,7 +42,7 @@ def receive_listener(control, mode):
                 log("attachment-check", own_distinct=local_net != remote_net,
                     control_matches_listener=cookie(control) == remote_net)
             if (listen.family != socket.AF_INET or listen.type != socket.SOCK_STREAM
-                    or listen.getsockname() != BIND
+                    or listen.getsockname() != address
                     or not listen.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
                     or local_net == remote_net):
                 raise ValueError("missing dedicated browser namespace")
@@ -117,15 +119,33 @@ def directory_progress(record):
     log("directory", **record)
 
 
+def terminal_progress(mode, value):
+    """Terminal facts cannot set a mode, issue an approval or contain vendor text."""
+    if not isinstance(value, dict) or set(value) != {
+            "phase", "exit_code", "signal", "reaped", "stdout_eof", "stderr_eof"}:
+        return
+    if (value["phase"] not in ("directory", "initializing", "gateway", "runtime")
+            or not all(type(value[k]) is bool for k in ("reaped", "stdout_eof", "stderr_eof"))):
+        return
+    code, sig = value["exit_code"], value["signal"]
+    if ((code is not None and (type(code) is not int or not 0 <= code <= 255))
+            or (sig is not None and (type(sig) is not int or not 0 < sig < 128))
+            or (code is not None and sig is not None)):
+        return
+    log("transport_terminal", mode=mode, **value)
+
+
 class Broker:
-    def __init__(self, mode, control):
+    def __init__(self, mode, control, bridge_target=None):
         self.mode = mode
+        self.transport = {"uplink": "nym", "chain": "tor"}.get(mode, mode)
+        self.coupling = None
         self.channel = control
         self.state = "starting"
         self.progress = 0
         self.phase = ""
         self.reason = ""
-        self.relay = Relay(mode, self.ready, self.identity)
+        self.relay = Relay(mode, self.ready, self.identity, bridge_target)
         self.supervisor = self.worker = None
         self.child = self.start_id = self.inode = None
         self.unsafe = False
@@ -133,19 +153,39 @@ class Broker:
         self.end = asyncio.Event()
         self.last = uptime()
         self.network = None
+        self.watch_host = mode != "standard" and host_link.required()
+        self.host_key = None
+        self.last_link = 0.0
         self.nonce = 0
         self.proof = None
         self.supervisor_reported = asyncio.Event()
         self.supervisor_stopping = False
         self.last_transport = 0.0
 
+    def same_link(self):
+        if not self.watch_host:
+            return True
+        if not self.host_key:
+            return False
+        now = uptime()
+        if now - self.last_link >= 0.08:
+            if host_link.snapshot(now=now) != self.host_key:
+                self.host_key = None
+                return False
+            self.last_link = now
+        return True
+
     def ready(self):
         return (self.state == "ready" and not self.end.is_set() and uptime() - self.last < 3.0
-                and (self.mode == "standard" or uptime() - self.last_transport < 8.0))
+                and (self.mode == "standard" or uptime() - self.last_transport < 8.0)
+                and (self.mode != "chain" or self.coupling is not None and self.coupling.active())
+                and self.same_link())
 
     def identity(self):
         if self.mode == "standard":
             return True
+        if self.mode == "chain" and (not self.coupling or not self.coupling.active()):
+            return False
         try:
             if (not self.supervisor or self.supervisor.returncode is not None
                     or not self.child or not self.inode):
@@ -183,6 +223,8 @@ class Broker:
             self.reason = reason
             self.state = "stopping"
             self.relay.stop()
+            if self.coupling:
+                self.coupling.revoke()
             log("stop", mode=self.mode, reason=reason,
                 connections=self.relay.total, rejected=self.relay.rejected)
 
@@ -196,6 +238,8 @@ class Broker:
         self.nonce += 1
         self.progress, self.reason, self.phase = 0, "", ""
         self.last_transport = 0.0
+        self.host_key = host_link.snapshot() if self.watch_host else None
+        self.last_link = 0.0
         self.mark("starting")
         self.worker = asyncio.create_task(self.drive())
 
@@ -208,7 +252,7 @@ class Broker:
                     break
                 if cmd == b"cancel":
                     self.stop("cancelled")
-                elif cmd == b"connect" and self.state == "blocked":
+                elif cmd == b"connect" and self.mode != "uplink" and self.state == "blocked":
                     self.begin()
                 elif cmd != b"connect":
                     break
@@ -223,6 +267,11 @@ class Broker:
                 if self.mode != "standard" and not self.end.is_set():
                     if now - self.last > 3.0:
                         self.stop("resumed")
+                    elif not self.same_link():
+                        self.stop("host_link_lost")
+                    elif (self.mode == "chain" and self.coupling
+                          and self.coupling.confirmed.is_set() and not self.coupling.active()):
+                        self.stop("uplink_lost")
                     elif self.state in ("checking", "ready") and now - self.last_transport >= 8.0:
                         self.stop("transport_unresponsive")
                     elif self.state in ("checking", "ready") and not self.identity():
@@ -241,7 +290,7 @@ class Broker:
         def current():
             return (generation == self.nonce and not self.end.is_set() and
                     self.state == "checking" and uptime() - self.last_transport < 8.0 and
-                    uptime() - self.last < 3.0 and self.identity())
+                    uptime() - self.last < 3.0 and self.same_link() and self.identity())
 
         async def attempt(host, uri, delay):
             if delay:
@@ -302,16 +351,20 @@ class Broker:
                     return
                 msg = json.loads(data)
                 state = msg["state"]
-                if self.mode == "tor" and state == "starting" and type(msg.get("directorySeeded")) is bool:
-                    log("directory_seed", mode="tor", seeded=msg["directorySeeded"])
-                if (self.mode == "nym" and "directory" in msg
+                if ((self.mode == "chain" and msg.get("viaNym") is not True)
+                        or (self.mode != "chain" and "viaNym" in msg)):
+                    self.stop("identity")
+                    return
+                if self.transport == "tor" and state == "starting" and type(msg.get("directorySeeded")) is bool:
+                    log("directory_seed", mode=self.mode, seeded=msg["directorySeeded"])
+                if (self.transport == "nym" and "directory" in msg
                         and last_snapshot != msg["directory"]):
                     directory_progress(msg["directory"])
                     last_snapshot = msg["directory"]
                 if state == "heartbeat":
                     if (self.state not in ("ready", "checking") or type(msg.get("pid")) is not int
                             or msg["pid"] != self.child or not self.identity()
-                            or (self.mode == "tor" and (type(msg.get("progress")) is not int
+                            or (self.transport == "tor" and (type(msg.get("progress")) is not int
                                                         or msg["progress"] != 100))
                             or uptime() - self.last_transport >= 8.0):
                         self.stop("transport_unresponsive")
@@ -319,6 +372,8 @@ class Broker:
                     self.last_transport = uptime()
                     continue
                 if state in ("blocked", "stopped"):
+                    if self.transport == "nym" and "terminal" in msg:
+                        terminal_progress(self.mode, msg["terminal"])
                     # A controller announces a failure before cleaning up. Let
                     # its own orderly shutdown report the real wait status.
                     self.supervisor_stopping = True
@@ -330,13 +385,13 @@ class Broker:
                     phase = msg.get("phase")
                     allowed_phases = (("initializing", "bridge", "relay", "handshake", "directory",
                                        "consensus", "certificates", "descriptors", "circuit")
-                                      if self.mode == "tor" else ("gateway", "directory", "initializing"))
+                                      if self.transport == "tor" else ("gateway", "directory", "initializing"))
                     self.mark(state, progress=max(0, min(100, int(msg.get("progress", 0)))),
                               phase=phase if phase in allowed_phases else "")
                     continue
                 if (state != "ready" or self.state in ("ready", "checking")
                         or msg["host"] != "127.0.0.1" or msg["port"] != PORTS[self.mode]
-                        or msg["remoteDNS"] is not True or self.mode == "tor" and msg.get("onion") is not True
+                        or msg["remoteDNS"] is not True or self.transport == "tor" and msg.get("onion") is not True
                         or type(msg["pid"]) is not int or msg["pid"] < 2):
                     self.stop("identity")
                     return
@@ -364,24 +419,35 @@ class Broker:
                 self.mark("ready")
                 await self.end.wait()
                 return
+            if not self.same_link():
+                self.stop("host_link_lost")
+                return
             self.network = uplink()
-            if not self.network[2] or not (self.network[0] or self.network[1]):
+            if self.mode == "chain":
+                if self.network != ([], [], []) or [x for _, x in socket.if_nameindex()] != ["lo"]:
+                    self.stop("chain_isolation")
+                    return
+                self.coupling = Coupling(self)
+                if not await self.coupling.connect():
+                    return
+            elif not self.network[2] or not (self.network[0] or self.network[1]):
                 self.stop("network_changed")
                 return
-            exe = BASE / (self.mode + "_session.py")
-            if not exe.is_file() or (self.mode == "nym" and not (BASE / "nym-socks5-client").is_file()):
+            exe = BASE / (self.transport + "_session.py")
+            if not exe.is_file() or (self.transport == "nym" and not (BASE / "nym-socks5-client").is_file()):
                 self.stop("transport_unavailable")
                 return
             root = "/run/ynx-" + self.mode
-            options = (("--session-seconds", "3600") if self.mode == "nym"
+            options = (("--session-seconds", "3600") if self.transport == "nym"
                        else ("--bootstrap-timeout", "420", "--reuse-public-directory"))
+            role = {"chain": ("--via-nym",), "uplink": ("--chain-upstream",)}.get(self.mode, ())
             env = {"PATH": "/usr/bin:/bin", "HOME": root, "LANG": "C.UTF-8", "TMPDIR": root}
             # Only the development service manager may request aggregate counters.
-            counters = self.mode == "nym" and os.environ.get("YNX_RUNTIME_DIAGNOSTICS") == "1"
+            counters = self.transport == "nym" and os.environ.get("YNX_RUNTIME_DIAGNOSTICS") == "1"
             if counters:
                 env["YNX_RUNTIME_DIAGNOSTICS"] = "1"
             self.supervisor = await asyncio.create_subprocess_exec(
-                "/usr/bin/python3", "-I", "-B", str(exe), "--runtime-dir", root, *options,
+                "/usr/bin/python3", "-I", "-B", str(exe), *role, "--runtime-dir", root, *options,
                 env=env,
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
                 stderr=None if counters else asyncio.subprocess.DEVNULL, start_new_session=True, limit=4096)
@@ -391,6 +457,9 @@ class Broker:
             self.stop("transport_exit")
         finally:
             self.stop("transport_exit")
+            if self.coupling:
+                await self.coupling.close()
+                self.coupling = None
             # The page relay is already shut. Give a just-spawned controller
             # time to install signal handlers before requesting orderly stop.
             if monitor is not None and not self.supervisor_reported.is_set():
@@ -423,6 +492,8 @@ class Broker:
             if self.unsafe:
                 self.reason = "cleanup_unknown"
             self.mark("blocked", reason=self.reason)
+            if self.mode == "uplink":
+                self.closing.set()
             if self.unsafe:
                 # Let systemd reap the entire cgroup. A fresh activation
                 # must never inherit a child of an unconfirmed shutdown.

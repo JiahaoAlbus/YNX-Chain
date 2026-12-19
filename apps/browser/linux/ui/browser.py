@@ -21,6 +21,9 @@ BLUE = '#002FA7'
 ROUTES = {'standard': '普通', 'tor': 'Tor', 'nym': 'Nym'}
 MAX_TABS = 40
 MAX_CLOSED_TABS = 20
+PRIVATE_WAIT_NOTICE_SECONDS = 12
+PRIVATE_RESPONSE_SECONDS = {'tor': 75, 'nym': 105, 'chain': 105}
+PRIVATE_COMMIT_SECONDS = 45
 SHORTCUTS = (
     ('Ctrl+L', '地址栏 / Address'), ('Ctrl+T', '新标签 / New tab'),
     ('Ctrl+W', '关闭标签 / Close tab'), ('Ctrl+Shift+T', '重开标签 / Reopen tab'),
@@ -30,6 +33,24 @@ SHORTCUTS = (
     ('Ctrl+Alt+0', '返回模式选择页 / Mode selector'),
     ('Ctrl+Alt+1 / 2 / 3', '切换模式 / Modes'),
 )
+
+
+def chain_available(controller):
+    try:
+        return getattr(controller, 'chain_available', False) is True
+    except Exception:
+        return False
+
+
+def route_choices(controller):
+    choices = dict(ROUTES)
+    if chain_available(controller):
+        choices['chain'] = 'Nym＋Tor'
+    return choices
+
+
+def route_name(route):
+    return 'Nym＋Tor' if route == 'chain' else ROUTES.get(route, str(route))
 
 
 def connection_status(route, ready, connecting, retryable, detail=''):
@@ -42,7 +63,7 @@ def connection_status(route, ready, connecting, retryable, detail=''):
         state = '未连接 · 可重新连接'
     else:
         state = '未连接'
-    summary = ROUTES.get(route, str(route)) + ' · ' + state
+    summary = route_name(route) + ' · ' + state
     detail = str(detail or '').strip()
     if detail == summary or (route == 'standard' and ready and detail == '普通网络'):
         return summary
@@ -53,6 +74,8 @@ def friendly_error(message, subject='网页'):
     """A short explanation; the untouched underlying diagnostic stays in the tooltip."""
     text = str(message or '')
     lower = text.lower()
+    if text.startswith('私密导航'):
+        return text
     if any(word in lower for word in ('certificate', 'tls', '证书')):
         return '网站证书验证失败，已停止连接。'
     if any(word in lower for word in ('could not resolve', 'cannot resolve', 'name not resolved', 'name_not_resolved', 'host not found')):
@@ -61,6 +84,8 @@ def friendly_error(message, subject='网页'):
         return '网站响应超时，可稍后重试。'
     if any(word in lower for word in ('connection refused', 'could not connect', 'connection reset')):
         return '无法连接该网站，可检查网址或稍后重试。'
+    if 'connection terminated unexpectedly' in lower or 'connection closed unexpectedly' in lower:
+        return '网页连接意外中断，已停止本次加载；请检查连接后手动重试。Connection closed unexpectedly.'
     if 'no space left' in lower:
         return '保存位置空间不足，请选择其他位置。'
     if 'permission denied' in lower or 'read-only file system' in lower:
@@ -144,6 +169,15 @@ class PrivateNavigation:
     previous: object
     expires: float
     admitted: bool = False
+
+
+@dataclass(eq=False)
+class PrivateNavigationWait:
+    opening: PrivateNavigation
+    view: object
+    started: float
+    response_at: float | None = None
+    warned: bool = False
 
 
 def suggested_name(value):
@@ -251,6 +285,7 @@ class Tab:
     label: object
     view: object = None
     opening: PrivateNavigation | None = None
+    private_wait: PrivateNavigationWait | None = None
     url: str = ''
     title: str = '新标签页'
     draft: str = ''
@@ -283,8 +318,10 @@ class Tab:
 
 class Browser:
     def __init__(self, route, controller, Gtk, Gdk, GLib, WebKit2, Search):
-        if route not in ROUTES:
-            raise ValueError('未知浏览模式')
+        self.route_options = route_choices(controller)
+        self._changing_routes = False
+        if route not in self.route_options:
+            raise ValueError('当前未提供此浏览模式；Nym＋Tor 需要真实路由组件明确启用。')
         self.Gtk, self.Gdk, self.GLib, self.W = Gtk, Gdk, GLib, WebKit2
         self.route, self.controller = route, controller
         self.private = route != 'standard'
@@ -299,6 +336,8 @@ class Browser:
         self.destroying = False
         self.syncing = False
         self.revoking = False
+        self.user_disconnected = False
+        self.disconnect_issue = ''
         self.library = None
         self.temporary_engine = None
         self.notice_tab = None
@@ -308,7 +347,7 @@ class Browser:
         if not self.private:
             data = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share')))
             self.store = LocalStore(data / 'ynx-browser' / 'standard')
-        self.window = Gtk.Window(title='YNX 浏览器 · ' + ROUTES[route])
+        self.window = Gtk.Window(title='YNX 浏览器 · ' + route_name(route))
         screen = Gdk.Screen.get_default()
         workarea = screen.get_monitor_workarea(screen.get_primary_monitor())
         self.window.set_default_size(min(1180, max(760, workarea.width - 40)),
@@ -434,7 +473,7 @@ class Browser:
         toolbar.pack_start(self.engine, False, False, 0)
         self.mode = G.ComboBoxText()
         self.mode.get_style_context().add_class('mode-combo')
-        for key, name in ROUTES.items():
+        for key, name in self.route_options.items():
             self.mode.append(key, name)
         self.mode.set_active_id(self.route)
         self.mode.connect('changed', self._mode_change)
@@ -492,6 +531,10 @@ class Browser:
         self.download_panel.show()
 
     def _ready(self):
+        if getattr(self, 'user_disconnected', False):
+            return False
+        if self.route == 'chain' and not chain_available(self.controller):
+            return False
         try:
             return bool(self.controller.ready())
         except Exception:
@@ -600,7 +643,7 @@ class Browser:
         submit.get_style_context().add_class('home-submit')
         searchrow.pack_start(submit, False, False, 0)
         home.pack_start(searchrow, False, False, 0)
-        privacy = '临时私密浏览 · ' + ROUTES[self.route] if self.private else '普通浏览 · 独立保存书签与历史'
+        privacy = '临时私密浏览 · ' + route_name(self.route) if self.private else '普通浏览 · 独立保存书签与历史'
         privacy_label = G.Label(label=privacy)
         privacy_label.get_style_context().add_class('muted')
         home.pack_start(privacy_label, False, False, 0)
@@ -686,6 +729,9 @@ class Browser:
             return ''
         if tab.failed:
             return '此网页 · ' + friendly_error(tab.message)
+        wait = tab.private_wait
+        if wait and wait.warned and tab.opening is wait.opening and tab.view is wait.view:
+            return self._private_wait_message(wait)
         view = tab.view
         if view and (tab.opening or view.is_loading()):
             uri = tab.pending_url or view.get_uri() or ''
@@ -808,11 +854,72 @@ class Browser:
         except Exception as error:
             self._notice('无法打开：' + str(error))
 
+    def _drop_private_wait(self, tab, *, opening=None, view=None):
+        wait = tab.private_wait
+        if wait is not None and (opening is None or wait.opening is opening) and (view is None or wait.view is view):
+            tab.private_wait = None
+
+    def _start_private_wait(self, tab, view, opening):
+        if not self.private or tab not in self.tabs or tab.view is not view or tab.opening is not opening or not opening.admitted:
+            return
+        wait = tab.private_wait
+        if wait is None or wait.opening is not opening or wait.view is not view:
+            tab.private_wait = PrivateNavigationWait(opening, view, time.monotonic())
+
+    def _mark_private_response(self, tab, view, uri):
+        wait = tab.private_wait
+        if wait is None or wait.opening is not tab.opening or wait.view is not view or tab.view is not view:
+            return
+        # An iframe, prior redirect response, or an old view cannot advance the budget.
+        if not web_address(tab.pending_url) or not web_address(uri):
+            return
+        expected = urlsplit(tab.pending_url)._replace(fragment='').geturl()
+        actual = urlsplit(uri)._replace(fragment='').geturl()
+        if wait.response_at is None and same_private_target(actual, expected):
+            wait.response_at = time.monotonic()
+
+    def _private_wait_message(self, wait):
+        if wait.response_at is None:
+            return '仍在等待网站响应，可按 Esc 取消。Waiting for response.'
+        return '已收到网站响应，正在等待页面显示；可按 Esc 取消。Waiting for page.'
+
+    def _check_private_wait(self, tab, expected, now):
+        if tab not in self.tabs or tab.private_wait is not expected:
+            return
+        if (not self.private or tab.opening is not expected.opening or tab.view is not expected.view
+                or not expected.opening.admitted):
+            self._drop_private_wait(tab, opening=expected.opening, view=expected.view)
+            return
+        if not self._ready():
+            self._revoke()
+            return
+        first_limit = PRIVATE_RESPONSE_SECONDS.get(self.route, 105)
+        first_deadline = expected.started + first_limit
+        deadline = first_deadline
+        if expected.response_at is not None and expected.response_at <= first_deadline:
+            deadline = min(expected.response_at + PRIVATE_COMMIT_SECONDS, first_deadline + PRIVATE_COMMIT_SECONDS)
+        if now >= deadline:
+            # Revoke this timer's authority before WebKit can deliver cancellation callbacks.
+            tab.private_wait = None
+            tab.stopped = True
+            phase = '等待网站首响应' if expected.response_at is None else '等待页面显示'
+            message = '私密导航' + phase + '超时，已停止本次加载（Timeout）。未自动重试。'
+            if expected.opening.previous is not None and (tab.committed or tab.internal):
+                message += '上一页已保留，可按后退返回。'
+            message += '连接正常时可手动重试。'
+            self._error(tab, message, retry=tab.pending_method == 'GET')
+            return
+        if now - expected.started >= PRIVATE_WAIT_NOTICE_SECONDS:
+            expected.warned = True
+            if tab.loading_label is not None:
+                tab.loading_label.set_text(self._private_wait_message(expected))
+
     def _discard_opening(self, tab, *, revoke=False, download=False):
         opening = tab.opening
         if opening is None:
             return
         candidate = tab.view
+        self._drop_private_wait(tab, opening=opening, view=candidate)
         # Invalidate callbacks before stopping WebKit. In particular, a
         # scheduled refresh can outlive the local document's FINISHED event.
         tab.opening = None
@@ -920,8 +1027,10 @@ class Browser:
                     tab.failed = False
                     tab.home = not tab.committed and not tab.internal
                     tab.stack.set_visible_child_name('home' if tab.home else 'web')
+                    if decision.is_main_frame_main_resource():
+                        self._drop_private_wait(tab, opening=opening, view=view)
                     decision.download()
-                    if opening and tab.opening is opening:
+                    if opening and tab.opening is opening and decision.is_main_frame_main_resource():
                         self._discard_opening(tab, download=True)
                         if tab.spinner is not None:
                             tab.spinner.stop()
@@ -931,6 +1040,7 @@ class Browser:
                 tab.response_method = decision.get_request().get_http_method() or ''
                 tab.response_url = uri
                 tab.response_status = status
+                self._mark_private_response(tab, view, uri)
             decision.use()
             return True
         action = decision.get_navigation_action()
@@ -954,6 +1064,7 @@ class Browser:
                 return True
             opening.admitted = True
             tab.pending_url = uri
+            self._start_private_wait(tab, view, opening)
         if uri == 'about:blank' or uri == 'about:srcdoc':
             decision.use()
             return True
@@ -1025,6 +1136,7 @@ class Browser:
                 self._error(tab, '私密页面未得到有效响应。', retry=False)
                 return
             previous = tab.opening.previous
+            self._drop_private_wait(tab, opening=tab.opening, view=view)
             tab.opening = None
             if previous:
                 previous.destroy()
@@ -1384,8 +1496,32 @@ class Browser:
         dialog.destroy()
         self._sync()
 
+    def _refresh_route_options(self):
+        choices = route_choices(self.controller)
+        if choices == getattr(self, 'route_options', ROUTES):
+            return
+        self.route_options = choices
+        self._changing_routes = True
+        try:
+            self.mode.remove_all()
+            for key, name in choices.items():
+                self.mode.append(key, name)
+            if self.route in choices:
+                self.mode.set_active_id(self.route)
+            else:
+                self.mode.set_active(-1)
+        finally:
+            self._changing_routes = False
+
     def _mode_change(self, combo):
+        if getattr(self, '_changing_routes', False):
+            return
         mode = combo.get_active_id()
+        choices = route_choices(self.controller)
+        if mode and mode not in choices:
+            self._notice('当前未提供此模式，未启动新的连接。')
+            combo.set_active_id(self.route if self.route in choices else None)
+            return
         if mode and mode != self.route:
             try:
                 self.controller.launch(mode)
@@ -1395,28 +1531,57 @@ class Browser:
 
     def _cancel(self, *_):
         try:
-            if self._ready() or not self.controller.is_connecting():
+            if bool(self.controller.ready()) or not self.controller.is_connecting() or bool(self.controller.ready()):
                 return
         except Exception:
             return
         self._revoke()
         try:
+            # _revoke may refresh status through UI callbacks. Do not turn a
+            # just-completed connection into an implicit disconnect.
+            if bool(self.controller.ready()):
+                self._notice('连接已完成，未断开连接。当前加载已停止，可手动重试。')
+                return
             self.controller.cancel()
         except Exception as error:
             self._notice('取消失败：' + str(error))
 
+    def _disconnect(self, *_):
+        if not self.private or not self._ready():
+            return
+        # Withdraw this window's permission before stopping views or the backend.
+        self.user_disconnected = True
+        self.disconnect_issue = ''
+        self._revoke()
+        try:
+            self.controller.cancel()
+        except Exception as error:
+            self.disconnect_issue = '连接退出结果尚未确认；页面已停止联网。'
+            self._notice('页面已停止联网；断开请求失败：' + str(error))
+
     def _reconnect(self, *_):
+        if self.route not in route_choices(self.controller):
+            self._notice('当前未提供此模式，未重新启动连接。')
+            return
+        was_paused = getattr(self, 'user_disconnected', False)
         try:
             if self._ready() or not self.controller.can_retry():
                 return
             self._revoke()
-            self.controller.reconnect()
+            self.user_disconnected = False
+            self.disconnect_issue = ''
+            try:
+                self.controller.reconnect()
+            except Exception:
+                self.user_disconnected = was_paused
+                raise
         except Exception as error:
             self._notice('重连失败：' + str(error))
 
     def _poll(self):
         if self.destroying:
             return False
+        self._refresh_route_options()
         ready = self._ready()
         try:
             text = self.controller.status()
@@ -1427,19 +1592,34 @@ class Browser:
             retryable = bool(self.controller.can_retry())
         except Exception:
             connecting = retryable = False
-        summary = connection_status(self.route, ready, connecting, retryable, text)
+        offered = self.route in route_choices(self.controller)
+        paused = getattr(self, 'user_disconnected', False)
+        if not offered:
+            text = '组合模式未开放，当前页面已停止联网。'
+            retryable = False
+        elif paused:
+            waiting = '已停止此窗口联网；等待连接退出，未自动重试。'
+            retry = '已停止此窗口联网；可点击重新连接，之后手动重试网页。'
+            text = getattr(self, 'disconnect_issue', '') or (retry if retryable and not connecting else waiting)
+        summary = connection_status(self.route, ready, connecting and not paused and offered,
+                                    retryable and not connecting and offered, text)
         self.route_label.set_text(summary)
         self.route_label.set_tooltip_text(summary)
         self.mode.set_tooltip_text(summary + '\n新模式在独立环境打开')
-        self.cancel_button.set_visible(not ready and connecting)
+        self.cancel_button.set_visible(not ready and connecting and not getattr(self, 'user_disconnected', False))
         self.reconnect_button.set_visible(not ready and not connecting and retryable)
-        if not ready and self.context is not None:
+        disconnect = getattr(self, 'disconnect_button', None)
+        if disconnect is not None:
+            disconnect.set_visible(self.private and ready)
+        if not ready and (self.context is not None or any(tab.private_wait is not None for tab in self.tabs)):
             self._revoke()
         elif ready and self.context is not None:
-            # Bound only the local handoff, never the admitted TLS request.
+            now = time.monotonic()
             for tab in list(self.tabs):
-                if tab.opening and not tab.opening.admitted and time.monotonic() >= tab.opening.expires:
+                if tab.opening and not tab.opening.admitted and now >= tab.opening.expires:
                     self._error(tab, '本地导航没有启动。请手动重试。')
+                elif tab.private_wait is not None:
+                    self._check_private_wait(tab, tab.private_wait, now)
         elif ready and self.context is None:
             try:
                 self._make_context()

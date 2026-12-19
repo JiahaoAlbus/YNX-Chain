@@ -54,3 +54,4 @@ LockPersonality=yes
 TemporaryFileSystem=/run:ro
 BindReadOnlyPaths=/run/ynx-seat/display:/run/ynx-display /run/ynx-seat/focus.sock:/run/ynx-focus.sock
 BindReadOnlyPaths=/run/ynx-open-standard.sock /run/ynx-open-tor.sock /run/ynx-open-nym.sock /run/ynx-net-%i.sock
+BindReadOnlyPaths=-/run/ynx-open-chain.sock

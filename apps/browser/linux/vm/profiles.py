@@ -24,7 +24,10 @@ def initialize():
         if meta.st_uid or meta.st_gid or meta.st_mode & 0o022:
             raise RuntimeError("unexpected profile root")
         os.fchmod(parent, 0o700)
-        for mode in ("standard", "tor", "nym"):
+        modes = ["standard", "tor", "nym"]
+        if Path("/usr/lib/ynx-browser/experimental-chain").is_file():
+            modes.append("chain")
+        for mode in modes:
             account = pwd.getpwnam("ynx-" + mode)
             if account.pw_uid == 0 or account.pw_gid == 0:
                 raise RuntimeError("unexpected profile owner")

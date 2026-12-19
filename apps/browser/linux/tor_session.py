@@ -46,6 +46,10 @@ BRIDGE_LIMIT = 65536
 HOST = "127.0.0.1"
 PORT = 19051
 LISTENER = f"{HOST}:{PORT}"
+CHAIN_ROOT = Path("/run/ynx-chain")
+CHAIN_USER = "ynx-net-chain"
+CHAIN_UPSTREAM_PORT = 19052
+CHAIN_UPSTREAM = f"{HOST}:{CHAIN_UPSTREAM_PORT}"
 POLL_SECONDS = 0.5
 HEARTBEAT_SECONDS = 2.0
 CONTROL_SECONDS = 2.0
@@ -63,6 +67,7 @@ class Cancelled(Exception):
 class BridgeSelection(NamedTuple):
     method: str
     options: bytes
+    front: str | None = None
 
     def __repr__(self) -> str:
         return f"BridgeSelection(method={self.method!r}, options=<redacted>)"
@@ -151,7 +156,7 @@ def https_bridge_line(raw: str, method: str) -> str:
     return " ".join(fields)
 
 
-def bridge_settings(blob: bytes, *, public: bool, method: str = "obfs4") -> bytes:
+def parse_selection(blob: bytes, *, public: bool, method: str) -> BridgeSelection:
     def unique(pairs):
         obj = dict(pairs)
         if len(obj) != len(pairs):
@@ -182,10 +187,16 @@ def bridge_settings(blob: bytes, *, public: bool, method: str = "obfs4") -> byte
     executable = OBFS4 if method == "obfs4" else LYREBIRD
     canonical = [bridge_line(line) if method == "obfs4" else https_bridge_line(line, method) for line in lines]
     entries = " ".join(f'Bridge="{line}"' for line in canonical)
-    return f'UseBridges=1 ClientTransportPlugin="{method} exec {executable}" {entries}'.encode("ascii")
+    options = f'UseBridges=1 ClientTransportPlugin="{method} exec {executable}" {entries}'.encode("ascii")
+    front = canonical[0].split()[3].removeprefix("front=") if method == "meek_lite" else None
+    return BridgeSelection(method, options, front)
 
 
-def read_bridge_settings() -> BridgeSelection | None:
+def bridge_settings(blob: bytes, *, public: bool, method: str = "obfs4") -> bytes:
+    return parse_selection(blob, public=public, method=method).options
+
+
+def read_bridge_settings(*, chain_only: bool = False) -> BridgeSelection | None:
     """Only a missing administrator selection permits normal unbridged Tor."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
     with ExitStack() as stack:
@@ -226,13 +237,29 @@ def read_bridge_settings() -> BridgeSelection | None:
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
                     or not (public or private)):
                 raise Blocked("bridge_owner")
+            if chain_only and (name != "tor-https-bridges.json" or not public):
+                raise Blocked("chain_bridge_required")
             blob = os.read(fd, BRIDGE_LIMIT + 1)
             if len(blob) != info.st_size or os.fstat(fd).st_ctime_ns != info.st_ctime_ns:
                 raise Blocked("bridge_config")
             method = "obfs4" if name == "tor-bridges.json" else ("meek_lite" if public else "webtunnel")
-            return BridgeSelection(method, bridge_settings(blob, public=public, method=method))
+            return parse_selection(blob, public=public, method=method)
         except OSError:
             raise Blocked("bridge_input") from None
+
+
+def chain_bridge() -> BridgeSelection:
+    choice = read_bridge_settings(chain_only=True)
+    if not choice or choice.method != "meek_lite" or not choice.front:
+        raise Blocked("chain_bridge_required")
+    return choice
+
+
+def chain_target() -> tuple[str, int]:
+    """The broker must allow only this exact SOCKS5 domain CONNECT via Nym."""
+    # Lyrebird dials the front. The original URL host is inside the TLS
+    # request. Neither hostname should be resolved on this machine.
+    return chain_bridge().front, 443
 
 
 def verify_lyrebird() -> None:
@@ -325,18 +352,21 @@ def transports_reaped(deadline: float) -> bool:
     return False
 
 
-def torrc(directory: Path) -> str:
+def torrc(directory: Path, *, via_nym: bool = False) -> str:
     # The template never contains a bridge line, target, profile or shell input.
     if (not re.fullmatch(r"/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+", str(directory))
             or os.path.realpath(directory) != str(directory)
             or len(os.fsencode(directory / "control")) > 107):
         raise Blocked("runtime_path")
+    if via_nym != (directory.parent == CHAIN_ROOT):
+        raise Blocked("chain_runtime")
+    upstream = f"\nSocks5Proxy {CHAIN_UPSTREAM}" if via_nym else ""
     return f"""DataDirectory {directory}/data
 CacheDirectory {directory}/cache
 ControlSocket {directory}/control
 CookieAuthentication 1
 CookieAuthFile {directory}/cookie
-DisableNetwork 1
+DisableNetwork 1{upstream}
 RunAsDaemon 0
 ClientOnly 1
 AvoidDiskWrites 1
@@ -387,7 +417,7 @@ PUBLIC_MAX = len(PUBLIC_MAGIC) + 32 + PUBLIC_SIZES.size + sum(PUBLIC_LIMITS)
 
 def private_tmpfs(root: Path, lock: int) -> bool:
     """Require the actual systemd runtime mount, even with bind mounts."""
-    if root != Path("/run/ynx-tor") or not sys.platform.startswith("linux"):
+    if root not in (Path("/run/ynx-tor"), CHAIN_ROOT) or not sys.platform.startswith("linux"):
         return False
     try:
         info = Path(f"/proc/self/fdinfo/{lock}").read_bytes()
@@ -594,7 +624,7 @@ class PublicDirectory:
             pass
 
 
-def launch(directory: Path, *, seeded: bool = False) -> subprocess.Popen:
+def launch(directory: Path, *, seeded: bool = False, via_nym: bool = False) -> subprocess.Popen:
     try:
         binary = os.stat(TOR)
     except FileNotFoundError:
@@ -613,7 +643,7 @@ def launch(directory: Path, *, seeded: bool = False) -> subprocess.Popen:
     config = directory / "torrc"
     defaults.touch(mode=0o600, exist_ok=False)
     with config.open("x", encoding="ascii") as stream:
-        stream.write(torrc(directory))
+        stream.write(torrc(directory, via_nym=via_nym))
     return subprocess.Popen(
         [TOR, "--defaults-torrc", str(defaults), "-f", str(config),
          "--__OwningControllerProcess", str(os.getpid())],
@@ -653,6 +683,126 @@ def read_cookie(path: Path) -> bytes:
         return value
     finally:
         os.close(fd)
+
+
+def check_chain_service(root: Path, lock: int) -> None:
+    """Require the dedicated service. Never create or repair a namespace here."""
+    if root != CHAIN_ROOT or not private_tmpfs(root, lock) or os.getsid(0) != os.getpid():
+        raise Blocked("chain_runtime")
+    try:
+        # Use the local account file. An NSS lookup could itself request DNS.
+        uid, gid = os.geteuid(), os.getegid()
+        users = [row.split(":") for row in Path("/etc/passwd").read_text().splitlines()]
+        matches = [r for r in users if len(r) == 7 and (r[0] == CHAIN_USER or r[2] == str(uid))]
+        if (uid == 0 or gid == 0 or os.getuid() != uid or os.getgid() != gid
+                or len(matches) != 1 or matches[0][0] != CHAIN_USER
+                or matches[0][2:4] != [str(uid), str(gid)]):
+            raise Blocked("chain_account")
+        status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines()
+                      if ":" in line)
+        if (int(status["NoNewPrivs"]) != 1
+                or any(int(status[k], 16) for k in ("CapEff", "CapPrm", "CapInh", "CapBnd", "CapAmb"))):
+            raise Blocked("chain_isolation")
+    except (KeyError, ValueError, OSError):
+        raise Blocked("chain_isolation") from None
+
+
+def chain_sockets(rows, uid: int, *, before_launch: bool) -> tuple[int, int | None]:
+    """The private namespace starts with just the broker's Nym-only gateway."""
+    upstream = transport = None
+    for row in rows:
+        columns = row.split()
+        if not columns or columns[0] == "sl":
+            continue
+        if len(columns) < 10 or not re.fullmatch(r"0100007F:[A-F0-9]{4}", columns[1]):
+            raise Blocked("chain_isolation")
+        port = int(columns[1][-4:], 16)
+        if columns[3] != "0A":
+            # Closed loopback connections can remain in TIME_WAIT on reconnect.
+            if (not re.fullmatch(r"0100007F:[A-F0-9]{4}", columns[2])
+                    or min(port, int(columns[2][-4:], 16)) < 1024):
+                raise Blocked("chain_isolation")
+            continue
+        if (columns[7] != str(uid) or not columns[9].isdigit() or not int(columns[9])
+                or port < 1024 or port in (5353, 5355)):
+            raise Blocked("chain_isolation")
+        inode = int(columns[9])
+        if port == CHAIN_UPSTREAM_PORT:
+            if upstream is not None:
+                raise Blocked("chain_upstream")
+            upstream = inode
+        elif before_launch:
+            raise Blocked("chain_isolation")
+        elif port != PORT:
+            # One managed meek_lite method owns one dynamic local listener.
+            if transport is not None:
+                raise Blocked("chain_transport")
+            transport = inode
+    if upstream is None:
+        raise Blocked("chain_upstream")
+    return upstream, transport
+
+
+class ChainBoundary:
+    """Recheck the active parent, loopback isolation and upstream generation."""
+
+    def __init__(self, pid: int):
+        self.pid = pid
+        self.listener = None
+        self.parent_fd = None
+        self.transport = None
+
+    def check(self, *, before_launch: bool = False, ready: bool = False) -> None:
+        try:
+            if self.pid != os.getppid() or self.pid <= 1:
+                raise Blocked("owner_closed")
+            if [name for _, name in socket.if_nameindex()] != ["lo"]:
+                raise Blocked("chain_isolation")
+            # PrivateNetwork cannot isolate pathname-based resolver sockets.
+            if any(os.access(p, os.W_OK) for p in (
+                    "/run/systemd/resolve/io.systemd.Resolve", "/run/nscd/socket",
+                    "/var/run/nscd/socket", "/run/dbus/system_bus_socket", "/run/nslcd/socket",
+                    "/var/lib/sss/pipes/nss")):
+                raise Blocked("chain_isolation")
+            net = Path("/proc/net")
+            for protocol in ("udp", "udp6", "tcp6"):
+                try:
+                    with (net / protocol).open("rb") as stream:
+                        if not stream.readline() or stream.readline():
+                            raise Blocked("chain_isolation")
+                except FileNotFoundError:
+                    if not protocol.endswith("6"):
+                        raise
+            with (net / "tcp").open(encoding="ascii") as tcp:
+                inode, transport = chain_sockets(tcp, os.geteuid(), before_launch=before_launch)
+            self.check_parent(inode)
+            if ready:
+                if transport is None or self.transport not in (None, transport):
+                    raise Blocked("chain_transport")
+                self.transport = transport
+        except (OSError, ValueError):
+            raise Blocked("chain_isolation") from None
+
+    def check_parent(self, inode: int) -> None:
+        parent = Path("/proc") / str(self.pid)
+        try:
+            if (parent.stat().st_uid != os.geteuid() or self.listener not in (None, inode)
+                    or not os.path.samefile(parent / "ns/net", "/proc/self/ns/net")):
+                raise Blocked("chain_upstream")
+            wanted = f"socket:[{inode}]"
+            if self.parent_fd is None:
+                for entry in (parent / "fd").iterdir():
+                    try:
+                        if os.readlink(entry) == wanted:
+                            self.parent_fd = entry
+                            self.listener = inode
+                            break
+                    except FileNotFoundError:
+                        continue
+            if self.parent_fd is None or os.readlink(self.parent_fd) != wanted:
+                raise Blocked("chain_upstream")
+        except OSError:
+            raise Blocked("chain_upstream") from None
 
 
 def listener_inode(rows, uid: int) -> int | None:
@@ -738,14 +888,44 @@ class Control:
             result[key] = value
         return result
 
+    def check_chain_config(self, deadline: float, *, active: bool) -> None:
+        """GETCONF has a final value line instead of GETINFO's terminal OK."""
+        # Do not request the Bridge value. All compared settings are public.
+        expected = (f"250-Socks5Proxy={CHAIN_UPSTREAM}\r\n250-UseBridges={int(active)}\r\n"
+                    f"250 DisableNetwork={int(not active)}\r\n").encode("ascii")
+        def limit():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Blocked("control_timeout")
+            self.sock.settimeout(remaining)
+        try:
+            limit()
+            self.sock.sendall(b"GETCONF Socks5Proxy UseBridges DisableNetwork\r\n")
+            while expected:
+                limit()
+                part = self.sock.recv(256)
+                if not part:
+                    raise Blocked("control_closed")
+                if not expected.startswith(part):
+                    raise Blocked("chain_config")
+                expected = expected[len(part):]
+        except TimeoutError:
+            raise Blocked("control_timeout") from None
+        except OSError:
+            raise Blocked("control_closed") from None
+
     def authorize(self, pid: int, cookie: bytes, deadline: float, check,
-                  bridge_options: bytes | None = None) -> None:
+                  bridge_options: bytes | None = None, *, via_nym: bool = False) -> None:
         if self.command(b"AUTHENTICATE " + cookie.hex().encode("ascii"), deadline):
             raise Blocked("control_protocol")
         if self.command(b"GETINFO process/pid", deadline) != {"process/pid": str(pid)}:
             raise Blocked("control_identity")
         if self.command(b"TAKEOWNERSHIP", deadline):
             raise Blocked("control_protocol")
+        if via_nym:
+            if not bridge_options:
+                raise Blocked("chain_bridge_required")
+            self.check_chain_config(deadline, active=False)
         # All-or-nothing SETCONF. Neither argv nor torrc contains bridge data.
         # Never follow a rejected bridge configuration with unbridged Tor.
         command = b"SETCONF "
@@ -759,6 +939,8 @@ class Control:
             if bridge_options is not None and str(exc) == "control_rejected":
                 raise Blocked("bridge_rejected") from None
             raise
+        if via_nym:
+            self.check_chain_config(deadline, active=True)
 
 
 STATUS = ("process/pid", "net/listeners/socks", "status/bootstrap-phase", "status/circuit-established")
@@ -845,9 +1027,12 @@ def emit(state: str, pid: int | None, progress: int, **details) -> None:
 
 
 class Session:
-    def __init__(self, root: Path, timeout: int, reuse_public_directory: bool = False):
+    def __init__(self, root: Path, timeout: int, reuse_public_directory: bool = False,
+                 *, via_nym: bool = False):
         self.root = root
         self.timeout = timeout
+        self.via_nym = via_nym
+        self.chain = None
         self.reuse_public_directory = reuse_public_directory
         self.public = None
         self.cancelled = threading.Event()
@@ -862,6 +1047,8 @@ class Session:
         self.watcher.register(1, select.POLLHUP | select.POLLERR | select.POLLNVAL)
 
     def notify(self, state: str, **details) -> None:
+        if self.via_nym:
+            details["viaNym"] = True
         if state in ("starting", "bootstrapping"):
             details["phase"] = self.bootstrap.phase
         if state == "starting" and self.reuse_public_directory:
@@ -908,8 +1095,12 @@ class Session:
             self.check(until)
             check_peer(sock, self.child.pid)
             control = Control(sock)
-            control.authorize(self.child.pid, cookie, self.deadline(until),
-                              lambda: self.check(until), self.bridge_options)
+            def before_enable():
+                if self.chain:
+                    self.chain.check()
+                self.check(until)
+            control.authorize(self.child.pid, cookie, self.deadline(until), before_enable,
+                              self.bridge_options, via_nym=self.via_nym)
             return control
         except BaseException:
             sock.close()
@@ -918,13 +1109,20 @@ class Session:
     def run(self) -> None:
         until = time.monotonic() + self.timeout
         self.check(until)
+        if self.via_nym != (self.root == CHAIN_ROOT):
+            raise Blocked("chain_runtime")
         try:
             self.lock = lock_runtime(self.root)
         except OSError:
             raise Blocked("runtime_unavailable") from None
+        if self.via_nym:
+            check_chain_service(self.root, self.lock)
+            self.chain = ChainBoundary(self.parent_pid)
+            self.chain.check(before_launch=True)
+            self.check(until)
         if kernel_listener() is not None:
             raise Blocked("listener_conflict")
-        selection = read_bridge_settings()
+        selection = chain_bridge() if self.via_nym else read_bridge_settings()
         if selection is not None:
             prepare_transport(selection.method)
             self.bridge_options = selection.options
@@ -937,7 +1135,13 @@ class Session:
             self.public.install(self.directory)
         self.check(until)
         try:
-            self.child = launch(self.directory, seeded=bool(self.public and self.public.seeded))
+            seeded = bool(self.public and self.public.seeded)
+            if self.chain:
+                self.chain.check(before_launch=True)
+                self.check(until)
+                self.child = launch(self.directory, seeded=seeded, via_nym=True)
+            else:
+                self.child = launch(self.directory, seeded=seeded)
         except PermissionError:
             raise Blocked("tor_launch_denied") from None
         self.bootstrap = Bootstrap(self.child.pid, self.bridged)
@@ -948,11 +1152,16 @@ class Session:
         try:
             while True:
                 self.check(until)
-                fields = control.command(QUERY, self.deadline(until))
+                deadline = self.deadline(until)
+                if self.chain:
+                    control.check_chain_config(deadline, active=True)
+                fields = control.command(QUERY, deadline)
                 self.check(until)
                 inode = kernel_listener()
                 self.check(until)
                 transition = self.bootstrap.observe(fields, inode)
+                if self.chain:
+                    self.chain.check(ready=self.bootstrap.ready)
                 self.check(until)
                 now = time.monotonic()
                 if transition:
@@ -1034,16 +1243,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime-dir", type=Path, required=True)
     parser.add_argument("--bootstrap-timeout", type=int, default=240)
+    parser.add_argument("--via-nym", action="store_true",
+                        help="Require the dedicated isolated chain service and pinned public meek_lite")
     parser.add_argument("--reuse-public-directory", action="store_true",
                         help="Reuse verified public Tor directory material only inside this service's tmpfs")
     args = parser.parse_args()
     if not sys.platform.startswith("linux") or not 1 <= args.bootstrap_timeout <= 600:
-        emit("blocked", None, 0, reason="unsupported_runtime")
+        emit("blocked", None, 0, reason="unsupported_runtime", **({"viaNym": True} if args.via_nym else {}))
         return 1
     os.umask(0o077)
-    if stat.S_ISFIFO(os.fstat(1).st_mode):
+    mode = os.fstat(1).st_mode
+    if stat.S_ISFIFO(mode) or (args.via_nym and stat.S_ISSOCK(mode)):
         os.set_blocking(1, False)
-    session = Session(args.runtime_dir, args.bootstrap_timeout, args.reuse_public_directory)
+    session = Session(args.runtime_dir, args.bootstrap_timeout, args.reuse_public_directory, via_nym=args.via_nym)
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, lambda *_: session.cancelled.set())
     return session.supervise()

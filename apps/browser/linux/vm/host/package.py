@@ -60,7 +60,7 @@ def main():
     summary=dict(guest=version,launcher=build,form="macOS arm64 / local QEMU HVF",
                  distribution="local QA only",imageSHA256=receipt['imageSHA256'],
                  applicationDebSHA256=receipt['debSHA256'],templateSHA256=PROFILE_SHA,
-                 hostSources={x.name:digest(x) for x in [HERE/'BrowserVM.m',Path(__file__).resolve()]})
+                 hostSources={x.name:digest(x) for x in [HERE/'BrowserVM.m',HERE/'HostPulse.m',Path(__file__).resolve()]})
     (resources/'Build.json').write_text(json.dumps(summary,indent=2,sort_keys=True)+'\n')
     subprocess.run(["xcrun","clang","-arch","arm64","-O2","-Wall","-fobjc-arc","-mmacosx-version-min=14.0",
                     "-framework","Cocoa","-framework","Network",

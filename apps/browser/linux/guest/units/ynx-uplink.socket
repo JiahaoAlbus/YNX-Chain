@@ -1,0 +1,13 @@
+[Unit]
+Description=YNX Nym connection for the isolated Tor bridge
+ConditionPathExists=/usr/lib/ynx-browser/experimental-chain
+
+[Socket]
+ListenSequentialPacket=/run/ynx-uplink.sock
+SocketUser=ynx-net-chain
+SocketMode=0600
+Backlog=1
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

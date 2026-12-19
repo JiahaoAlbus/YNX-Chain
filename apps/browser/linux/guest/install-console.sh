@@ -29,7 +29,12 @@ if test -f "$root/tor-https-bridges.json"; then
 fi
 install -m 0644 "$root/guest/units/seat-autologin.conf" /etc/systemd/system/getty@tty1.service.d/ynx-seat.conf
 systemctl daemon-reload
-for route in standard tor nym; do
+routes='standard tor nym'
+if test -f "$root/experimental-chain"; then
+    systemctl enable --now ynx-uplink.socket
+    routes="$routes chain"
+fi
+for route in $routes; do
     systemctl enable --now "ynx-net@$route.socket" "ynx-open@$route.socket"
 done
 # Only the guest-specific autologin unit is configured. The current display is

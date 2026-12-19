@@ -1,0 +1,35 @@
+[Unit]
+Description=YNX dedicated Nym connection for a single bridge
+After=network.target
+Requires=ynx-uplink.socket
+ConditionPathExists=/usr/lib/ynx-browser/experimental-chain
+
+[Service]
+User=ynx-net-uplink
+Group=ynx-net-uplink
+RuntimeDirectory=ynx-uplink
+RuntimeDirectoryMode=0700
+Environment=HOME=/run/ynx-uplink
+Environment=TMPDIR=/run/ynx-uplink
+ExecStart=/usr/bin/python3 -I -B /usr/lib/ynx-browser/guest/uplink.py
+TimeoutStopSec=16
+KillMode=mixed
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+InaccessiblePaths=-/var/lib/ynx-browser-standard -/var/lib/ynx-browser-tor -/var/lib/ynx-browser-nym -/var/lib/ynx-browser-chain

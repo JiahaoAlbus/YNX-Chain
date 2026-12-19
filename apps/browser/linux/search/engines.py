@@ -92,9 +92,9 @@ def checked_url(url, route):
             or "%" in p.netloc or p.port == 0):
         raise ValueError("请核对网址，移除内嵌的账号和密码")
     host = normalize_host(p.hostname)
-    if host.endswith(".onion") and route != "tor":
+    if host.endswith(".onion") and route not in ("tor", "chain"):
         raise ValueError("此地址需要 Tor，请手动打开 Tor 窗口")
-    if route != "tor" and mentions_onion(url):
+    if route not in ("tor", "chain") and mentions_onion(url):
         raise ValueError("此地址包含 onion 名称，请在 Tor 窗口打开")
     if route != "standard":
         try:
@@ -177,7 +177,7 @@ def _evaluate(query, snapshot):
 
 class Search:
     def __init__(self, route, home=None):
-        if route not in ("standard", "tor", "nym"):
+        if route not in ("standard", "tor", "nym", "chain"):
             raise ValueError("未知网络模式")
         self.route = route
         self.root = (Path(home) if home is not None else Path.home()) / ".config" / "ynx-browser"
@@ -185,9 +185,9 @@ class Search:
         self.snapshot = self.root / "search" / "index.json"
         self.observed = self.root / "search-profile-seen"
         self._providers = dict(APPS)
-        if route == "tor":
+        if route in ("tor", "chain"):
             self._providers = {"onion": TOR_SEARCH, **self._providers}
-        self._default = {"standard": "bing", "tor": "onion", "nym": "ddg"}[route]
+        self._default = {"standard": "bing", "tor": "onion", "nym": "ddg", "chain": "onion"}[route]
         self._explicit = False
         self._invalid = False
         try:
@@ -298,7 +298,7 @@ class Search:
             return "error", "请输入有效的网址或搜索内容"
         try:
             looks_onion = mentions_onion(value)
-            if looks_onion and self.route != "tor":
+            if looks_onion and self.route not in ("tor", "chain"):
                 return "onion", "请先打开 Tor 窗口，再手动输入 onion 地址。当前未发送请求。"
             url = None
             if value.lower().startswith(("https://", "http://")):

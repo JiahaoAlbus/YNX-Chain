@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 SOURCE = Path(__file__).resolve().parents[1] / 'nym_session.py'
@@ -390,6 +391,488 @@ class ControllerControls(unittest.TestCase):
             with self.assertRaisesRegex(nym.Blocked, 'session_duration'):
                 nym.Session(root, 180, bad)
 
+
+class ChainUpstreamControls(unittest.TestCase):
+    temporary = ControllerControls.temporary
+    """DATA metadata only. No systemd authority, accepted SDK or route is created by mocks."""
+    def metadata(self):
+        uid, parent, current = 1001, 101, 202
+        def info(mode, owner=0, inode=11):
+            return SimpleNamespace(st_dev=1, st_ino=inode, st_uid=owner, st_mode=mode, st_nlink=1,
+                                   st_size=123, st_mtime_ns=1, st_ctime_ns=1)
+        regular = info(nym.stat.S_IFREG | 0o755)
+        script = info(nym.stat.S_IFREG | 0o644, inode=12)
+        pipe = info(nym.stat.S_IFIFO | 0o600, owner=uid, inode=99)
+        group = info(nym.stat.S_IFDIR | 0o755, inode=13)
+        member = info(nym.stat.S_IFREG | 0o644, inode=14)
+        def metadata(path, *args, **kwargs):
+            value = str(path)
+            if value in ['/usr/bin/python3', '/proc/101/exe']:
+                return regular
+            if value == str(nym.UPSTREAM_ENTRY):
+                return script
+            if value in [str(nym.UPSTREAM_ENTRY.parent), str(nym.UPSTREAM_ENTRY.parent.parent)]:
+                return info(nym.stat.S_IFDIR | 0o755, inode=15)
+            if value == '/sys/fs/cgroup' + nym.UPSTREAM_CGROUP:
+                return group
+            if value == '/sys/fs/cgroup' + nym.UPSTREAM_CGROUP + '/cgroup.procs':
+                return member
+            raise AssertionError('unexpected metadata access: ' + value)
+        rows = {
+            (parent, 'cmdline'): nym.UpstreamOwner.argv,
+            (parent, 'status'): b'Uid:\t1001\t1001\t1001\t1001\n',
+            (current, 'status'): b'Uid:\t1001\t1001\t1001\t1001\n',
+            (303, 'status'): b'Uid:\t1001\t1001\t1001\t1001\n',
+            (parent, 'cgroup'): ('0::' + nym.UPSTREAM_CGROUP + '\n').encode(),
+            (current, 'cgroup'): ('0::' + nym.UPSTREAM_CGROUP + '\n').encode(),
+            (parent, 'fdinfo/9'): b'flags:\t02004000\n',
+        }
+        patches = [
+            mock.patch.object(nym.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=uid)),
+            mock.patch.object(nym.os, 'getuid', return_value=uid),
+            mock.patch.object(nym.os, 'geteuid', return_value=uid),
+            mock.patch.object(nym.os, 'getppid', return_value=parent),
+            mock.patch.object(nym.os, 'getpid', return_value=current),
+            mock.patch.object(nym.os, 'getpgrp', return_value=current),
+            mock.patch.object(nym.os, 'getsid', return_value=current),
+            mock.patch.object(nym, 'private_directory'),
+            mock.patch.object(nym, 'process_birth', side_effect=lambda pid: (1, parent, 'birth') if pid == parent else (current, current, 'child')),
+            mock.patch.object(nym, 'proc_bytes', side_effect=lambda pid, leaf, maximum=65536: rows[(pid, leaf)]),
+            mock.patch.object(Path, 'stat', autospec=True, side_effect=metadata),
+            mock.patch.object(Path, 'lstat', autospec=True, side_effect=metadata),
+            mock.patch.object(Path, 'iterdir', return_value=iter([Path('/proc/101/fd/9')])),
+            mock.patch.object(nym.os, 'fstat', return_value=pipe),
+            mock.patch.object(nym.os, 'readlink', return_value='pipe:[99]'),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        return rows, regular, script, pipe, group
+
+    def test_dedicated_parent_capture_and_live_uid_check(self):
+        rows, _, _, _, _ = self.metadata()
+        owner = nym.UpstreamOwner(nym.UPSTREAM_ROOT, 101)
+        owner.require_current()
+        owner.require_child(303)
+        self.assertEqual(owner.reader_fd, '9')
+        with mock.patch.object(nym, 'process_birth', return_value=(202, 999, 'child')):
+            with self.assertRaisesRegex(nym.Blocked, 'upstream_backend_identity'):
+                owner.require_child(303)
+        rows[(303, 'status')] = b'Uid:\t1002\t1002\t1002\t1002\n'
+        with self.assertRaisesRegex(nym.Blocked, 'upstream_backend_identity'):
+            owner.require_child(303)
+
+    def test_wrong_directory_never_looks_up_accounts_or_profile(self):
+        with mock.patch.object(nym.pwd, 'getpwnam') as lookup, mock.patch.object(nym, 'file_bytes') as read:
+            with self.assertRaisesRegex(nym.Blocked, 'upstream_runtime_directory'):
+                nym.UpstreamOwner(Path('/run/ynx-nym'), 101)
+            lookup.assert_not_called()
+            read.assert_not_called()
+
+    def test_wrong_uid_and_nonpipe_fail_before_any_backend(self):
+        self.metadata()
+        with mock.patch.object(nym.os, 'geteuid', return_value=0):
+            with self.assertRaisesRegex(nym.Blocked, 'upstream_wrong_user'):
+                nym.UpstreamOwner(nym.UPSTREAM_ROOT, 101)
+        with mock.patch.object(nym.os, 'getpgrp', return_value=999):
+            with self.assertRaisesRegex(nym.Blocked, 'upstream_session_identity'):
+                nym.UpstreamOwner(nym.UPSTREAM_ROOT, 101)
+        with mock.patch.object(nym.os, 'fstat', return_value=SimpleNamespace(st_mode=nym.stat.S_IFREG, st_uid=1001)):
+            with self.assertRaisesRegex(nym.Blocked, 'upstream_parent_pipe_unconfirmed'):
+                nym.UpstreamOwner(nym.UPSTREAM_ROOT, 101)
+
+    def test_parent_birth_argv_uid_and_service_binding_remain_current(self):
+        rows, _, _, _, _ = self.metadata()
+        owner = nym.UpstreamOwner(nym.UPSTREAM_ROOT, 101)
+        for key, bad, reason in [((101, 'cmdline'), nym.UpstreamOwner.argv + b'--extra\0', 'upstream_parent_identity'),
+                                 ((101, 'status'), b'Uid:\t1002\t1002\t1002\t1002\n', 'upstream_parent_identity'),
+                                 ((101, 'cgroup'), b'0::/system.slice/other.service\n', 'upstream_service_unconfirmed')]:
+            good = rows[key]
+            rows[key] = bad
+            with self.assertRaisesRegex(nym.Blocked, reason):
+                owner.require_current()
+            rows[key] = good
+        with mock.patch.object(nym, 'process_birth', return_value=(1, 101, 'reused')):
+            with self.assertRaisesRegex(nym.Blocked, 'upstream_parent_changed'):
+                owner.require_current()
+        with mock.patch.object(nym, 'process_birth', return_value=(4, 101, 'birth')):
+            with self.assertRaisesRegex(nym.Blocked, 'upstream_parent_changed'):
+                owner.require_current()
+
+    def test_proc_permissions_reader_loss_and_mutable_unit_are_precise_failures(self):
+        _, _, _, _, group = self.metadata()
+        owner = nym.UpstreamOwner(nym.UPSTREAM_ROOT, 101)
+        with mock.patch.object(nym.os, 'readlink', side_effect=PermissionError('DATA Yama denial')):
+            with self.assertRaisesRegex(nym.Blocked, 'upstream_parent_pipe_metadata_denied'):
+                owner.require_current()
+        with mock.patch.object(nym.os, 'readlink', return_value='pipe:[100]'):
+            with self.assertRaisesRegex(nym.Blocked, 'upstream_parent_pipe_unconfirmed'):
+                owner.require_current()
+        group.st_mode |= 0o020
+        with self.assertRaisesRegex(nym.Blocked, 'upstream_service_unconfirmed'):
+            owner.require_current()
+
+    def test_chain_port_does_not_select_the_ordinary_listener(self):
+        def row(port, inode):
+            return f'0: 0100007F:{port:04X} 00000000:0000 0A 0:0 00:0 0 1001 0 {inode}'
+        self.assertEqual(nym.listener_inode([row(19052, 52), row(19053, 53)], 1001, 19053), 53)
+        self.assertIsNone(nym.listener_inode([row(19052, 52)], 1001, 19053))
+        for bad in [19054, True]:
+            with self.assertRaisesRegex(nym.Blocked, 'listener_configuration'):
+                nym.listener_inode([], 1001, bad)
+
+    def test_chain_marker_and_profile_validation_require_only_19053(self):
+        root = self.temporary()
+        profile = 'ynx-route-bundled-' + str(nym.uuid.uuid4())
+        config = config_files(root, profile)
+        with self.assertRaisesRegex(nym.Blocked, 'profile_configuration'):
+            nym.profile_config(root, profile, 19053)
+        config.write_text(config.read_text().replace('127.0.0.1:19052', '127.0.0.1:19053'))
+        self.assertEqual(nym.profile_config(root, profile, 19053), nym.digest(config.read_bytes()))
+        with self.assertRaisesRegex(nym.Blocked, 'profile_configuration'):
+            nym.profile_config(root, profile)
+        parsed = nym.Startup(selection(), nym.digest(ADDRESS.encode()), 19053)
+        parsed.line(b'YNX_CONSUMED_CONFIG anon=true credentials_enabled=false dkg_client_created=false bind=127.0.0.1:19053 packet=Mix poisson_disabled=false loop_cover_disabled=false per_hop_ms=70 send_ms=20 cover_ms=200')
+        parsed.line(b'YNX_LISTENER_CONFIG anon=true bind=127.0.0.1:19053 connection_start_surbs=20 per_request_surbs=3 packet=Mix provider_interface={"type":"Versioned","version":3} socks_protocol={"type":"Versioned","version":3}')
+        self.assertTrue(parsed.consumed and parsed.listener)
+        parsed.line(b'YNX_CONSUMED_CONFIG anon=true credentials_enabled=false dkg_client_created=false bind=127.0.0.1:19052 packet=Mix poisson_disabled=false loop_cover_disabled=false per_hop_ms=70 send_ms=20 cover_ms=200')
+        self.assertEqual(parsed.failure, 'runtime_configuration')
+
+    def test_default_session_and_chain_output_are_disjoint(self):
+        root = self.temporary()
+        ordinary = nym.Session(root, 60)
+        chained = nym.Session(nym.UPSTREAM_ROOT, 60, chain_upstream=True)
+        self.assertEqual(ordinary.port, 19052)
+        self.assertEqual(chained.port, 19053)
+        self.assertEqual(nym.PORT, 19052)
+        messages = []
+        with mock.patch.object(nym.os, 'write', side_effect=lambda fd, raw: messages.append(json.loads(raw)) or len(raw)):
+            nym.emit('ready', 303, 100, 'bootstrap_complete', port=chained.port)
+            nym.emit('heartbeat', 303, 100, 'process_listener_live', port=chained.port)
+        self.assertTrue(all(value['port'] == 19053 and value['host'] == '127.0.0.1' and value['remoteDNS'] is True for value in messages))
+        self.assertIsNone(ordinary.upstream_owner)
+
+    def test_invalid_chain_owner_stops_before_lock_supply_or_sdk(self):
+        session = nym.Session(Path('/run/ynx-nym'), 60, chain_upstream=True)
+        with mock.patch.object(nym, 'lock_runtime') as lock, mock.patch.object(nym, 'Supply') as supply, mock.patch.object(nym, 'Child') as child:
+            with self.assertRaisesRegex(nym.Blocked, 'upstream_runtime_directory'):
+                session.run()
+            lock.assert_not_called()
+            supply.assert_not_called()
+            child.assert_not_called()
+        session = nym.Session(nym.UPSTREAM_ROOT, 60)
+        with mock.patch.object(nym, 'lock_runtime') as lock:
+            with self.assertRaisesRegex(nym.Blocked, 'upstream_mode_required'):
+                session.run()
+            lock.assert_not_called()
+
+    def test_actual_run_assembly_uses_chain_port_root_and_cancels_before_sdk(self):
+        session = nym.Session(nym.UPSTREAM_ROOT, 60, chain_upstream=True)
+        session.check = mock.Mock()
+        session.planned = mock.Mock(return_value=(dict(profileID='ynx-route-bundled-DATA'), b'DATA'))
+        def prepared(*args):
+            session.selection = selection()
+            session.complete = dict(configSHA256='DATA config', addressSHA256=nym.digest(ADDRESS.encode()))
+        session.prepare_profile = mock.Mock(side_effect=prepared)
+        session.ensure_gateway = mock.Mock()
+        session.refresh_if_needed = mock.Mock()
+        session.policy = mock.Mock(return_value=([], time.monotonic() + 60, time.time() + 60))
+        with mock.patch.object(nym, 'UpstreamOwner') as parent, mock.patch.object(nym, 'lock_runtime', return_value=None), \
+             mock.patch.object(nym, 'Supply'), mock.patch.object(nym, 'kernel_listener', return_value=None) as listener, \
+             mock.patch.object(nym.tempfile, 'mkdtemp', return_value='/run/ynx-uplink/session-DATA'), \
+             mock.patch.object(nym, 'profile_config', return_value='DATA config') as profile, \
+             mock.patch.object(nym, 'Child', side_effect=nym.Cancelled) as child, mock.patch.object(nym, 'emit'):
+            with self.assertRaises(nym.Cancelled):
+                session.run()
+        parent.assert_called_once_with(nym.UPSTREAM_ROOT, session.parent_pid)
+        listener.assert_called_once_with(port=19053)
+        profile.assert_called_once_with(nym.UPSTREAM_ROOT, 'ynx-route-bundled-DATA', 19053)
+        arguments = child.call_args.args[1]
+        self.assertEqual(arguments[arguments.index('--port') + 1], '19053')
+        self.assertNotIn('19052', arguments)
+        self.assertEqual(child.call_args.args[3].port, 19053)
+        self.assertEqual(session.environment['HOME'], '/run/ynx-uplink')
+        self.assertEqual(session.environment['NYM_HOME_DIR'], '/run/ynx-uplink')
+        self.assertEqual(session.environment['TMPDIR'], '/run/ynx-uplink/session-DATA')
+        self.assertFalse(session.ready)
+
+    def test_live_parent_loss_uses_existing_cancel_and_cleanup_contract(self):
+        session = nym.Session(nym.UPSTREAM_ROOT, 60, chain_upstream=True)
+        session.upstream_owner = mock.Mock()
+        session.upstream_owner.require_current.side_effect = nym.Blocked('upstream_parent_metadata_denied')
+        with self.assertRaisesRegex(nym.Blocked, 'upstream_parent_metadata_denied'):
+            session.check(time.monotonic() + 60)
+        session.cancelled.set()
+        with self.assertRaises(nym.Cancelled):
+            session.check(time.monotonic() + 60)
+
+
+
+class TerminalControls(unittest.TestCase):
+    temporary = ControllerControls.temporary
+    child_reader = ControllerControls.child_reader
+    def process_reader(self, program, startup=False, delay=0):
+        child = self.child_reader(nym.Startup(selection(), nym.digest(ADDRESS.encode())) if startup else None)
+        child.process = subprocess.Popen([sys.executable, '-c', program], stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        def reap_and_report():
+            clean = child.stop()
+            print(json.dumps(dict(localChildPID=child.process.pid, originalWait=child.process.returncode,
+                                  stdoutEOF=child.eof[0], stderrEOF=child.eof[1], cleanupConfirmed=clean)))
+        self.addCleanup(reap_and_report)
+        for index, stream in enumerate([child.process.stdout, child.process.stderr]):
+            def drain(index=index, stream=stream):
+                if delay:
+                    time.sleep(delay)
+                child.drain(index, stream)
+            worker = threading.Thread(target=drain, daemon=True)
+            child.threads.append(worker)
+            worker.start()
+        return child
+
+    def test_terminal_waits_for_both_streams_and_maps_only_official_frame(self):
+        child = self.process_reader(
+            "import os; os.write(1, b'An error occurred: timed out while trying to establish gateway connection\\n'); "
+            "os.write(2, b'DATA unexported detail\\n'); raise SystemExit(1)", startup=True, delay=.08)
+        session = nym.Session(self.temporary(), 60)
+        session.child = child
+        session.check = mock.Mock()
+        child.process.wait(timeout=2)
+        self.assertFalse(all(child.eof))
+        code, raw = session.finish_child(child, 'runtime', time.monotonic() + 2)
+        self.assertEqual(code, 1)
+        self.assertEqual(raw, b'')
+        self.assertEqual(session.exit_reason(child, 'runtime', code), 'gateway_connection_timeout')
+        self.assertEqual(session.terminal_result, dict(phase='runtime', exit_code=1, signal=None,
+                         reaped=True, stdout_eof=True, stderr_eof=True))
+        self.assertNotIn('detail', nym.encoded(session.terminal_result).decode())
+        self.assertTrue(session.check.called)
+
+    def test_unknown_success_and_signal_exits_never_become_ready(self):
+        for program, expected, code, number in [
+                ('raise SystemExit(0)', 'backend_exited', 0, None),
+                ("print('An error occurred: timed out while trying to establish gateway connection')", 'backend_exited', 0, None),
+                ('import os,signal; os.kill(os.getpid(), signal.SIGTERM)', 'backend_signalled', None, 15),
+                ("print('An error occurred: DATA unknown failure'); raise SystemExit(2)", 'backend_exited', 2, None)]:
+            with self.subTest(expected=expected, code=code):
+                child = self.process_reader(program, startup=True)
+                session = nym.Session(self.temporary(), 60)
+                session.child = child
+                session.check = mock.Mock()
+                child.process.wait(timeout=2)
+                actual, _ = session.finish_child(child, 'runtime', time.monotonic() + 2)
+                self.assertEqual(session.exit_reason(child, 'runtime', actual), expected)
+                self.assertEqual(session.terminal_result['exit_code'], code)
+                self.assertEqual(session.terminal_result['signal'], number)
+                self.assertFalse(session.ready)
+
+    def test_cancel_prior_failure_and_incomplete_eof_are_not_reclassified(self):
+        child = self.process_reader('raise SystemExit(1)', startup=True, delay=.08)
+        child.process.wait(timeout=2)
+        session = nym.Session(self.temporary(), 60)
+        session.child = child
+        session.check = mock.Mock(side_effect=nym.Cancelled)
+        with self.assertRaises(nym.Cancelled):
+            session.finish_child(child, 'runtime', time.monotonic() + 2)
+        self.assertTrue(child.stop())
+        child.failure = 'backend_output_invalid'
+        with self.assertRaisesRegex(nym.Blocked, 'backend_output_invalid'):
+            child.reaped_output()
+        child.failure = None
+        child.eof[1] = False  # Deterministic reader-contract control, no pipe race.
+        with self.assertRaisesRegex(nym.Blocked, 'backend_output_unknown'):
+            child.reaped_output()
+        child.eof[1] = True
+        child.diagnostics.reason = 'gateway_policy_expired'
+        child.diagnostics.terminal_reason = 'gateway_connection_timeout'
+        self.assertEqual(session.exit_reason(child, 'runtime', -15), 'gateway_policy_expired')
+
+    def test_terminal_frames_do_not_accept_partial_stderr_or_dynamic_detail(self):
+        child = self.child_reader(nym.Startup(selection(), nym.digest(ADDRESS.encode())))
+        fixed = b'An error occurred: failed to establish connection to gateway: DATA not retained'
+        child.line(1, fixed, True)
+        child.line(0, fixed, False)
+        self.assertIsNone(child.diagnostics.terminal_reason)
+        child.line(0, fixed, True)
+        self.assertEqual(child.diagnostics.terminal_reason, 'gateway_connect_failed')
+        self.assertEqual(child.data, b'')
+        for raw in [b'timed out while trying to establish gateway connection',
+                    b'An error occurred: prefix timed out while trying to establish gateway connection',
+                    b'An error occurred: timed out while trying to establish gateway connection extra',
+                    b'An error occurred: DATA unknown', b'An error occurred: \xff']:
+            value = nym.Diagnostics()
+            value.terminal_line(raw)
+            self.assertIsNone(value.terminal_reason)
+        for raw, expected in [
+                (b'An error occurred: Failed to validate the loaded config', 'config_invalid'),
+                (b'An error occurred: client-core error: timed out while trying to establish gateway connection', 'gateway_connection_timeout'),
+                (b'An error occurred: client-core error: client-core error: timed out while trying to establish gateway connection', None),
+                (b'An error occurred: the client doesn\'t have any gateway set as active', 'gateway_not_active'),
+                (b'An error occurred: the current network topology seem to be insufficient to route any packets through:', 'topology_insufficient'),
+                (b'An error occurred: experienced a failure with our reply surb persistent storage: DATA', 'reply_storage_failed')]:
+            value = nym.Diagnostics()
+            value.terminal_line(raw)
+            self.assertEqual(value.terminal_reason, expected)
+            self.assertEqual(value.take(), [])
+
+    def test_actual_runtime_loop_drains_then_reports_terminal_reason(self):
+        session = nym.Session(self.temporary(), 60)
+        current = selection()
+        child = self.process_reader(
+            "import os; os.write(1, b'An error occurred: client-core error: gateway connection was abruptly closed\\n'); raise SystemExit(1)",
+            startup=True, delay=.08)
+        def adopt(*args):
+            session.child = child
+            return child
+        def prepare(*args):
+            session.selection = current
+            session.complete = dict(configSHA256='DATA', addressSHA256=nym.digest(ADDRESS.encode()))
+        session.check = mock.Mock()
+        session.planned = mock.Mock(return_value=(dict(profileID='DATA'), b'DATA'))
+        session.prepare_profile = prepare
+        session.ensure_gateway = mock.Mock()
+        session.refresh_if_needed = mock.Mock()
+        session.notify = mock.Mock()
+        session.policy = mock.Mock(return_value=([], time.monotonic() + 5, time.time() + 5))
+        child.process.wait(timeout=2)
+        with mock.patch.object(nym, 'Supply', return_value=mock.Mock()), \
+                mock.patch.object(nym, 'lock_runtime', return_value=None), \
+                mock.patch.object(nym, 'kernel_listener', return_value=None), \
+                mock.patch.object(nym, 'profile_config', return_value='DATA'), \
+                mock.patch.object(nym, 'Child', side_effect=adopt):
+            with self.assertRaisesRegex(nym.Blocked, 'gateway_connection_closed'):
+                session.run()
+        self.assertTrue(session.terminal_result['stdout_eof'])
+        self.assertTrue(session.terminal_result['stderr_eof'])
+        self.assertFalse(session.ready)
+
+    def test_failed_initialization_drains_and_keeps_unknown_without_replay(self):
+        session = nym.Session(self.temporary(), 60)
+        plan, raw = session.planned()
+        session.profile_id = plan['profileID']
+        session.supply = mock.Mock()
+        session.check = mock.Mock()
+        session.notify = mock.Mock()
+        session.policy = mock.Mock(return_value=([], time.monotonic() + 5, time.time() + 5))
+        def directory(*args):
+            session.selection = selection()
+        session.directory = directory
+        child = self.process_reader(
+            "print('An error occurred: Failed to load config for: DATA'); raise SystemExit(1)", delay=.08)
+        def adopt(*args):
+            session.child = child
+            return child
+        with mock.patch.object(nym, 'Child', side_effect=adopt):
+            with self.assertRaisesRegex(nym.Blocked, 'config_load_failed'):
+                session.prepare_profile(plan, raw, time.monotonic() + 5)
+        self.assertTrue(session.mutation_attempted)
+        self.assertTrue((session.root / 'profile-init-unknown.json').exists())
+        self.assertFalse((session.root / 'profile-complete.json').exists())
+        self.assertEqual(session.terminal_result, dict(phase='initializing', exit_code=1, signal=None,
+                         reaped=True, stdout_eof=True, stderr_eof=True))
+        fresh = nym.Session(session.root, 60)
+        fresh.profile_id = plan['profileID']
+        fresh.command = mock.Mock()
+        with self.assertRaisesRegex(nym.Blocked, 'provisioning_unknown'):
+            fresh.prepare_profile(plan, raw, time.monotonic() + 5)
+        fresh.command.assert_not_called()
+
+    def pending(self, now):
+        value = document(now)
+        value['basic']['metadata']['absolute_epoch_id'] = 1
+        value['epoch']['total_elapsed_epochs'] = 2
+        value['epoch']['current_epoch_start'] = dt.datetime.fromtimestamp(now-10, dt.timezone.utc).isoformat()
+        value['basic']['metadata']['refreshed_at'] = dt.datetime.fromtimestamp(now-20, dt.timezone.utc).strftime('%Y-%m-%d %H:%M:%S.%f +00:00:00')
+        return value
+
+    def test_only_complete_adjacent_epoch_publication_is_retryable(self):
+        now = time.time()
+        original = self.pending(now)
+        with self.assertRaisesRegex(nym.Blocked, 'directory_publication_pending'):
+            nym.Selection(nym.encoded(original), now=now)
+        boundary = copy.deepcopy(original)
+        boundary['epoch']['current_epoch_start'] = dt.datetime.fromtimestamp(now, dt.timezone.utc).isoformat()
+        with self.assertRaisesRegex(nym.Blocked, 'directory_publication_pending'):
+            nym.Selection(nym.encoded(boundary), now=now)
+        changes = []
+        value = copy.deepcopy(original)
+        value['basic']['metadata']['absolute_epoch_id'] = 0
+        changes.append((value, 'directory_epoch'))
+        value = copy.deepcopy(original)
+        value['epoch']['current_epoch_start'] = dt.datetime.fromtimestamp(now-301, dt.timezone.utc).isoformat()
+        changes.append((value, 'directory_epoch'))
+        value = copy.deepcopy(original)
+        value['basic']['metadata']['refreshed_at'] = dt.datetime.fromtimestamp(now, dt.timezone.utc).strftime('%Y-%m-%d %H:%M:%S.%f +00:00:00')
+        changes.append((value, 'directory_epoch'))
+        value = copy.deepcopy(original)
+        value['basic']['nodes']['pagination']['total'] += 1
+        changes.append((value, 'directory_incomplete'))
+        value = copy.deepcopy(original)
+        value['basic']['nodes']['data'].append(copy.deepcopy(value['basic']['nodes']['data'][0]))
+        value['basic']['nodes']['pagination']['total'] += 1
+        changes.append((value, 'directory_ambiguous'))
+        for value, reason in changes:
+            with self.subTest(reason=reason), self.assertRaisesRegex(nym.Blocked, reason):
+                nym.Selection(nym.encoded(value), now=now)
+        with self.assertRaisesRegex(nym.Blocked, 'directory_no_current_pair'):
+            nym.Selection(nym.encoded(original), dict(entrySHA256='0'*64, requesterSHA256='1'*64), now=now)
+
+    def test_publication_one_full_retry_same_budget_and_no_mutation(self):
+        session = nym.Session(self.temporary(), 60)
+        now = time.time()
+        old = nym.encoded(self.pending(now))
+        fresh = nym.encoded(document(now))
+        calls = []
+        def command(arguments, until, limit, *args, **kwargs):
+            calls.append((arguments, until, limit))
+            return ([old, fresh][len(calls)-1], 12345)
+        session.command = command
+        session.check = mock.Mock()
+        session.notify = mock.Mock()
+        # A deterministic clock advances the backoff without sleeping or extending
+        # the original deadline. Actual child output/EOF is covered separately.
+        clock = [100.0]
+        session.cancelled.wait = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+        with mock.patch.object(nym.time, 'monotonic', side_effect=lambda: clock[0]):
+            selected = session.directory(150)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][0], ['ynx-reviewed-directory'])
+        self.assertEqual(calls[1][0], ['ynx-reviewed-directory'])
+        self.assertEqual(calls[0][1], 150)
+        self.assertEqual(calls[1][1], 150)
+        self.assertEqual(calls[1][2], 16 * 1024**2 - len(old))
+        self.assertEqual(selected.parts, [nym.digest(nym.encoded(json.loads(fresh)[name])) for name in ['basic','described','epoch']])
+        session.notify.assert_called_once_with('bootstrapping', 'directory_publication_pending', 'directory')
+        self.assertFalse(session.mutation_attempted)
+
+    def test_publication_retry_exhaustion_mutation_cancel_and_transport_refusal(self):
+        old = nym.encoded(self.pending(time.time()))
+        for mutation, error, expected_calls in [(True, None, 1), (False, nym.Cancelled(), 1),
+                                                (False, nym.Blocked('bootstrap_timeout'), 1)]:
+            session = nym.Session(self.temporary(), 60)
+            session.mutation_attempted = mutation
+            session.command = mock.Mock(return_value=(old, 12345))
+            session.notify = mock.Mock()
+            session.check = mock.Mock(side_effect=error)
+            with self.assertRaises((nym.Blocked, nym.Cancelled)):
+                session.directory(time.monotonic() + 10)
+            self.assertEqual(session.command.call_count, expected_calls)
+            self.assertIsNone(session.selection)
+        session = nym.Session(self.temporary(), 60)
+        session.command = mock.Mock(side_effect=nym.Blocked('directory_connect_timeout'))
+        with self.assertRaisesRegex(nym.Blocked, 'directory_connect_timeout'):
+            session.directory(time.monotonic() + 10)
+        self.assertEqual(session.command.call_count, 1)
+        session.command = mock.Mock(return_value=(old, 12345))
+        session.notify = mock.Mock()
+        session.check = mock.Mock()
+        clock = [100.0]
+        session.cancelled.wait = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+        with mock.patch.object(nym.time, 'monotonic', side_effect=lambda: clock[0]):
+            with self.assertRaisesRegex(nym.Blocked, 'directory_publication_pending'):
+                session.directory(150)
+        self.assertEqual(session.command.call_count, 2)
+        self.assertIsNone(session.selection)
 
 if __name__ == '__main__':
     unittest.main()

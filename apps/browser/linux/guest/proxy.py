@@ -7,8 +7,9 @@ from contextlib import suppress
 
 from search.engines import normalize_host
 
-CLIENT_TIMEOUT = {"standard": 22, "tor": 65, "nym": 125}
-PORTS = {"tor": 19051, "nym": 19052}
+CLIENT_TIMEOUT = {"standard": 22, "tor": 65, "nym": 125, "chain": 125, "uplink": 125}
+# Namespace-local addresses. Uplink is a separate backend, never a window.
+PORTS = {"tor": 19051, "nym": 19052, "chain": 19051, "uplink": 19053}
 _REJECT = b"\x05\x02\x00\x01" + bytes(6)
 _OK = b"\x05\x00\x00\x01" + bytes(6)
 
@@ -32,7 +33,7 @@ async def target(reader, writer, mode):
     else:
         raise ValueError("expected remote name")
     name = normalize_host(raw)
-    if name.endswith(".onion") and mode != "tor":
+    if name.endswith(".onion") and mode not in ("tor", "chain"):
         raise ValueError("onion requires Tor")
     if mode != "standard":
         try:
@@ -92,7 +93,7 @@ async def backend(mode, name, port, current):
     if mode not in PORTS or not current():
         raise OSError("transport lost")
     name = normalize_host(name)
-    if mode != "tor" and name.endswith(".onion"):
+    if mode not in ("tor", "chain") and name.endswith(".onion"):
         raise ValueError("onion requires Tor")
     # Do not resolve, rewrite or reuse a remote destination at this layer.
     raw = name.encode("ascii")
@@ -183,9 +184,16 @@ async def transfer(reader, writer, allowed):
 
 class Relay:
     """Only the fixed Standard mode has a call site for ordinary connections."""
-    def __init__(self, mode, ready, identity):
-        if mode not in ("standard", "tor", "nym"):
+    def __init__(self, mode, ready, identity, bridge_target=None):
+        if mode not in ("standard", *PORTS):
             raise ValueError("mode")
+        if mode == "uplink":
+            if (type(bridge_target) is not tuple or len(bridge_target) != 2
+                    or bridge_target[1] != 443 or normalize_host(bridge_target[0]) != bridge_target[0]):
+                raise ValueError("pinned bridge origin required")
+        elif bridge_target is not None:
+            raise ValueError("unexpected bridge target")
+        self.bridge_target = bridge_target
         self.mode = mode
         self._ready = ready
         self._identity = identity
@@ -230,6 +238,8 @@ class Relay:
         try:
             async with asyncio.timeout(12):
                 host, port = await target(rd, wr, self.mode)
+            if self.mode == "uplink" and (host, port) != self.bridge_target:
+                raise ValueError("only the pinned bridge is supported")
             if not current():
                 return
             async with asyncio.timeout(CLIENT_TIMEOUT[self.mode]):

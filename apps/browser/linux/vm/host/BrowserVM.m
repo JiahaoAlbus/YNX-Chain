@@ -5,6 +5,7 @@
 #import <sys/file.h>
 #import <sys/stat.h>
 #import <signal.h>
+#import "HostPulse.m"
 
 static NSString *const Homebrew = @"/opt/homebrew";
 static NSString *const AppTitle = @"YNX Browser";
@@ -54,6 +55,7 @@ static BOOL privateDirectory(NSString *path) {
 @property(strong) NSPipe *replies;
 @property(strong) NSStatusItem *item;
 @property(strong) NSWindow *splash;
+@property(strong) YNXHostPulse *pulse;
 @property int gate;
 @property BOOL quitting;
 @property BOOL ready;
@@ -133,6 +135,8 @@ static BOOL privateDirectory(NSString *path) {
     self.vm.executableURL=file(binary);
     self.vm.environment=safeEnv(self.directory);
     self.vm.currentDirectoryURL=file(self.directory);
+    self.pulse=[[YNXHostPulse alloc] initAtDirectory:self.scratch];
+    if (!self.pulse) return @"无法准备网络状态通知。资料盘没有更改。";
     self.vm.arguments=@[@"-name",AppTitle,@"-machine",@"virt,accel=hvf,highmem=on",@"-cpu",@"host",
         @"-m",@"2460",@"-smp",@"3",
         @"-drive", [@"if=pflash,format=raw,readonly=on,file=" stringByAppendingString:drive(code)],
@@ -144,6 +148,9 @@ static BOOL privateDirectory(NSString *path) {
         @"-device",@"qemu-xhci,addr=0x06",@"-device",@"usb-kbd",@"-device",@"usb-tablet",
         @"-netdev",@"user,id=usernet,ipv4=on,ipv6=on",
         @"-device",@"virtio-net-pci,netdev=usernet,addr=0x04",
+        @"-device",@"virtio-serial-pci,id=ynxbus",
+        @"-chardev",[@"pipe,id=hoststate,path=" stringByAppendingString:drive(self.pulse.path)],
+        @"-device",@"virtserialport,bus=ynxbus.0,chardev=hoststate,name=org.ynx.browser.link",
         @"-display",@"cocoa,zoom-to-fit=on,show-cursor=off",
         @"-serial",@"none",@"-monitor",@"none",@"-qmp",@"stdio"];
     return nil;
@@ -189,6 +196,7 @@ static BOOL privateDirectory(NSString *path) {
 }
 - (void)ended:(NSString *)failure {
     self.active=NO;
+    [self.pulse stop];
     self.replies.fileHandleForReading.readabilityHandler=nil;
     [self.splash orderOut:nil];
     [self closeScratch];
@@ -219,6 +227,7 @@ static BOOL privateDirectory(NSString *path) {
             [weak ended:child.terminationStatus!=0 ? @"虚拟机没有正常启动或退出。请检查 QEMU、可用内存以及资料盘是否被占用。":nil];
         });
     };
+    [self.pulse start];
     if (![self.vm launchAndReturnError:nil]) [self ended:@"无法启动 QEMU，请检查本机安装。"];
 }
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)flag {

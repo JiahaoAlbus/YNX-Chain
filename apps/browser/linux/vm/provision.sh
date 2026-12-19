@@ -46,6 +46,9 @@ offline_install \
 test "$(dpkg-query -W -f='${Status}' ynx-browser-guest)" = 'install ok installed'
 dpkg --audit
 /bin/sh -ex /usr/lib/ynx-browser/guest/install-console.sh
+install -d -m 0755 /etc/ynx-browser
+install -m 0644 /dev/null /etc/ynx-browser/host-link-required
+systemctl enable ynx-host-link.service
 install -m 0755 -d /srv/ynxprofiles /etc/systemd/system/ynx-open@.service.d
 install -m 0644 profiles.py /usr/local/lib/ynx-profiles.py
 # First boot receives a dedicated, previously formatted, unprivileged data

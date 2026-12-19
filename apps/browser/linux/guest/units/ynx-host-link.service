@@ -1,0 +1,31 @@
+[Unit]
+Description=YNX VM host network change notifications
+After=systemd-udev-trigger.service
+ConditionPathExists=/etc/ynx-browser/host-link-required
+
+[Service]
+DynamicUser=yes
+RuntimeDirectory=ynx-host-link
+RuntimeDirectoryMode=0755
+UMask=0077
+StandardInput=file:/dev/virtio-ports/org.ynx.browser.link
+ExecStart=/usr/bin/python3 -I -B /usr/lib/ynx-browser/guest/host_link.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+PrivateNetwork=yes
+ProtectClock=yes
+ProtectSystem=strict
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+CapabilityBoundingSet=
+LimitCORE=0
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

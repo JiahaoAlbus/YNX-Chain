@@ -13,11 +13,23 @@ import subprocess
 import sys
 import time
 
-MODES = frozenset(("standard", "tor", "nym"))
+CHAIN_MARKER = Path("/usr/lib/ynx-browser/experimental-chain")
+
+
+def chain_enabled():
+    try:
+        info = CHAIN_MARKER.lstat()
+        return (stat.S_ISREG(info.st_mode) and not (info.st_mode & 0o022) and info.st_uid == 0
+                and info.st_size == 19 and CHAIN_MARKER.read_bytes() == b"ynx-chain-trial-v1\n")
+    except OSError:
+        return False
+
+
+MODES = frozenset(("standard", "tor", "nym")) | ({"chain"} if chain_enabled() else set())
 BIND = ("127.0.0.1", 19050)
 STALE = 4.0
 _NETNS_COOKIE = getattr(socket, "SO_NETNS_COOKIE", 71)
-LABEL = {"standard": "Standard", "tor": "Tor", "nym": "Nym"}
+LABEL = {"standard": "Standard", "tor": "Tor", "nym": "Nym", "chain": "Nym＋Tor"}
 REASON = {
     "cancelled": "已取消连接",
     "bootstrap_timeout": "连接超时，网络可能无法访问入口节点",
@@ -28,6 +40,13 @@ REASON = {
     "listener_lost": "本地连接已中断",
     "listener_changed": "本地连接已变更",
     "network_changed": "网络发生变化，请重新连接",
+    "host_link_lost": "Mac 已切换网络、进入休眠或丢失连接。网络稳定后请重新连接",
+    "chain_isolation": "组合线路未能建立独立连接环境",
+    "chain_bridge_required": "此组合需要配套的 Tor 网桥",
+    "chain_upstream": "无法确认 Tor 网桥使用的 Nym 连接",
+    "chain_config": "Tor 未采用指定的 Nym 入口",
+    "uplink_lost": "组合线路的 Nym 连接已中断，网页访问已暂停",
+    "uplink_timeout": "等待组合线路的 Nym 连接超时",
     "resumed": "设备已唤醒，请重新连接",
     "control_lost": "保护进程已退出，请重新连接",
     "expired": "连接状态已过期",
@@ -47,6 +66,8 @@ REASON = {
     "directory_connect_timeout": "连接 Nym 节点目录超时，请检查网络后重试",
     "directory_rollover": "Nym 节点即将换期，请在 5 分钟后重新连接",
     "directory_epoch": "Nym 节点列表正在更新，请稍后重试",
+    "directory_publication_pending": "Nym 正在发布新一轮节点列表，请稍后重试",
+    "directory_query_failed": "未能取得 Nym 网络信息，请重新连接",
     "directory_expired": "Nym 连接信息已过期，请重新获取",
     "directory_stale": "节点列表已过期或时钟不同步，请核对时间后重试",
     "directory_changed_during_pagination": "Nym 在加载时更新了节点列表，请重试",
@@ -63,6 +84,22 @@ REASON = {
     "gateway_tcp_failed": "连接网关失败，请稍后重试",
     "gateway_tls_timeout": "与网关建立安全连接超时，请稍后重试",
     "gateway_tls_or_wss_failed": "未能与网关建立安全连接",
+    "gateway_connection_closed": "Nym 网关关闭了连接，请重新连接",
+    "gateway_connection_timeout": "等待 Nym 网关响应超时，请稍后重试",
+    "gateway_connect_failed": "未能连接所选 Nym 网关，请重新连接",
+    "gateway_client_error": "与 Nym 网关通信失败，请重新连接",
+    "gateway_forward_failed": "Nym 网关无法转发数据，已暂停浏览",
+    "gateway_none_available": "当前未找到可用的 Nym 网关",
+    "gateway_wss_unavailable": "当前找不到支持加密连接的 Nym 网关",
+    "resolution_failed": "Nym 网络地址解析失败，请稍后重试",
+    "listener_bind_failed": "Nym 无法建立本地连接，请关闭此窗口后重试",
+    "socks_proxy_failed": "Nym 本地代理已中断，已暂停浏览",
+    "backend_output_unknown": "未能确认网络客户端的退出状态，已暂停访问",
+    "backend_unexpected_exit": "网络客户端意外退出，请重新连接",
+    "backend_io_failed": "启动网络客户端时读写失败，请确认虚拟机存储空间",
+    "topology_insufficient": "暂时找不到可用的 Nym 路线，请稍后重试",
+    "backend_signalled": "网络客户端意外终止，网页请求已暂停",
+    "backend_exited": "网络客户端提前退出，网页请求已暂停",
     "initialization_failed": "Nym 未能完成首次连接",
     "provisioning_unknown": "上次网关注册结果尚未确认，已停止重复注册",
     "proof": "线路已建立，但未能确认 HTTPS 响应",
@@ -75,6 +112,13 @@ for code in ("bridge_plugin_missing", "bridge_plugin", "bridge_supervision"):
     REASON[code] = "网桥组件不可用，请检查安装版本"
 for code in ("tor_missing", "tor_binary", "tor_launch_denied"):
     REASON[code] = "Tor 客户端无法启动，请检查安装版本"
+for code in ("config_invalid", "config_load_failed", "runtime_configuration", "runtime_policy_invalid",
+             "gateway_not_active", "gateway_key_unavailable", "gateway_details_mismatch",
+             "gateway_initialization_state", "directory_apis_empty"):
+    REASON[code] = "Nym 会话或配置不完整，已暂停连接。请关闭窗口后重试"
+for code in ("reply_storage_failed", "credential_storage_failed", "key_storage_failed",
+             "gateway_storage_failed"):
+    REASON[code] = "Nym 无法读写本次会话资料，已暂停连接"
 
 
 def uptime():
@@ -132,6 +176,8 @@ def cookie(s):
 
 
 class Controller:
+    chain_available = "chain" in MODES
+
     def __init__(self, mode):
         self.mode = mode
         self.opener = activated_socket(socket.SOCK_STREAM, frontend_path(mode))
@@ -265,7 +311,11 @@ class Controller:
             return "正在启动 " + LABEL[self.mode]
         if state == "bootstrapping":
             pct = int(self.message.get("progress", 0))
-            if self.mode == "tor":
+            if self.mode == "chain" and self.message.get("phase", "").startswith("nym_"):
+                return {"nym_gateway": "正在连接上游 Nym 网关", "nym_directory": "正在获取 Nym 目录",
+                        "nym_initializing": "正在初始化 Nym 会话", "nym_proof": "正在验证 Nym 出口"
+                        }.get(self.message["phase"], "正在启动上游 Nym")
+            if self.mode in ("tor", "chain"):
                 detail = {"initializing": "正在启动 Tor", "bridge": "正在连接 Tor 网桥",
                           "relay": "正在连接 Tor 中继", "handshake": "正在核实 Tor 连接",
                           "directory": "正在获取 Tor 目录", "consensus": "正在更新 Tor 网络信息",
@@ -278,7 +328,7 @@ class Controller:
             return LABEL[self.mode] + " · 正在验证 HTTPS 连接"
         reason = self.message.get("reason", "")
         if isinstance(reason, str) and reason.startswith("control_") and reason != "control_lost":
-            return REASON["tor_control"] if self.mode == "tor" else "连接控制已中断"
+            return REASON["tor_control"] if self.mode in ("tor", "chain") else "连接控制已中断"
         return REASON.get(reason, "连接中断，请重试")
 
     def launch(self, mode):

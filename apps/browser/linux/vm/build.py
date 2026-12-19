@@ -9,10 +9,11 @@ NYM_TEMPLATE_HASH = "e8900f20eb1c869cebd422d08846ae33cd93d052c0e10a9605c987df9fa
 FILES = (
     "guest/broker.py", "guest/proxy.py", "guest/route.py", "guest/install-console.sh",
     "guest/provision-users.sh", "guest/desktop/kiosk.sh", "guest/desktop/sway.conf", "guest/desktop/seat.py",
-    "guest/units/seat-autologin.conf", "tor_session.py", "ui/browser.py",
+    "guest/units/seat-autologin.conf", "guest/host_link.py", "guest/chain.py", "tor_session.py", "ui/browser.py",
     "search/engines.py", "search/portable-doc-search.js", "search/python-docs.json",
 )
-UNITS = ("ynx-open@.service", "ynx-open@.socket", "ynx-net@.service", "ynx-net@.socket")
+UNITS = ("ynx-open@.service", "ynx-open@.socket", "ynx-net@.service", "ynx-net@.socket",
+         "ynx-host-link.service")
 LYREBIRD = {
     "lyrebird": "7c6025f929cb747f73e561df20565b4699ac437ff5e7af0818836df3ae725936",
     "public-bridges.json": "2f7cf039710e96b70ea7d45473b905f9a6ce9a8b65e9f03e2507135ae8c75407",
@@ -90,7 +91,11 @@ def execute():
                         help="only run the UI and network boundary before native clients are built")
     parser.add_argument("--with-bridges", action="store_true")
     parser.add_argument("--https-bridge", type=Path, metavar="REVIEWED_PT_DIR")
+    parser.add_argument("--experimental-chain", action="store_true",
+                        help="include the isolated combined-mode trial with its separate Nym client")
     args = parser.parse_args()
+    if args.experimental_chain and (not args.nym_work or not args.https_bridge):
+        parser.error("combined trial requires both verified transports")
     if not re.fullmatch(r"0\.4\.3\+linux[1-9][0-9]*[.][0-9]+", args.version):
         parser.error("an explicit Linux build number is required")
     if args.ui_development == bool(args.nym_work):
@@ -120,6 +125,12 @@ def execute():
             deps.append("obfs4proxy")
         manifest = {"version": args.version, "platform": "Debian 13 arm64",
                     "tor": digest(Path("/usr/bin/tor")), "nym": None, "macOSApproval": False}
+        if args.experimental_chain:
+            for name in ("ynx-uplink.socket", "ynx-uplink.service", "ynx-net@chain.service.d/route.conf"):
+                copy(ROOT / "guest/units" / name, stage / "usr/lib/systemd/system" / name)
+            copy(ROOT / "guest/uplink.py", base / "guest/uplink.py")
+            (base / "experimental-chain").write_bytes(b"ynx-chain-trial-v1\n")
+            manifest["experimentalChain"] = "nym-to-tor-bridge"
         if args.with_bridges:
             manifest["obfs4proxy"] = digest(Path("/usr/bin/obfs4proxy"))
         if args.https_bridge:
