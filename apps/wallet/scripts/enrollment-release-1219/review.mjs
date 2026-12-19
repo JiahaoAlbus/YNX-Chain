@@ -6,7 +6,7 @@ export const issuerName='ynx-approval-issuer-p256.v2';
 const knownDebug='d4e562610ecb4e304fa00ee07e7adae7da862ce108bda7bdfe933c28831f154e'; // Lab builds
 export function target(build,signer){
   decimal(build,2100000000n);
-  check(BigInt(build)>77n,'ENROLLMENT_BUILD');
+  check(BigInt(build)>79n,'ENROLLMENT_BUILD');
   check(digest(signer)!==knownDebug,'DEBUG_SIGNER');
 }
 

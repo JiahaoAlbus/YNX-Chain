@@ -18,6 +18,31 @@ fun main() {
     denied { EnrollmentRequest.read(issuer(2), 45, signer, replaced).requireCurrent(fresh.hash) }
     val upgraded = EnrollmentRequest.read(issuer(2), 46, signer, bytes)
     check(!upgraded.current && upgraded.version == 45L && upgraded.hash == fresh.hash)
+    for (item in listOf(fresh, upgraded)) {
+        val reads = mutableListOf<String>()
+        item.compareCopy({ true }, { reads.add("original"); bytes.copyOf() },
+            { reads.add("open"); bytes.copyOf() }, { reads.add("reopen"); bytes.copyOf() })
+        check(reads == listOf("original", "open", "reopen", "original"))
+        for (other in listOf(replaced, bytes + 0, bytes.copyOf(bytes.size - 1), ByteArray(0),
+                issuer(2).request(46, signer, ByteArray(32) { 1 }),
+                issuer(2).request(45, "56".repeat(32), ByteArray(32) { 1 }))) {
+            denied { item.compareCopy({ true }, { bytes }, { other }, { bytes }) }
+            denied { item.compareCopy({ true }, { bytes }, { bytes }, { other }) }
+            denied { item.compareCopy({ true }, { other }, { other }, { other }) }
+            var n = 0
+            denied { item.compareCopy({ true }, { if (n++ == 0) bytes else other }, { bytes }, { bytes }) }
+        }
+        for (step in 1..5) {
+            var n = 0
+            denied { item.compareCopy({ ++n < step }, { bytes }, { bytes }, { bytes }) }
+        }
+        for (step in 1..4) {
+            var n = 0
+            val read = { if (++n == step) throw java.io.IOException() else bytes }
+            denied { item.compareCopy({ true }, read, read, read) }
+        }
+    }
+    println("PASS exact request copy before/after upgrade, reject changed source, file, foreground and read failures")
     check(fresh.inquiry() == upgraded.inquiry())
     check(upgraded.inquiry().contains("Build 45") && upgraded.inquiry().contains(fresh.hash))
     check(!upgraded.inquiry().contains(signer) && !upgraded.inquiry().contains("01".repeat(32)))

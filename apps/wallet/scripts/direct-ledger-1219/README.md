@@ -1,15 +1,15 @@
-# Android Wallet 76/77 · isolated HTTPS account reads and draft estimates
+# Android Wallet 78/79 · isolated HTTPS account reads and draft estimates
 
 The current read-only checks for `com.ynxweb4.wallet` require these exact pairs.
 
 | Variant | Code | Version name | Transport |
 | --- | --- | --- | --- |
-| custodyLab | 76 | `1.0.70-testnet-preview-custody-lab` | `tlsLab` |
-| deviceLab | 77 | `1.0.71-testnet-preview-device-lab` | `tlsPhoneLab` |
+| custodyLab | 78 | `1.0.72-testnet-preview-custody-lab` | `tlsLab` |
+| deviceLab | 79 | `1.0.73-testnet-preview-device-lab` | `tlsPhoneLab` |
 
 The instructions below target a disposable Android emulator. Phones require
 the [dedicated device inputs](../direct-device-1219/README.md). The current
-entry checks reject 74/75, including mixed metadata and stale bundle markers.
+entry checks reject 74/75 and 76/77, including mixed metadata and stale bundle markers.
 The [static package inventory](../wallet-scope-1219/README.md) retains the
 older pairs for inspection. No balance, nonce, height, package signature or
 successful TLS check grants approval to transact.

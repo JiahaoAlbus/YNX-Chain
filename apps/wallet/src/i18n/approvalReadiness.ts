@@ -1,14 +1,45 @@
-// Display only. None of these observations are accepted as proof of registration.
-export function explainDeviceCheck(value:unknown,zh:boolean):string {
+// Mirrors the public phone check. This is not an issuer, key or enrollment decision.
+function screenLevel(row:Record<string,unknown>,api:number,level:2|3){
+  if(api<30||row.lock==="no"||row.confirmation==="no"||row.strong==="setup"||row.strong==="missing"||
+    (level===3&&(api<31||row.strongBox==="no")))return "blocked";
+  if(row.lock!=="yes"||row.confirmation!=="yes"||row.strong!=="enrolled"||
+    (level===3&&row.strongBox!=="yes"))return "unknown";
+  return "met";
+}
+
+export function explainDeviceCheck(value:unknown,zh:boolean,
+    context:"locked"|"lab"|"firstLaunch"|"account"="account"):string {
   const pick=(a:string,b:string)=>zh?a:b;
   const unknown=pick("无法判断，请稍后复查","Unavailable. Check again later");
   if(!value||typeof value!=="object")return unknown;
   const row=value as Record<string,unknown>;
-  if(!Number.isSafeInteger(row.api))return unknown;
+  const sdk=row.api;
+  if(typeof sdk!=="number"||!Number.isSafeInteger(sdk)||sdk<1)return unknown;
   const check=(field:string,yes:string,no:string)=>row[field]==="yes"?yes:row[field]==="no"?no:unknown;
   const biometrics=row.strong==="enrolled"?pick("已设置","Set up"):
     row.strong==="setup"?pick("请在系统设置中录入","Enroll in system settings"):
     row.strong==="missing"?pick("缺少兼容传感器","No compatible sensor"):unknown;
+  const labels={
+    met:pick("初筛满足","Preliminary checks met"),
+    unknown:pick("需复查","Check again"),
+    blocked:pick("条件未满足","Requirements not met")
+  };
+  const levels=pick("二级 · ","Level 2 · ")+labels[screenLevel(row,sdk,2)]+"\n"+
+    pick("三级 · ","Level 3 · ")+labels[screenLevel(row,sdk,3)];
+  const yes=pick("可用","Available");
+  const conditions=[
+    sdk<30?pick("本机低于 Android 11，无法使用交易凭据。","Transaction credentials require Android 11 or newer."):"",
+    pick("屏幕锁 · ","Screen lock · ")+check("lock",pick("已设置","Set up"),pick("请开启屏幕锁","Set up a screen lock")),
+    pick("强生物识别 · ","Strong biometrics · ")+biometrics,
+    pick("受保护确认 · ","Protected confirmation · ")+check("confirmation",yes,pick("当前不可用，无法批准交易。需要支持受保护确认的设备。","Unavailable. Transfers require a device with protected confirmation")),
+    pick("三级保护所需 StrongBox · ","StrongBox for level 3 · ")+check("strongBox",pick("设备报告支持","Reported"),pick("当前不可用","Unavailable")),
+    pick("仅检查设备条件。不会创建密钥、登记账户或批准交易。","This check does not create keys, enroll an account or approve a transfer.")
+  ].filter(Boolean).join("\n\n");
+  // Never read or display the device's enrollment history on the lock screen.
+  if(context==="locked")return [levels,conditions,
+    pick("二级需 Android 11 及以上，三级还需 Android 12 及以上和 StrongBox。初筛不证明硬件密钥、登记或交易权限。",
+      "Level 2 requires Android 11+. Level 3 also requires Android 12+ and StrongBox. This check does not verify a hardware key, enrollment or transfer permissions.")
+  ].join("\n\n");
   const issuer=row.issuer==="present"?pick("已内置签发公钥，仍须核验设备","Issuer key included. Device proof still required"):
     row.issuer==="legacy"?pick("仅限指定设备的申请","Device-specific challenge only"):
     row.issuer==="missing"?pick("此安装包缺少签发配置，无法登记","This build has no issuer setup. Enrollment is unavailable"):
@@ -23,15 +54,9 @@ export function explainDeviceCheck(value:unknown,zh:boolean):string {
         "Enrollment minimum · Level 2 accepts TEE or StrongBox. Your challenge or account may require level 3.")
       :pick("登记等级未确定。二级可用 TEE，三级才需要 StrongBox。",
         "Enrollment level unknown. Level 2 accepts TEE. Only level 3 requires StrongBox.");
-  const api=(row.api as number)<30
-    ?pick("本机低于 Android 11，无法使用交易凭据。","Transaction credentials require Android 11 or newer.")
-    :"";
   // Instructions only. A key in the package and device capabilities are
   // insufficient to infer that there is a current enrolled account.
-  const levelPossible=row.minimum===2||
-    (row.minimum===3&&(row.api as number)>=31&&row.strongBox==="yes");
-  const inspect=hasMinimum&&levelPossible&&(row.api as number)>=30&&
-    row.lock==="yes"&&row.strong==="enrolled"&&row.confirmation==="yes";
+  const inspect=hasMinimum&&(row.minimum===2||row.minimum===3)&&screenLevel(row,sdk,row.minimum)==="met";
   const retained=row.enrollmentRecords==="present"
     ?pick("本机发现登记相关文件，内容与当前状态尚未核实。请保留数据，向原签发方核对同一原申请；不要重新申请或重置。",
       "Local enrollment files were observed. Their contents and current status are unverified. Preserve Wallet data and check the same original request with its issuer. Do not reapply or reset.")
@@ -43,23 +68,21 @@ export function explainDeviceCheck(value:unknown,zh:boolean):string {
   const next=row.issuer==="missing"
     ?pick("请使用保留原签名且含签发配置的更新包。不要卸载或清除数据。",
       "Update with a build signed by the same publisher that includes issuer configuration. Do not uninstall or clear Wallet data.")
-    :inspect?pick("进入账户页，选择“准备设备审批证明”核对原申请。登记不会批准交易。",
+    :context==="firstLaunch"&&canOfferInstallationRequest(row)
+      ?pick("如已确认签发方，可在“设备请求”中核对并保存公开申请。请勿重复申请。",
+        "Once you have verified the issuer, use “Device request” to check and save the public request. Do not reapply.")
+    :context==="account"&&inspect?pick("进入账户页，选择“准备设备审批证明”核对原申请。登记不会批准交易。",
       "In Account, open “Prepare device approval proof” to check for an existing request. Enrollment does not approve transfers."):"";
   const independent=pick("设备检查不能完成自助登记。完成设备登记仍需获授权的独立签发方、其受保护签发设备及原审批；本次检查不能批准交易。没有这些条件时，不能用软件密钥或测试凭据替代。",
     "This check cannot self-enroll the device. Device enrollment requires an authorized independent issuer, its protected signing hardware and the original approval. This check cannot approve transfers. Software keys or test credentials cannot replace them.");
-  const yes=pick("可用","Available");
   return [
     issuer,
+    levels,
     next,
+    conditions,
     retained,
     independent,
-    floor,
-    api,
-    pick("屏幕锁 · ","Screen lock · ")+check("lock",pick("已设置","Set up"),pick("请开启屏幕锁","Set up a screen lock")),
-    pick("强生物识别 · ","Strong biometrics · ")+biometrics,
-    pick("受保护确认 · ","Protected confirmation · ")+check("confirmation",yes,pick("当前不可用，无法批准交易。需要支持受保护确认的设备。","Unavailable. Transfers require a device with protected confirmation")),
-    pick("三级保护所需 StrongBox · ","StrongBox for level 3 · ")+check("strongBox",pick("设备报告支持","Reported"),pick("当前不可用","Unavailable")),
-    pick("仅检查设备条件。不会创建密钥、登记账户或批准交易。","This check does not create keys, enroll an account or approve a transfer.")
+    floor
   ].filter(Boolean).join("\n\n");
 }
 

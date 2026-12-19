@@ -7,9 +7,9 @@ import {join} from "node:path";
 import {labInputs,verifyLabEntry,verifyPhoneEntry} from "./verify.mjs";
 
 // Packaging metadata controls only. No enrollment, issuer or TLS credentials.
-const name = "1.0.70-testnet-preview-custody-lab";
+const name = "1.0.72-testnet-preview-custody-lab";
 const files = ["assets/index.android.bundle"];
-const info = "package: name='com.ynxweb4.wallet' versionCode='76' versionName='" + name +
+const info = "package: name='com.ynxweb4.wallet' versionCode='78' versionName='" + name +
   "'\nuses-permission: name='android.permission.INTERNET'";
 const manifest = [
   "E: queries (line=3)", 'A: android:name="android.intent.action.VIEW"',
@@ -24,21 +24,21 @@ const check = (entries=files, badging=info, tree=manifest, js=markers) =>
 test("require same application, installed version and embedded lab JS",()=>{
   check();
   for (const key of markers) assert.throws(()=>check(files,info,manifest,markers.filter(v=>v!==key)));
-  for (const invalid of [info.replace("76","65"),info.replace("76","43"),info.replace(".wallet'",".wallet.observer'"),
+  for (const invalid of [info.replace("78","65"),info.replace("78","43"),info.replace(".wallet'",".wallet.observer'"),
     info+"\napplication-debuggable",info.replace("INTERNET","VIBRATE")]) assert.throws(()=>check(files,invalid));
   for (const invalid of [[],[...files,...files],[...files,"assets/lab.key"]]) assert.throws(()=>check(invalid));
 });
 
 test("only the phone-specific read-only version and network contract match deviceLab",()=>{
-  const own = "1.0.71-testnet-preview-device-lab";
-  const data = info.replace(name,own).replace("versionCode='76'","versionCode='77'")+
+  const own = "1.0.73-testnet-preview-device-lab";
+  const data = info.replace(name,own).replace("versionCode='78'","versionCode='79'")+
     "\nuses-permission: name='android.permission.ACCESS_NETWORK_STATE'";
   const required = [own,"YNXApprovalInspection","YNXIsolatedLedger","tlsPhoneLab","deviceLab"];
   const phone = (meta=data,words=required,body=manifest,entries=files) =>
     verifyPhoneEntry(entries,meta,body,()=>Buffer.from(words.join("|")));
   phone();
   for(const word of required) assert.throws(()=>phone(data,required.filter(w=>w!==word)));
-  for(const stale of [info,data.replace("77","76"),data.replace(own,name),
+  for(const stale of [info,data.replace("79","78"),data.replace(own,name),
     data.replace("ACCESS_NETWORK_STATE","ACCESS_WIFI_STATE"), data+"\napplication-debuggable"])
     assert.throws(()=>phone(stale));
   assert.throws(()=>phone(data,markers));
@@ -76,32 +76,34 @@ test("the HTTPS launcher and package accept the same port range and require exte
   } finally { rmSync(scratch,{recursive:true}); }
 });
 
-test("version76 emulator and version77 phone cannot reuse a number, earlier bundle or earlier APK pair",()=>{
-  for(const stale of [info.replace("versionCode='76'","versionCode='77'"),info.replace("versionCode='76'","versionCode='62'"),
+test("version78 emulator and version79 phone cannot reuse a number, earlier bundle or earlier APK pair",()=>{
+  for(const stale of [info.replace("versionCode='78'","versionCode='79'"),info.replace("versionCode='78'","versionCode='62'"),
     info.replace(name,"1.0.56-testnet-preview-custody-lab")])assert.throws(()=>check(files,stale));
-  const own="1.0.71-testnet-preview-device-lab",words=[own,"YNXApprovalInspection","YNXIsolatedLedger","tlsPhoneLab","deviceLab"];
-  const data=info.replace(name,own).replace("versionCode='76'","versionCode='77'")+"\nuses-permission: name='android.permission.ACCESS_NETWORK_STATE'";
-  for(const stale of [data.replace("versionCode='77'","versionCode='76'"),data.replace("versionCode='77'","versionCode='63'"),data.replace(own,"1.0.57-testnet-preview-device-lab")])
+  const own="1.0.73-testnet-preview-device-lab",words=[own,"YNXApprovalInspection","YNXIsolatedLedger","tlsPhoneLab","deviceLab"];
+  const data=info.replace(name,own).replace("versionCode='78'","versionCode='79'")+"\nuses-permission: name='android.permission.ACCESS_NETWORK_STATE'";
+  for(const stale of [data.replace("versionCode='79'","versionCode='78'"),data.replace("versionCode='79'","versionCode='63'"),data.replace(own,"1.0.57-testnet-preview-device-lab")])
     assert.throws(()=>verifyPhoneEntry(files,stale,manifest,()=>Buffer.from(words.join("|"))));
 });
 
-test("76/77 reject previous APK metadata, mixed versions and stale bundle markers",()=>{
-  const phone="1.0.71-testnet-preview-device-lab";
+test("78/79 reject previous APK metadata, mixed versions and stale bundle markers",()=>{
+  const phone="1.0.73-testnet-preview-device-lab";
   const words=[phone,"YNXApprovalInspection","YNXIsolatedLedger","tlsPhoneLab","deviceLab"];
-  const current=info.replace(name,phone).replace("versionCode='76'","versionCode='77'")+"\nuses-permission: name='android.permission.ACCESS_NETWORK_STATE'";
+  const current=info.replace(name,phone).replace("versionCode='78'","versionCode='79'")+"\nuses-permission: name='android.permission.ACCESS_NETWORK_STATE'";
   for(const [verify,badging,js,code,version,oldCode,oldVersion] of [
-    [verifyLabEntry,info,markers,"76",name,"64","1.0.58-testnet-preview-custody-lab"],
-    [verifyPhoneEntry,current,words,"77",phone,"65","1.0.59-testnet-preview-device-lab"],
-    [verifyLabEntry,info,markers,"76",name,"66","1.0.60-testnet-preview-custody-lab"],
-    [verifyPhoneEntry,current,words,"77",phone,"67","1.0.61-testnet-preview-device-lab"],
-    [verifyLabEntry,info,markers,"76",name,"68","1.0.62-testnet-preview-custody-lab"],
-    [verifyPhoneEntry,current,words,"77",phone,"69","1.0.63-testnet-preview-device-lab"],
-    [verifyLabEntry,info,markers,"76",name,"70","1.0.64-testnet-preview-custody-lab"],
-    [verifyPhoneEntry,current,words,"77",phone,"71","1.0.65-testnet-preview-device-lab"],
-    [verifyLabEntry,info,markers,"76",name,"72","1.0.66-testnet-preview-custody-lab"],
-    [verifyPhoneEntry,current,words,"77",phone,"73","1.0.67-testnet-preview-device-lab"],
-    [verifyLabEntry,info,markers,"76",name,"74","1.0.68-testnet-preview-custody-lab"],
-    [verifyPhoneEntry,current,words,"77",phone,"75","1.0.69-testnet-preview-device-lab"]
+    [verifyLabEntry,info,markers,"78",name,"64","1.0.58-testnet-preview-custody-lab"],
+    [verifyPhoneEntry,current,words,"79",phone,"65","1.0.59-testnet-preview-device-lab"],
+    [verifyLabEntry,info,markers,"78",name,"66","1.0.60-testnet-preview-custody-lab"],
+    [verifyPhoneEntry,current,words,"79",phone,"67","1.0.61-testnet-preview-device-lab"],
+    [verifyLabEntry,info,markers,"78",name,"68","1.0.62-testnet-preview-custody-lab"],
+    [verifyPhoneEntry,current,words,"79",phone,"69","1.0.63-testnet-preview-device-lab"],
+    [verifyLabEntry,info,markers,"78",name,"70","1.0.64-testnet-preview-custody-lab"],
+    [verifyPhoneEntry,current,words,"79",phone,"71","1.0.65-testnet-preview-device-lab"],
+    [verifyLabEntry,info,markers,"78",name,"72","1.0.66-testnet-preview-custody-lab"],
+    [verifyPhoneEntry,current,words,"79",phone,"73","1.0.67-testnet-preview-device-lab"],
+    [verifyLabEntry,info,markers,"78",name,"74","1.0.68-testnet-preview-custody-lab"],
+    [verifyPhoneEntry,current,words,"79",phone,"75","1.0.69-testnet-preview-device-lab"],
+    [verifyLabEntry,info,markers,"78",name,"76","1.0.70-testnet-preview-custody-lab"],
+    [verifyPhoneEntry,current,words,"79",phone,"77","1.0.71-testnet-preview-device-lab"]
   ]){
     const staleCode=badging.replace("versionCode='"+code+"'","versionCode='"+oldCode+"'");
     for(const stale of [staleCode,staleCode.replace(version,oldVersion),badging.replace(version,oldVersion)]){

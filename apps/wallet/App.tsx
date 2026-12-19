@@ -1,14 +1,15 @@
 import {recoveryChoices} from "./src/i18n/recoveryChoices";
+import {recoveryScope} from "./src/i18n/recoveryScope";
 import {canOfferInstallationRequest,explainDeviceCheck,explainInstallation} from "./src/i18n/approvalReadiness";
 import {applicationId as walletApplicationId,nativeApplicationVersion,nativeBuildVersion} from "expo-application";
 import { createContext, useContext, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { NativeModules, AccessibilityInfo, ActivityIndicator, Alert, AppState, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { NativeModules, AccessibilityInfo, ActivityIndicator, Alert, AppState, Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { getRandomBytesAsync } from "expo-crypto";
 import { allowScreenCaptureAsync, preventScreenCaptureAsync } from "expo-screen-capture";
 import { StatusBar } from "expo-status-bar";
 import {labReviewCopy} from "./src/i18n/labReviewCopy";
-import {BalancePattern, EntryArtwork} from "./src/ui/WalletArtwork";
+import {EntryArtwork} from "./src/ui/WalletArtwork";
 import {ActionTouch, PageIn, ReduceMotion} from "./src/ui/WalletMotion";
 import { Wallet, UserRound, LayoutGrid, ArrowUpRight, Check, ChevronDown, Copy, Fingerprint, History, KeyRound, Languages, Lock, Plus, QrCode, ShieldCheck, Sparkles, Trash2, X,
   ChevronRight, RefreshCw, Image as PhotoIcon, ReceiptText, ListChecks, ScanLine, Download, Link2, PenLine, Settings2, FileClock, Info, ArrowDownToLine } from "lucide-react-native";
@@ -177,7 +178,8 @@ function WalletApp(){
   const [uiSize,setUISize]=useState<UISize>("standard");
   const [appearanceBusy,setAppearanceBusy]=useState(false);
   const appearanceWrite=useRef(false),appearanceRevision=useRef(0);
-  styles=createStyles(textSizeScale(uiSize));
+  const {fontScale}=useWindowDimensions();
+  styles=createStyles(textSizeScale(uiSize),fontScale);
   useEffect(()=>{let current=true;const revision=appearanceRevision.current;void loadUISize(platformSecureStorage).then(size=>{if(current&&revision===appearanceRevision.current&&!platformStorageHealth.requiresRestart)setUISize(size)}).catch(()=>{});return()=>{current=false}},[]);
   const selectUISize=async(next:UISize)=>{if(appearanceWrite.current||platformStorageHealth.requiresRestart)return;appearanceWrite.current=true;appearanceRevision.current++;setAppearanceBusy(true);try{await saveUISize(platformSecureStorage,next);if(!platformStorageHealth.requiresRestart)setUISize(next)}catch(caught){if(!platformStorageHealth.requiresRestart)setError(localizeError(locale,caught))}finally{appearanceWrite.current=false;setAppearanceBusy(false)}};
   MODAL_ANIMATION=reducedMotion?"none":"slide";
@@ -424,7 +426,7 @@ function WalletApp(){
     </View>
     {offlineQA?<View style={styles.testBanner}>
       <Info color={ACTIVE_COLORS.warning} size={16}/>
-      <Text accessibilityRole="alert" style={styles.offlineBanner}>{isolatedLab?(deviceLab?phoneLabNotice(locale):walletDashboardCopy(locale,"labStatus")):custodyPreview&&registeredNetwork()?(locale.startsWith("zh")?"登记网络 · 转账须逐笔核对与批准":"Registered network · Review each transfer on device"):custodyPreview?(locale.startsWith("zh")?"设备登记测试版 · 可查本机原交易，付款未启用":"Device setup · Local transaction lookup only. Payments disabled."):observerQA?labCopy(locale,"banner"):walletDashboardCopy(locale,"offlineWarning")}</Text>
+      <Text accessibilityRole="alert" style={styles.offlineBanner}>{isolatedLab?(walletDashboardCopy(locale,deviceLab?"phoneStatus":"labStatus")):custodyPreview&&registeredNetwork()?(locale.startsWith("zh")?"登记网络 · 转账须逐笔核对与批准":"Registered network · Review each transfer on device"):custodyPreview?(locale.startsWith("zh")?"设备登记测试版 · 可查本机原交易，付款未启用":"Device setup · Local transaction lookup only. Payments disabled."):observerQA?labCopy(locale,"banner"):walletDashboardCopy(locale,"offlineWarning")}</Text>
     </View>:null}
     {error&&manifest?<><Text style={styles.error}>{error}</Text><RecoveryRequiredNotice error={error}/></>:null}
     {notice?<Pressable accessibilityLabel="Dismiss Yank notice" onPress={()=>setNotice(null)} style={styles.notice}><Text style={styles.noticeText}>{notice===accountSavedNotice?walletDashboardCopy(locale,"accountSaved"):notice===setupInterrupted?setupCopy(locale,"interrupted"):notice}</Text><X size={16} color={ACTIVE_COLORS.blue}/></Pressable>:null}
@@ -448,51 +450,62 @@ function WalletApp(){
   </SafeAreaView></WalletRecoveryContext.Provider></WalletLocaleContext.Provider></WalletOperationsContext.Provider></ReduceMotion.Provider>;
 }
 
-function DeviceApprovalCheck({locale,firstLaunch=false}:{locale:WalletLocale;firstLaunch?:boolean}){
-  const [checking,setChecking]=useState(false);
+function DeviceApprovalCheck({locale,firstLaunch=false,locked=false,busy=false}:
+    {locale:WalletLocale;firstLaunch?:boolean;locked?:boolean;busy?:boolean}){
+  const view=useMemo(()=>({live:true,pending:false}),[locale,firstLaunch,locked,busy]);
+  const latest=useRef(view);latest.current=view;
+  const [checking,setChecking]=useState<typeof view|null>(null);
   const revision=useRef(0);
   useEffect(()=>{
+    view.live=true;
+    // A notification shade can obscure Android without backgrounding it.
+    // Invalidate only in-flight reads, not our own foreground alert buttons.
+    const blur=AppState.addEventListener("blur",()=>{if(view.pending)revision.current++});
     const sub=AppState.addEventListener("change",state=>{
-      if(state!=="active"){revision.current++;setChecking(false)}
+      if(state!=="active")revision.current++;
     });
-    return ()=>{revision.current++;sub.remove()};
-  },[]);
+    return ()=>{view.live=false;revision.current++;sub.remove();blur.remove()};
+  },[view]);
   const setup=isolatedLab?NativeModules.YNXApprovalInspection:NativeModules.YNXApprovalSetup;
   if(!custodyPreview||typeof setup?.inspectDevice!=="function")return null;
   const zh=locale.startsWith("zh");
   async function inspect(){
-    if(checking||AppState.currentState!=="active")return;
+    const live=()=>!busy&&view.live&&latest.current===view&&AppState.currentState==="active";
+    if(!live()||view.pending)return;
     const ticket=++revision.current;
-    setChecking(true);
+    const current=()=>live()&&ticket===revision.current;
+    view.pending=true;
+    setChecking(view);
     let facts:unknown;
     try{facts=await setup.inspectDevice()}catch{facts=null}
-    if(ticket!==revision.current)return;
-    setChecking(false);
-    if(AppState.currentState!=="active")return;
-    const details=explainInstallation(facts,zh);
-    const offer=!isolatedLab&&firstLaunch&&setup.available===true&&typeof setup.openRequest==="function"&&canOfferInstallationRequest(facts);
-    Alert.alert(zh?"交易审批条件":"Transfer approval requirements",explainDeviceCheck(facts,zh),
+    view.pending=false;
+    if(view.live&&latest.current===view)setChecking(null);
+    if(!current())return;
+    const details=locked?null:explainInstallation(facts,zh);
+    const offer=!locked&&!isolatedLab&&firstLaunch&&setup.available===true&&typeof setup.openRequest==="function"&&canOfferInstallationRequest(facts);
+    const context=locked?"locked":isolatedLab?"lab":firstLaunch?"firstLaunch":"account";
+    Alert.alert(zh?"交易审批条件":"Transfer approval requirements",explainDeviceCheck(facts,zh,context),
       details?[
         ...(offer?[{text:zh?"设备请求":"Device request",onPress:()=>{
-          if(ticket!==revision.current||AppState.currentState!=="active")return;
+          if(!current())return;
           void setup.openRequest().catch(()=>{
-            if(ticket===revision.current&&AppState.currentState==="active")Alert.alert(zh?"无法打开设备请求":"Device request unavailable");
+            if(current())Alert.alert(zh?"无法打开设备请求":"Device request unavailable");
           });
         }}]:[]),
         {text:zh?"核对安装信息":"Check installation",onPress:()=>{
-          if(ticket===revision.current&&AppState.currentState==="active")
+          if(current())
             Alert.alert(zh?"设备登记前核对":"Before device enrollment",details);
         }},
         {text:zh?"关闭":"Close",style:"cancel"}
       ]:undefined);
   }
-  return <SecondaryButton label={zh?"检查设备能否批准交易":"Check device for transfers"} disabled={checking} onPress={()=>void inspect()}/>;
+  return <SecondaryButton label={zh?"检查设备能否批准交易":"Check device for transfers"} disabled={busy||checking===view} onPress={()=>void inspect()}/>;
 }
 
 function EmptyWallet({locale,create,importAccount,recover,restoreLegacy,busy}:{locale:WalletLocale;create:()=>void;importAccount:()=>void;recover:()=>void;restoreLegacy:()=>void;busy:boolean}){
   return <Screen>
     <PageIn style={styles.entryContent}>
-      <EntryArtwork><KeyRound color={ACTIVE_COLORS.blue} size={36} strokeWidth={1.8}/></EntryArtwork>
+      <EntryArtwork><KeyRound color={ACTIVE_COLORS.ink} size={36} strokeWidth={1.8}/></EntryArtwork>
       <Text accessibilityRole="header" style={styles.entryTitle}>{translate(locale,"ownAccount")}</Text>
       <Text style={styles.centerText}>{yankTitle(translate(locale,"privacy"))}</Text>
       {isolatedLab?<Text style={styles.entryReminder}>{walletDashboardCopy(locale,"testKeys")}</Text>:null}
@@ -512,7 +525,7 @@ function EmptyWallet({locale,create,importAccount,recover,restoreLegacy,busy}:{l
 function Locked({locale,account,busy,unlock,recovery}:{locale:WalletLocale;account:WalletAccount;busy:boolean;unlock:()=>void;recovery:()=>void}){
   return <Screen>
     <PageIn style={styles.entryContent}>
-      <EntryArtwork><Lock color={ACTIVE_COLORS.blue} size={36} strokeWidth={1.9}/></EntryArtwork>
+      <EntryArtwork><Lock color={ACTIVE_COLORS.ink} size={36} strokeWidth={1.9}/></EntryArtwork>
       <Text style={styles.eyebrow}>{translate(locale,"walletLocked")}</Text>
       <Text accessibilityRole="header" style={styles.entryTitle}>{account.label}</Text>
       <Text style={styles.lockAddress}>{short(account.account)}</Text>
@@ -520,6 +533,7 @@ function Locked({locale,account,busy,unlock,recovery}:{locale:WalletLocale;accou
         icon={busy?<ActivityIndicator color={ACTIVE_COLORS.white} size="small"/>:<Fingerprint color={ACTIVE_COLORS.white} size={22}/>}/>
       <SecondaryButton label={translate(locale,"lostDeviceRecovery")} kind="link" onPress={recovery}/>
       <Text style={styles.recoveryHint}>{translate(locale,"recovery")}</Text>
+      <DeviceApprovalCheck locale={locale} locked busy={busy}/>
     </PageIn>
   </Screen>
 }
@@ -582,12 +596,11 @@ function Dashboard({localCode,takeCode,pickCode,clearCode,openSettings,locale,ma
       {section!=="assets"?<Text accessibilityRole="header" style={styles.dashboardTitle}>{sections.find(item=>item.id===section)!.label}</Text>:null}
       <ActionTouch accessibilityRole="button" accessibilityLabel={walletCopy(locale,"Switch Wallet account")} accessibilityState={{expanded:accountsOpen}}
         onPress={()=>setAccountsOpen(!accountsOpen)} style={styles.accountPicker} accessibilityValue={{text:selected.label+" · "+short(selected.account)}}>
-        <View style={styles.avatar}><UserRound color={ACTIVE_COLORS.blue} size={22}/></View>
-        <View style={styles.accountName}>
+        <View style={styles.accountIdentity}>
           <Text style={styles.accountLabel}>{selected.label}</Text>
-          <Text style={styles.address}>{short(selected.account)}</Text>
+          <ChevronDown color={ACTIVE_COLORS.muted} size={18} style={accountsOpen?styles.chevronOpen:undefined}/>
         </View>
-        <ChevronDown color={ACTIVE_COLORS.ink} size={20} style={accountsOpen?styles.chevronOpen:undefined}/>
+        <Text style={styles.address}>{short(selected.account)}</Text>
       </ActionTouch>
       {accountsOpen?<PageIn style={styles.accountMenu}>
         {manifest.accounts.map(item=><ActionTouch accessibilityRole="radio" accessibilityState={{checked:item.account===selected.account}}
@@ -604,11 +617,10 @@ function Dashboard({localCode,takeCode,pickCode,clearCode,openSettings,locale,ma
       </PageIn>:null}
       <PageIn page={section}>
       {section==="assets"?<>
-        <View style={styles.balanceCard}>
-          <BalancePattern/>
+        <View style={styles.balanceBlock}>
           {observerQA||isolatedLab?<LedgerObservation key={selected.account} account={selected.account} locale={locale}/>:offlineQA?<View>
             <Text style={styles.balanceLabel}>{walletDashboardCopy(locale,"balance")}</Text>
-            <Text style={styles.balance}>— <Text style={styles.assetUnit}>YNXT</Text></Text>
+            <View style={styles.balanceLine}><Text style={styles.balance}>—</Text><Text style={styles.assetUnit}>YNXT</Text></View>
             <Text style={styles.balanceMeta}>{walletDashboardCopy(locale,"offlineBalance")}</Text>
           </View>:<>
             <Text style={styles.balanceLabel}>{walletCopy(locale,"Native asset · authoritative testnet")}</Text><Text style={styles.balance}>{chainState.account?formatYNXT(locale,chainState.account.balance):"— YNXT"}</Text><Text style={styles.balanceMeta}>{chainState.phase==="loading"?walletCopy(locale,"Loading balance and nonce…"):chainState.phase==="unrecorded"?`${walletCopy(locale,"This address has no on-chain account record yet. Receive testnet YNXT to get started. Balance and nonce are not available yet.")} ${walletCopy(locale,"Sending becomes available after balance and nonce are confirmed.")}`:chainState.phase==="failed"?`${walletCopy(locale,"Balance unavailable")}: ${networkRecoveryCopy(locale,chainState.error??"")}`:`${walletCopy(locale,"Nonce {nonce}",{nonce:chainState.account?chainState.account.nonce:"—"})} · ${chainState.activityPhase==="ready"?walletCopy(locale,"{count} matching transactions in the latest 25 chain transactions",{count:chainState.activity.length}):walletCopy(locale,"Activity · unavailable")}`}</Text>
@@ -622,29 +634,29 @@ function Dashboard({localCode,takeCode,pickCode,clearCode,openSettings,locale,ma
               <Button inline label={walletDashboardCopy(locale,"receive")} icon={<QrCode color={ACTIVE_COLORS.white} size={21}/>} onPress={()=>setQR(true)}/>
             </View>
             {!selectedCode?<View style={styles.actionCell}>
-              <SecondaryButton kind="paired" icon={<ArrowUpRight color={ACTIVE_COLORS.blue} size={22}/>} label={registeredDraft?translate(locale,"send"):isolatedLab?isolatedLabCopy(locale,"review"):draftCopy(locale,"draft")} disabled={localCode==="reading"} onPress={()=>setDraft("")}/>
+              <SecondaryButton kind="paired" hint={isolatedLab?isolatedLabCopy(locale,"help"):undefined} icon={<ArrowUpRight color={ACTIVE_COLORS.ink} size={22}/>} label={registeredDraft?translate(locale,"send"):isolatedLab?isolatedLabCopy(locale,"review"):draftCopy(locale,"draft")} disabled={localCode==="reading"} onPress={()=>setDraft("")}/>
             </View>:null}
           </View>
           {selectedCode?<SelectedRecipient code={selectedCode} locale={locale} clear={clearCode} review={()=>{
             const to=takeCode(selectedCode);
             if(to!==null)setDraft(to);
           }}/>:null}
-          {registeredDraft?null:<Text style={styles.actionHint}>{isolatedLab?isolatedLabCopy(locale,"help"):draftCopy(locale,"help")}</Text>}
+          {!registeredDraft&&!isolatedLab?<Text style={styles.actionHint}>{draftCopy(locale,"help")}</Text>:null}
         </>:<View style={styles.quickRow}>
-          <Quick icon={<QrCode color={ACTIVE_COLORS.blue}/>} label={walletDashboardCopy(locale,"receive")} onPress={()=>setQR(true)}/>
-          <Quick icon={<ArrowUpRight color={ACTIVE_COLORS.blue}/>} label={translate(locale,"send")} onPress={()=>setSend(true)}/>
-          <Quick icon={<History color={ACTIVE_COLORS.blue}/>} label={translate(locale,"activity")} onPress={()=>setCenter(true)}/>
+          <Quick icon={<QrCode color={ACTIVE_COLORS.ink}/>} label={walletDashboardCopy(locale,"receive")} onPress={()=>setQR(true)}/>
+          <Quick icon={<ArrowUpRight color={ACTIVE_COLORS.ink}/>} label={translate(locale,"send")} onPress={()=>setSend(true)}/>
+          <Quick icon={<History color={ACTIVE_COLORS.ink}/>} label={translate(locale,"activity")} onPress={()=>setCenter(true)}/>
         </View>}
         <Text accessibilityRole="header" style={styles.groupTitle}>{walletDashboardCopy(locale,"toolbox")}</Text>
         {offlineQA?selectedCode?null:<>
-          <SecondaryButton kind="row" icon={<PhotoIcon color={ACTIVE_COLORS.blue} size={20}/>} label={draftCopy(locale,"image")} disabled={localCode==="reading"} onPress={pickCode}/>
+          <SecondaryButton kind="row" icon={<PhotoIcon color={ACTIVE_COLORS.ink} size={20}/>} label={draftCopy(locale,"image")} disabled={localCode==="reading"} onPress={pickCode}/>
           {localCode==="failed"?<Text accessibilityRole="alert" style={styles.error}>{draftCopy(locale,"invalidQR")}</Text>:null}
         </>:<>
-          <SecondaryButton kind="row" icon={<ScanLine color={ACTIVE_COLORS.blue} size={20}/>} label={walletDashboardCopy(locale,"scan")} onPress={openScan}/>
-          <SecondaryButton kind="row" icon={<ArrowDownToLine color={ACTIVE_COLORS.blue} size={20}/>} label={walletCopy(locale,"Test YNXT")} onPress={()=>setFaucet(true)}/>
+          <SecondaryButton kind="row" icon={<ScanLine color={ACTIVE_COLORS.ink} size={20}/>} label={walletDashboardCopy(locale,"scan")} onPress={openScan}/>
+          <SecondaryButton kind="row" icon={<ArrowDownToLine color={ACTIVE_COLORS.ink} size={20}/>} label={walletCopy(locale,"Test YNXT")} onPress={()=>setFaucet(true)}/>
         </>}
-        <SecondaryButton kind="row" icon={copied?<Check color={ACTIVE_COLORS.success} size={20}/>:<Copy color={ACTIVE_COLORS.blue} size={20}/>}
-          label={walletCopy(locale,copied?"Native ynx1 address copied":"Copy native ynx1 address")} onPress={()=>void copy()}/>
+        <SecondaryButton kind="row" icon={copied?<Check color={ACTIVE_COLORS.success} size={20}/>:<Copy color={ACTIVE_COLORS.ink} size={20}/>}
+          label={copied?walletDashboardCopy(locale,"addressCopied"):walletDashboardCopy(locale,"copyAddress")} hint={walletCopy(locale,copied?"Native ynx1 address copied":"Copy native ynx1 address")} onPress={()=>void copy()}/>
         {copyError?<Text accessibilityRole="alert" style={styles.error}>{copyError}</Text>:null}
       </>:null}
 
@@ -654,12 +666,12 @@ function Dashboard({localCode,takeCode,pickCode,clearCode,openSettings,locale,ma
           <Text accessibilityRole="header" style={styles.groupTitle}>{walletDashboardCopy(locale,"localRecords")}</Text>
           <Text style={styles.infoBody}>{walletDashboardCopy(locale,"localOnly")}</Text>
         </View>:<>
-          <SecondaryButton kind="row" icon={<History color={ACTIVE_COLORS.blue} size={20}/>} label={translate(locale,"activity")} onPress={()=>setCenter(true)}/>
-          <SecondaryButton kind="row" icon={<FileClock color={ACTIVE_COLORS.blue} size={20}/>} label={walletCopy(locale,"Review stored transfer")} onPress={()=>setSend(true)}/>
+          <SecondaryButton kind="row" icon={<History color={ACTIVE_COLORS.ink} size={20}/>} label={translate(locale,"activity")} onPress={()=>setCenter(true)}/>
+          <SecondaryButton kind="row" icon={<FileClock color={ACTIVE_COLORS.ink} size={20}/>} label={walletCopy(locale,"Review stored transfer")} onPress={()=>setSend(true)}/>
         </>}
-        <SecondaryButton kind="row" icon={<ListChecks color={ACTIVE_COLORS.blue} size={20}/>} label={walletDashboardCopy(locale,"confirmedHistory")} onPress={()=>setNativeHistory(true)}/>
-        <SecondaryButton kind="row" icon={<ReceiptText color={ACTIVE_COLORS.blue} size={20}/>} label={walletDashboardCopy(locale,"payReceipts")} onPress={()=>setPayHistory(true)}/>
-        <SecondaryButton kind="row" icon={<ShieldCheck color={ACTIVE_COLORS.blue} size={20}/>} label={translate(locale,"audit")} onPress={()=>void openAudit()}/>
+        <SecondaryButton kind="row" icon={<ListChecks color={ACTIVE_COLORS.ink} size={20}/>} label={walletDashboardCopy(locale,"confirmedHistory")} onPress={()=>setNativeHistory(true)}/>
+        <SecondaryButton kind="row" icon={<ReceiptText color={ACTIVE_COLORS.ink} size={20}/>} label={walletDashboardCopy(locale,"payReceipts")} onPress={()=>setPayHistory(true)}/>
+        <SecondaryButton kind="row" icon={<ShieldCheck color={ACTIVE_COLORS.ink} size={20}/>} label={translate(locale,"audit")} onPress={()=>void openAudit()}/>
       </>:null}
 
       {/* Preserve the live WalletConnect subscription and review modal across tab changes. */}
@@ -672,15 +684,16 @@ function Dashboard({localCode,takeCode,pickCode,clearCode,openSettings,locale,ma
       </>:null}
 
       {section==="account"?<>
-        <InfoCard title={translate(locale,"accountSafety")} body={walletCopy(locale,selected.backupConfirmed?"Offline backup confirmed. System biometrics protect unlock, authorization, recovery viewing and deletion.":"Backup is not confirmed. Do not receive assets until the recovery key is stored offline.")}/>
+        <InfoCard title={translate(locale,"accountSafety")} body={selected.backupConfirmed?recoveryScope(locale).account:walletCopy(locale,"Backup is not confirmed. Do not receive assets until the recovery key is stored offline.")}/>
+        <Text style={styles.infoBody}>{recoveryScope(locale).separate}</Text>
         <Text accessibilityRole="header" style={styles.groupTitle}>{walletDashboardCopy(locale,"manage")}</Text>
-        <SecondaryButton kind="row" icon={<PenLine color={ACTIVE_COLORS.blue} size={20}/>} label={walletCopy(locale,"Rename account")} onPress={()=>setRename(true)}/>
-        <SecondaryButton kind="row" icon={<KeyRound color={ACTIVE_COLORS.blue} size={20}/>} label={walletCopy(locale,"View offline recovery key")} onPress={()=>setRecovery(true)}/>
-        <SecondaryButton kind="row" icon={<Plus color={ACTIVE_COLORS.blue} size={20}/>} label={translate(locale,"createAnother")} onPress={create}/>
-        <SecondaryButton kind="row" icon={<ArrowDownToLine color={ACTIVE_COLORS.blue} size={20}/>} label={translate(locale,"importAnother")} onPress={add}/>
+        <SecondaryButton kind="row" icon={<PenLine color={ACTIVE_COLORS.ink} size={20}/>} label={walletCopy(locale,"Rename account")} onPress={()=>setRename(true)}/>
+        <SecondaryButton kind="row" icon={<KeyRound color={ACTIVE_COLORS.ink} size={20}/>} label={recoveryScope(locale).view} onPress={()=>setRecovery(true)}/>
+        <SecondaryButton kind="row" icon={<Plus color={ACTIVE_COLORS.ink} size={20}/>} label={translate(locale,"createAnother")} onPress={create}/>
+        <SecondaryButton kind="row" icon={<ArrowDownToLine color={ACTIVE_COLORS.ink} size={20}/>} label={translate(locale,"importAnother")} onPress={add}/>
         <Text accessibilityRole="header" style={styles.groupTitle}>{walletDashboardCopy(locale,"preferences")}</Text>
-        <SecondaryButton kind="row" icon={<Settings2 color={ACTIVE_COLORS.blue} size={20}/>} label={translate(locale,"settingsTitle")} onPress={openSettings}/>
-        <SecondaryButton kind="row" icon={<Lock color={ACTIVE_COLORS.blue} size={20}/>} label={translate(locale,"lockWallet")} onPress={lock}/>
+        <SecondaryButton kind="row" icon={<Settings2 color={ACTIVE_COLORS.ink} size={20}/>} label={translate(locale,"settingsTitle")} onPress={openSettings}/>
+        <SecondaryButton kind="row" icon={<Lock color={ACTIVE_COLORS.ink} size={20}/>} label={translate(locale,"lockWallet")} onPress={lock}/>
         <Text accessibilityRole="header" style={styles.groupTitle}>{walletDashboardCopy(locale,"device")}</Text>
         <NativeCustodyStatus locale={locale}/><DeviceApprovalCheck locale={locale}/>
         {custodyPreview?isolatedLab?<LocalDAppRecords key={selected.account} account={selected.account} locale={locale}/>:<LocalPermissions key={selected.account} account={selected.account} locale={locale}/>:null}
@@ -701,7 +714,7 @@ function Dashboard({localCode,takeCode,pickCode,clearCode,openSettings,locale,ma
         const active=id===section;
         return <ActionTouch key={id} testID={`wallet-tab-${id}`} accessibilityRole="tab" accessibilityLabel={label} accessibilityState={{selected:active}}
           onPress={()=>choose(id)} style={styles.tab}>
-          <View style={[styles.tabGlyph,active&&styles.activeTab]}>
+          <View style={styles.tabGlyph}>
             <Icon size={22} strokeWidth={active?2.3:1.9} color={active?ACTIVE_COLORS.blue:ACTIVE_COLORS.muted}/>
           </View>
           <Text style={[styles.tabText,active&&styles.activeTabText]}>{label}</Text>
@@ -974,9 +987,10 @@ function LedgerObservation({account,locale}:{account:string;locale:WalletLocale}
   return <>
     <View>
       <Text accessibilityRole="header" style={styles.balanceLabel}>{labCopy(locale,"balance")}</Text>
-      <Text selectable={amount!=null} style={[styles.balance,amount&&amount.length>14?styles.balanceLong:amount&&amount.length>9?styles.balanceMedium:null]}>
-        {amount??"—"}{amount!=null||state==="idle"?<Text style={styles.assetUnit}> YNXT</Text>:null}
-      </Text>
+      <View style={styles.balanceLine}>
+        <Text selectable={amount!=null} style={[styles.balance,amount&&amount.length>13?styles.balanceLong:amount&&amount.length>8?styles.balanceMedium:null]}>{amount??"—"}</Text>
+        {amount!=null||state==="idle"?<Text style={styles.assetUnit}>YNXT</Text>:null}
+      </View>
       {snapshot?<>
         {snapshot.absent?<Text accessibilityLiveRegion="polite" style={styles.balanceMeta}>{labCopy(locale,"absent")}</Text>:null}
         <Text style={styles.balanceFreshness}>{labFreshness(locale,sampledAt+remaining)}</Text>
@@ -1404,16 +1418,16 @@ function NativeReceiveModal({account,close}:{account:WalletAccount;close:()=>voi
   return <Modal visible transparent animationType={MODAL_ANIMATION} onRequestClose={dismiss}><Sheet title={c("Receive YNXT","接收 YNXT")} close={dismiss}>
     <PageIn style={styles.receiveContent}>
       <Text style={styles.receiveName}>{account.label}</Text>
-      <Text style={styles.receiveNetwork}>{walletDashboardCopy(locale,"testnet")} · ynx_6423-1 · YNXT</Text>
+      <Text style={styles.receiveNetwork}>{walletDashboardCopy(locale,"testnet")} · ynx_6423-1</Text>
       <View style={styles.qr}>
-        <QRCodeView value={uri} size={210} quietZone={16} getRef={value=>{qrRef.current=value}} color={ACTIVE_COLORS.ink} backgroundColor={ACTIVE_COLORS.white}/>
+        <QRCodeView value={uri} size={210} quietZone={16} getRef={value=>{qrRef.current=value}} color={ACTIVE_COLORS.qrInk} backgroundColor={ACTIVE_COLORS.white}/>
       </View>
       <Text selectable style={styles.fullAddress}>{account.account}</Text>
       <Text style={styles.receiveHint}>{walletDashboardCopy(locale,"receiptHint")}</Text>
       <Button label={c("Copy receiving address","复制收款地址")} icon={<Copy size={19} color={ACTIVE_COLORS.white}/>} disabled={busy} onPress={()=>void copy(false)}/>
       {feedback?<Text accessibilityRole="alert" style={styles.receiveFeedback}>{feedback}</Text>:null}
-      <SecondaryButton kind="row" icon={<Link2 color={ACTIVE_COLORS.blue} size={20}/>} label={c("Copy receiving link","复制收款链接")} disabled={busy} onPress={()=>void copy(true)}/>
-      {canSavePNG?<SecondaryButton kind="row" icon={<Download color={ACTIVE_COLORS.blue} size={20}/>} label={receivePNGCopy(locale,busy?"saving":"save")} disabled={busy} onPress={()=>void savePNG()}/>:null}
+      <SecondaryButton kind="row" icon={<Link2 color={ACTIVE_COLORS.ink} size={20}/>} label={c("Copy receiving link","复制收款链接")} disabled={busy} onPress={()=>void copy(true)}/>
+      {canSavePNG?<SecondaryButton kind="row" icon={<Download color={ACTIVE_COLORS.ink} size={20}/>} label={receivePNGCopy(locale,busy?"saving":"save")} disabled={busy} onPress={()=>void savePNG()}/>:null}
       <Disclosure label={walletDashboardCopy(locale,"details")}>
         <Text style={styles.infoBody}>{c("This code and link contain only your public receiving address, network and asset. They do not set an amount or authorize payment. A sender must enter an amount and review the transfer.","二维码和链接仅包含公开收款地址、网络及资产，不包含金额或付款授权。付款方仍须填写金额并核对转账。")}</Text>
       </Disclosure>
@@ -1956,7 +1970,7 @@ function capitalName(value:string){return ({"native-staking":"Native Staking","l
 function RecoverySheet({error,pending,confirmation,setConfirmation,busy,save,close}:{error:string|null;pending:{secretHex:string;label:string};confirmation:string;setConfirmation:(v:string)=>void;busy:boolean;save:()=>void;close:()=>void}){
   useEffect(()=>{void preventScreenCaptureAsync("wallet-recovery");return()=>{void allowScreenCaptureAsync("wallet-recovery")}},[]);
   const locale=useContext(WalletLocaleContext);
-  return <Sheet title={setupCopy(locale,"backupTitle")} close={close} actions={<Button label={setupCopy(locale,"save")} disabled={busy||confirmation!=="BACKED UP"} onPress={save}/>}><Text style={styles.sheetText}>{setupCopy(locale,"backupBody")}</Text><Text accessibilityLabel={yankTitle("YNX Wallet recovery key")} style={styles.recoveryKey}>{pending.secretHex}</Text><Field label={setupCopy(locale,"backupConfirm")} value={confirmation} onChangeText={setConfirmation}/>{error?<Text accessibilityRole="alert" style={styles.error}>{error}</Text>:null}</Sheet>
+  return <Sheet title={setupCopy(locale,"backupTitle")} close={close} actions={<Button label={setupCopy(locale,"save")} disabled={busy||confirmation!=="BACKED UP"} onPress={save}/>}><Text style={styles.sheetText}>{setupCopy(locale,"backupBody")}</Text><Text style={styles.sheetText}>{recoveryScope(locale).limit}</Text><Text accessibilityLabel={yankTitle("YNX Wallet recovery key")} style={styles.recoveryKey}>{pending.secretHex}</Text><Field label={setupCopy(locale,"backupConfirm")} value={confirmation} onChangeText={setConfirmation}/>{error?<Text accessibilityRole="alert" style={styles.error}>{error}</Text>:null}</Sheet>
 }
 
 function RecoveryExportModal({visible,account,close}:{visible:boolean;account:WalletAccount;close:()=>void}){
@@ -1978,8 +1992,27 @@ function RecoveryExportModal({visible,account,close}:{visible:boolean;account:Wa
     return()=>{clearTimeout(timer);view.open=false;view.lease=null;if(lease?.ownsScope())scope.cancel();if(displayLease.current===lease)displayLease.current=null;if(viewOwner.current===view){setRecovery(null);setPhase("idle")}void allowScreenCaptureAsync("wallet-recovery-export")}
   },[visible,account.account,account.accountPublicKey,scope]);
   const ready=ownsView()&&phase==="ready"&&view.lease!==null&&displayLease.current===view.lease&&view.lease.isCurrent();
-  if(visible&&ready&&recovery?.kind==="mnemonic")return <MnemonicAccountModal visible mode="backup" locale={locale} accountBinding={account.account+"|"+account.accountPublicKey} operationRevision={operations.capture()} assertCurrent={assertDisplay} backup={recovery.material} onImport={async()=>{throw Error("Wrong export mode")}} onConfirmBackup={async(_material,check)=>{check();assertDisplay()}} onClose={dismiss}/>;
-  return <Modal visible={visible} transparent animationType={MODAL_ANIMATION} onRequestClose={dismiss}><Sheet title="Offline recovery key" close={dismiss}>{phase==="authorizing"?<><ActivityIndicator color={ACTIVE_COLORS.blue}/><Text style={styles.sheetText}>Confirm strong system biometrics to decrypt this account's recovery material.</Text></>:ready&&recovery?.kind==="private-key"?<><Text style={styles.sheetText}>This view closes after 60 seconds. Write this key offline now. Clipboard export and screenshots are disabled. Product sessions, devices and approvals are not restored with it.</Text><Text accessibilityLabel={yankTitle("YNX Wallet offline recovery key")} style={styles.recoveryKey}>{recovery.secretHex}</Text><InfoCard title="Replacement-device boundary" body="Importing this key restores only the native account. Re-authorize each product device through the canonical Gateway."/></>:<><Text style={styles.error}>{error??"Recovery material is unavailable"}</Text><RecoveryRequiredNotice error={error}/><SecondaryButton label="Close recovery view" onPress={dismiss}/></>}</Sheet></Modal>}
+  if(visible&&ready&&recovery?.kind==="mnemonic")return <MnemonicAccountModal visible mode="view" locale={locale}
+    accountBinding={account.account+"|"+account.accountPublicKey} operationRevision={operations.capture()}
+    assertCurrent={assertDisplay} phrase={recovery.material.phrase} onClose={dismiss}/>;
+  const guide=recoveryScope(locale),choice=recoveryChoices(locale);
+  return <Modal visible={visible} transparent animationType="none" onRequestClose={dismiss}>
+    <Sheet title={ready&&recovery?.kind==="private-key"?choice.legacy:guide.view} close={dismiss}>
+      {phase==="authorizing"||phase==="idle"?<>
+        <ActivityIndicator color={ACTIVE_COLORS.blue}/>
+        <Text accessibilityLiveRegion="polite" style={styles.sheetText}>{guide.authenticate}</Text>
+      </>:ready&&recovery?.kind==="private-key"?<>
+        <Text style={styles.sheetText}>{guide.readOnly}</Text>
+        <Text accessible selectable={false} accessibilityLabel={choice.legacy} style={styles.recoveryKey}>{recovery.secretHex}</Text>
+        <Text style={styles.sheetText}>{choice.scope}</Text>
+      </>:<>
+        <Text accessibilityRole="alert" style={styles.error}>{error??guide.unavailable}</Text>
+        <RecoveryRequiredNotice error={error}/>
+        <SecondaryButton label={translate(locale,"close")} onPress={dismiss}/>
+      </>}
+    </Sheet>
+  </Modal>
+}
 
 function RenameModal({visible,account,close,renamed}:{visible:boolean;account:WalletAccount;close:()=>void;renamed:(manifest:WalletManifest)=>void}){const[label,setLabel]=useState(account.label),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null);useEffect(()=>{if(visible){setLabel(account.label);setError(null)}},[visible,account.label]);const save=async()=>{setBusy(true);setError(null);try{renamed(await repository.renameAccount(account.account,label.trim()))}catch(caught){setError(message(caught))}finally{setBusy(false)}};return <Modal visible={visible} transparent animationType={MODAL_ANIMATION} onRequestClose={close}><Sheet title="Rename account" close={close}><Text style={styles.sheetText}>The label is local metadata. It never changes the ynx1 address, public key, chain history or product authorization binding.</Text><Field label="Account label" value={label} onChangeText={setLabel}/>{error?<Text style={styles.error}>{error}</Text>:null}<Button label={busy?"Saving local label…":"Save account label"} disabled={busy||label.trim()===account.label||label.trim().length<1||label.trim().length>40} onPress={()=>void save()}/></Sheet></Modal>}
 
@@ -2195,12 +2228,12 @@ function Button({label,onPress,disabled=false,icon,inline=false}:ButtonProps&{in
   </ActionTouch>
 }
 
-function SecondaryButton({label,onPress,disabled=false,icon,kind="default",caption,details}:ButtonProps&{
-  kind?:"default"|"link"|"row"|"paired"|"balance";caption?:string;details?:React.ReactNode;
+function SecondaryButton({label,onPress,disabled=false,icon,kind="default",caption,details,hint}:ButtonProps&{
+  kind?:"default"|"link"|"row"|"paired"|"balance";caption?:string;details?:React.ReactNode;hint?:string;
 }){
   const locale=useContext(WalletLocaleContext);
   const [expanded,setExpanded]=useState(false);
-  const props={accessibilityRole:"button" as const,accessibilityLabel:label,accessibilityState:{disabled},disabled,onPress};
+  const props={accessibilityRole:"button" as const,accessibilityLabel:label,accessibilityHint:hint,accessibilityState:{disabled},disabled,onPress};
   if(kind==="balance")return <>
     <View style={styles.balanceTools}>
       <ActionTouch {...props} accessibilityLabel={caption??label} accessibilityHint={caption&&caption!==label?label:undefined}
@@ -2211,7 +2244,7 @@ function SecondaryButton({label,onPress,disabled=false,icon,kind="default",capti
       {details?<ActionTouch accessibilityRole="button" accessibilityState={{expanded}} accessibilityLabel={walletDashboardCopy(locale,expanded?"hide":"details")}
         onPress={()=>setExpanded(open=>!open)} style={styles.showBalanceDetails}>
         <Text style={styles.detailsText}>{walletDashboardCopy(locale,expanded?"hide":"details")}</Text>
-        <ChevronDown size={17} color={ACTIVE_COLORS.white} style={expanded?styles.chevronOpen:undefined}/>
+        <ChevronDown size={17} color={ACTIVE_COLORS.muted} style={expanded?styles.chevronOpen:undefined}/>
       </ActionTouch>:null}
     </View>
     {expanded&&details?<PageIn style={styles.balanceDetails}>{details}</PageIn>:null}
@@ -2219,10 +2252,10 @@ function SecondaryButton({label,onPress,disabled=false,icon,kind="default",capti
   if(kind==="row")return <ActionTouch {...props} style={styles.menuItem}>
     {icon?<View style={styles.menuIcon}>{icon}</View>:null}
     <Text style={styles.menuLabel}>{label}</Text>
-    <ChevronRight color={ACTIVE_COLORS.muted} size={18} style={isRTL(locale)?styles.chevronOpen:undefined}/>
+    <ChevronRight color={ACTIVE_COLORS.muted} size={17} style={isRTL(locale)?styles.chevronOpen:undefined}/>
   </ActionTouch>;
   return <ActionTouch {...props} style={[styles.secondaryButton,kind==="link"&&styles.linkButton,kind==="paired"&&styles.pairedAction]}>
-    {icon}<Text style={[styles.secondaryText,kind!=="default"&&styles.chosenText]}>{label}</Text>
+    {icon}<Text style={[styles.secondaryText,kind==="link"&&styles.chosenText]}>{label}</Text>
   </ActionTouch>
 }
 
@@ -2247,143 +2280,143 @@ function Field({label,value,onChangeText,secure=false,multiline=false,numeric=fa
       style={[styles.input,effectiveMultiline&&styles.multiline,focused&&styles.focusedInput]}/>
   </View>
 }
-function InfoCard({title,body}:{title:string;body:string}){return <View style={styles.info}><ShieldCheck color={ACTIVE_COLORS.blue}/><View style={styles.infoCopy}><Text style={styles.infoTitle}>{title}</Text><Text style={styles.infoBody}>{body}</Text></View></View>}
+function InfoCard({title,body}:{title:string;body:string}){return <View style={styles.info}><ShieldCheck color={ACTIVE_COLORS.ink}/><View style={styles.infoCopy}><Text style={styles.infoTitle}>{title}</Text><Text style={styles.infoBody}>{body}</Text></View></View>}
 function ReviewRow({label,value}:{label:string;value:string}){return <View style={styles.reviewRow}><Text style={styles.reviewLabel}>{label}</Text><Text selectable style={styles.reviewValue}>{value}</Text></View>}
 function short(value:string){return `${value.slice(0,11)}…${value.slice(-8)}`}
 function message(value:unknown){return value instanceof Error?value.message:String(value)}
 
-function createStyles(scale=1){
-  const secondary=ACTIVE_COLORS.muted==="#667085"?"#475467":ACTIVE_COLORS.muted;
+function createStyles(scale=1,systemFontScale=1){
+  const secondary=ACTIVE_COLORS.muted,outline=ACTIVE_COLORS.ink==="#000000"?1:0;
   const mono=Platform.select({ios:"Menlo",android:"monospace"});
   const base=StyleSheet.create({
   safe:{flex:1,backgroundColor:ACTIVE_COLORS.white},
   rtl:{direction:"rtl"},
   workspace:{flex:1},
   screen:{flexGrow:1,paddingHorizontal:22,paddingVertical:28,alignItems:"center",justifyContent:"center"},
-  header:{width:"100%",maxWidth:620,alignSelf:"center",minHeight:70,paddingVertical:10,paddingHorizontal:20,flexDirection:"row",alignItems:"center",gap:12},
+  header:{width:"100%",maxWidth:620,alignSelf:"center",minHeight:64,paddingVertical:8,paddingHorizontal:22,flexDirection:"row",alignItems:"center",gap:10},
   brandLogo:{flexShrink:0,width:41.8,height:22},
-  headerBrand:{flex:1,minWidth:0},
+  headerBrand:{flex:1,minWidth:0,flexDirection:"row",flexWrap:"wrap",alignItems:"baseline",columnGap:12,rowGap:2},
   headerActions:{flexShrink:0,flexDirection:"row",gap:8},
-  brand:{color:ACTIVE_COLORS.ink,fontSize:22,fontWeight:"700",letterSpacing:-0.55},
-  network:{color:secondary,fontSize:12,fontWeight:"500",marginTop:1},
-  iconButton:{flexShrink:0,width:44,height:44,alignItems:"center",justifyContent:"center",borderRadius:22,backgroundColor:ACTIVE_COLORS.surface},
-  testBanner:{flexDirection:"row",alignItems:"center",gap:8,paddingHorizontal:20,paddingVertical:8,backgroundColor:"#FFFAEB"},
-  offlineBanner:{flex:1,fontSize:13,lineHeight:19,color:ACTIVE_COLORS.warning,fontWeight:"500"},
-  notice:{marginHorizontal:18,marginTop:12,paddingHorizontal:14,paddingVertical:10,minHeight:48,borderRadius:12,backgroundColor:"#EDF3FF",flexDirection:"row",alignItems:"center",gap:10},
-  noticeText:{flex:1,color:ACTIVE_COLORS.blue,fontSize:14,lineHeight:20},
+  brand:{color:ACTIVE_COLORS.ink,fontSize:21,fontWeight:"700",letterSpacing:-0.65,flexShrink:1},
+  network:{color:secondary,fontSize:13,fontWeight:"500",flexShrink:1},
+  iconButton:{flexShrink:0,width:44,height:44,alignItems:"center",justifyContent:"center"},
+  testBanner:{width:"100%",maxWidth:620,alignSelf:"center",flexDirection:"row",alignItems:"center",gap:8,paddingHorizontal:22,paddingVertical:9,backgroundColor:ACTIVE_COLORS.surface},
+  offlineBanner:{flex:1,fontSize:14,lineHeight:20,color:ACTIVE_COLORS.warning,fontWeight:"500"},
+  notice:{paddingHorizontal:22,paddingVertical:10,minHeight:48,backgroundColor:ACTIVE_COLORS.surface,flexDirection:"row",alignItems:"center",gap:12},
+  noticeText:{flex:1,color:ACTIVE_COLORS.ink,fontSize:15,lineHeight:22},
   bannerError:{marginHorizontal:18,marginTop:12,padding:13,borderRadius:12,alignItems:"center",backgroundColor:"#FEF3F2",flexDirection:"row",gap:10},
-  heroIcon:{width:76,height:76,borderRadius:38,backgroundColor:"#EDF3FF",alignItems:"center",justifyContent:"center",marginBottom:20},
+  heroIcon:{minHeight:48,alignItems:"center",justifyContent:"center",marginBottom:16},
   entryContent:{width:"100%",maxWidth:420,alignItems:"center"},
-  entryTitle:{fontSize:27,letterSpacing:-0.4,fontWeight:"700",color:ACTIVE_COLORS.ink,textAlign:"center",marginTop:6},
+  entryTitle:{fontSize:30,letterSpacing:-0.65,fontWeight:"600",color:ACTIVE_COLORS.ink,textAlign:"center",marginTop:5},
   entryReminder:{color:ACTIVE_COLORS.warning,fontSize:14,lineHeight:21,marginTop:12,textAlign:"center"},
-  eyebrow:{color:ACTIVE_COLORS.blue,fontSize:13,fontWeight:"700",letterSpacing:0.55,textAlign:"center"},
+  eyebrow:{color:secondary,fontSize:15,fontWeight:"500",textAlign:"center"},
   title:{color:ACTIVE_COLORS.ink,fontSize:22,fontWeight:"700",letterSpacing:-.4,marginTop:8,textAlign:"center"},
-  lockAddress:{fontFamily:mono,fontSize:14,writingDirection:"ltr",color:secondary,marginTop:8,marginBottom:16,textAlign:"center"},
+  lockAddress:{fontFamily:mono,fontSize:14,writingDirection:"ltr",color:secondary,marginTop:8,marginBottom:26,textAlign:"center"},
   centerText:{color:secondary,fontSize:16,lineHeight:24,textAlign:"center",maxWidth:410,marginTop:10},
   muted:{color:ACTIVE_COLORS.muted,marginTop:12,fontSize:15},
-  recoveryHint:{fontSize:14,lineHeight:21,color:secondary,textAlign:"center",maxWidth:340,marginTop:4},
+  recoveryHint:{fontSize:14,lineHeight:21,color:secondary,textAlign:"center",maxWidth:320,marginTop:4},
   footnote:{color:secondary,fontSize:13,lineHeight:20,textAlign:"center",marginTop:14},
 
-  dashboard:{width:"100%",maxWidth:620,alignSelf:"center",paddingHorizontal:20,paddingTop:10,paddingBottom:28},
-  dashboardTitle:{fontSize:25,fontWeight:"700",color:ACTIVE_COLORS.ink,marginTop:8,marginBottom:6},
+  dashboard:{width:"100%",maxWidth:620,alignSelf:"center",paddingHorizontal:22,paddingTop:6,paddingBottom:32},
+  dashboardTitle:{fontSize:28,fontWeight:"600",letterSpacing:-0.55,color:ACTIVE_COLORS.ink,marginTop:16,marginBottom:2},
   sectionLabel:{marginTop:24},
-  groupTitle:{fontSize:18,fontWeight:"700",color:ACTIVE_COLORS.ink,marginTop:24,marginBottom:5},
-  accountPicker:{minHeight:66,paddingVertical:8,flexDirection:"row",alignItems:"center",gap:12},
-  avatar:{flexShrink:0,width:42,height:42,alignItems:"center",justifyContent:"center",borderRadius:21,backgroundColor:"#EDF3FF"},
+  groupTitle:{fontSize:15,fontWeight:"600",color:secondary,marginTop:30,marginBottom:4},
+  accountPicker:{minHeight:66,paddingVertical:14,flexDirection:"row",alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",columnGap:12,rowGap:5,borderBottomWidth:StyleSheet.hairlineWidth,borderBottomColor:ACTIVE_COLORS.line},
+  accountIdentity:{maxWidth:"100%",flexDirection:"row",alignItems:"center",gap:6,flexShrink:1},
   accountName:{flex:1,minWidth:0},
-  accountLabel:{color:ACTIVE_COLORS.ink,fontSize:18,fontWeight:"700"},
-  address:{color:secondary,fontSize:13,fontFamily:mono,writingDirection:"ltr",marginTop:3},
-  smallAddress:{color:secondary,fontSize:12,fontFamily:mono,writingDirection:"ltr",marginTop:4},
-  accountMenu:{backgroundColor:ACTIVE_COLORS.surface,borderRadius:18,paddingHorizontal:14,marginBottom:8},
+  accountLabel:{color:ACTIVE_COLORS.ink,fontSize:17,fontWeight:"600",flexShrink:1},
+  address:{color:secondary,fontSize:14,fontFamily:mono,writingDirection:"ltr",flexShrink:1},
+  smallAddress:{color:secondary,fontSize:13,fontFamily:mono,writingDirection:"ltr",marginTop:4},
+  accountMenu:{backgroundColor:ACTIVE_COLORS.surface,paddingHorizontal:14,marginBottom:6},
   accountRow:{minHeight:58,paddingVertical:10,flexDirection:"row",alignItems:"center",gap:12,borderBottomWidth:StyleSheet.hairlineWidth,borderBottomColor:ACTIVE_COLORS.line},
   chevronOpen:{transform:[{rotate:"180deg"}]},
-  link:{color:ACTIVE_COLORS.blue,fontWeight:"600",fontSize:15,flexShrink:1},
+  link:{color:ACTIVE_COLORS.ink,fontWeight:"500",fontSize:16,flexShrink:1},
 
-  balanceCard:{backgroundColor:ACTIVE_COLORS.blue,borderRadius:24,padding:20,marginTop:10,overflow:"hidden"},
-  balanceLabel:{color:ACTIVE_COLORS.white,fontWeight:"500",fontSize:15},
-  balance:{color:ACTIVE_COLORS.white,fontSize:36,fontWeight:"700",fontVariant:["tabular-nums"],marginTop:6,writingDirection:"ltr"},
-  balanceMedium:{fontSize:26},
-  balanceLong:{fontSize:20},
-  assetUnit:{fontSize:17,color:ACTIVE_COLORS.white,fontWeight:"600"},
-  balanceMeta:{color:ACTIVE_COLORS.white,fontSize:14,lineHeight:20,marginTop:5},
-  balanceFreshness:{color:ACTIVE_COLORS.white,fontSize:14,fontWeight:"600",fontVariant:["tabular-nums"],marginTop:6},
-  balanceTools:{flexDirection:"row",alignItems:"center",flexWrap:"wrap",justifyContent:"space-between",columnGap:10,rowGap:4,marginTop:17},
-  refreshButton:{minHeight:48,flexShrink:1,backgroundColor:ACTIVE_COLORS.white,borderRadius:14,paddingHorizontal:16,paddingVertical:10,flexDirection:"row",alignItems:"center",justifyContent:"center",gap:8},
-  refreshText:{color:ACTIVE_COLORS.blue,fontWeight:"700",fontSize:15,flexShrink:1,textAlign:"center"},
-  showBalanceDetails:{minHeight:48,flexDirection:"row",alignItems:"center",justifyContent:"center",gap:5,paddingHorizontal:4,flexShrink:1},
-  detailsText:{color:ACTIVE_COLORS.white,fontSize:14,fontWeight:"600",flexShrink:1},
-  balanceDetails:{borderTopWidth:StyleSheet.hairlineWidth,borderTopColor:"rgba(255,255,255,.52)",marginTop:12,paddingTop:8},
+  balanceBlock:{backgroundColor:ACTIVE_COLORS.white,paddingTop:26},
+  balanceLine:{flexDirection:"row",flexWrap:"wrap",alignItems:"baseline",columnGap:9,marginTop:6,minWidth:0},
+  balanceLabel:{color:secondary,fontWeight:"500",fontSize:15},
+  balance:{color:ACTIVE_COLORS.ink,fontSize:46,fontWeight:"600",letterSpacing:-1.2,fontVariant:["tabular-nums"],writingDirection:"ltr",maxWidth:"100%",flexShrink:1},
+  balanceMedium:{fontSize:31,letterSpacing:-0.65},
+  balanceLong:{fontSize:22,letterSpacing:-0.25},
+  assetUnit:{fontSize:17,color:secondary,fontWeight:"500",writingDirection:"ltr",flexShrink:0},
+  balanceMeta:{color:secondary,fontSize:14,lineHeight:21,marginTop:6},
+  balanceFreshness:{color:secondary,fontSize:14,lineHeight:21,fontWeight:"500",fontVariant:["tabular-nums"],marginTop:7},
+  balanceTools:{flexDirection:"row",alignItems:"center",flexWrap:"wrap",justifyContent:"space-between",columnGap:14,rowGap:8,marginTop:6},
+  refreshButton:{minHeight:48,flexShrink:1,paddingVertical:10,flexDirection:"row",alignItems:"center",justifyContent:"center",gap:7},
+  refreshText:{color:ACTIVE_COLORS.blue,fontWeight:"600",fontSize:15,flexShrink:1},
+  showBalanceDetails:{minHeight:48,flexDirection:"row",alignItems:"center",justifyContent:"center",gap:5,flexShrink:1},
+  detailsText:{color:secondary,fontSize:15,fontWeight:"500",flexShrink:1},
+  balanceDetails:{borderTopWidth:StyleSheet.hairlineWidth,borderTopColor:ACTIVE_COLORS.line,paddingTop:4,paddingBottom:6},
   mainActions:{flexDirection:"row",alignItems:"stretch",flexWrap:"wrap",gap:12,marginTop:16},
-  actionCell:{flexGrow:1,flexBasis:128,minWidth:0},
+  actionCell:{flexGrow:1,flexShrink:1,flexBasis:Math.round(136*Math.max(1,scale*systemFontScale)),minWidth:0,maxWidth:"100%"},
   actionHint:{marginTop:12,color:secondary,fontSize:14,lineHeight:20},
-  menuItem:{width:"100%",flexDirection:"row",alignItems:"center",gap:12,minHeight:62,paddingVertical:11,borderBottomWidth:StyleSheet.hairlineWidth,borderBottomColor:ACTIVE_COLORS.line},
-  menuIcon:{width:36,height:36,alignItems:"center",justifyContent:"center",borderRadius:12,backgroundColor:"#EDF3FF"},
-  menuLabel:{color:ACTIVE_COLORS.ink,fontSize:16,lineHeight:23,fontWeight:"500",flex:1},
-  recordIntro:{backgroundColor:"#F3F6FE",marginTop:12,padding:16,borderRadius:18},
-  recordIntroTitle:{fontSize:18,color:ACTIVE_COLORS.ink,fontWeight:"700",marginBottom:3},
-  tabs:{flexDirection:"row",alignItems:"stretch",backgroundColor:ACTIVE_COLORS.white,borderTopWidth:StyleSheet.hairlineWidth,borderColor:ACTIVE_COLORS.line,paddingHorizontal:8,paddingTop:4,gap:4},
-  tab:{flex:1,minWidth:0,minHeight:60,alignItems:"center",justifyContent:"center",paddingVertical:5,paddingHorizontal:2,marginBottom:3,gap:4},
-  tabGlyph:{minHeight:32,width:60,maxWidth:"100%",borderRadius:18,alignItems:"center",justifyContent:"center"},
-  activeTab:{backgroundColor:"#E6EEFF"},
+  menuItem:{width:"100%",flexDirection:"row",alignItems:"center",gap:13,minHeight:60,paddingVertical:13,borderBottomWidth:StyleSheet.hairlineWidth,borderBottomColor:ACTIVE_COLORS.line},
+  menuIcon:{width:22,height:24,alignItems:"center",justifyContent:"center"},
+  menuLabel:{color:ACTIVE_COLORS.ink,fontSize:16,lineHeight:23,fontWeight:"400",flex:1},
+  recordIntro:{paddingTop:20,paddingBottom:6},
+  recordIntroTitle:{fontSize:18,color:ACTIVE_COLORS.ink,fontWeight:"600",marginBottom:3},
+  tabs:{flexDirection:"row",alignItems:"stretch",backgroundColor:ACTIVE_COLORS.surface,borderTopWidth:StyleSheet.hairlineWidth,borderColor:ACTIVE_COLORS.line,paddingHorizontal:8,paddingTop:4,gap:4},
+  tab:{flex:1,minWidth:0,minHeight:60,alignItems:"center",justifyContent:"center",paddingVertical:6,paddingHorizontal:2,marginBottom:3,gap:4},
+  tabGlyph:{minHeight:25,maxWidth:"100%",alignItems:"center",justifyContent:"center"},
   tabText:{textAlign:"center",fontSize:13,fontWeight:"500",color:secondary},
-  activeTabText:{color:ACTIVE_COLORS.blue,fontWeight:"700"},
+  activeTabText:{color:ACTIVE_COLORS.blue,fontWeight:"600"},
   quickRow:{flexDirection:"row",justifyContent:"space-around",marginTop:20,gap:8},
   quick:{alignItems:"center",flex:1,minWidth:0,paddingHorizontal:3},
-  quickIcon:{width:50,height:50,borderRadius:16,backgroundColor:"#EDF3FF",alignItems:"center",justifyContent:"center"},
-  quickText:{color:ACTIVE_COLORS.ink,fontSize:14,fontWeight:"600",marginTop:8,textAlign:"center",flexShrink:1},
+  quickIcon:{width:48,height:48,alignItems:"center",justifyContent:"center"},
+  quickText:{color:ACTIVE_COLORS.ink,fontSize:15,fontWeight:"500",marginTop:4,textAlign:"center",flexShrink:1},
 
-  button:{width:"100%",maxWidth:420,minHeight:50,borderRadius:15,backgroundColor:ACTIVE_COLORS.blue,alignItems:"center",justifyContent:"center",flexDirection:"row",gap:9,paddingHorizontal:18,paddingVertical:15,marginTop:18,alignSelf:"center"},
+  button:{width:"100%",maxWidth:420,minHeight:50,borderRadius:12,backgroundColor:ACTIVE_COLORS.ink,alignItems:"center",justifyContent:"center",flexDirection:"row",gap:9,paddingHorizontal:18,paddingVertical:15,marginTop:18,alignSelf:"center"},
   inlineAction:{flexGrow:1,minHeight:54,paddingHorizontal:10,marginTop:0,maxWidth:"100%"},
-  buttonText:{color:ACTIVE_COLORS.white,fontSize:16,fontWeight:"700",flexShrink:1,textAlign:"center"},
-  secondaryButton:{width:"100%",maxWidth:420,minHeight:50,borderRadius:15,borderWidth:1,borderColor:ACTIVE_COLORS.line,backgroundColor:ACTIVE_COLORS.white,alignItems:"center",justifyContent:"center",flexDirection:"row",gap:9,paddingHorizontal:16,paddingVertical:13,marginTop:12,alignSelf:"center"},
+  buttonText:{color:ACTIVE_COLORS.white,fontSize:16,fontWeight:"600",flexShrink:1,textAlign:"center"},
+  secondaryButton:{width:"100%",maxWidth:420,minHeight:50,borderRadius:12,borderWidth:outline,borderColor:ACTIVE_COLORS.line,backgroundColor:ACTIVE_COLORS.surface,alignItems:"center",justifyContent:"center",flexDirection:"row",gap:9,paddingHorizontal:16,paddingVertical:13,marginTop:12,alignSelf:"center"},
   secondaryText:{color:ACTIVE_COLORS.ink,fontSize:16,fontWeight:"600",flexShrink:1,textAlign:"center"},
-  pairedAction:{flexGrow:1,minHeight:54,marginTop:0,borderWidth:0,paddingHorizontal:10,backgroundColor:"#EAF0FF",maxWidth:"100%"},
-  linkButton:{marginTop:8,borderWidth:0},
+  pairedAction:{flexGrow:1,minHeight:54,marginTop:0,paddingHorizontal:10,maxWidth:"100%"},
+  linkButton:{marginTop:8,borderWidth:0,backgroundColor:"transparent"},
   dangerButton:{width:"100%",minHeight:50,borderRadius:15,borderWidth:1,borderColor:"#FECDCA",alignItems:"center",justifyContent:"center",flexDirection:"row",gap:9,paddingHorizontal:16,paddingVertical:13,marginTop:22},
   dangerText:{color:ACTIVE_COLORS.danger,fontWeight:"600",fontSize:15,flexShrink:1,textAlign:"center"},
   pressed:{opacity:.72},
   disabled:{opacity:.55},
-  info:{width:"100%",maxWidth:580,marginTop:16,padding:16,borderRadius:16,backgroundColor:ACTIVE_COLORS.surface,flexDirection:"row",gap:12},
+  info:{width:"100%",maxWidth:580,marginTop:16,paddingVertical:12,flexDirection:"row",gap:12},
   infoCopy:{flex:1,minWidth:0},
-  infoTitle:{color:ACTIVE_COLORS.ink,fontWeight:"700",fontSize:16},
-  infoBody:{color:secondary,fontSize:14,lineHeight:21,marginTop:5},
+  infoTitle:{color:ACTIVE_COLORS.ink,fontWeight:"600",fontSize:16},
+  infoBody:{color:secondary,fontSize:15,lineHeight:22,marginTop:5},
   error:{color:ACTIVE_COLORS.danger,fontSize:14,lineHeight:21,marginTop:12,flexShrink:1},
   disclosure:{width:"100%",marginTop:8},
   disclosureToggle:{minHeight:48,flexDirection:"row",gap:8,alignItems:"center",justifyContent:"space-between",paddingVertical:9},
   disclosureLabel:{color:secondary,fontSize:15,fontWeight:"500",flexShrink:1},
   disclosureBody:{paddingBottom:12},
-  backdrop:{flex:1,justifyContent:"flex-end",backgroundColor:"rgba(12,25,55,.38)"},
-  sheetFrame:{height:"92%",width:"100%",maxWidth:620,alignSelf:"center",backgroundColor:ACTIVE_COLORS.white,borderTopLeftRadius:26,borderTopRightRadius:26,overflow:"hidden"},
+  backdrop:{flex:1,justifyContent:"flex-end",backgroundColor:"rgba(20,21,20,.4)"},
+  sheetFrame:{height:"92%",width:"100%",maxWidth:620,alignSelf:"center",backgroundColor:ACTIVE_COLORS.white,borderTopLeftRadius:20,borderTopRightRadius:20,overflow:"hidden"},
   sheetViewport:{flex:1,minHeight:0,backgroundColor:ACTIVE_COLORS.white},
-  sheet:{paddingHorizontal:20,paddingBottom:28},
-  sheetHeader:{flexShrink:0,flexDirection:"row",alignItems:"center",minHeight:64,paddingHorizontal:20,paddingTop:13,paddingBottom:10,gap:12,borderBottomWidth:StyleSheet.hairlineWidth,borderBottomColor:ACTIVE_COLORS.line},
+  sheet:{paddingHorizontal:22,paddingBottom:28},
+  sheetHeader:{flexShrink:0,flexDirection:"row",alignItems:"center",minHeight:64,paddingHorizontal:22,paddingTop:13,paddingBottom:10,gap:12,borderBottomWidth:StyleSheet.hairlineWidth,borderBottomColor:ACTIVE_COLORS.line},
   sheetActions:{flexShrink:0,paddingHorizontal:20,paddingBottom:16,borderTopWidth:StyleSheet.hairlineWidth,borderTopColor:ACTIVE_COLORS.line,alignItems:"center"},
-  sheetTitle:{color:ACTIVE_COLORS.ink,fontSize:21,fontWeight:"700",flex:1},
+  sheetTitle:{color:ACTIVE_COLORS.ink,fontSize:21,fontWeight:"600",flex:1},
   sheetText:{color:secondary,fontSize:14,lineHeight:21,marginTop:14},
   localeRow:{minHeight:54,flexDirection:"row",alignItems:"center",gap:12,paddingVertical:10,borderBottomWidth:StyleSheet.hairlineWidth,borderBottomColor:ACTIVE_COLORS.line},
   sizeOptions:{marginTop:14,flexDirection:"row",flexWrap:"wrap",gap:8},
-  sizeOption:{minHeight:48,flexBasis:78,flexGrow:1,paddingVertical:10,paddingHorizontal:8,alignItems:"center",justifyContent:"center",borderRadius:14,backgroundColor:ACTIVE_COLORS.surface,borderWidth:1,borderColor:ACTIVE_COLORS.line},
+  sizeOption:{minHeight:48,flexBasis:78,flexGrow:1,paddingVertical:10,paddingHorizontal:8,alignItems:"center",justifyContent:"center",borderRadius:10,backgroundColor:ACTIVE_COLORS.surface,borderWidth:outline,borderColor:ACTIVE_COLORS.line},
   sizeOptionLabel:{fontSize:15,color:secondary,fontWeight:"500",textAlign:"center",flexShrink:1},
   optionName:{fontSize:16,fontWeight:"500",flex:1,color:ACTIVE_COLORS.ink},
-  chosenOption:{backgroundColor:"#EDF3FF",borderColor:ACTIVE_COLORS.blue},
+  chosenOption:{backgroundColor:ACTIVE_COLORS.white,borderWidth:1,borderColor:ACTIVE_COLORS.blue},
   chosenText:{color:ACTIVE_COLORS.blue,fontWeight:"700"},
   auditRow:{paddingVertical:15,borderBottomWidth:StyleSheet.hairlineWidth,borderBottomColor:ACTIVE_COLORS.line},
   field:{marginTop:18},
   fieldLabel:{color:secondary,fontSize:14,fontWeight:"600",marginBottom:8},
-  input:{minHeight:52,paddingVertical:12,borderWidth:1,borderColor:"#B8C1D1",borderRadius:14,paddingHorizontal:14,color:ACTIVE_COLORS.ink,fontSize:16},
-  focusedInput:{borderColor:ACTIVE_COLORS.blue,backgroundColor:"#F8FAFF"},
+  input:{minHeight:52,paddingVertical:12,borderWidth:1,borderColor:ACTIVE_COLORS.muted,borderRadius:10,paddingHorizontal:14,color:ACTIVE_COLORS.ink,fontSize:16},
+  focusedInput:{borderColor:ACTIVE_COLORS.blue,backgroundColor:ACTIVE_COLORS.white},
   multiline:{minHeight:86,textAlignVertical:"top",paddingTop:14},
   recoveryKey:{fontFamily:mono,fontSize:14,lineHeight:22,color:ACTIVE_COLORS.ink,backgroundColor:ACTIVE_COLORS.surface,padding:16,borderRadius:14,marginTop:18},
-  qrRecipient:{width:"100%",marginTop:14,paddingHorizontal:14,paddingTop:14,borderWidth:1,borderRadius:16,borderColor:ACTIVE_COLORS.line,backgroundColor:ACTIVE_COLORS.surface},
+  qrRecipient:{width:"100%",marginTop:14,paddingHorizontal:14,paddingTop:14,borderRadius:12,backgroundColor:ACTIVE_COLORS.surface},
   qrAddress:{color:ACTIVE_COLORS.ink,fontSize:14,lineHeight:21,writingDirection:"ltr",textAlign:"left",fontFamily:mono},
   qrClear:{alignItems:"center",justifyContent:"center",minHeight:48,paddingVertical:8},
   receiveContent:{width:"100%",maxWidth:420,alignSelf:"center"},
-  receiveName:{textAlign:"center",fontSize:19,color:ACTIVE_COLORS.ink,fontWeight:"700",marginTop:18},
-  receiveNetwork:{textAlign:"center",fontSize:14,color:ACTIVE_COLORS.blue,marginTop:6,writingDirection:"ltr"},
+  receiveName:{textAlign:"center",fontSize:21,color:ACTIVE_COLORS.ink,fontWeight:"600",marginTop:22},
+  receiveNetwork:{textAlign:"center",fontSize:14,color:secondary,marginTop:5,writingDirection:"ltr"},
   receiveHint:{color:secondary,fontSize:14,lineHeight:21,textAlign:"center",marginTop:10},
   receiveFeedback:{fontSize:14,lineHeight:21,textAlign:"center",color:ACTIVE_COLORS.blue,marginTop:12},
-  qr:{alignSelf:"center",alignItems:"center",justifyContent:"center",marginVertical:16,padding:4,borderRadius:20,borderWidth:1,borderColor:"#DBE4F6",backgroundColor:ACTIVE_COLORS.white},
-  fullAddress:{fontSize:15,lineHeight:22,fontFamily:mono,writingDirection:"ltr",padding:12,borderRadius:14,backgroundColor:ACTIVE_COLORS.surface,color:ACTIVE_COLORS.ink,textAlign:"center"},
+  qr:{alignSelf:"center",alignItems:"center",justifyContent:"center",marginVertical:15,backgroundColor:ACTIVE_COLORS.white},
+  fullAddress:{fontSize:15,lineHeight:23,fontFamily:mono,writingDirection:"ltr",paddingHorizontal:10,color:ACTIVE_COLORS.ink,textAlign:"center"},
   authorizationLead:{color:secondary,fontSize:14,lineHeight:21,marginVertical:12},
   reviewRow:{paddingVertical:12,borderBottomWidth:StyleSheet.hairlineWidth,borderBottomColor:ACTIVE_COLORS.line,flexDirection:"row",gap:12},
   reviewLabel:{color:secondary,fontSize:14,maxWidth:"40%",flexShrink:1,width:100},

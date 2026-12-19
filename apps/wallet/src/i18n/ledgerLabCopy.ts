@@ -3,18 +3,18 @@ import type {WalletLocale} from "./i18n";
 import {walletDashboardCopy} from "./dashboardCopy";
 
 const controls={
-  en:["Tap to check. Results expire after 30 seconds.","Check balance","Refresh","Valid until {time} local time"],
-  "zh-Hans":["点按查询，结果仅保留 30 秒。","查询余额","刷新余额","有效至本地时间 {time}"],
-  "zh-Hant":["點選查詢，結果僅保留 30 秒。","查詢餘額","重新整理","有效至本機時間 {time}"],
-  ja:["タップして確認。結果は30秒で失効します。","残高を確認","更新","現地時間 {time} まで有効"],
-  ko:["눌러서 확인하세요. 결과는 30초 후 만료됩니다.","잔액 확인","새로고침","현지 시간 {time}까지 유효"],
-  es:["Toca para consultar. El resultado caduca a los 30 s.","Ver saldo","Actualizar","Válido hasta las {time} (hora local)"],
-  fr:["Touchez pour vérifier. Résultat valide 30 secondes.","Voir le solde","Actualiser","Valide jusqu’à {time} (heure locale)"],
-  de:["Zum Prüfen tippen. Ergebnis gilt 30 Sekunden.","Guthaben prüfen","Aktualisieren","Gültig bis {time} Ortszeit"],
-  pt:["Toque para consultar. O resultado expira em 30 s.","Ver saldo","Atualizar","Válido até às {time} (hora local)"],
-  ru:["Нажмите для проверки. Результат виден 30 секунд.","Проверить баланс","Обновить","До {time} по местному времени"],
-  ar:["اضغط للتحقق. تنتهي صلاحية النتيجة بعد 30 ثانية.","عرض الرصيد","تحديث","صالح حتى {time} بالتوقيت المحلي"],
-  id:["Ketuk untuk memeriksa. Hasil berlaku selama 30 detik.","Cek saldo","Segarkan","Berlaku hingga {time} waktu lokal"],
+  en:["Results are shown for up to 30 seconds.","Check balance","Refresh","Valid until {time} local time"],
+  "zh-Hans":["查询结果最多显示 30 秒。","查询余额","刷新余额","有效至本地时间 {time}"],
+  "zh-Hant":["查詢結果最多顯示 30 秒。","查詢餘額","重新整理","有效至本機時間 {time}"],
+  ja:["結果は最大30秒間表示されます。","残高を確認","更新","現地時間 {time} まで有効"],
+  ko:["결과는 최대 30초 동안 표시됩니다.","잔액 확인","새로고침","현지 시간 {time}까지 유효"],
+  es:["El resultado se muestra hasta 30 segundos.","Ver saldo","Actualizar","Válido hasta las {time} (hora local)"],
+  fr:["Résultat affiché pendant 30 secondes au maximum.","Voir le solde","Actualiser","Valide jusqu’à {time} (heure locale)"],
+  de:["Die Anzeige bleibt bis zu 30 Sekunden sichtbar.","Guthaben prüfen","Aktualisieren","Gültig bis {time} Ortszeit"],
+  pt:["Resultado exibido por até 30 segundos.","Ver saldo","Atualizar","Válido até às {time} (hora local)"],
+  ru:["Результат виден до 30 секунд.","Проверить баланс","Обновить","До {time} по местному времени"],
+  ar:["تظهر النتيجة لمدة تصل إلى 30 ثانية.","عرض الرصيد","تحديث","صالح حتى {time} بالتوقيت المحلي"],
+  id:["Hasil ditampilkan hingga 30 detik.","Cek saldo","Segarkan","Berlaku hingga {time} waktu lokal"],
 } as const satisfies Record<WalletLocale,readonly [string,string,string,string]>;
 
 const copy={

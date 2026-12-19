@@ -40,9 +40,9 @@ test('original public release input has one canonical issuer, distinct reviewer,
   assert.throws(()=>compareAsset(bytes,{...review,issuerAssetSHA256:reviewer}),/ISSUER_MISMATCH/);
 });
 test('no old build, unknown signer, Android Debug subject or second signer',()=>{
-  for(const value of ['0','69','70','71','72','73','74','75','76','77','072','074','076','078','2100000001'])assert.throws(()=>target(value,signer));
-  target('78',signer);target('2100000000',signer);
-  assert.throws(()=>target('78','0'.repeat(64)));
+  for(const value of ['0','69','70','71','72','73','74','75','76','77','78','79','072','074','076','078','080','2100000001'])assert.throws(()=>target(value,signer));
+  target('80',signer);target('2100000000',signer);
+  assert.throws(()=>target('80','0'.repeat(64)));
   const report='Signer #1 certificate DN: CN=PUBLIC\nSigner #1 certificate SHA-256 digest: '+signer+'\n';
   compareSignerReport(report,signer);
   assert.throws(()=>compareSignerReport(report.replace('PUBLIC','Android Debug'),signer),/DEBUG_SIGNER/);
@@ -79,7 +79,7 @@ test('receipt binds the original link ID, image and input comparisons; transacti
 test('command-line cannot select an authority, submit its own digest or qualify a lab build',()=>{
   assert.throws(()=>enrollmentRelease(['preflight','/a','/b',build,signer,'/pins']),/ARGUMENTS/);
   assert.throws(()=>enrollmentRelease(['verify','/apk','/a','/b','/ndk','/sdk',build,'/link',signer,pin]),/ARGUMENTS/);
-  for(const code of ['68','74','75','76','77'])
+  for(const code of ['68','74','75','76','77','78','79'])
     assert.throws(()=>enrollmentRelease(['preflight','/a','/b',code,signer]),/ENROLLMENT_BUILD/);
   assert.throws(()=>enrollmentRelease(['preflight','/a','/b',build,signer]),/NO_INDEPENDENT_ENROLLMENT_RELEASE/);
 });
@@ -104,7 +104,7 @@ if(args.length){
       const {summary,image}=measurePackage({apk,archive,core,ndk,tools,build:code},work);
       assert.equal(summary.apkSHA256,expected);
       assert.throws(()=>compareCandidate(summary,review),/ORDINARY_RELEASE_REQUIRED/);
-      assert.throws(()=>target('78',summary.signer),/DEBUG_SIGNER/);
+      assert.throws(()=>target('80',summary.signer),/DEBUG_SIGNER/);
       if(args.length===8){
         const [map,tar,unstripped]=linkInputs(args[code==='68'?6:7]);
         const original=read(unstripped,128*1024*1024);

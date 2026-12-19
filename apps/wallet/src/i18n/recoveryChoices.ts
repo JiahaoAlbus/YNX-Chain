@@ -1,4 +1,5 @@
 import type {WalletLocale} from "./i18n";
+import {recoveryScope} from "./recoveryScope";
 
 // Only the controls are translated. The recovery phrase always uses the
 // English word list and the selected word count is passed through unchanged.
@@ -49,4 +50,7 @@ const labels:Record<WalletLocale,Choices>={
     "12 kata","24 kata","Hanya akun YNX yang dipulihkan. Sesi aplikasi, persetujuan perangkat, dan riwayat audit tidak dipulihkan.",
     "Frasa pemulihan (12 atau 24 kata)","Kunci privat pemulihan lama","Akun yang perlu diperiksa","Pilih cara pemulihan lain"),
 };
-export function recoveryChoices(locale:WalletLocale):Choices{return labels[locale]}
+export function recoveryChoices(locale:WalletLocale):Choices{
+  const copy=labels[locale],limit=recoveryScope(locale).limit;
+  return {...copy,explain:copy.explain+" "+limit,scope:copy.scope+" "+limit};
+}

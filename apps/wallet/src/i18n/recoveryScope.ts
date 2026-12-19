@@ -1,0 +1,118 @@
+import type {WalletLocale} from "./i18n";
+
+// A local account record has no evidence about either independent PQ key.
+type Guide = Readonly<{
+  account:string; separate:string; limit:string; view:string; phraseTitle:string;
+  authenticate:string; readOnly:string; unavailable:string;
+}>;
+const guides:Record<WalletLocale,Guide>={
+  en:{
+    account:"Check that you still have your offline account backup. Unlocking, authorizing, viewing recovery details and deleting the account require system biometrics.",
+    separate:"This screen cannot verify backup or recovery of the two PQ signing keys. If you use them, keep the original encrypted backup and store its recovery credential separately.",
+    limit:"Restoring the account key does not restore the two separate PQ signing keys.",
+    view:"View account recovery details",phraseTitle:"Account recovery phrase",
+    authenticate:"Use system biometrics to view recovery details for this account.",
+    readOnly:"View only. Write it down offline and never share it. Copying and screenshots are disabled. This view closes within 60 seconds or when the app goes into the background.",
+    unavailable:"Recovery details are unavailable. Close this view and try again.",
+  },
+  "zh-Hans":{
+    account:"请核对离线保存的账户备份。解锁、授权、查看恢复资料和删除账户都需要系统生物识别。",
+    separate:"这里无法确认两把 PQ 签名密钥是否已备份或恢复。如有这两把密钥，请保留原加密备份，将恢复凭据另存一处。",
+    limit:"恢复账户密钥时，不会一并恢复两把独立的 PQ 签名密钥。",
+    view:"查看账户恢复资料",phraseTitle:"账户助记词",
+    authenticate:"请通过系统生物识别查看此账户的恢复资料。",
+    readOnly:"仅供查看。请离线抄写，切勿分享。已禁用复制和截屏。最多显示 60 秒，切到后台即关闭。",
+    unavailable:"暂时无法查看恢复资料。请关闭后重试。",
+  },
+  "zh-Hant":{
+    account:"請核對離線儲存的帳戶備份。解鎖、授權、查看復原資料及刪除帳戶都需要系統生物辨識。",
+    separate:"這裡無法確認兩把 PQ 簽署金鑰是否已備份或復原。若有這兩把金鑰，請保留原加密備份，並將復原憑證分開保管。",
+    limit:"復原帳戶金鑰時，不會一併復原兩把獨立的 PQ 簽署金鑰。",
+    view:"查看帳戶復原資料",phraseTitle:"帳戶助記詞",
+    authenticate:"請透過系統生物辨識查看此帳戶的復原資料。",
+    readOnly:"僅供查看。請離線抄寫，切勿分享。已停用複製和螢幕截圖。最多顯示 60 秒，切換至背景即關閉。",
+    unavailable:"暫時無法查看復原資料。請關閉後重試。",
+  },
+  ja:{
+    account:"オフラインのアカウントバックアップを確認してください。ロック解除、承認、復元情報の表示、アカウント削除には端末の生体認証が必要です。",
+    separate:"ここでは2つの PQ 署名鍵のバックアップや復元の状態は確認できません。使用している場合は、元の暗号化バックアップと復元用の認証情報を別々に保管してください。",
+    limit:"アカウント鍵を復元しても、別に作成した2つの PQ 署名鍵は復元されません。",
+    view:"アカウントの復元情報を表示",phraseTitle:"アカウントの復元フレーズ",
+    authenticate:"端末の生体認証でこのアカウントの復元情報を表示します。",
+    readOnly:"閲覧専用です。オフラインで書き留め、誰にも共有しないでください。コピーとスクリーンショットは無効です。60秒以内、またはアプリがバックグラウンドに移ると閉じます。",
+    unavailable:"復元情報を表示できません。閉じてからもう一度お試しください。",
+  },
+  ko:{
+    account:"오프라인 계정 백업을 확인하세요. 잠금 해제, 승인, 복구 정보 확인 및 계정 삭제에는 기기 생체 인증이 필요합니다.",
+    separate:"여기서는 두 PQ 서명 키의 백업 또는 복구 상태를 확인할 수 없습니다. 사용 중이라면 암호화된 원본 백업과 복구 자격 증명을 따로 보관하세요.",
+    limit:"계정 키를 복구해도 별도의 PQ 서명 키 두 개는 복구되지 않습니다.",
+    view:"계정 복구 정보 보기",phraseTitle:"계정 복구 구문",
+    authenticate:"이 계정의 복구 정보를 보려면 기기 생체 인증을 진행하세요.",
+    readOnly:"읽기 전용입니다. 오프라인에 적고 절대 공유하지 마세요. 복사 및 화면 캡처는 차단됩니다. 최대 60초 후 또는 앱이 백그라운드로 이동하면 닫힙니다.",
+    unavailable:"복구 정보를 볼 수 없습니다. 창을 닫고 다시 시도하세요.",
+  },
+  es:{
+    account:"Comprueba tu copia de la cuenta sin conexión. Se requiere biometría del sistema para desbloquear, autorizar, ver los datos de recuperación y eliminar la cuenta.",
+    separate:"Aquí no se puede verificar la copia ni la recuperación de las dos claves de firma PQ. Si las usas, conserva la copia cifrada original y guarda su credencial de recuperación por separado.",
+    limit:"Recuperar la clave de la cuenta no restaura las dos claves de firma PQ independientes.",
+    view:"Ver datos de recuperación de la cuenta",phraseTitle:"Frase de recuperación de la cuenta",
+    authenticate:"Usa la biometría del sistema para ver los datos de recuperación de esta cuenta.",
+    readOnly:"Solo lectura. Anótalos sin conexión y nunca los compartas. No se permite copiar ni hacer capturas. Esta vista se cierra en un máximo de 60 segundos o al pasar la aplicación a segundo plano.",
+    unavailable:"No se pueden ver los datos de recuperación. Cierra esta vista y vuelve a intentarlo.",
+  },
+  fr:{
+    account:"Vérifiez votre sauvegarde de compte hors ligne. La biométrie du système est requise pour déverrouiller, autoriser, consulter les données de récupération et supprimer le compte.",
+    separate:"Cet écran ne peut pas vérifier la sauvegarde ou la récupération des deux clés de signature PQ. Si vous les utilisez, conservez la sauvegarde chiffrée d’origine et gardez son identifiant de récupération séparément.",
+    limit:"La restauration de la clé du compte ne restaure pas les deux clés de signature PQ indépendantes.",
+    view:"Voir les données de récupération du compte",phraseTitle:"Phrase de récupération du compte",
+    authenticate:"Utilisez la biométrie du système pour voir les données de récupération de ce compte.",
+    readOnly:"Lecture seule. Notez ces données hors ligne et ne les partagez jamais. Copie et captures d’écran désactivées. Cette vue se ferme au bout de 60 secondes maximum ou lorsque l’application passe en arrière-plan.",
+    unavailable:"Données de récupération indisponibles. Fermez cette vue et réessayez.",
+  },
+  de:{
+    account:"Prüfe deine Offline-Sicherung des Kontos. Zum Entsperren, Bestätigen, Anzeigen der Wiederherstellungsdaten und Löschen des Kontos ist die Biometrie des Geräts erforderlich.",
+    separate:"Die Sicherung oder Wiederherstellung der beiden PQ-Signaturschlüssel lässt sich hier nicht prüfen. Falls du sie nutzt, bewahre die verschlüsselte Originalsicherung und den Wiederherstellungsnachweis getrennt auf.",
+    limit:"Beim Wiederherstellen des Kontoschlüssels werden die beiden separaten PQ-Signaturschlüssel nicht wiederhergestellt.",
+    view:"Wiederherstellungsdaten anzeigen",phraseTitle:"Wiederherstellungsphrase des Kontos",
+    authenticate:"Bestätige mit deiner Gerätebiometrie, um die Wiederherstellungsdaten dieses Kontos anzuzeigen.",
+    readOnly:"Nur zur Ansicht. Schreibe die Daten offline auf und gib sie niemals weiter. Kopieren und Screenshots sind deaktiviert. Diese Ansicht schließt nach spätestens 60 Sekunden oder wenn die App in den Hintergrund wechselt.",
+    unavailable:"Die Wiederherstellungsdaten sind nicht verfügbar. Schließe die Ansicht und versuche es erneut.",
+  },
+  pt:{
+    account:"Confira o backup offline da conta. É necessário usar a biometria do sistema para desbloquear, autorizar, ver os dados de recuperação e excluir a conta.",
+    separate:"Esta tela não verifica o backup nem a recuperação das duas chaves de assinatura PQ. Se você as utiliza, guarde o backup criptografado original e mantenha a credencial de recuperação em outro local.",
+    limit:"Recuperar a chave da conta não restaura as duas chaves de assinatura PQ independentes.",
+    view:"Ver dados de recuperação da conta",phraseTitle:"Frase de recuperação da conta",
+    authenticate:"Use a biometria do sistema para ver os dados de recuperação desta conta.",
+    readOnly:"Somente leitura. Anote os dados offline e nunca os compartilhe. Cópias e capturas de tela estão desativadas. Esta tela fecha em até 60 segundos ou quando o app passa para segundo plano.",
+    unavailable:"Dados de recuperação indisponíveis. Feche esta tela e tente novamente.",
+  },
+  ru:{
+    account:"Проверьте офлайн-копию данных аккаунта. Для разблокировки, подтверждения действий, просмотра данных восстановления и удаления аккаунта нужна системная биометрия.",
+    separate:"Здесь нельзя проверить, сохранены или восстановлены ли два ключа подписи PQ. Если вы ими пользуетесь, храните исходную зашифрованную копию отдельно от данных для её восстановления.",
+    limit:"Восстановление ключа аккаунта не восстанавливает два отдельных ключа подписи PQ.",
+    view:"Посмотреть данные восстановления",phraseTitle:"Фраза восстановления аккаунта",
+    authenticate:"Пройдите системную биометрию, чтобы увидеть данные восстановления аккаунта.",
+    readOnly:"Только для просмотра. Запишите данные офлайн и никому не передавайте. Копирование и снимки экрана отключены. Экран закроется не позднее чем через 60 секунд или при сворачивании приложения.",
+    unavailable:"Данные восстановления недоступны. Закройте окно и повторите попытку.",
+  },
+  ar:{
+    account:"تحقق من نسخة حسابك المحفوظة دون اتصال. يتطلب فتح القفل والموافقة وعرض معلومات الاسترداد وحذف الحساب المصادقة البيومترية للنظام.",
+    separate:"لا يمكن هنا التحقق من نسخ مفتاحَي التوقيع PQ احتياطيًا أو استردادهما. إذا كنت تستخدمهما فاحتفظ بالنسخة المشفرة الأصلية وبيانات استردادها في مكانين منفصلين.",
+    limit:"استرداد مفتاح الحساب لا يسترد مفتاحَي التوقيع PQ المنفصلين.",
+    view:"عرض معلومات استرداد الحساب",phraseTitle:"عبارة استرداد الحساب",
+    authenticate:"استخدم المصادقة البيومترية للنظام لعرض معلومات استرداد هذا الحساب.",
+    readOnly:"للعرض فقط. دوّن المعلومات دون اتصال ولا تشاركها أبدًا. تم تعطيل النسخ ولقطات الشاشة. تُغلق الشاشة خلال 60 ثانية أو عند انتقال التطبيق إلى الخلفية.",
+    unavailable:"معلومات الاسترداد غير متاحة. أغلق هذه الشاشة وحاول مرة أخرى.",
+  },
+  id:{
+    account:"Periksa cadangan akun luring Anda. Biometrik sistem diperlukan untuk membuka kunci, memberi persetujuan, melihat data pemulihan, dan menghapus akun.",
+    separate:"Pencadangan atau pemulihan kedua kunci penandatanganan PQ tidak dapat diperiksa di sini. Jika digunakan, simpan cadangan asli terenkripsi dan kredensial pemulihannya secara terpisah.",
+    limit:"Pemulihan kunci akun tidak memulihkan dua kunci penandatanganan PQ yang terpisah.",
+    view:"Lihat data pemulihan akun",phraseTitle:"Frasa pemulihan akun",
+    authenticate:"Gunakan biometrik sistem untuk melihat data pemulihan akun ini.",
+    readOnly:"Hanya lihat. Tulis secara luring dan jangan pernah membagikannya. Penyalinan dan tangkapan layar dinonaktifkan. Tampilan ditutup dalam 60 detik atau saat aplikasi berjalan di latar belakang.",
+    unavailable:"Data pemulihan tidak tersedia. Tutup tampilan ini dan coba lagi.",
+  },
+};
+export function recoveryScope(locale:WalletLocale):Guide{return guides[locale]}

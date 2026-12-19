@@ -45,7 +45,7 @@ class Scope(unittest.TestCase):
         text = manifest()
         self.assertEqual(manifest_scope(text)[0], 68)
         self.assertEqual(manifest_scope(text.replace('0x44','0x45').replace(BUILDS[68][0],BUILDS[69][0]))[0], 69)
-        for code in (70, 71, 72, 73, 74, 75, 76, 77):
+        for code in (70, 71, 72, 73, 74, 75, 76, 77, 78, 79):
             current = text.replace('0x44',hex(code)).replace(BUILDS[68][0],BUILDS[code][0])
             self.assertEqual(manifest_scope(current)[0], code)
             with self.assertRaises(ValueError):

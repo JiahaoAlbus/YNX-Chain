@@ -23,7 +23,7 @@ export function ActionTouch({style, children, ...props}: TouchProps) {
     }
     Animated.timing(pressure, {
       toValue: pressed ? 1 : 0,
-      duration: pressed ? 75 : 155,
+      duration: pressed ? 55 : 125,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
       isInteraction: false,
@@ -32,8 +32,8 @@ export function ActionTouch({style, children, ...props}: TouchProps) {
   return (
     <AnimatedPress {...props} onPressIn={() => respond(true)} onPressOut={() => respond(false)}
       style={[style, {
-        opacity: props.disabled ? 0.55 : pressure.interpolate({inputRange: [0, 1], outputRange: [1, 0.79]}),
-        transform: [{scale: reduce ? 1 : pressure.interpolate({inputRange: [0, 1], outputRange: [1, 0.977]})}],
+        opacity: props.disabled ? 0.55 : pressure.interpolate({inputRange: [0, 1], outputRange: [1, 0.83]}),
+        transform: [{scale: reduce ? 1 : pressure.interpolate({inputRange: [0, 1], outputRange: [1, 0.986]})}],
       }]}>
       {children}
     </AnimatedPress>
@@ -52,7 +52,7 @@ export function PageIn({children, page, style}: {children: ReactNode; page?: str
     }
     progress.setValue(0);
     const anim = Animated.timing(progress, {
-      toValue: 1, duration: 200, easing: Easing.out(Easing.cubic),
+      toValue: 1, duration: 150, easing: Easing.out(Easing.cubic),
       useNativeDriver: true, isInteraction: false,
     });
     anim.start();
@@ -60,8 +60,8 @@ export function PageIn({children, page, style}: {children: ReactNode; page?: str
   }, [page, progress, reduce]);
   return (
     <Animated.View style={[style, !reduce && {
-      opacity: progress.interpolate({inputRange: [0, 1], outputRange: [0.84, 1]}),
-      transform: [{translateY: progress.interpolate({inputRange: [0, 1], outputRange: [6, 0]})}],
+      opacity: progress.interpolate({inputRange: [0, 1], outputRange: [0.91, 1]}),
+      transform: [{translateY: progress.interpolate({inputRange: [0, 1], outputRange: [3, 0]})}],
     }]}>
       {children}
     </Animated.View>

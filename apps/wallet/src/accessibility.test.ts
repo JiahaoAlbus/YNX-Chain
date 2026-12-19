@@ -21,23 +21,31 @@ test("Wallet header reuses the original ecosystem logo without an invented lette
 function luminance(hex:string){const channels=hex.slice(1).match(/../g)!.map(value=>parseInt(value,16)/255).map(value=>value<=.04045?value/12.92:((value+.055)/1.055)**2.4);return channels[0]!*.2126+channels[1]!*.7152+channels[2]!*.0722}
 function contrast(a:string,b:string){const values=[luminance(a),luminance(b)].sort((x,y)=>y-x);return(values[0]!+.05)/(values[1]!+.05)}
 
-test("Klein blue and white retain readable normal and high contrast content",()=>{
+test("Yank keeps branded actions and the neutral ledger readable in both contrast modes",()=>{
   for(const palette of [COLORS,HIGH_CONTRAST_LIGHT]){
     assert.equal(palette.blue,"#002FA7");assert.equal(palette.white,"#FFFFFF");
-    assert.ok(contrast(palette.white,palette.blue)>=7,"white balance and button text needs strong contrast on Klein blue");
+    assert.ok(contrast(palette.white,palette.blue)>=7,"blue actions on white");
+    assert.ok(contrast(palette.ink,palette.white)>=7,"balance and main action contrast");
+    assert.ok(contrast(palette.qrInk,palette.white)>=7,"QR contrast");
     for(const foreground of [palette.ink,palette.muted,palette.danger,palette.success,palette.warning])assert.ok(contrast(foreground,palette.white)>=4.5,`${foreground} must remain readable on white`);
-    assert.ok(contrast(palette.muted,palette.surface)>=4.5,"secondary card copy must remain readable");
+    for(const key of ["muted","ink","blue","warning"] as const)
+      assert.ok(contrast(palette[key],palette.surface)>=4.5,key+" on the secondary surface");
   }
 });
 
-test("native appearance and app balance surfaces keep the blue-white palette when the OS is dark",async()=>{
+test("native appearance and app balance surfaces stay light with the original blue brand when the OS is dark",async()=>{
   const read=(path:string)=>readFile(new URL(path,import.meta.url),"utf8");
   const [source,config,android,colors,ios]=await Promise.all([read("../App.tsx"),read("../app.json"),read("../android/app/src/main/res/values/styles.xml"),read("../android/app/src/main/res/values/colors.xml"),read("../ios/YNXWallet/Info.plist")]);
   assert.equal(JSON.parse(config).expo.userInterfaceStyle,"light");
   assert.match(android,/Theme\.AppCompat\.Light\.NoActionBar/);assert.match(android,/name="android:forceDarkAllowed">false/);
   assert.match(colors,/name="colorPrimary">#002FA7/);assert.match(ios,/<key>UIUserInterfaceStyle<\/key>\s*<string>Light<\/string>/);
   assert.equal(source.includes("useColorScheme"),false);assert.equal(source.includes("DARK_COLORS"),false);
-  assert.match(source,/balanceCard:\{backgroundColor:ACTIVE_COLORS\.blue/);
-  assert.match(source,/balanceLabel:\{color:ACTIVE_COLORS\.white/);assert.match(source,/balanceMeta:\{color:ACTIVE_COLORS\.white/);
+  assert.match(source,/balanceBlock:\{backgroundColor:ACTIVE_COLORS\.white/);
+  assert.match(source,/balance:\{color:ACTIVE_COLORS\.ink/);
+  assert.match(source,/balanceLabel:\{color:secondary/);assert.match(source,/balanceMeta:\{color:secondary/);
+  assert.match(source,/const secondary=ACTIVE_COLORS\.muted/);
+  assert.doesNotMatch(source,/BalancePattern|styles\.balanceCard/);
+  assert.match(source,/QRCodeView value=\{uri\} size=\{210\} quietZone=\{16\}[^\n]+color=\{ACTIVE_COLORS\.qrInk\}/);
+  assert.equal(COLORS.qrInk,"#101828");
   assert.match(source,/<StatusBar style="dark"\/>/);
 });

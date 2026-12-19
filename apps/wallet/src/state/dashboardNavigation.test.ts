@@ -1,3 +1,4 @@
+import {recoveryScope} from "../i18n/recoveryScope";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
@@ -16,14 +17,14 @@ const compiled=ts.transpileModule(dashboard+"\nreturn Dashboard;",{
 
 // Render the production JSX and exercise only tab/modal choices. No effects,
 // authorization, keys, storage, host, network or signing capabilities are supplied.
-function renderDashboard(offlineQA:boolean,observerQA=false,custodyPreview=false,custodyLab=false,deviceLab=false){
+function renderDashboard(offlineQA:boolean,observerQA=false,custodyPreview=false,custodyLab=false,deviceLab=false,backupConfirmed=true){
   const states:unknown[]=[],nodes:Array<{type:string;props:Record<string,any>}>=[];
   let index=0;
   const components=Object.fromEntries([...dashboard.matchAll(/<([A-Z]\w*)[ />]/g)].map(([,name])=>[name,name]));
   const scope={
-    Platform:{OS:"android"},NativeModules:{},registeredNetwork:()=>null,...components,offlineQA,observerQA,custodyPreview,custodyLab,deviceLab,isolatedLab:custodyLab||deviceLab,isolatedLabCopy,draftCopy,translate,walletDashboardCopy,walletCopy,controlCopy,styles:{},ACTIVE_COLORS:{},MODAL_ANIMATION:"none",
+    Platform:{OS:"android"},NativeModules:{},registeredNetwork:()=>null,...components,offlineQA,observerQA,custodyPreview,custodyLab,deviceLab,isolatedLab:custodyLab||deviceLab,isolatedLabCopy,draftCopy,translate,walletDashboardCopy,walletCopy,controlCopy,recoveryScope,styles:{},ACTIVE_COLORS:{},MODAL_ANIMATION:"none",
     Wallet:"Wallet",UserRound:"UserRound",LayoutGrid:"LayoutGrid",History:"History",
-    React:{Fragment:"Fragment",createElement:(type:string,props:any)=>nodes.push({type,props:props??{}})},
+    React:{Fragment:"Fragment",createElement:(type:string,props:any,...children:any[])=>nodes.push({type,props:{...props,children}})},
     useState:(value:unknown)=>{
       const id=index++;
       if(!(id in states))states[id]=value;
@@ -35,7 +36,7 @@ function renderDashboard(offlineQA:boolean,observerQA=false,custodyPreview=false
   const run=new Function(...Object.keys(scope),compiled)(...Object.values(scope));
   function render(){
     index=0;nodes.length=0;
-    run({selected:{label:"Controlled",account:"local-public-account",backupConfirmed:true},locale:"en",clearCode:()=>{}});
+    run({selected:{label:"Controlled",account:"local-public-account",backupConfirmed},locale:"en",clearCode:()=>{}});
   }
   function press(value:string){
     const node=nodes.find(({props})=>props.testID===value||props.label===value);
@@ -45,6 +46,21 @@ function renderDashboard(offlineQA:boolean,observerQA=false,custodyPreview=false
   return {nodes,press,has:(name:string)=>nodes.some(node=>node.type===name),
     tabs:()=>nodes.filter(n=>n.props.accessibilityRole==="tab").map(n=>n.props.accessibilityLabel)};
 }
+
+test("account backup state never attests to either independent PQ key and viewing is explicit",()=>{
+  for(const confirmed of [true,false]){
+    const page=renderDashboard(true,false,true,true,false,confirmed),copy=recoveryScope("en");
+    const viewer=()=>page.nodes.find(n=>n.type==="RecoveryExportModal")!.props;
+    page.press("wallet-tab-account");
+    assert.equal(viewer().visible,false);
+    assert.ok(page.nodes.some(n=>n.type==="Text"&&n.props.children.includes(copy.separate)));
+    const account=page.nodes.find(n=>n.type==="InfoCard"&&n.props.title===translate("en","accountSafety"))!.props;
+    if(confirmed)assert.equal(account.body,copy.account);else assert.match(account.body,/Backup is not confirmed/);
+    assert.doesNotMatch(account.body,/Offline backup confirmed/);
+    page.press(copy.view);assert.equal(viewer().visible,true);
+    viewer().close();page.press("wallet-tab-account");assert.equal(viewer().visible,false);
+  }
+});
 
 test("offline dashboard exposes the local account and its original records without mounting network actions",()=>{
   const page=renderDashboard(true);

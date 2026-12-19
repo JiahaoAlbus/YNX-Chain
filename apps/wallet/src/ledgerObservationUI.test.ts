@@ -45,8 +45,8 @@ function fixture(phone=false,locale="en"){
   const context={...ledger,ISOLATED_PREVIEW_MS,phoneLabNotice,labCopy,labFreshness,isolatedLab:true,observerQA:false,deviceLab:phone,
     useWalletOperations:()=>life,useOperationScope:()=>scope,observations:new ledger.LabObservations(),NativeModules,AppState,
     readIsolatedLabMode:()=>admitIsolatedLab({platform:"android",applicationId:"com.ynxweb4.wallet",
-      versionName:phone?"1.0.71-testnet-preview-device-lab":"1.0.70-testnet-preview-custody-lab",
-      versionCode:phone?"77":"76",buildType:NativeModules.YNXIsolatedLedger.buildType,transport:NativeModules.YNXIsolatedLedger.transport}),
+      versionName:phone?"1.0.73-testnet-preview-device-lab":"1.0.72-testnet-preview-custody-lab",
+      versionCode:phone?"79":"78",buildType:NativeModules.YNXIsolatedLedger.buildType,transport:NativeModules.YNXIsolatedLedger.transport}),
     useState(value:unknown){const n=cursor++;slots[n]??={value};
       return [slots[n].value,(v:unknown)=>{updates.push(n);slots[n].value=typeof v==="function"?v(slots[n].value):v}]},
     useRef(value:unknown){const n=cursor++;return slots[n]??(slots[n]={current:value})},

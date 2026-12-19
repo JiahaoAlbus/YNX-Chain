@@ -170,7 +170,7 @@ internal class EnrollmentStore private constructor(
 
     private fun originalRequest(original: Boolean): ByteArray {
         check(present(request))
-        val bytes = request.inputStream().use { it.bounded(320) }
+        val bytes = request.inputStream().use { it.bounded(EnrollmentRequest.MAX_REQUEST) }
         checkNotNull(issuer).checkRequest(bytes, version, signer, original)
         return bytes
     }
@@ -193,15 +193,45 @@ internal class EnrollmentStore private constructor(
 
     fun hasRequestRecord(): Boolean = synchronized(guard) { issuer != null && present(request) }
 
+    class RequestInquiry(val summary: String, val original: EnrollmentRequest, val file: StructStat)
+
+    private fun requestIdentity(): StructStat {
+        requirePackage(ctx)
+        check(ctx.applicationInfo.uid == android.os.Process.myUid())
+        check(installation(ctx) == Installation(version, signer))
+        val directory = Os.lstat(ctx.noBackupFilesDir.path)
+        check(OsConstants.S_ISDIR(directory.st_mode) && directory.st_uid == ctx.applicationInfo.uid)
+        return Os.lstat(request.path).also {
+            check(OsConstants.S_ISREG(it.st_mode) && it.st_uid == ctx.applicationInfo.uid &&
+                it.st_nlink == 1L && it.st_size in 1L..EnrollmentRequest.MAX_REQUEST.toLong())
+        }
+    }
+
+    private fun readForComparison(expected: StructStat): ByteArray = synchronized(guard) {
+        check(expected.same(requestIdentity()))
+        val fd = Os.open(request.path, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or
+            OsConstants.O_CLOEXEC or OsConstants.O_NONBLOCK, 0)
+        try {
+            check(expected.same(Os.fstat(fd)))
+            val bytes = ByteArray(expected.st_size.toInt())
+            check(Os.read(fd, bytes, 0, bytes.size) == bytes.size && Os.read(fd, ByteArray(1), 0, 1) == 0)
+            checkNotNull(issuer).checkRequest(bytes, version, signer, original = true)
+            check(expected.same(Os.fstat(fd)) && expected.same(requestIdentity()))
+            bytes
+        } finally { Os.close(fd) }
+    }
+
     // Read-only even if key creation previously stopped mid-claim. The
     // request must still match this signer, issuer and an installed build.
     // Never return a ticket, key, raw request or enrollment state here.
-    fun originalInquiry(): String = synchronized(guard) {
+    fun originalInquiry(): RequestInquiry = synchronized(guard) {
+        val file = requestIdentity()
         val bytes = originalRequest(true)
         val original = EnrollmentRequest.read(checkNotNull(issuer), version, signer, bytes)
         val query = try { original.inquiry(readApkRecord()) } catch (_: Exception) { original.inquiry() }
         check(originalRequest(true).contentEquals(bytes))
-        query
+        check(file.same(requestIdentity()))
+        RequestInquiry(query, original, file)
     }
 
     fun exportRequest(expected: String?, requireCreationDevice: () -> Unit): ByteArray = synchronized(guard) {
@@ -321,14 +351,32 @@ internal class EnrollmentStore private constructor(
         Inspection(Selection(ticket, hasKey, originalReplyHash), null)
     }
 
+    fun checkRequestCopy(uri: Uri, expected: RequestInquiry, cancel: CancellationSignal,
+                         currentScreen: () -> Boolean) {
+        check(issuer != null && expected.original.size in 1..EnrollmentRequest.MAX_REQUEST)
+        check(currentScreen() && expected.file.same(requestIdentity()))
+        compareLocalDocument(uri, expected.original.size, cancel) { first, second ->
+            expected.original.compareCopy({ !cancel.isCanceled && currentScreen() },
+                { readForComparison(expected.file) }, first, second)
+        }
+        check(currentScreen() && expected.file.same(requestIdentity()))
+    }
+
+    fun checkLocalCopy(uri: Uri, expected: EnrollmentProof, cancel: CancellationSignal,
+                       readOriginal: () -> EnrollmentProof) {
+        check(issuer != null && expected.replyHash != null && expected.size in 1..EnrollmentProof.MAX_PEM)
+        compareLocalDocument(uri, expected.size, cancel) { first, second ->
+            expected.compare({ !cancel.isCanceled }, first, readOriginal, second)
+        }
+    }
+
     // EXTRA_LOCAL_ONLY is a picker hint. Accept only a single primary-volume
     // document from Android's built-in external storage provider. Never use
     // the document ID as a path or keep the grant. Do not hold the enrollment
     // monitor across provider calls.
-    fun checkLocalCopy(uri: Uri, expected: EnrollmentProof, cancel: CancellationSignal,
-                       readOriginal: () -> EnrollmentProof) {
+    private fun compareLocalDocument(uri: Uri, size: Int, cancel: CancellationSignal,
+                                     compare: (() -> ByteArray, () -> ByteArray) -> Unit) {
         cancel.throwIfCanceled()
-        check(issuer != null && expected.replyHash != null && expected.size in 1..EnrollmentProof.MAX_PEM)
         val authority = "com.android.externalstorage.documents"
         val id = DocumentsContract.getDocumentId(uri)
         EnrollmentProof.requirePrimaryDocument(id)
@@ -340,11 +388,11 @@ internal class EnrollmentStore private constructor(
         open().use { first ->
             val before = Os.fstat(first.fileDescriptor)
             check(OsConstants.S_ISREG(before.st_mode) && before.st_nlink == 1L &&
-                before.st_size == expected.size.toLong())
+                before.st_size == size.toLong())
             fun read(fd: java.io.FileDescriptor): ByteArray {
                 cancel.throwIfCanceled()
                 check(before.same(Os.fstat(fd)))
-                val bytes = ByteArray(expected.size)
+                val bytes = ByteArray(size)
                 var offset = 0
                 while (offset < bytes.size) {
                     cancel.throwIfCanceled()
@@ -357,7 +405,7 @@ internal class EnrollmentStore private constructor(
             }
             // Hold the first inode through the independent second open. Reject
             // replacements, short reads, append races and changed device data.
-            expected.compare({ !cancel.isCanceled }, { read(first.fileDescriptor) }, readOriginal,
+            compare({ read(first.fileDescriptor) },
                 { open().use { second -> read(second.fileDescriptor) } })
             val after = Os.fstat(first.fileDescriptor)
             check(after.st_nlink == 1L && before.same(after))

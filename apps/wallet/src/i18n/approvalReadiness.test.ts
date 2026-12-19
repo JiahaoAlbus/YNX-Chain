@@ -103,3 +103,47 @@ test("device check explains independent issuer prerequisites without offering a 
     assert.match(explainDeviceCheck({...facts,issuer},false),/Software keys or test credentials cannot replace/);
   }
 });
+
+test("phone screening separates levels 2/3 and unknown from a known missing requirement",()=>{
+  const states=["yes","no","unknown"];
+  for(const api of [29,30,31,36]) for(const lock of states) for(const confirmation of states)
+    for(const strong of ["enrolled","setup","missing","unknown"]) for(const strongBox of states){
+      const phone={api,lock,confirmation,strong,strongBox,issuer:"missing"};
+      const screen=explainDeviceCheck(phone,true,"lab");
+      for(const level of [2,3]){
+        const ready=api>=30&&lock==="yes"&&confirmation==="yes"&&strong==="enrolled"&&
+          (level===2||api>=31&&strongBox==="yes");
+        const possible=api>=30&&lock!=="no"&&confirmation!=="no"&&(strong==="enrolled"||strong==="unknown")&&
+          (level===2||api>=31&&strongBox!=="no");
+        const expected=ready?"初筛满足":possible?"需复查":"条件未满足";
+        assert.ok(screen.includes((level===2?"二级":"三级")+" · "+expected),JSON.stringify(phone));
+      }
+      assert.match(screen,/无法登记/);
+      assert.doesNotMatch(screen,/准备设备审批证明|打开“设备请求”/);
+      assert.equal(canOfferInstallationRequest(phone),false);
+    }
+});
+
+test("locked checks reveal only public device conditions and never consult the enrollment state",()=>{
+  const phone={...facts,minimum:2,build:"78",issuerFingerprint:"ab".repeat(32)};
+  for(const key of ["issuer","issuerFingerprint","enrollmentRecords","minimum","build","appSigner","apkSha256"]){
+    Object.defineProperty(phone,key,{get(){throw Error("not for the lock screen")}});
+  }
+  for(const zh of [false,true]){
+    const locked=explainDeviceCheck(phone,zh,"locked");
+    assert.match(locked,zh?/三级 · 初筛满足/:/Level 3 · Preliminary checks met/);
+    assert.doesNotMatch(locked,/原申请|准备设备审批证明|设备请求|Build 78|issuer|file|Device request|ab{2}/i);
+    assert.match(locked,zh?/不证明/:/does not verify/i);
+  }
+});
+
+test("first launch only explains the public request on a configured release, never a lab or a locked account",()=>{
+  const ready={...facts,minimum:2,build:"78",appSigner:"12".repeat(32),issuerFingerprint:"34".repeat(32)};
+  assert.match(explainDeviceCheck(ready,true,"firstLaunch"),/设备请求.*公开/);
+  assert.doesNotMatch(explainDeviceCheck(ready,true,"firstLaunch"),/进入账户页/);
+  for(const diff of [{issuer:"missing"},{issuer:"legacy"},{confirmation:"unknown"},{appSigner:""}]){
+    assert.doesNotMatch(explainDeviceCheck({...ready,...diff},true,"firstLaunch"),/设备请求|进入账户页/);
+  }
+  assert.doesNotMatch(explainDeviceCheck(ready,true,"lab"),/设备请求|准备设备审批证明/);
+  assert.match(explainDeviceCheck(ready,true,"account"),/进入账户页/);
+});

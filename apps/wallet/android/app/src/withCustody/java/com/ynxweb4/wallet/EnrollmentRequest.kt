@@ -3,7 +3,7 @@ package com.ynxweb4.wallet
 // Public correlation only. An older installation request remains readable
 // after an upgrade, but it cannot be used for a new challenge or key.
 internal class EnrollmentRequest private constructor(
-    val version: Long, val hash: String, val current: Boolean
+    val version: Long, val hash: String, val current: Boolean, val size: Int
 ) {
     // Local comparison only, not signed by the issuer. The checksum detects
     // stale or incomplete records, not authenticity. No request wire changes.
@@ -38,13 +38,26 @@ internal class EnrollmentRequest private constructor(
         require(current && expected == hash)
     }
 
+    // Compare a copy of this exact device request, even after a same-signer
+    // upgrade. No selected bytes become an installation request or a ticket.
+    fun compareCopy(currentScreen: () -> Boolean, original: () -> ByteArray,
+                    first: () -> ByteArray, second: () -> ByteArray) {
+        check(size in 1..MAX_REQUEST && currentScreen())
+        val retained = original()
+        check(retained.size == size && fingerprint(retained) == hash && currentScreen())
+        check(retained.contentEquals(first()) && currentScreen())
+        check(retained.contentEquals(second()) && currentScreen())
+        check(retained.contentEquals(original()) && currentScreen())
+    }
+
     companion object {
         const val APK_BYTES = 64
+        const val MAX_REQUEST = 320
 
         fun read(issuer: IssuerChallenge, version: Long, signer: String, bytes: ByteArray): EnrollmentRequest {
             issuer.checkRequest(bytes, version, signer, original = true)
             val recorded = bytes.toString(Charsets.US_ASCII).split(' ')[2].toLong()
-            return EnrollmentRequest(recorded, fingerprint(bytes), recorded == version)
+            return EnrollmentRequest(recorded, fingerprint(bytes), recorded == version, bytes.size)
         }
     }
 }

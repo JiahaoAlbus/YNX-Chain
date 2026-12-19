@@ -215,7 +215,11 @@ export function querySelectedOriginal(account:string,assertCurrent:()=>void,
       // Only a successful native V2 read can supply an original-operation
       // digest. Older local records remain readable without remote access.
       const operationDigest=retained&&digest(out.operationDigest)?out.operationDigest:undefined;
-      if(expected&&operationDigest!==expected.operationDigest)throw Error('PQ_ORIGINAL_CHANGED');
+      // A late receipt may appear. Losing one already observed on this
+      // operation makes the re-selection inconsistent. Keep the prior view
+      // and stop before any network lookup.
+      if(expected&&(operationDigest!==expected.operationDigest||
+        (expected.localResponse&&out.queryObserved!==true)))throw Error('PQ_ORIGINAL_CHANGED');
       let gateway:'matched'|'unknown'|undefined;
       if(expected&&signal){
         if(!retained||!out.submitEntered||typeof op.checkSubmittedNetwork!=='function')

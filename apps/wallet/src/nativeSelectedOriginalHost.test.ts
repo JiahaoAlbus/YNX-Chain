@@ -353,3 +353,31 @@ test('explicit original network check uses one exact retained selection without 
     assert.equal(child.calls.some(action=>/signOnce|submitSignedOnce|saveOriginal/.test(action)),false);
   }
 });
+
+test('an original network recheck cannot lose a previously observed submission receipt or suppress a late one',async()=>{
+  const first={...selected,state:'submission-unknown',submitEntered:true,transactionHash:'0x'+'78'.repeat(32),
+    queryEntered:false,memberRetained:false,queryObserved:false};
+  const retained={...first,operationDigest:'0x'+'19'.repeat(32),memberRetained:true,queryEntered:true};
+  for(const [saved,returned] of [[true,false],[true,true],[false,true],[false,false]]){
+    const prior=await localRead(first,{...retained,queryObserved:saved}).host.querySelectedOriginal(user,()=>{});
+    const next={...retained,queryObserved:returned};
+    let reads=0,copies=0;
+    const child=operation({copyOriginalPublicOutcome:()=>copies++===0?first:next,
+      queryOriginal:()=>next,close:()=>({...next,closed:true})});
+    child.value.checkSubmittedNetwork=async()=>{reads++;return false};
+    const {host}=fixture({prepareSelectedOriginalQuery(){return child.value}});
+    host.initializePQNativeHost();
+    const pending=host.querySelectedOriginal(user,()=>{},{prior,signal:new AbortController().signal});
+    if(saved&&!returned){
+      await assert.rejects(pending,/PQ_ORIGINAL_CHANGED/);
+      assert.equal(reads,0);
+    }else{
+      assert.deepEqual({...await pending},{...prior,localResponse:returned,gateway:'unknown'});
+      assert.equal(reads,1);
+    }
+    assert.equal(prior.localResponse,saved);
+    assert.equal(child.calls.filter(a=>a==='close').length,1);
+    assert.equal(host.readPQNativeHostStatus().retainedChildren,0);
+    assert.equal(child.calls.some(a=>/signOnce|submitSignedOnce|saveOriginal/.test(a)),false);
+  }
+});

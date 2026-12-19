@@ -1,4 +1,5 @@
 import {labReviewCopy} from "../i18n/labReviewCopy";
+import {recoveryScope} from "../i18n/recoveryScope";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -79,7 +80,7 @@ test('real account navigation now mounts local-only records in a lab, keeping no
     const nodes:any[]=[],states:unknown[]=[];let cursor=0;
     const components=Object.fromEntries([...dashboard.matchAll(/<([A-Z]\w*)[ />]/g)].map(([,name])=>[name,name]));
     const ctx={...components,Platform:{OS:'android'},NativeModules:{},registeredNetwork:()=>null,offlineQA:true,observerQA:false,custodyPreview:true,isolatedLab:lab,custodyLab:lab,deviceLab:lab,
-      draftCopy,isolatedLabCopy,translate,walletDashboardCopy,walletCopy,controlCopy,styles:{},ACTIVE_COLORS:{},MODAL_ANIMATION:'none',
+      draftCopy,isolatedLabCopy,translate,walletDashboardCopy,walletCopy,controlCopy,recoveryScope,styles:{},ACTIVE_COLORS:{},MODAL_ANIMATION:'none',
       Wallet:'Wallet',UserRound:'UserRound',LayoutGrid:'LayoutGrid',History:'History',
       React:{createElement:(type:unknown,props:any)=>nodes.push({type,props:props??{}})},
       useState:(value:unknown)=>{const id=cursor++;if(!(id in states))states[id]=value;return[states[id],(next:unknown)=>{states[id]=next}]},

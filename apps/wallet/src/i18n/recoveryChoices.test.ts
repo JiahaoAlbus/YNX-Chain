@@ -4,6 +4,7 @@ import {readFileSync} from "node:fs";
 import ts from "typescript";
 import {SUPPORTED_LOCALES,walletCopy,type WalletLocale} from "./i18n";
 import {recoveryChoices} from "./recoveryChoices";
+import {recoveryScope} from "./recoveryScope";
 import {setupCopy} from "./setupCopy";
 import {ModalActionGate} from "../state/modalActionGate";
 
@@ -41,6 +42,13 @@ function controls(locale:WalletLocale,mode:"create"|"import"|"recover"){
 
 for(const locale of SUPPORTED_LOCALES)test(`account setup choices use ${locale} and retain both original actions`,()=>{
   const words=recoveryChoices(locale);
+  const guide=recoveryScope(locale);
+  for(const [key,value] of Object.entries(guide)){
+    assert.ok(value.trim(),key);
+    if(locale!=="en")assert.notEqual(value,recoveryScope("en")[key as keyof typeof guide]);
+  }
+  assert.match(guide.separate,/PQ/);assert.match(guide.limit,/PQ/);assert.match(guide.readOnly,/60/);
+  assert.ok(words.explain.includes(guide.limit));assert.ok(words.scope.includes(guide.limit));
   for(const value of Object.values(words))assert.ok(value.trim());
   if(locale!=="en")assert.notEqual(words.title,recoveryChoices("en").title);
   const create=controls(locale,"create");

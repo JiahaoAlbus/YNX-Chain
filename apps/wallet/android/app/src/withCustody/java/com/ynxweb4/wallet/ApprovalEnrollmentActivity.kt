@@ -61,6 +61,7 @@ private const val SAVE_REQUEST = 402
 private const val IMPORT_CHALLENGE = 403
 private const val CHECK_HISTORY = 404
 private const val CHECK_CHAIN = 405
+private const val CHECK_REQUEST = 406
 
 class ApprovalEnrollmentActivity : Activity() {
     // First launch may save the public installation request only. Never
@@ -73,7 +74,8 @@ class ApprovalEnrollmentActivity : Activity() {
     private lateinit var inquiry: Button
     private var copyCheck: CancellationSignal? = null
     // A result delivered to a recreated activity cannot start enrollment.
-    private data class Picker(val code: Int, val expected: String?, val proof: EnrollmentProof?)
+    private data class Picker(val code: Int, val expected: String?, val proof: EnrollmentProof?,
+                              val request: EnrollmentStore.RequestInquiry?)
     private var picker: Picker? = null
     private var revision = 0L
     @Volatile private var epoch = 0L
@@ -108,10 +110,18 @@ class ApprovalEnrollmentActivity : Activity() {
             filterTouchesWhenObscured = true
             setOnClickListener {
                 if (!active || !hasWindowFocus() || isFinishing || picker != null) return@setOnClickListener
+                val start = epoch
                 runTask("无法核实原申请。请与原签发方核对，勿重复申请。\nRequest unknown. Check with the issuer. Do not reapply.",
-                    { store.originalInquiry() }) {
-                    show(it)
+                    { store.originalInquiry() }) { original ->
+                    if (!active || epoch != start || !hasWindowFocus()) {
+                        show(conflict)
+                        return@runTask
+                    }
+                    show(original.summary + "\n\n可从内部存储选择先前保存的设备请求文件。\nChoose a saved device request under Internal storage.")
                     inquiry.visibility = android.view.View.GONE
+                    button(alternate, "比对已保存申请 / Compare saved request") {
+                        choose(CHECK_REQUEST, request = original)
+                    }
                     if (runCatching { ConfirmationPrompt.isSupported(this@ApprovalEnrollmentActivity) }.getOrDefault(false)) {
                         button(action, "返回原申请 / Back to request", ::inspect)
                     }
@@ -274,10 +284,11 @@ class ApprovalEnrollmentActivity : Activity() {
         button(alternate, "核对已保存证书 / Compare saved PEM") { choose(CHECK_CHAIN, proof = proof) }
     }
 
-    private fun choose(code: Int, expected: String? = null, proof: EnrollmentProof? = null) {
+    private fun choose(code: Int, expected: String? = null, proof: EnrollmentProof? = null,
+                       request: EnrollmentStore.RequestInquiry? = null) {
         check(!requestOnly || code == SAVE_REQUEST)
-        picker = Picker(code, expected, proof)
-        val importing = code == IMPORT_CHALLENGE || code == CHECK_HISTORY || code == CHECK_CHAIN
+        picker = Picker(code, expected, proof, request)
+        val importing = code == IMPORT_CHALLENGE || code == CHECK_HISTORY || code == CHECK_CHAIN || code == CHECK_REQUEST
         runCatching {
             startActivityForResult(Intent(if (importing) Intent.ACTION_OPEN_DOCUMENT else Intent.ACTION_CREATE_DOCUMENT).apply {
                 type = when (code) {
@@ -296,11 +307,44 @@ class ApprovalEnrollmentActivity : Activity() {
     @Deprecated("Android activity result")
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
-        if (!::store.isInitialized || code !in SAVE_CHAIN..CHECK_CHAIN) return
+        if (!::store.isInitialized || code !in SAVE_CHAIN..CHECK_REQUEST) return
         revision++
         val selected = picker
         picker = null
         if (requestOnly && code != SAVE_REQUEST) { show(conflict); return }
+        if (code == CHECK_REQUEST || selected?.code == CHECK_REQUEST) {
+            // A cancelled or recreated picker must not re-enter preparation
+            // or probe a key. Only an explicit foreground click can read.
+            val original = selected?.request
+            val target = data?.data
+            if (code != CHECK_REQUEST || selected?.code != code || original == null ||
+                result != RESULT_OK || target == null || target.scheme != "content" || data.clipData != null) {
+                show("未完成比对，请重新核对原申请。\nComparison not completed. Check the original request again.")
+                if (original != null) inquiry.visibility = android.view.View.VISIBLE
+                return
+            }
+            show("只读比对文件与本机原申请，不会导入或修改登记。\nRead-only comparison. No import or enrollment change.\n\n" + original.summary)
+            button(action, "开始核对 / Compare now") {
+                val start = epoch
+                val signal = CancellationSignal()
+                copyCheck = signal
+                val failure = "未能确认文件一致。请保留原资料，勿重办或重置。\nComparison inconclusive. Keep the records. Do not reset or reapply."
+                runTask(failure, {
+                    runCatching {
+                        store.checkRequestCopy(target, original, signal) { active && epoch == start }
+                    }.isSuccess
+                }) { matches ->
+                    val current = copyCheck === signal && !signal.isCanceled && active && epoch == start && hasWindowFocus()
+                    if (copyCheck === signal) copyCheck = null
+                    if (matches && current) {
+                        show("核对时文件与本机原申请逐字节一致。仅核对设备文件，不证明账户、登记或交易权限。\n" +
+                            "Exact device request copy at comparison time only. No proof of account, enrollment or payment permission.\n\n" +
+                            original.summary)
+                    } else show(failure)
+                }
+            }
+            return
+        }
         if (result != RESULT_OK || selected == null || selected.code != code) { inspect(); return }
         val target = data?.data?.takeIf {
             it.scheme == "content" && !it.authority.isNullOrBlank() &&
