@@ -3,6 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
+import asyncio
 import json
 import socket
 import sys
@@ -187,6 +188,47 @@ class SelectedRestore(TestCase):
 
 
 class Progress(TestCase):
+    def test_tor_timeout_reports_last_confirmed_phase_not_entry_failure(self):
+        c = object.__new__(route.Controller)
+        c._connected = c._requested_stop = False
+        c._poll = Mock()
+        c.mode = 'tor'
+        c.message = dict(state='blocked', reason='bridge_bootstrap_timeout',
+                         phase='descriptors', progress=50)
+        self.assertIn('中继信息', c.status())
+        self.assertNotIn('网桥', c.status())
+        self.assertFalse(c.ready())
+        c.message['phase'] = 'bridge'
+        self.assertIn('网桥', c.status())
+        c.message.update(phase='descriptors', reason='host_link_lost')
+        self.assertEqual(c.status(), route.REASON['host_link_lost'])
+
+    @patch.object(broker, 'log')
+    @patch.object(broker, 'uptime', return_value=500.)
+    def test_rollover_first_visible_at_exit_has_bounded_hint(self, _time, _log):
+        async def exit_only(meta, previous=None, reason='directory_rollover'):
+            b = broker.Broker('nym', Mock())
+            b.rollover_at = previous
+            stdout = asyncio.StreamReader()
+            stdout.feed_data(json.dumps(dict(state='blocked', reason=reason,
+                                             freshness=meta)).encode() + b'\n')
+            stdout.feed_eof()
+            b.supervisor = SimpleNamespace(stdout=stdout)
+            b.stop = Mock()
+            await b.watch()
+            b.stop.assert_called_once_with(reason)
+            self.assertNotEqual(b.state, 'ready')
+            return b.rollover_at
+        info = dict(epoch_elapsed_s=3539., epoch_remaining_s=61., refresh_age_s=83., epoch_delta=0)
+        self.assertEqual(asyncio.run(exit_only(info)), 561.)
+        self.assertEqual(asyncio.run(exit_only(info, 530.)), 530.)
+        self.assertEqual(asyncio.run(exit_only(info, 490.)), 490.)
+        self.assertIsNone(asyncio.run(exit_only(info, reason='gateway')))
+        for invalid in (None, True, 301., -1., 0., '1'):
+            self.assertIsNone(asyncio.run(exit_only(dict(info, epoch_remaining_s=invalid))))
+        self.assertIsNone(asyncio.run(exit_only(dict(info, epoch_delta=1))))
+        self.assertIsNone(asyncio.run(exit_only(dict(info, foreign='value'))))
+
     def test_rollover_boundary_survives_long_read_but_never_opens_route(self):
         # Valid at the first progress report, inside the 300s guard on fail.
         boundary = broker.rollover_boundary(319.661, 4082.010)

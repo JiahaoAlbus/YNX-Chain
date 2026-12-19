@@ -193,6 +193,7 @@ class TimeoutUITests(unittest.TestCase):
 
     def test_attachment_cancels_watch_without_stopping_the_download(self):
         browser, tab, view, old = self.browser()
+        tab.message = '上一请求超时'
         decision = Decision(view.uri, attachment=True)
         def download_with_reentrant_check():
             self.assertIsNone(tab.private_wait, 'Retire the watchdog before the download callback can run')
@@ -205,6 +206,32 @@ class TimeoutUITests(unittest.TestCase):
         self.assertIs(tab.view, old)
         self.assertEqual(view.stops, 0)
         self.assertEqual(view.destroyed, 1)
+        self.assertEqual((tab.pending_url, tab.pending_method, tab.message), ('', '', ''))
+        self.assertEqual(tab.stack.visible, 'web')
+
+    def test_download_conversion_cannot_override_reentrant_route_revocation(self):
+        browser, tab, view, old = self.browser()
+        decision = Decision(view.uri, attachment=True)
+        def revoked():
+            browser._discard_opening(tab, revoke=True)
+            tab.lost_route, tab.failed = True, True
+            tab.stack.set_visible_child_name('error')
+        decision.download = revoked
+        browser._policy(view, decision, 1, tab)
+        self.assertTrue(tab.lost_route)
+        self.assertEqual(tab.stack.visible, 'error')
+
+    def test_subframe_attachment_must_not_erase_main_navigation_or_its_error(self):
+        for code in (200, 503):
+            browser, tab, view, old = self.browser()
+            decision = Decision('https://next.example/sub', main=False, attachment=True, status=code)
+            browser._policy(view, decision, 1, tab)
+            self.assertEqual(decision.events, ['download' if code == 200 else 'ignore'])
+            self.assertEqual(tab.pending_url, view.uri)
+            self.assertIsNotNone(tab.opening)
+            self.assertIsNotNone(tab.private_wait)
+            self.assertFalse(tab.failed)
+            self.assertFalse(tab.home)
 
     def test_error_attachment_is_terminal_without_saving_or_waiting(self):
         browser, tab, view, old = self.browser()

@@ -19,6 +19,7 @@ import re
 import select
 import signal
 import socket
+import ssl
 import stat
 import struct
 import subprocess
@@ -428,6 +429,10 @@ class Selection:
                 # All schema, row, identity, role and previous-pair checks ran;
                 # this batch is still rejected, never returned as a selection.
                 raise DirectoryFreshnessFailure('directory_publication_pending', freshness)
+            # Only unused identities may choose among the highest-ranked
+            # entries in this one validated directory. No pair rotation on
+            # resume, no new lookup, no parallel contacts.
+            self.initial_entries = tuple((row[2], row[3]) for row in sorted(entries)[:3]) if previous is None else ()
             self.entry = selected_entry[2]
             self.requester = selected_exit[2]
             self.endpoints = ROOTS + [selected_entry[3]]
@@ -453,6 +458,63 @@ def identity_bytes(value: str) -> list[int]:
     if len(raw) != 32:
         raise Blocked('gateway_identity')
     return list(raw)
+
+def gateway_handshake(endpoint, until, check):
+    """No application data or profile. Numeric dial, verified WSS host, finite lifetime."""
+    host, port = endpoint['host'], endpoint['port']
+    if (endpoint.get('purpose') != 'gatewayWSS' or endpoint.get('scheme') != 'wss'
+            or not DNS.fullmatch(host) or host != host.lower()
+            or type(port) is not int or not 1 <= port <= 65535):
+        raise Blocked('gateway_binding')
+    # Context is private to this gateway, never inherit web cookies,
+    # environment key logging or a user's browser/proxy settings.
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.load_verify_locations(cafile='/etc/ssl/certs/ca-certificates.crt')
+    for literal in endpoint['addresses']:
+        check()
+        if time.monotonic() >= until:
+            break
+        ip = ipaddress.ip_address(literal)
+        if (not ip.is_global or ip.is_multicast or '%' in literal
+                or getattr(ip, 'ipv4_mapped', None) is not None):
+            raise Blocked('gateway_binding')
+        end = min(until, time.monotonic() + 5.)
+        def wait(sock, read):
+            while True:
+                check()
+                delay = min(.1, end - time.monotonic())
+                if delay <= 0:
+                    raise TimeoutError()
+                r, w, x = select.select([sock] if read else [], [] if read else [sock], [sock], delay)
+                if r or w or x:
+                    return
+        try:
+            with socket.socket(socket.AF_INET if ip.version == 4 else socket.AF_INET6, socket.SOCK_STREAM) as sock:
+                sock.setblocking(False)
+                error = sock.connect_ex((str(ip), port))
+                if error in (errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EINTR):
+                    wait(sock, False)
+                    error = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                if error:
+                    continue
+                check()
+                with ctx.wrap_socket(sock, server_hostname=host, do_handshake_on_connect=False) as tls:
+                    while time.monotonic() < end:
+                        check()
+                        try:
+                            tls.do_handshake()
+                        except ssl.SSLWantReadError:
+                            wait(tls, True)
+                        except ssl.SSLWantWriteError:
+                            wait(tls, False)
+                        else:
+                            return time.monotonic() < end
+        except OSError:
+            # A network or TLS failure rejects this address. Never retry it
+            # without verification. Cancellation/policy errors propagate.
+            continue
+    return False
+
 
 def gateway_state(raw: bytes, selection: Selection):
     rows = parse_json(raw)
@@ -1321,6 +1383,7 @@ class Session:
                     if (window is not None and
                             (time.monotonic() >= anchor[1] + window[0]
                              or time.time() >= anchor[2] + window[0])):
+                        self.last_freshness = anchor[0]
                         raise Blocked(first_reason if first_reason is not None else window[1])
         if time.monotonic() - self.last_resource >= 1:
             self.last_resource = time.monotonic()
@@ -1502,6 +1565,33 @@ class Session:
             return plan, raw
         plan = dict(schema='YNX_NYM_LINUX_PROFILE_PLANNED_1', profileID='ynx-route-bundled-' + str(uuid.uuid4()), operation=str(uuid.uuid4()))
         return plan, write_new(path, plan)
+    def initial_gateway(self, until):
+        """Establish reachability before writing intent. Never retry a mutation."""
+        selected = self.selection
+        if self.mutation_attempted or self.reused_complete or self.new_reply_session:
+            raise Blocked('provisioning_unknown')
+        def current():
+            self.check(until)
+            selected.require_current()
+        current()
+        self.notify('bootstrapping', 'gateway_preflight', 'checking_gateway')
+        end = min(until, time.monotonic() + 18.)
+        for entry, endpoint in selected.initial_entries:
+            current()
+            if time.monotonic() >= end:
+                break
+            identity_bytes(entry)
+            if gateway_handshake(endpoint, min(end, time.monotonic() + 6.), current):
+                current()
+                if time.monotonic() >= end:
+                    break
+                selected.entry = entry
+                selected.fingerprints['entrySHA256'] = digest(entry.encode())
+                selected.endpoints = ROOTS + [endpoint]
+                selected.initial_entries = ()
+                return
+        current()
+        raise Blocked('gateway_preflight_unreachable')
     def prepare_profile(self, plan, plan_raw, until):
         profile = self.root / '.nym/socks5-clients' / self.profile_id
         complete_path = self.root / 'profile-complete.json'
@@ -1531,8 +1621,11 @@ class Session:
         if unknown_path.exists() or profile.exists():
             raise Blocked('provisioning_unknown')
         self.directory(until)
+        self.initial_gateway(until)
         self.selection.require_current()
         self.check(until)
+        if unknown_path.exists() or profile.exists():
+            raise Blocked('provisioning_unknown')
         self.mutation_attempted = True
         intent = write_new(unknown_path, dict(schema='YNX_NYM_PROFILE_INIT_UNKNOWN_1', profileID=self.profile_id,
             operation=plan['operation'], planSHA256=digest(plan_raw)))

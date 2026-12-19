@@ -88,7 +88,7 @@ class Coupling:
             if state == "checking":
                 phase = "proof"
             self.owner.mark("bootstrapping", progress=0, phase="nym_" + (
-                phase if phase in ("gateway", "directory", "initializing", "proof") else "starting"))
+                phase if phase in ("gateway", "checking_gateway", "directory", "initializing", "proof") else "starting"))
 
     async def watch(self):
         loop = asyncio.get_running_loop()

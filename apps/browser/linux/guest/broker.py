@@ -502,6 +502,17 @@ class Broker:
                 if self.transport == "nym" and state == "bootstrapping" and "freshness" in msg:
                     remaining = directory_freshness(msg["freshness"])
                     self.rollover_at = rollover_boundary(remaining, uptime())
+                elif (self.mode == "nym" and state == "blocked"
+                      and msg.get("reason") == "directory_rollover"
+                      and self.rollover_at is None and "freshness" in msg):
+                    # A first snapshot may itself land inside the rollover
+                    # reserve. In this case the controller has no earlier
+                    # progress frame. Only supply a bounded UI hint here.
+                    # Never restart a countdown from a repeated, older frame.
+                    remaining = directory_freshness(msg["freshness"])
+                    if (remaining is not None and 0 < remaining <= 300
+                            and msg["freshness"]["epoch_delta"] == 0):
+                        self.rollover_at = rollover_boundary(remaining, uptime())
                 if state == "heartbeat":
                     if (self.state not in ("ready", "checking") or type(msg.get("pid")) is not int
                             or msg["pid"] != self.child or not self.identity()
@@ -530,7 +541,7 @@ class Broker:
                         self.directory_hint = None
                     allowed_phases = (("initializing", "bridge", "relay", "handshake", "directory",
                                        "consensus", "certificates", "descriptors", "circuit")
-                                      if self.transport == "tor" else ("gateway", "directory", "initializing"))
+                                      if self.transport == "tor" else ("gateway", "directory", "initializing", "checking_gateway"))
                     self.mark(state, progress=max(0, min(100, int(msg.get("progress", 0)))),
                               phase=phase if phase in allowed_phases else "")
                     continue

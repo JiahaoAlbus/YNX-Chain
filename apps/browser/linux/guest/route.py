@@ -86,6 +86,7 @@ REASON = {
     "gateway_failed": "未能连接 Nym 网关",
     "gateway_policy_expired": "网关连接授权到期，请重新连接",
     "gateway_tcp_timeout": "连接网关超时，请检查网络后重试",
+    "gateway_preflight_unreachable": "无法安全连接 Nym 网关。尚未注册，稍后可以重试",
     "gateway_tcp_failed": "连接网关失败，请稍后重试",
     "gateway_tls_timeout": "与网关建立安全连接超时，请稍后重试",
     "gateway_tls_or_wss_timeout": "连接网关时，安全握手或 WebSocket 升级超时",
@@ -487,7 +488,8 @@ class Controller:
         if state == "bootstrapping":
             pct = int(self.message.get("progress", 0))
             if self.mode == "chain" and self.message.get("phase", "").startswith("nym_"):
-                return {"nym_gateway": "正在连接上游 Nym 网关", "nym_directory": "正在获取 Nym 目录",
+                return {"nym_checking_gateway": "正在确认上游 Nym 网关可用性",
+                        "nym_gateway": "正在连接上游 Nym 网关", "nym_directory": "正在获取 Nym 目录",
                         "nym_initializing": "正在初始化 Nym 会话", "nym_proof": "正在验证 Nym 出口"
                         }.get(self.message["phase"], "正在启动上游 Nym")
             if self.mode in ("tor", "chain"):
@@ -501,11 +503,18 @@ class Controller:
                 return status + (" · " + hint if hint else "")
             if self.message.get("phase") == "directory":
                 return directory_status(self.message.get("directory"))
-            return {"gateway": "正在连接 Nym 网关",
+            return {"checking_gateway": "正在确认 Nym 网关可用性",
+                    "gateway": "正在连接 Nym 网关",
                     "initializing": "正在初始化 Nym 会话"}.get(self.message.get("phase"), "Nym 正在连接…")
         if state == "checking":
             return LABEL[self.mode] + " · 正在验证 HTTPS 连接"
         reason = self.message.get("reason", "")
+        if self.mode in ("tor", "chain") and reason in ("bootstrap_timeout", "bridge_bootstrap_timeout"):
+            stage = {"descriptors": "获取中继信息", "directory": "获取节点目录",
+                     "consensus": "更新网络信息", "certificates": "验证目录签名",
+                     "circuit": "建立线路"}.get(self.message.get("phase"))
+            if stage:
+                return f"Tor {stage}超时，请重新连接"
         if reason == "host_link_lost":
             detail = self.message.get("host_detail")
             if isinstance(detail, str):

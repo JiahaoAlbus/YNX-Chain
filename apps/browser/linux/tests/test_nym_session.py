@@ -235,7 +235,8 @@ class ControllerControls(unittest.TestCase):
             self.assertEqual(nym.profile_config(root, profile_id), nym.digest(config.read_bytes()))
         self.assertEqual(opened, [str(config)])
 
-    def test_initialization_unknown_and_completed_explicit_reconnect_do_not_reinitialize(self):
+    @mock.patch.object(nym, 'gateway_handshake', return_value=True)
+    def test_initialization_unknown_and_completed_explicit_reconnect_do_not_reinitialize(self, handshake):
         root = self.temporary()
         session = nym.Session(root, 60)
         plan, plan_raw = session.planned()
@@ -245,6 +246,7 @@ class ControllerControls(unittest.TestCase):
             session.selection = nym.Selection(nym.encoded(document()), previous)
         session.directory = directory
         session.check = lambda until: None
+        session.notify = mock.Mock()
         def command(arguments, *args, **kwargs):
             self.assertTrue((root / 'profile-init-unknown.json').exists())
             calls.append(arguments[0])
@@ -255,6 +257,7 @@ class ControllerControls(unittest.TestCase):
         session.prepare_profile(plan, plan_raw, time.monotonic() + 60)
         session.prepare_profile(plan, plan_raw, time.monotonic() + 60)
         self.assertEqual(calls, ['init'])
+        handshake.assert_called_once()
         other = self.temporary()
         second = nym.Session(other, 60)
         plan, raw = second.planned()
@@ -746,7 +749,8 @@ class TerminalControls(unittest.TestCase):
         self.assertTrue(session.terminal_result['stderr_eof'])
         self.assertFalse(session.ready)
 
-    def test_failed_initialization_drains_and_keeps_unknown_without_replay(self):
+    @mock.patch.object(nym, 'gateway_handshake', return_value=True)
+    def test_failed_initialization_drains_and_keeps_unknown_without_replay(self, handshake):
         session = nym.Session(self.temporary(), 60)
         plan, raw = session.planned()
         session.profile_id = plan['profileID']
@@ -1607,6 +1611,111 @@ class R16ObservationControls(unittest.TestCase):
             nym.Selection(nym.encoded(value),now=now+11)
         with self.assertRaisesRegex(nym.Blocked,'directory_stale'):
             nym.Selection(nym.encoded(value),now=now+311)
+
+
+class GatewayPreflight(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        s = self.s = nym.Session(Path(temp.name).resolve(), 60)
+        self.plan, self.raw = s.planned()
+        s.profile_id = self.plan['profileID']
+        s.check = mock.Mock()
+        s.notify = mock.Mock()
+        s.command = mock.Mock(side_effect=nym.Blocked('sentinel'))
+        self.doc = document()
+        nodes, described = self.doc['basic']['nodes'], self.doc['described']
+        self.backup = 'C'*43
+        extra = copy.deepcopy(described['data'][0])
+        extra['node_id'] = 3
+        info = extra['description']['host_information']
+        info['keys']['ed25519'] = self.backup
+        info['hostname'], info['ip_address'] = 'backup.example.org', ['8.8.8.8']
+        described['data'].append(extra)
+        nodes['data'].append(dict(nodes['data'][0], node_id=3, ed25519_identity_pubkey=self.backup,
+            ip_addresses=info['ip_address'], entry=dict(hostname=info['hostname'], wss_port=443)))
+        described['pagination']['total'] = nodes['pagination']['total'] = 3
+        self.intent = s.root/'profile-init-unknown.json'
+        s.directory = lambda until: setattr(s, 'selection', nym.Selection(nym.encoded(self.doc)))
+
+    def prepare(self):
+        self.s.prepare_profile(self.plan, self.raw, time.monotonic()+55)
+
+    def test_no_contact_never_leaves_a_registration_ambiguity(self):
+        with mock.patch.object(nym, 'gateway_handshake', return_value=False) as contact:
+            with self.assertRaisesRegex(nym.Blocked, 'gateway_preflight_unreachable'):
+                self.prepare()
+        self.assertEqual(contact.call_count, 2)
+        self.assertFalse(self.intent.exists())
+        self.assertFalse(self.s.mutation_attempted)
+        self.s.command.assert_not_called()
+
+    def test_preflight_checks_cert_hostname_with_numeric_socket_only_and_no_registration_data(self):
+        endpoint = selection().endpoints[-1]
+        for ok in (True, False):
+            with mock.patch.object(nym.socket, 'socket') as socket, mock.patch.object(
+                    nym.ssl, 'SSLContext') as context, mock.patch.object(nym.socket, 'getaddrinfo',
+                    side_effect=AssertionError('controller must never resolve a gateway hostname')):
+                raw = socket.return_value.__enter__.return_value
+                raw.connect_ex.return_value = 0
+                tls = context.return_value.wrap_socket.return_value.__enter__.return_value
+                if not ok:
+                    tls.do_handshake.side_effect = nym.ssl.SSLCertVerificationError('rejected')
+                self.assertIs(nym.gateway_handshake(endpoint, time.monotonic()+2, lambda: None), ok)
+                context.assert_called_once_with(nym.ssl.PROTOCOL_TLS_CLIENT)
+                context.return_value.wrap_socket.assert_called_once_with(raw, server_hostname='gateway.example.org',
+                                                                         do_handshake_on_connect=False)
+                raw.connect_ex.assert_called_once_with(('1.1.1.1', 443))
+                tls.send.assert_not_called()
+                tls.write.assert_not_called()
+                self.assertFalse(self.intent.exists())
+
+    def test_preflight_cancellation_and_non_public_address_never_create_intent(self):
+        endpoint = selection().endpoints[-1]
+        with mock.patch.object(nym.socket, 'socket') as socket, mock.patch.object(nym.ssl, 'SSLContext'):
+            for ip in ('127.0.0.1', '::1', '::ffff:1.1.1.1', 'ff02::1', '10.1.2.3'):
+                with self.assertRaisesRegex(nym.Blocked, 'gateway_binding'):
+                    nym.gateway_handshake(dict(endpoint, addresses=[ip]), time.monotonic()+2, lambda: None)
+            socket.assert_not_called()
+            raw = socket.return_value.__enter__.return_value
+            raw.connect_ex.return_value = nym.errno.EINPROGRESS
+            cancel = mock.Mock(side_effect=[None, nym.Cancelled])
+            with self.assertRaises(nym.Cancelled):
+                nym.gateway_handshake(endpoint, time.monotonic()+2, cancel)
+            socket.return_value.__exit__.assert_called_once()
+            self.assertFalse(self.intent.exists())
+
+    def test_next_entry_same_snapshot_before_first_mutation_only(self):
+        def preflight(endpoint, *args):
+            self.assertFalse(self.intent.exists())
+            return endpoint['host'] == 'backup.example.org'
+        with mock.patch.object(nym, 'gateway_handshake', side_effect=preflight) as contact:
+            with self.assertRaisesRegex(nym.Blocked, 'sentinel'):
+                self.prepare()
+            with self.assertRaisesRegex(nym.Blocked, 'provisioning_unknown'):
+                self.prepare()
+        self.assertTrue(self.intent.exists())
+        self.assertEqual(contact.call_count, 2)
+        self.s.command.assert_called_once()
+        args = self.s.command.call_args.args[0]
+        self.assertEqual(args[args.index('--gateway')+1], self.backup)
+        chosen = self.s.selection
+        self.assertEqual(chosen.requester, REQUESTER)
+        self.assertEqual(chosen.endpoints[-1]['addresses'], ['8.8.8.8'])
+        restored = nym.Selection(nym.encoded(self.doc), chosen.fingerprints)
+        self.assertEqual(restored.entry, self.backup)
+        self.assertEqual(restored.initial_entries, ())
+
+    def test_expired_or_cancelled_during_probe_never_registers(self):
+        def stale(*args):
+            self.s.selection.expires = 0
+            return True
+        for error, pattern in ((nym.Cancelled, ''), (stale, 'directory_expired')):
+            with mock.patch.object(nym, 'gateway_handshake', side_effect=error) as contact:
+                with self.assertRaisesRegex(nym.Cancelled if not pattern else nym.Blocked, pattern):
+                    self.prepare()
+                contact.assert_called_once()
+            self.assertFalse(self.intent.exists())
 
 
 class DirectoryRepresentationControls(unittest.TestCase):

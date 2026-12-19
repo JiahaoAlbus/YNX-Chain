@@ -1589,20 +1589,34 @@ class Browser:
             disposition = headers.get_one('Content-Disposition') if headers else ''
             attachment = (disposition or '').split(';', 1)[0].strip().lower() == 'attachment'
             if attachment or not decision.is_mime_type_supported():
+                main = decision.is_main_frame_main_resource()
+                # Frame attachments never replace the top-level load, its
+                # watchdog or the previous page behind the presentation.
+                if not main:
+                    if status >= 400:
+                        decision.ignore()
+                    else:
+                        decision.download()
+                    return True
                 if status >= 400:
                     decision.ignore()
                     self._error(tab, '服务器返回 HTTP ' + str(status) + '，未保存错误响应为文件', retry=False)
                 else:
-                    tab.pending_url = ''
-                    tab.failed = False
-                    tab.home = not tab.committed and not tab.internal
-                    if decision.is_main_frame_main_resource():
-                        self._drop_private_wait(tab, opening=opening, view=view)
+                    self._drop_private_wait(tab, opening=opening, view=view)
+                    target = tab.pending_url
                     decision.download()
-                    if opening and tab.opening is opening and decision.is_main_frame_main_resource():
+                    # download-started may re-enter GTK. Never hide a newly
+                    # revoked route or navigate a replacement/closed tab.
+                    if (tab not in self.tabs or tab.view is not view or tab.opening is not opening
+                            or tab.lost_route or tab.pending_url != target or not self._available()):
+                        return True
+                    tab.pending_url = tab.pending_method = tab.message = ''
+                    tab.failed = tab.stopped = False
+                    tab.home = not tab.committed and not tab.internal
+                    if opening:
                         self._discard_opening(tab, download=True)
-                        if tab.spinner is not None:
-                            tab.spinner.stop()
+                    if tab.spinner is not None:
+                        tab.spinner.stop()
                     tab.stack.set_visible_child_name('home' if tab.home else 'web')
                     self._sync()
                 return True
