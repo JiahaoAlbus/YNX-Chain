@@ -30,7 +30,7 @@ function authority(c,rootRaw,policy,purpose){
   return root;
 }
 
-async function registrations(c,v){
+export async function registrations(c,v){
   c.exact(v,roles);
   const {parsePQAccountAuthorization,inspectPQAuthorizationView}=await c.load('src/pq-wallet-policy.js');
   const views={};

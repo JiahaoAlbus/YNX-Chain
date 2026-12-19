@@ -2,6 +2,20 @@
 
 Limited to com.ynxweb4.wallet.macos, product wallet, ynx-wallet-macos-v1, account:read and the fixed isolated network in scope.mjs. All offline results are DATA for independent review. This directory has no signing, admission, account creation, service activation, deployment, payment or key-opening CLI.
 
+## First service and original issuer result
+
+Use the exact dual-role materialization from `native-registry/bootstrap/service-runtime`. The commissioning CLI requires Node 26.7.0 with OpenSSL 3.6.4. `SPLIT` is the original split directory with its UNREGISTERED.json and `OUT` must be a new directory. `REVIEW` is the measured Wallet review SDK. Only the deployment owner supplies the protected, root-owned public decision and its independent digest.
+
+```sh
+node --no-addons commission-service.mjs prepare "$SPLIT" "$OUT"
+# Only with the separate immutable approval for this role and image
+# node --no-addons commission-service.mjs select "$REVIEW" "$DECISION" "$OUT" "$DECISION_SHA256"
+```
+
+The first step creates the empty service tree and cannot make it current. The second step verifies the decision and references, the complete evidence of the signing roles, the exact device purpose, the enrolled account and its original policy. It checks the live clock throughout and rejects a changed or expired selection. It does not itself authorize a transfer.
+
+For a lost issuance response use the corresponding deployment's verified, read-only SDK and operator reader. The underlying call is `readIssuer(stage, decision, digestPin, marker)` in read-issuer.mjs. Each role must run as the original service UID and GID. Keep the original decision, public pins, approval, custody and exact marker intact before rotating roles. Missing, changed, partial and conflicting records remain UNKNOWN. The read path never claims the operation, recreates a journal or opens a signing key. It recomputes the historical overlap of the approved intervals and verifies the original signed body, then rereads the retained record to check that its exact bytes stayed stable. The CLI emits only the public result summary. A historical signature supplies no fresh authority. A live operation still needs an unexpired authorization, current state, the correct service and revocation checks.
+
 ## Build11 staging and review
 
 Use Node 26.7.0 with OpenSSL 3.6.4. From this directory, the exact local validation inputs were

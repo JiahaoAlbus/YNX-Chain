@@ -19,9 +19,19 @@ mkdir -p "$lab/cmd/wallet-account-lab" "$lab/cmd/wallet-wire-check"
 cp scripts/account-lab/main.go "$lab/cmd/wallet-account-lab/"
 cp scripts/account-lab/wire-check/main.go "$lab/cmd/wallet-wire-check/"
 node scripts/account-lab/wire-check/check.mjs "$lab"
-(cd "$lab" && GOTOOLCHAIN=go1.26.11 GOPROXY=off GOMAXPROCS=2 GOMEMLIMIT=400MiB go build -buildvcs=false -p 1 -o "$lab/generate" ./cmd/wallet-account-lab)
+(cd "$lab" && GOTOOLCHAIN=go1.26.11 GOPROXY=off GOMAXPROCS=2 GOMEMLIMIT=400MiB CGO_ENABLED=1 go build -buildvcs=false -trimpath -p 1 -o "$lab/generate" ./cmd/wallet-account-lab)
 TMPDIR=/tmp/ node scripts/qa-ynx-account.cjs --bundle "$APP" --lab "$lab/generate" "$BIN"
 ```
+
+The Darwin arm64 generator uses Go 1.26.11, GOARM64=v8.0, Apple clang 21
+and SDK 27.2. The Wallet main.go digest is
+`91da9636c1d5704b4c843843d8758961b4710c461265ab08e6a300cd6b2c8463`.
+Two fresh source paths and build caches produced the same trimmed executable
+`1589268718468b87cdd51db2f88287f7fad14f7604387e557100ef632be087f8`.
+Both launchers require a fixed image and execute its checked bytes from a
+private directory. The prepared launcher also reserves the extra TLS port.
+Keep the original config, validator state and digests for all reconnects.
+The generator is for initial lab creation only. Do not ship it in the app.
 
 The first command-level test creates temporary keys, signs offline and compares the
 exact single-member message and both transaction hashes with Chain. It also checks

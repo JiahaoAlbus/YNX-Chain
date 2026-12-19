@@ -3,7 +3,7 @@
 import {openSync,closeSync,readFileSync,lstatSync,fstatSync,realpathSync,constants as F} from 'node:fs';
 import {join} from 'node:path';
 import {canonicalJSON} from '../../../src/wallet-canonical.mjs';
-import {registration,checkPeer,hex,A,N,REG,MAX} from './wire.mjs';
+import {registration,checkPeer,hex,A,N,REG,MAX,decode} from './wire.mjs';
 import {check,sha} from './ledger.mjs';
 import {publicConsentKey} from './review.mjs';
 export const root='/Library/Application Support/YNX Wallet/PQ-V2';
@@ -20,6 +20,28 @@ function original(x,max){
  check(typeof x==='string'&&Buffer.byteLength(x)<=max&&x===canonicalJSON(JSON.parse(x)),'PQ_PROFILE_ORIGINAL');
  return JSON.parse(x);
 }
+// The daemon and commissioning CLI resolve the very same, measured SDK.
+// These are structural checks on untrusted originals. Only dispatchOriginalSourceV2
+// with live registered keys can establish a current verification result.
+const sdk=import.meta.resolve('@ynx-chain/wallet-auth');
+const {originalSignatureContract}=await import(new URL('../native/original-auth-identity-source-verifier.mjs',sdk));
+const {encodeOriginalAuthSourceStatementV2}=await import(new URL('../native/original-auth-identity-source-v2-verifier.mjs',sdk));
+const owner=s=>typeof s==='string'&&/^0x[0-9a-f]{40}$/.test(s)&&s!=='0x'+'0'.repeat(40);
+const identifier=s=>typeof s==='string'&&/^[A-Za-z0-9._:-]{1,128}$/.test(s);
+function roleBody(raw,role,who,contract){
+ const envelope=original(raw,393216);
+ exact(envelope,['version','algorithmVersion','role','networkId','owner','keyVersion','executionHeight','body','member']);
+ check(envelope.version===2&&envelope.algorithmVersion==='YNX-BATCH/v0.1'&&envelope.role===role&&
+   envelope.networkId===N&&owner(who)&&envelope.owner===who,'PQ_PROFILE_ORIGINAL_ROLE');
+ const bytes=decode(envelope.body,65536);
+ decode(envelope.member,262144);
+ const bodyRaw=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
+ const body=original(bodyRaw,65536);
+ check(body?.version===2&&body.purpose===contract.purpose&&identifier(body.sourceId),'PQ_PROFILE_ORIGINAL_SCOPE');
+ encodeOriginalAuthSourceStatementV2(role,contract[role+'Frame'],{
+    networkId:N,owner:who,keyVersion:envelope.keyVersion,executionHeight:envelope.executionHeight},bodyRaw);
+ return body;
+}
 function source(v,purpose){
  exact(v,['node','policy','rootRaw','enrollmentRaw','profileRaw','headRaw']);
  exact(v.node,['origin','spki','nativeChainId']);
@@ -32,27 +54,51 @@ function source(v,purpose){
    p.endpoint===currentURL&&hex(p.spki)&&sha(v.rootRaw)===p.rootDigest&&sha(v.enrollmentRaw)===p.enrollmentDigest,
    'PQ_PROFILE_PURPOSE');
  const r=original(v.rootRaw,16384);
- check(r.purpose===purpose&&r.version===2&&r.networkId===N&&r.algorithmVersion==='YNX-BATCH/v0.1','PQ_PROFILE_ROOT');
- for(const raw of [v.enrollmentRaw,v.profileRaw,v.headRaw])original(raw,262144);
- return r;
+ exact(r,['purpose','version','networkId','algorithmVersion','rootOwner','rootId']);
+ check(r.purpose===purpose&&r.version===2&&r.networkId===N&&r.algorithmVersion==='YNX-BATCH/v0.1'&&
+   identifier(r.rootId)&&owner(r.rootOwner),'PQ_PROFILE_ROOT');
+ const contract=originalSignatureContract(p);
+ const e=roleBody(v.enrollmentRaw,'enrollment',r.rootOwner,contract);
+ check(e.rootOwner===r.rootOwner&&e.rootId===r.rootId&&e.productId==='wallet'&&e.applicationId===A&&
+    e.platform==='macos'&&e.service===purpose&&e.gatewayOrigin==='https://wallet-auth.ynxweb4.com'&&
+    e.endpoint===p.endpoint&&e.spki===p.spki&&e.registryDigest===REG,'PQ_PROFILE_ENROLLMENT');
+ const profile=roleBody(v.profileRaw,'profile',e.profileOwner,contract);
+ const head=roleBody(v.headRaw,'current',e.currentOwner,contract);
+ check(profile.sourceId===e.sourceId&&head.sourceId===e.sourceId&&identifier(profile.instanceId)&&
+    profile.instanceId===head.instanceId&&Number.isSafeInteger(profile.generation)&&profile.generation>0&&
+    head.generation===profile.generation&&profile.enrollmentDigest===p.enrollmentDigest&&
+    head.enrollmentDigest===p.enrollmentDigest&&head.profileDigest===sha(v.profileRaw)&&
+    owner(profile.subjectOwner)&&head.subjectOwner===profile.subjectOwner&&
+    new Set([r.rootOwner,e.profileOwner,e.currentOwner,profile.subjectOwner]).size===4,
+    'PQ_PROFILE_ROLE_BINDING');
+ return {rootOwner:r.rootOwner,subjectOwner:profile.subjectOwner};
 }
 // Scope and pin comparisons only. They cannot authorize an operation.
 export function inspectSelection(raw,r){
  check(Buffer.isBuffer(raw)&&raw.length>0&&raw.length<=MAX,'PQ_PROFILE_SIZE');
  const x=JSON.parse(raw.toString('utf8'));
- const fields=['version','realmId','uid','serviceUid','consentPoint','initialRegistration','registrationDigest',
-   'priorRegistrations','database','binding','source','device'];
- exact(x,fields);
- check(Buffer.from(canonicalJSON(x)).equals(raw)&&x.version===version&&x.uid===r.uid&&x.serviceUid===r.serviceUid&&
+ check(Buffer.from(canonicalJSON(x)).equals(raw),'PQ_PROFILE_SELECTION');
+ const {database,...declaration}=x;
+ exact(database,['device','inode','birthtimeNs']);
+ check(Object.values(database).every(positive),'PQ_PROFILE_FILE');
+ inspectSelectionInputs(declaration,r);
+ return x;
+}
+// Shape and review-pin checks BEFORE first file creation. The live reader
+// always goes through inspectSelection and verifies the independent DB pin.
+export function inspectSelectionInputs(x,r){
+ exact(x,['version','realmId','uid','serviceUid','consentPoint','initialRegistration','registrationDigest',
+   'priorRegistrations','binding','source','device']);
+ check(x.version===version&&x.uid===r.uid&&x.serviceUid===r.serviceUid&&
     hex(x.realmId)&&hex(x.initialRegistration)&&x.registrationDigest===r.registrationDigest,'PQ_PROFILE_SELECTION');
- exact(x.database,['device','inode','birthtimeNs']);
- check(Object.values(x.database).every(positive),'PQ_PROFILE_FILE');
  const old=x.priorRegistrations;
  check(Array.isArray(old)&&old.length<=512&&old.every((v,i)=>hex(v)&&v!==r.registrationDigest&&(!i||old[i-1]<v))&&
    (x.initialRegistration===r.registrationDigest?old.length===0:old.includes(x.initialRegistration)),'PQ_PROFILE_UPGRADE');
  publicConsentKey(x.consentPoint);
  const first=source(x.source,finalPurpose),second=source(x.device,devicePurpose);
- check(first.rootOwner===second.rootOwner&&x.source.policy.spki===x.device.policy.spki&&
+ check(typeof first.rootOwner==='string'&&/^0x[0-9a-f]{40}$/.test(first.rootOwner)&&
+   first.rootOwner===second.rootOwner&&first.subjectOwner===second.subjectOwner&&
+   x.source.policy.spki===x.device.policy.spki&&
    canonicalJSON(x.source.node)===canonicalJSON(x.device.node)&&r.root===sha(x.source.rootRaw)&&
    r.enrollment===sha(x.source.enrollmentRaw)&&r.profile===sha(x.source.profileRaw)&&r.image===sha(canonicalJSON(x.binding)),
    'PQ_PROFILE_MIXED_INPUTS');

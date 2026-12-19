@@ -22,7 +22,8 @@ registerHooks({load(url,context,next){
  return next(url,context);
 }});
 const {serve}=await import('./apps/wallet-desktop/scripts/auth-service/transaction-profile/entry.mjs');
-if(typeof serve!=='function')throw Error('no service');
+const {validateFirstDecisionDATA}=await import('./apps/wallet-desktop/scripts/auth-service/transaction-profile/commission.mjs');
+if(typeof serve!=='function'||typeof validateFirstDecisionDATA!=='function')throw Error('no service');
 process.stdout.write(JSON.stringify([...read].sort()));
 `;
 function capture(base,node,sdk){
@@ -91,7 +92,7 @@ function stage(args){
  // re-resolved in a fresh process with only regular files and no linked SDK.
  mkdirSync(dirname(join(scan,sdkPath)),{recursive:true,mode:0o700});
  symlinkSync(sdk,join(scan,sdkPath));
- for(const module of ['channel','entry','ledger','live','review','selection','wire'])
+ for(const module of ['channel','entry','ledger','live','review','selection','wire','first-use','commission'])
    put(join(scan,service,module+'.mjs'),file(join(import.meta.dirname,module+'.mjs')));
  const src=resolve(import.meta.dirname,'../../../src');
  function copy(p){

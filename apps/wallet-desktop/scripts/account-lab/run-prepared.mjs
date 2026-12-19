@@ -24,7 +24,6 @@ async function get(url){
   return r.json();
 }
 import {localEnv} from './prepare.mjs';
-import {pathToFileURL} from 'node:url';
 import {lstatSync} from 'node:fs';
 import {createInterface} from 'node:readline';
 
@@ -125,7 +124,7 @@ export async function startPrepared(directory,configHash,binaries) {
   } catch(e){ await stop(); throw e; }
 }
 
-if (process.argv[1] && import.meta.url===pathToFileURL(realpathSync(process.argv[1])).href) {
+if (import.meta.main) {
   assert.equal(process.argv.length,5);
   const lines=createInterface({input:process.stdin,terminal:false});
   const close=()=>lines.close();

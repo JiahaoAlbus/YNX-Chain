@@ -6,7 +6,9 @@ import {join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {verifiedWalletReview,sha} from '../../commissioning/stage.mjs';
 import {reviewDATA,DEVICE,FINAL,deviceScopeDATA} from './scope.mjs';
+import {requestDATA,deriveDeviceSelection,verifyDecisionDATA} from './issuer-input.mjs';
 
+import {historicalPoint,verifyRetainedDATA} from './read-issuer.mjs';
 const base=process.env.YNX_WALLET_REVIEW_STAGE;
 assert.ok(base,'Pinned isolated build-nine/wallet-v4 stage required');
 const c=await verifiedWalletReview(base);
@@ -43,6 +45,76 @@ function packet(){
     registrationWindow:{notBeforeMs:now,expiresAtMs:now+10000},
     terms:{sourceId:'PUBLIC',currentStatePath:'/not-used',issuedAtMs:now,expiresAtMs:now+30000}};
 }
+test('retained Device DATA needs the intersection of original windows and cannot renew any of them',()=>{
+  const d={notBeforeMs:now,expiresAtMs:now+20000},a={issuedAtMs:now+100,expiresAtMs:now+12000};
+  const custody={notBeforeMs:now+200,expiresAtMs:now+11000};
+  const p=packet(),before=raw([d,p,a,custody]);
+  assert.equal(historicalPoint(d,p,a,custody,now+200000),now+200);
+  assert.equal(before,raw([d,p,a,custody]));
+  assert.throws(()=>historicalPoint(d,p,a,custody,now+199));
+  assert.throws(()=>historicalPoint(d,p,{...a,issuedAtMs:now+10000},custody,now+200000));
+  assert.throws(()=>historicalPoint(d,p,a,{...custody,expiresAtMs:now+100},now+200000));
+});
+
+test('offline Device role bytes require both original signatures and exact intent, never current authority',async()=>{
+  // Only a disposable test key and inert packet. No operator, network, role
+  // approval, service, trusted pin or system registration is created here.
+  const k=await c.load('node_modules/@ynx/batch-v01-candidate/src/index.mjs');
+  const api=await c.load('native/original-auth-identity-source-v2-verifier.mjs');
+  const key=k.keyGen({provider:'portable'});
+  let batch;
+  try{
+    const p=packet(),snap=JSON.parse(p.registrations.root);
+    for(const v of ['pkA','pkB'])snap.records[0][v]=key.publicKey[v].toString('hex');
+    p.registrations.root=raw(snap);
+    const {review:r,binding}=await requestDATA(c,p,now);
+    const {bodyRaw}=r,approvalDigest=sha('isolated-historical-test-only'),role=p.mode;
+    const marker=sha(raw({role,approvalDigest,bodySHA256:sha(bodyRaw)}));
+    const selection={marker,table:'admittedSourceIssuance',entry:{plan:{role,binding,bodyRaw,
+      approvalDigest,rootRaw:p.rootRaw}}};
+    batch=k.batchSign(key.privateKey,{chainId:Buffer.from(net,'hex'),owner:owner(1),
+      purpose:'AUTH-SOURCE-ENROLLMENT'},[Buffer.from(r.bytes)]).batch;
+    const wire=k.encodeMember(k.extract(batch,0));
+    const original=api.canonicalOriginalAuthSourceEnvelopeV2(role,binding,bodyRaw,wire);
+    const retained=(value)=>({state:'RETAINED_DATA',marker,original:value,originalSHA256:sha(value)});
+    const check=(entry,source=selection)=>verifyRetainedDATA(c,p,source,entry,now);
+    const result=await check(retained(original));
+    assert.equal(result.original,original);
+    assert.equal(result.state,'HISTORICAL_SIGNATURE_VERIFIED');
+    for(const grant of ['current','admitted','authorized','deviceRegistered','transactionAuthorized','maySign'])
+      assert.equal(result[grant],false);
+    assert.equal((await check({state:'UNKNOWN'})).state,'UNKNOWN');
+    await assert.rejects(check({...retained(original),marker:sha('different')}));
+    await assert.rejects(check({...retained(original),originalSHA256:sha('altered')}));
+    await assert.rejects(check(retained(raw({...JSON.parse(original),executionHeight:'9'}))));
+    for(const i of [Math.floor(wire.length/2),wire.length-1]){
+      const changed=Buffer.from(wire);changed[i]^=1;
+      await assert.rejects(check(retained(raw({...JSON.parse(original),member:changed.toString('base64url')}))));
+    }
+    await assert.rejects(verifyRetainedDATA(c,p,selection,retained(original),p.terms.expiresAtMs));
+  }finally{if(batch)k.discardBatch(batch);k.destroyKey(key.privateKey);}
+});
+
+test('device role request names the original Root but has no signing or registration capability',async()=>{
+  const input=packet();
+  const result=await requestDATA(c,input,now);
+  assert.equal(result.binding.owner,owner(1));assert.equal(result.role,'root');
+  assert.equal(result.binding.networkId,net);assert.equal(result.binding.keyVersion,'1');
+  assert.equal(result.binding.executionHeight,'10');
+  assert.equal(result.participant.pkA,'1'.repeat(5184));assert.equal(result.participant.pkB,'1'.repeat(128));
+  assert.equal(result.subjectOwner,owner(4));
+  assert.equal(result.proposalPath,'/Library/Application Support/YNX Wallet QA/ServiceCustody/root/sealed/proposal.json');
+  for(const k of ['admitted','signed','deviceRegistered','transactionAuthorized'])assert.equal(result[k],false);
+  const {review:terms,bytes}=result.review;
+  assert.equal(sha(bytes),terms.messageSHA256);
+  assert.throws(()=>verifyDecisionDATA(c,terms,terms,now));
+  await assert.rejects(deriveDeviceSelection(c,input,{},()=>assert.fail('unexpected read'),now));
+  const other=packet();
+  const record=JSON.parse(other.registrations.subject);
+  record.records[0].pkB=JSON.parse(other.registrations.root).records[0].pkB;
+  other.registrations.subject=raw(record);
+  await assert.rejects(requestDATA(c,other,now));
+});
 test('public role DATA yield only the exact existing SDK enrollment frame',async()=>{
   const input=packet(),v=await reviewDATA(c,input,now);
   assert.equal(v.identityIssued,false);assert.equal(v.current,false);

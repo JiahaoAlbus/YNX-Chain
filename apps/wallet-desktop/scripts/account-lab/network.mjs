@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import assert from 'node:assert/strict';
 import {setTimeout as wait} from 'node:timers/promises';
 import {createServer} from 'node:net';
+import {loadGenerator} from './prepare.mjs';
 
 const sha = file => createHash('sha256').update(readFileSync(file)).digest('hex');
 const json = file => JSON.parse(readFileSync(file,'utf8'));
@@ -41,6 +42,7 @@ async function get(url){
   return r.json();
 }
 export async function start(address, generator, binaries) {
+  const generate=loadGenerator(generator);
   const normal = () => execFileSync('/usr/sbin/sysctl',['-n','kern.memorystatus_vm_pressure_level'],{encoding:'utf8'}).trim()==='1';
   if (!normal()) {
     console.log('Waiting for host memory pressure to return to normal before starting the isolated ledger.');
@@ -55,7 +57,7 @@ export async function start(address, generator, binaries) {
   const env={PATH:'/usr/bin:/bin',HOME:cwd,TMPDIR:cwd,GOMAXPROCS:'1',GOMEMLIMIT:'192MiB',YNX_MUTATION_FREEZE_FILE:join(cwd,'freeze')};
   writeFileSync(env.YNX_MUTATION_FREEZE_FILE,'',{mode:0o600});
   const base=await reserve(), port=base+12;
-  execFileSync(realpathSync(generator),['-output',root,'-owner',owner,'-p2p',String(base),'-rpc',String(base+4),'-abci',String(base+8)],{cwd,env,timeout:20000});
+  generate(cwd,env,root,owner,base);
   const m=json(join(root,'network-manifest.json')), migration=join(root,'bound-migration.json');
   const pins={nativeGenesisHash:json(migration).originalGenesisHash,cometGenesisSHA256:m.genesisHash,migrationStateHash:m.migrationStateHash};
   assert.equal(m.purpose,'local-ephemeral-consensus-quorum-only-not-for-remote-or-custody');

@@ -13,7 +13,7 @@ async function reserve() {
   for (let i=0;i<12;i++) {
     const base=randomInt(38000,47980),servers=[];
     try {
-      for(let offset=0;offset<13;offset++) {
+      for(let offset=0;offset<14;offset++) {
         const srv=createServer();
         servers.push(srv);
         await new Promise((resolve,reject)=>srv.once('error',reject).listen(base+offset,'127.0.0.1',resolve));
@@ -24,23 +24,43 @@ async function reserve() {
   }
   throw Error('No free local port range');
 }
-import {mkdirSync} from 'node:fs';
-import {pathToFileURL} from 'node:url';
+import {mkdirSync,lstatSync} from 'node:fs';
 
 export function localEnv(cwd) {
   return {PATH:'/usr/bin:/bin',HOME:cwd,TMPDIR:cwd,GOMAXPROCS:'1',GOMEMLIMIT:'192MiB',YNX_MUTATION_FREEZE_FILE:join(cwd,'freeze')};
 }
 
+// The original build included its working directory. The second image is
+// built from the same source in two clean directories using Go -trimpath.
+// Never take a replacement pin from a CLI argument or a Gateway response.
+const generators=new Set([
+  'a1a85fc0e60f0bc6fdfd4b566e4d6156ccb9223f20c3528892da71796d346e5c',
+  '1589268718468b87cdd51db2f88287f7fad14f7604387e557100ef632be087f8'
+]);
+export function loadGenerator(input) {
+  const path=realpathSync(input),st=lstatSync(path);
+  assert.ok(st.isFile()&&st.size>0&&st.size<64*1024*1024,'generator file required');
+  const bytes=readFileSync(path),pin=createHash('sha256').update(bytes).digest('hex');
+  assert.ok(generators.has(pin),'unexpected generator');
+  return (cwd,env,root,owner,base)=>{
+    const dest=join(cwd,'lab-generator'),dir=lstatSync(cwd);
+    assert.ok(dir.isDirectory()&&dir.uid===process.getuid()&&(dir.mode&0o077)===0);
+    writeFileSync(dest,bytes,{flag:'wx',mode:0o500});
+    assert.equal(sha(dest),pin);
+    execFileSync(dest,['-output',root,'-owner',owner,'-p2p',String(base),'-rpc',String(base+4),'-abci',String(base+8)],{cwd,env,timeout:20000});
+    assert.equal(sha(dest),pin);
+  };
+}
 // A new ledger is prepared only before an APK build, never on cold start.
 export async function prepare(directory,owner,generator) {
   assert.match(owner,/^0x[0-9a-f]{40}$/);
-  assert.equal(sha(generator),'a1a85fc0e60f0bc6fdfd4b566e4d6156ccb9223f20c3528892da71796d346e5c','unexpected generator');
+  const generate=loadGenerator(generator);
   mkdirSync(directory,{mode:0o700});
   const cwd=realpathSync(directory),root=join(cwd,'chain');
   const env=localEnv(cwd);
   writeFileSync(env.YNX_MUTATION_FREEZE_FILE,'',{mode:0o600});
   const base=await reserve(), port=base+12;
-  execFileSync(realpathSync(generator),['-output',root,'-owner',owner,'-p2p',String(base),'-rpc',String(base+4),'-abci',String(base+8)],{cwd,env,timeout:20000});
+  generate(cwd,env,root,owner,base);
   const m=json(join(root,'network-manifest.json')), migration=join(root,'bound-migration.json');
   const pins={nativeGenesisHash:json(migration).originalGenesisHash,cometGenesisSHA256:m.genesisHash,migrationStateHash:m.migrationStateHash};
   assert.equal(m.purpose,'local-ephemeral-consensus-quorum-only-not-for-remote-or-custody');
@@ -54,7 +74,7 @@ export async function prepare(directory,owner,generator) {
   save('config.json',config);
   return config;
 }
-if(process.argv[1] && import.meta.url===pathToFileURL(realpathSync(process.argv[1])).href) {
+if (import.meta.main) {
   assert.equal(process.argv.length,5);
   console.log(JSON.stringify(await prepare(...process.argv.slice(2))));
 }

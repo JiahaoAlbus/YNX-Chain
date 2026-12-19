@@ -1,0 +1,73 @@
+//go:build darwin || linux
+
+package main
+
+import (
+	"bytes"
+	"os"
+	"testing"
+
+	"golang.org/x/sys/unix"
+)
+
+// Only public claim bytes and a failure outcome. No key generation, signing or application.
+func TestWalletImageOriginalPublicJournal(t *testing.T) {
+	if txOriginalUnknown != 11 || txOriginalObserved != 12 || txMemberCapacity != 98304 {
+		t.Fatal("unexpected contract")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	open := func(review string) *originalJournal {
+		fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st unix.Stat_t
+		if err = unix.Fstat(fd, &st); err != nil {
+			t.Fatal(err)
+		}
+		c := originalContext{fd, uint64(st.Dev), uint64(st.Ino), []byte("PUBLIC_operation"), []byte(review)}
+		name, b := originalNames(c, txInputs{message: []byte("public"), policy: []byte("no-signing")})
+		return &originalJournal{dir: fd, device: c.device, inode: c.inode, base: name, claimBytes: b}
+	}
+	closeOriginal := func(j *originalJournal) {
+		if err := unix.Close(j.dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j := open("test")
+	if _, ok := j.lookup(txPlan{}); ok {
+		t.Fatal("unexpected original")
+	}
+	if rc := j.claim(); rc != resultOK {
+		t.Fatalf("claim failed %v", rc)
+	}
+	k := open("other")
+	if j.base != k.base || bytes.Equal(j.claimBytes, k.claimBytes) || k.claim() != txOriginalUnknown {
+		t.Fatal("changed review could claim")
+	}
+	closeOriginal(k)
+	k = open("test")
+	if _, ok := k.lookup(txPlan{}); ok || k.claim() != txOriginalUnknown {
+		t.Fatal("interrupted claim retried")
+	}
+	closeOriginal(k)
+	if !j.store(originalResult{code: resultInternal, cleanup: cleanupUnknown}) {
+		t.Fatal("failure retention")
+	}
+	closeOriginal(j)
+	original := open("test")
+	got, ok := original.lookup(txPlan{})
+	if !ok || got.code != resultInternal || got.cleanup != cleanupUnknown || len(got.member) != 0 ||
+		original.claim() != txOriginalUnknown {
+		t.Fatal("failure became success or reusable")
+	}
+	closeOriginal(original)
+	other := open("other")
+	if _, ok := other.lookup(txPlan{}); ok {
+		t.Fatal("other review read the result")
+	}
+	closeOriginal(other)
+}

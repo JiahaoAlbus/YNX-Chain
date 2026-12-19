@@ -84,6 +84,39 @@ export function provisionJournal(directory,fields){
   return Object.freeze({device:String(before.dev),inode:String(before.ino),birthtimeNs:String(before.birthtimeNs)});
  }finally{try{db?.close();}finally{closeSync(fd);}}
 }
+// Read the initial identity after a lost provisioning response. This never
+// runs CREATE, journal rollback or a second provisioning attempt. The
+// independently recorded inode remains mandatory for all signing traffic.
+// A cold read without a prior file pin is a candidate for operator review,
+// never evidence that the file is the original or has not been rolled back.
+export function inspectJournalIdentityDATA(directory,fields){
+ const {file,parent}=location(directory),values=namespace(fields);
+ const raw=lstatSync(file,{bigint:true});
+ const database=fields.database??{device:String(raw.dev),inode:String(raw.ino),birthtimeNs:String(raw.birthtimeNs)};
+ const {fd,stat}=descriptor(file,database);
+ let db;
+ const still=()=>{
+   const now=fstatSync(fd,{bigint:true});
+   check(same(parent,lstatSync(directory,{bigint:true}))&&same(now,stat)&&
+     same(stat,lstatSync(file,{bigint:true}))&&now.nlink===1n&&now.ctimeNs===stat.ctimeNs&&
+     now.mtimeNs===stat.mtimeNs&&now.size===stat.size,'PQ_SERVICE_LEDGER_CHANGED');
+ };
+ try{
+   still();
+   db=new DatabaseSync(file,{readOnly:true,allowExtension:false});
+   db.exec('PRAGMA query_only=ON;PRAGMA trusted_schema=OFF;PRAGMA foreign_keys=ON;BEGIN');
+   check(db.prepare('PRAGMA query_only').get().query_only===1);
+   checkSchema(db);
+   const rows=db.prepare('SELECT * FROM profile').all();
+   check(rows.length===1&&JSON.stringify(Object.values(rows[0]))===JSON.stringify(values));
+   const used=['observations','reviews','claims'].some(n=>!!db.prepare('SELECT 1 FROM '+n+' LIMIT 1').get());
+   db.exec('ROLLBACK');
+   db.close();db=null;
+   still();
+   return Object.freeze({database:Object.freeze({...database}),used,
+     previousPinChecked:fields.database!==undefined&&fields.database!==null,authorized:false});
+ }finally{try{db?.close();}finally{closeSync(fd);}}
+}
 export function openJournal(directory,fields){
  const {file,parent}=location(directory),{registrationDigest:reg,realmId:realm,database}=fields;
  const values=namespace(fields);
