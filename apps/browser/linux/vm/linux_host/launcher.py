@@ -241,7 +241,9 @@ def command(qemu, accel, cpu, code, nvram, overlay, profile, pulse, qmp):
             '-device', 'virtio-serial-pci,id=ynxbus',
             '-chardev', 'pipe,id=hoststate,path=' + drive(pulse),
             '-device', 'virtserialport,bus=ynxbus.0,chardev=hoststate,name=org.ynx.browser.link',
-            '-display', 'gtk,gl=off,window-close=off,show-menubar=off,show-tabs=off,zoom-to-fit=on',
+            # Free scaling sends the initial 640x480 firmware viewport back as
+            # the display size on GTK. Let the 1440x900 device mode size it.
+            '-display', 'gtk,gl=off,window-close=off,show-menubar=off,show-tabs=off,zoom-to-fit=off',
             '-serial', 'none', '-monitor', 'none',
             '-qmp', 'unix:' + drive(qmp) + ',server=on,wait=off']
 

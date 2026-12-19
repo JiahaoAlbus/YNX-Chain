@@ -499,6 +499,8 @@ class CommandTests(unittest.TestCase):
         self.assertIn('org.ynx.browser.link', text)
         self.assertIn('netdev=usernet,addr=0x04', text)
         self.assertIn('virtio-net-pci,netdev=usernet,addr=0x04,romfile=', argv)
+        self.assertIn('virtio-gpu-pci,xres=1440,yres=900', argv)
+        self.assertIn('zoom-to-fit=off', argv[argv.index('-display') + 1].split(','))
         self.assertIn('window-close=off', text)
         self.assertIn('readonly=on,file=/code', text)
         for forbidden in ('hostfwd=', '-virtfs', '-fsdev', '-spice', '-vnc', '-gdb', '-enable-kvm', 'accel=kvm:tcg'):
