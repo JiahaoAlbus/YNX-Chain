@@ -17,6 +17,14 @@ android {
         consumerProguardFiles 'consumer-rules.pro'
         externalNativeBuild {
             cmake {
+                def linkRecord = project.findProperty('ynxWalletLinkRecord')
+                if (linkRecord != null) {
+                    if (!(linkRecord instanceof String && linkRecord ==~ /[0-9a-f]{24}/) ||
+                        !project.findProperty('ynxAuthMobileCoreRuntime')) {
+                        throw new GradleException('A new 24-hex Wallet link record requires split custody')
+                    }
+                    arguments "-DYNX_WALLET_LINK_RECORD=${linkRecord}"
+                }
                 arguments '-DANDROID_STL=c++_shared',
                     "-DYNX_AUTH_MOBILE_ARCHIVE=${project.findProperty('ynxAuthMobilePQArchive') ?: ''}",
                     "-DYNX_AUTH_MOBILE_CORE_RUNTIME=${project.findProperty('ynxAuthMobileCoreRuntime') ?: ''}"

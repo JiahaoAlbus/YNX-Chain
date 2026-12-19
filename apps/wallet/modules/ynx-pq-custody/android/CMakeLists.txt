@@ -32,3 +32,27 @@ add_library(ynx_pq_custody SHARED src/main/cpp/JNI.cpp src/main/cpp/OS43Android.
 target_include_directories(ynx_pq_custody PRIVATE ../native)
 target_link_libraries(ynx_pq_custody PRIVATE ReactAndroid::jsi ReactAndroid::reactnative fbjni::fbjni ynx_auth_mobile log)
 target_link_options(ynx_pq_custody PRIVATE -Wl,--no-undefined -Wl,-z,max-page-size=16384)
+# Reproducible link record for split custody. Ask the actual linker for its
+# resolved inputs. The APK contains neither the link map nor the original
+# object archive. Keep these files private on the original build host.
+if(DEFINED YNX_WALLET_LINK_RECORD)
+ string(LENGTH "${YNX_WALLET_LINK_RECORD}" record_length)
+ if(NOT YNX_AUTH_MOBILE_CORE_RUNTIME OR NOT record_length EQUAL 24 OR NOT YNX_WALLET_LINK_RECORD MATCHES "^[0-9a-f]+$")
+  message(FATAL_ERROR "Invalid custody link request")
+ endif()
+ set(ynx_receipt_dir "${CMAKE_CURRENT_SOURCE_DIR}/build/custody-link/${YNX_WALLET_LINK_RECORD}")
+ if("${ynx_receipt_dir}" MATCHES "[,;]")
+  message(FATAL_ERROR "Unsafe custody link output directory")
+ endif()
+ # Only on an actual relink. Refuse to replace a previous attempt, including
+ # a failed one. No generated files in the SDK source or public APK.
+ add_custom_command(TARGET ynx_pq_custody PRE_LINK
+   COMMAND "${CMAKE_COMMAND}" "-DRECORD=${YNX_WALLET_LINK_RECORD}"
+     -P "${CMAKE_CURRENT_SOURCE_DIR}/BeginCustodyLink.cmake" VERBATIM)
+ add_custom_command(TARGET ynx_pq_custody POST_BUILD
+   COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:ynx_pq_custody>" "${ynx_receipt_dir}/libynx_pq_custody.so"
+   VERBATIM)
+ target_link_options(ynx_pq_custody PRIVATE
+   "-Wl,-Map=${ynx_receipt_dir}/custody.map"
+   "-Wl,--reproduce=${ynx_receipt_dir}/custody.tar")
+endif()

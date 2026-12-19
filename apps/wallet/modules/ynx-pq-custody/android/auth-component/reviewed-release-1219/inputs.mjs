@@ -193,6 +193,22 @@ function checkCompiler(bin){
   }
 }
 
+// Only the same independent release operator may place the signed-package
+// comparison next to its protected manifest after an actual review. The host
+// application, CI arguments and Gradle properties cannot configure its path.
+export function signedOriginalDigest(build, signer) {
+  check(reviewedBuild,'NO_INDEPENDENT_AUTH_ROOT_RELEASE');
+  const {path,manifestSHA256}=reviewedBuild;
+  const raw=read(path,512*1024,true);
+  compareManifest(raw,manifestSHA256);
+  const row=validate(raw);
+  check(row.build===String(build)&&row.signer===digest(signer),'RELEASE_TARGET');
+  const holder=path+'.package-'+row.build+'.sha256';
+  const expected=read(holder,65,true);
+  check(expected.length===65&&expected[64]===10,'SIGNED_PACKAGE_DIGEST');
+  return digest(expected.subarray(0,64).toString('latin1'));
+}
+
 export function openReviewedBuild(){
   check(reviewedBuild,'NO_INDEPENDENT_AUTH_ROOT_RELEASE');
   const started=Date.now(),tick=performance.now();

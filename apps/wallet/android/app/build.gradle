@@ -93,6 +93,25 @@ def ynxReleaseSigningPartiallyConfigured = ynxReleaseSigningValues.any { it != n
 if (ynxReleaseSigningPartiallyConfigured && !ynxReleaseSigningConfigured) {
     throw new GradleException("YNX Android release signing requires path, alias, store password, and key password")
 }
+// A public certificate fingerprint is only a required comparison input.
+// The protected original release record, never a Gradle property, selects
+// which reviewed archive can be used. A lab or debug cannot request it.
+def walletLinkRecord = findProperty("ynxWalletLinkRecord")
+if (walletLinkRecord != null && (!(walletLinkRecord instanceof String && walletLinkRecord ==~ /[0-9a-f]{24}/) ||
+    !findProperty("ynxAuthMobileCoreRuntime"))) {
+    throw new GradleException("Select a fresh Wallet link record for split custody only")
+}
+def reviewedAndroidBuild = findProperty("ynxReviewedAndroidBuild")
+def reviewedAndroidSigner = findProperty("ynxReviewedAndroidSignerSHA256")
+if (reviewedAndroidBuild != null || reviewedAndroidSigner != null) {
+    if (!(reviewedAndroidBuild instanceof String && reviewedAndroidBuild ==~ /[1-9][0-9]{0,9}/) ||
+        reviewedAndroidBuild.toLong() <= 67L || reviewedAndroidBuild.toLong() > 2100000000L ||
+        !(reviewedAndroidSigner instanceof String && reviewedAndroidSigner ==~ /[0-9a-f]{64}/) ||
+        !findProperty("ynxAuthMobilePQArchive") || !findProperty("ynxAuthMobileCoreRuntime") ||
+        !walletLinkRecord || !ynxReleaseSigningConfigured) {
+        throw new GradleException("Reviewed Android custody requires a later build, matching release signing and the complete split inputs")
+    }
+}
 def ynxDebugKeystorePath = System.getenv("YNX_ANDROID_DEBUG_KEYSTORE_PATH") ?: new File(System.properties["user.home"], ".android/debug.keystore").path
 
 android {
@@ -223,8 +242,8 @@ android {
     applicationVariants.configureEach { variant ->
         if (variant.buildType.name == "release" && project.findProperty("ynxAuthMobileCoreRuntime")) {
             variant.outputs.each { output ->
-                output.versionCodeOverride = 60
-                output.versionNameOverride = "1.0.54-testnet-preview-custody"
+                output.versionCodeOverride = reviewedAndroidBuild != null ? reviewedAndroidBuild.toInteger() : 60
+                output.versionNameOverride = reviewedAndroidBuild != null ? "1.0.${reviewedAndroidBuild}-testnet-preview-custody" : "1.0.54-testnet-preview-custody"
             }
         }
         if (variant.buildType.name == "deviceLab") {
@@ -315,7 +334,36 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
     def ndk = android.ndkDirectory.absolutePath
     def tools = new File(android.sdkDirectory, "build-tools/${android.buildToolsVersion}").absolutePath
     def kind = variant.buildType
+    def approvalScripts = new File(projectRoot, "modules/ynx-pq-custody/android/auth-component/reviewed-release-1219")
+    def archiveInput = project.findProperty("ynxAuthMobilePQArchive")
+    if (!archiveInput) throw new GradleException("A split Core requires the matching Android Auth archive")
+    def archiveFile = file(archiveInput)
+    def releaseAsset = new File(projectRoot, "android/app/src/release/assets/ynx-approval-issuer-p256.v2")
+    def verifiedInput = tasks.register("check${suffix}WalletCustodyInput", Exec) {
+        workingDir projectRoot
+        inputs.files(archiveFile, new File(archiveFile.parentFile, "archive.json"), file(runtime))
+        inputs.files(fileTree(approvalScripts) { include "*.mjs" })
+        if (reviewedAndroidSigner != null) inputs.file(releaseAsset)
+        // Deliberately no outputs. Re-read the exact receipt and the native
+        // objects even if packaging or native compilation is up to date.
+        doFirst {
+            if (variant.outputs.size() != 1) throw new GradleException("Expected one arm64 custody build")
+            def build = variant.outputs.first().versionCode.get()
+            commandLine "node", "--no-addons", new File(approvalScripts, "verify.mjs").absolutePath,
+                kind, archiveFile.absolutePath, file(runtime).absolutePath, build.toString()
+            if (reviewedAndroidSigner != null) {
+                if (kind != "release" || build.toString() != reviewedAndroidBuild) {
+                    throw new GradleException("Reviewed custody must use the exact release variant")
+                }
+                args reviewedAndroidSigner, releaseAsset.absolutePath
+            }
+        }
+    }
+    tasks.matching { it.name == "pre${suffix}Build" || it.name == "package${suffix}" }.configureEach {
+        dependsOn verifiedInput
+    }
     def checkRuntime = tasks.register("check${suffix}CustodyRuntimeApks", Exec) {
+        dependsOn verifiedInput
         workingDir projectRoot
         inputs.dir(apkDir)
         inputs.file(runtime)
@@ -337,6 +385,35 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
                     project.findProperty("ynxLabConfig") ?: "", project.findProperty("ynxLabConfigSha256") ?: "",
                     project.findProperty("ynxEmulatorLeaf") ?: "", project.findProperty("ynxEmulatorLeafSha256") ?: ""
             }
+        }
+    }
+    if (kind == "release" && reviewedAndroidSigner != null) {
+        // packageRelease stages a candidate for an independent byte review.
+        // Neither assembly nor installation may consume a candidate without
+        // comparing it against that separate, protected original.
+        def comparison = new File(projectRoot, "scripts/android-approval/signed-package-1219/release.mjs")
+        def linkDirectory = new File(projectRoot, "modules/ynx-pq-custody/android/build/custody-link/${walletLinkRecord}")
+        def matchPackage = { String mode ->
+            tasks.register("${mode}${suffix}SignedCustody", Exec) {
+                dependsOn checkRuntime
+                workingDir projectRoot
+                inputs.dir(apkDir)
+                inputs.files(comparison, archiveFile, file(runtime))
+                doFirst {
+                    commandLine "node", "--no-addons", "--no-global-search-paths", comparison.absolutePath,
+                        mode, apkDir.get().asFile.absolutePath, archiveFile.absolutePath, file(runtime).absolutePath,
+                        ndk, tools, reviewedAndroidBuild, linkDirectory.absolutePath, reviewedAndroidSigner
+                }
+            }
+        }
+        def inspectSigned = matchPackage("inspect")
+        def verifySigned = matchPackage("verify")
+        tasks.matching { it.name == "package${suffix}" }.configureEach { finalizedBy inspectSigned }
+        tasks.matching { it.name == "assemble${suffix}" || it.name == "install${suffix}" }.configureEach {
+            dependsOn verifySigned
+        }
+        tasks.matching { it.name == "bundle${suffix}" || it.name == "package${suffix}Bundle" }.configureEach {
+            doFirst { throw new GradleException("Signed custody currently qualifies only the inspected original APK") }
         }
     }
     tasks.matching { it.name == "package${suffix}" }.configureEach { finalizedBy checkRuntime }

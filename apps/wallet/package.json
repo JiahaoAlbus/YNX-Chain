@@ -23,7 +23,7 @@
     "postinstall": "node scripts/secure-store-native-patch.mjs",
     "native-patch:apply": "node scripts/secure-store-native-patch.mjs",
     "native-patch:check": "node scripts/secure-store-native-patch.mjs --check",
-    "native-patch:test": "node --test scripts/secure-store-native-patch.test.mjs scripts/check-custody-runtime-apk.test.mjs scripts/direct-ledger-1219/inspection.test.mjs scripts/direct-ledger-1219/verify.test.mjs scripts/phone-ledger-host-1219/host.test.mjs && node scripts/pay-native-observation/ci.mjs",
+    "native-patch:test": "node --test scripts/secure-store-native-patch.test.mjs scripts/check-custody-runtime-apk.test.mjs scripts/direct-ledger-1219/inspection.test.mjs scripts/direct-ledger-1219/verify.test.mjs scripts/phone-ledger-host-1219/host.test.mjs scripts/android-approval/signed-package-1219/check.test.mjs modules/ynx-pq-custody/android/auth-component/reviewed-release-1219/reviewed.test.mjs && node scripts/pay-native-observation/ci.mjs",
     "pq-native:check": "node modules/ynx-pq-custody/test/ci.mjs node_modules/react-native"
   },
   "dependencies": {
