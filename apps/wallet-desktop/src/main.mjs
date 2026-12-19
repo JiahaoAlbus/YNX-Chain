@@ -803,7 +803,40 @@ handleWalletIPC('wallet:device-registration-history',(_event,...args)=>sensitive
  if(args.length)throw Object.assign(Error('Read the selected account only.'),{code:'DEVICE_REGISTRATION_ZERO_INPUT'});
  const guard=keyAccess.current();guard.assert();
  const rows=await walletAuthority.transactionSender.submissions.intentStore.sessionRecoverySummaries(guard.account,()=>guard.assert());guard.assert();
- return rows.filter(row=>[2,3].includes(row.recordVersion)).map(row=>Object.freeze({requestDigest:row.requestDigest,productId:row.productId,createdAt:row.createdAt,expiresAt:row.expiresAt,signed:row.signed===true,recordVersion:row.recordVersion,originalOperationId:row.originalOperationId,pairEntered:row.pairEntered===true,originalResponseRetained:row.originalResponseRetained===true,...(row.recordVersion===3?{completionOriginalPresent:true,completionEntered:row.completionEntered===true,completionResponseRetained:row.completionResponseRetained===true}:{}),queryOnly:true,registered:false,newSession:false}));
+ const history=rows.filter(row=>[2,3].includes(row.recordVersion)).map(row=>Object.freeze({requestDigest:row.requestDigest,productId:row.productId,createdAt:row.createdAt,expiresAt:row.expiresAt,signed:row.signed===true,recordVersion:row.recordVersion,originalOperationId:row.originalOperationId,pairEntered:row.pairEntered===true,originalResponseRetained:row.originalResponseRetained===true,...(row.recordVersion===3?{completionOriginalPresent:true,completionEntered:row.completionEntered===true,completionResponseRetained:row.completionResponseRetained===true}:{}),queryOnly:true,registered:false,newSession:false}));
+ // A wallet-initiated review is retained before an account approval can
+ // create a V4 journal row. Recover its identifier independently, never
+ // treating the callback, approval, current permission or stop as implied.
+ if(typeof walletClient!=='undefined'&&walletClient){
+   const known=new Set(history.map(row=>row.requestDigest));
+   let complete=false;
+   try{
+     const local=await walletClient.localReferences(known);
+     guard.assert();
+     if(accountChangeInProgress)throw Error('WALLET_CLIENT_CHANGED');
+     for(const r of local.rows){
+       if(r?.productId!=='wallet'||r.localReferenceOnly!==true||r.queryOnly!==true||
+         r.outcomeUnknown!==true||r.registered!==false||r.newSession!==false||
+         r.transactionAuthorized!==false||r.retryAuthorized!==false||r.remoteRevocationConfirmed!==false||
+         !['unknown','stopped'].includes(r.phase)||
+         ![r.requestDigest,r.applicationOperationId].every(v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v))||
+         ![r.createdAt,r.expiresAt].every(v=>typeof v==='string'&&new Date(v).toISOString()===v)||
+         r.expiresAt<=r.createdAt)throw Error('WALLET_CLIENT_ORIGINAL_MISMATCH');
+       if(known.has(r.requestDigest))continue;
+       known.add(r.requestDigest);
+       history.push(Object.freeze({productId:'wallet',localReferenceOnly:true,
+         requestDigest:r.requestDigest,applicationOperationId:r.applicationOperationId,
+         createdAt:r.createdAt,expiresAt:r.expiresAt,phase:r.phase,queryOnly:true,outcomeUnknown:true,
+         registered:false,newSession:false,transactionAuthorized:false,retryAuthorized:false,remoteRevocationConfirmed:false}));
+     }
+     complete=local.complete===true;
+   }catch{guard.assert();}
+   guard.assert();
+   if(accountChangeInProgress)throw Error('WALLET_CLIENT_CHANGED');
+   if(!complete)history.push(Object.freeze({productId:'wallet',localReferenceUnavailable:true,queryOnly:true,
+     outcomeUnknown:true,registered:false,newSession:false,transactionAuthorized:false,retryAuthorized:false,remoteRevocationConfirmed:false}));
+ }
+ guard.assert();return history;
 }));
 handleWalletIPC('wallet:device-registration-outcome',(_event,...args)=>sensitiveIPC(async()=>{
  if(args.length!==1||typeof args[0]!=='string'||!/^(?:0x)?[a-f0-9]{64}$/.test(args[0]))throw Object.assign(Error('Read the original request only.'),{code:'DEVICE_REGISTRATION_ORIGINAL_REQUEST_REQUIRED'});

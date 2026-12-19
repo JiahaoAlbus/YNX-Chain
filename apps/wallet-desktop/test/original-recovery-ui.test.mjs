@@ -106,3 +106,34 @@ test('PUBLIC timeout preserves original snapshot and ignores late history until 
 test('PUBLIC a lock while retained history refresh is pending clears the snapshot on settlement',async()=>{
  const f=fixture();await f.ui.refresh();f.events.history=gate();const pending=f.ui.refresh();f.context.locked=true;f.events.history.resolve({ok:false});await pending;assert.equal(f.root.hidden,true);assert.equal(f.root.children.length,0);
 });
+
+test('Yank shows one language for the stored-history section without hiding the original reference or allowing a retry',async()=>{
+ const doc={...document,documentElement:{lang:'zh-CN'}};
+ const f=fixture({document:doc});
+ await f.ui.refresh();
+ const text=()=>f.nodes().map(n=>n.textContent).join('\n');
+ assert.match(text(),/历史转账/);
+ assert.match(text(),/结果未知/);
+ assert.match(text(),/不要重发/);
+ assert.doesNotMatch(text(),/Historical transfer|Check original|burn-pending|hash unavailable/);
+ assert.ok(text().includes(operationId));
+ assert.ok(text().includes(hash));
+ assert.deepEqual(f.nodes().filter(n=>n.tag==='button').map(n=>n.textContent),['刷新记录','核对原交易']);
+ f.nodes().find(n=>n.textContent==='核对原交易').click();await flush();
+ assert.match(text(),/不代表最终确认/);
+ assert.deepEqual(f.calls,[['history'],['observe',{id,operationId}]]);
+ f.events.history=gate();const pending=f.ui.refresh();f.events.history.resolve({ok:false});await pending;
+ assert.match(text(),/刷新未完成/);
+ assert.equal(f.nodes().filter(n=>n.tag==='button').length,1);
+ assert.doesNotMatch(text(),/已观察到证明/);
+});
+test('empty local archives and read errors stay distinct in Chinese and use the desktop locale on refresh',async()=>{
+ const doc={...document,documentElement:{lang:'zh-Hans'}},f=fixture({document:doc});
+ const empty=async()=>{f.events.history=gate();const pending=f.ui.refresh();f.events.history.resolve({ok:true,value:{...f.history().value,records:[]}});await pending;};
+ const text=()=>f.nodes().map(n=>n.textContent).join('\n');
+ await empty();assert.match(text(),/本机未找到.*不能据此判断/);
+ assert.doesNotMatch(text(),/Stored history only|核对原交易|未能读取/);
+ f.events.history=gate();const pending=f.ui.refresh();f.events.history.resolve({ok:false});await pending;
+ assert.match(text(),/未能读取/);assert.doesNotMatch(text(),/本机未找到/);
+ doc.documentElement.lang='en';await empty();assert.match(text(),/does not prove no earlier operation/);assert.doesNotMatch(text(),/[\u3400-\u9fff]/u);
+});

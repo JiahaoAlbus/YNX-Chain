@@ -238,14 +238,14 @@ export function mountNativePayProductUI({document:doc,window:win,api,getContext,
  function paint(){submit.disabled=!ready||busy||held||unknown||debt;select.disabled=busy||held||unknown||debt;for(const input of inputs.values())input.disabled=select.disabled;cancel.disabled=!!cancelFlight;close.disabled=!!cancelFlight;}
  function fieldForm(){fields.replaceChildren();inputs.clear();for(const name of NATIVE_PAY_UI_ACTIONS[select.value]){const label=make('label',fieldLabels[name]),input=make('input');input.id='native-pay-'+name;input.maxLength=256;input.autocomplete='off';input.spellcheck=false;input.required=true;label.setAttribute('for',input.id);fields.append(label,input);inputs.set(name,input);}if(select.value==='order-reconcile-operation')fields.append(make('p','Use the retained original native hash. Reconciliation does not create or resend a Member. A lost reply permits only original queries, never an automatic repeat. / 仅使用已保留的原生哈希；对账不创建或重发 Member。回执丢失后仅查询原件，不自动重复对账。'));submit.textContent=labels[select.value];paint();}
  function showRecoveries(items,before,token){
-  clearRecoveries();const page={};recoveryPage=page;
+  clearRecoveries();const page={items};recoveryPage=page;
   for(const item of items){
    if(isOriginalRead(item.action)){
     const reference=make('p',NATIVE_PAY_UI_ACTIONS[item.action].map(key=>fieldLabels[key]+' · '+item[key]).join(' · '));
     reference.dir='ltr';recoveries.append(reference);
    }
    const button=make('button',labels[item.action]);button.type='button';
-   button.addEventListener('click',()=>{if(live(before,token))void run(item,true);});
+   button.addEventListener('click',()=>{if(recoveryPage===page&&live(before,token))void run(item,true);});
    recoveries.append(button);
    if(item.action==='reconcile-archive'){
     let original;try{original=nativePayUIRequest('reconcile-archive',item);}catch{continue;}
@@ -288,9 +288,17 @@ export function mountNativePayProductUI({document:doc,window:win,api,getContext,
   // This is an immutable renderer selector, not a receipt, Source or journal.
   // Main must obtain the current account's Source again for each explicit click.
   let reads=isOriginalRead(request.action)?[request]:[],retainedReads=null;
-  if(receiptSelection||hashEntry){
+  if(recovery&&(request.action==='recover-archive'||request.action==='reconcile-archive')){
+   // Keep the existing order lookup when opening one receipt, even if the
+   // aggregate was complete. Reuse only a previously offered selector for
+   // this exact invoice; never derive one from a receipt or a hash.
    const prior=unknownAccounts.get(before.account)??[];
-   retainedReads=[...new Map([...prior,...reads].map(item=>[JSON.stringify(item),item])).values()];
+   const aggregate=request.action==='recover-archive'&&recoveryPage?.items.find(item=>
+    item.action==='reconcile-archive'&&NATIVE_PAY_UI_ACTIONS['reconcile-archive'].every(key=>item[key]===request[key]));
+   // A subsequent explicit GET may itself be interrupted. Preserve all
+   // unresolved references for this account without storing successful
+   // navigation as another pending operation.
+   retainedReads=[...new Map([...prior,...(aggregate?[aggregate]:[]),...reads].map(item=>[JSON.stringify(item),item])).values()];
    reads=retainedReads.filter(item=>isOriginalRead(item.action));
    if(retainedReads.length>8){status.textContent='Keep the existing recovery references. Read an original recovery below first. / 请保留已有恢复标识，先使用下方原件查询。';return;}
   }
@@ -319,7 +327,7 @@ export function mountNativePayProductUI({document:doc,window:win,api,getContext,
   }catch(error){
    if(live(before,token)){
     clearFacts();unknown=true;retainUnknown(before.account,owner.retainedReads??owner.reads);
-    showRecoveries(receiptSelection||hashEntry?owner.reads:unknownAccounts.get(before.account),before,token);
+    showRecoveries(owner.retainedReads?owner.reads:unknownAccounts.get(before.account),before,token);
     status.textContent=(error.code?error.code+' · ':'')+'Original result is unconfirmed. Preserve references; no automatic retry or new signature. / 原结果未确认，请保留标识；不自动重试或重新签名。';
    }
   }

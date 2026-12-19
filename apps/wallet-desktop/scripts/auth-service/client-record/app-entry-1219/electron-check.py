@@ -11,7 +11,7 @@ import tempfile
 
 ELECTRON = '89713813621bfcc60fdb8eaba13b6ca42ea859721f65273370228174146f546c'
 NAME = 'YNX Wallet Device Lab'
-PACKAGE = '0.6.11-testnet.22'
+PACKAGE = '0.6.11-testnet.24'
 ENV = {'PATH':'/usr/bin:/bin', 'LC_ALL':'C', 'HOME':'/var/empty'}
 POLICY = """
 (version 1)

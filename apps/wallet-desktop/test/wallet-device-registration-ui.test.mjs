@@ -71,3 +71,84 @@ test('Wallet completion history offers read-only reconciliation after interrupte
  assert.match(second.children[0].textContent,/服务端撤销尚未确认/);
  assert.deepEqual(calls.at(-1),['stop',requestDigest]);
 });
+
+test('ordinary pre-approval references expose a single local lookup and retire on lock or account switch',async()=>{
+ class Element{
+  constructor(tag){this.tag=tag;this.children=[];this.events={};this.textContent='';}
+  replaceChildren(){this.children=[];}
+  append(...nodes){this.children.push(...nodes);}
+  addEventListener(name,fn){this.events[name]=fn;}
+ }
+ const nodes=new Map(['#app-device-register','#app-device-register-cancel','#app-device-register-status','#app-device-registration-history'].map(id=>[id,new Element('div')]));
+ const context={account:'PUBLIC-account',revision:20,locked:false},calls=[];
+ const row={productId:'wallet',localReferenceOnly:true,requestDigest:'3'.repeat(64),applicationOperationId:'7'.repeat(64),
+   createdAt:'2026-12-19T11:00:00.000Z',expiresAt:'2026-12-19T11:03:00.000Z',phase:'unknown',queryOnly:true,
+   registered:false,newSession:false,transactionAuthorized:false,retryAuthorized:false,remoteRevocationConfirmed:false,
+   outcomeUnknown:true};
+ let pending;
+ const api={
+  async deviceRegistrationStatus(){return {ok:true,value:{phase:'idle'}};},
+  async deviceRegistrationHistory(){return {ok:true,value:[row,{localReferenceUnavailable:true,productId:'wallet'}]};},
+  async manageOriginalSession(...args){calls.push(args);pending=Promise.withResolvers();return pending.promise;},
+  prepareDeviceCompletion(){assert.fail('no completion');},
+  deviceRegistrationOutcome(){assert.fail('no pairing lookup');},
+  deviceCompletionOutcome(){assert.fail('no completion lookup');}
+ };
+ const root={documentElement:{lang:'en'},querySelector:id=>nodes.get(id),createElement:name=>new Element(name)};
+ const ui=bindDeviceRegistrationUI({root,readContext:()=>context,readCreation:()=>({phase:'idle'}),api});
+ await ui.refresh();
+ const history=nodes.get('#app-device-registration-history'),[reference,missing]=history.children;
+ assert.equal(calls.length,0);assert.equal(history.children.length,2);
+ assert.ok(reference.children.some(c=>c.textContent===row.requestDigest));
+ assert.ok(reference.children.some(c=>c.textContent===row.applicationOperationId));
+ assert.deepEqual(missing.children.filter(el=>el.tag==='button').map(el=>el.textContent),['Read local history again']);
+ const buttons=reference.children.filter(c=>c.tag==='button');
+ assert.equal(buttons.length,1);
+ const lookup=buttons[0],status=reference.children.at(-2);
+ assert.match(status.textContent,/unknown/);
+ const reply=async patch=>{
+   const pass=lookup.events.click();
+   await lookup.events.click();
+   pending.resolve({ok:true,value:{...row,account:'PUBLIC-account',...patch}});
+   await pass;
+ };
+ await reply({requestDigest:'4'.repeat(64)});
+ assert.deepEqual(calls,[['reference',row.requestDigest]]);
+ assert.match(status.textContent,/could not be fully checked/);
+ await reply({phase:'observed',transactionAuthorized:true});
+ assert.match(status.textContent,/could not be fully checked/);
+ await reply({phase:'stopped'});assert.match(status.textContent,/Server revocation is unconfirmed/);
+ const late=lookup.events.click();context.revision++;context.locked=true;ui.render();
+ pending.resolve({ok:true,value:{...row,account:'PUBLIC-account',phase:'stopped'}});
+ await late;assert.equal(history.children.length,0);
+ assert.doesNotMatch(status.textContent,/Stopped on this Mac/);
+ context.locked=false;context.account='different';context.revision++;await lookup.events.click();
+ assert.equal(calls.length,4);
+});
+
+
+test('a failed history read replaces prior controls with one explicit read, never another registration',async()=>{
+ class Element{
+  constructor(tag){this.tag=tag;this.children=[];this.events={};}
+  append(...nodes){this.children.push(...nodes);}
+  replaceChildren(){this.children=[];}
+  addEventListener(name,fn){this.events[name]=fn;}
+ }
+ const nodes=new Map(['#app-device-register','#app-device-register-cancel','#app-device-register-status','#app-device-registration-history'].map(id=>[id,new Element('div')]));
+ const root={documentElement:{lang:'zh'},querySelector:id=>nodes.get(id),createElement:name=>new Element(name)};
+ const ctx={account:'PUBLIC',locked:false,revision:1},entry={recordVersion:2,productId:'wallet',
+  requestDigest:'b'.repeat(64),createdAt:'PUBLIC',pairEntered:true,originalResponseRetained:true};
+ let reads=0;
+ const api={deviceRegistrationStatus:async()=>({ok:true,value:{phase:'idle'}}),
+   prepareDeviceCompletion:()=>assert.fail('no new review'),prepareDeviceRegistration:()=>assert.fail('no registration'),
+   deviceRegistrationHistory:async()=>++reads===2?{ok:false}:{ok:true,value:[entry]}};
+ const ui=bindDeviceRegistrationUI({root,api,readContext:()=>ctx,readCreation:()=>({phase:'idle'})});
+ const current=()=>nodes.get('#app-device-registration-history').children[0].children;
+ await ui.refresh();assert.equal(current().length,4);
+ await ui.refresh();assert.equal(current().length,2);
+ const [info,reload]=current();assert.match(info.textContent,/未能完整核对/);
+ assert.equal(reload.textContent,'重新读取本机记录');
+ const reloadTask=reload.events.click();await reload.events.click();await reloadTask;
+ assert.equal(reads,3);assert.equal(current().length,4);
+ await reload.events.click();assert.equal(reads,3);
+});

@@ -103,6 +103,18 @@ export function mountLocalWalletRecordsUI({document:doc,window:win,api,getContex
     item.append(summary,facts);
     return item;
   }
+  // Main consumes the entire selection on one confirmed local removal.
+  // A new list for that account must wait for the original reply. Never
+  // retain a removal ticket for a second call or apply its result as a grant.
+  const removingAccess=new Map();
+  let permissionView=0;
+  async function removeOnce(account,removalId){
+    try{
+      const reply=await api.removeLocalGrant(removalId);
+      return reply?.ok===true&&reply.value?.account===account&&reply.value?.removalId===removalId&&
+        reply.value?.removedLocally===true;
+    }catch{return false;}
+  }
   function permissionRow(row,live) {
     const item=doc.createElement('div'),origin=make('strong',row.origin);
     item.className='local-origin';origin.dir='ltr';
@@ -125,18 +137,15 @@ export function mountLocalWalletRecordsUI({document:doc,window:win,api,getContex
       cancel.onclick=()=>{if(live()&&!busy)toggle(false);};
       confirm.onclick=async()=>{
         if(busy||confirm.hidden||!live())return;
+        const {account,revision}=getContext();
+        if(removingAccess.has(account))return;
         busy=true;confirm.disabled=cancel.disabled=true;
-        const account=getContext().account;
-        note.textContent=t('Removing…','正在撤销…');
-        try{
-          const reply=await api.removeLocalGrant(row.removalId);
-          if(!live())return;
-          if(reply?.ok!==true||reply.value?.account!==account||reply.value?.removalId!==row.removalId||
-             reply.value?.removedLocally!==true)throw Error();
-          await permissions.refresh();
-        }catch{
-          if(live())note.textContent=t('Removal unconfirmed. Refresh to check saved access.','撤销结果未确认，请刷新核对本机权限。');
-        }
+        const result=removeOnce(account,row.removalId);
+        removingAccess.set(account,{view:permissionView,revision,result});
+        result.then(()=>removingAccess.delete(account));
+        // Immediately retire every old button, including open confirmations
+        // on other rows. Only a fresh read can show the current selection.
+        await permissions.refresh();
       };
       item.append(remove,note,confirm,cancel);
     }
@@ -195,8 +204,22 @@ export function mountLocalWalletRecordsUI({document:doc,window:win,api,getContex
       scope={account:before.account,revision:before.revision};
       const ticket=generation;
       if(!current(ticket))return;
-      status.textContent=t('Reading local records…','正在读取本机记录…');
       try{
+        const removal=prefix==='local-app-permissions'&&removingAccess.get(before.account);
+        if(removal){
+          // A fresh view of the same address (including A → B → A) waits
+          // for the old write but reads its own list instead of using its reply.
+          const originalView=removal.view===permissionView&&removal.revision===before.revision;
+          status.textContent=originalView?t('Removing address access on this device…','正在撤销本机地址访问权限…')
+            :t('Checking saved address access…','正在核对本机地址访问权限…');
+          const confirmed=await removal.result;
+          if(!current(ticket))return;
+          if(originalView&&!confirmed){
+            status.textContent=t('Removal unconfirmed. Refresh to check saved access.','撤销结果未确认，请刷新核对本机权限。');
+            return;
+          }
+        }
+        status.textContent=t('Reading local records…','正在读取本机记录…');
         const reply=await read();
         if(!current(ticket))return;
         const page=reply?.value;
@@ -250,6 +273,7 @@ export function mountLocalWalletRecordsUI({document:doc,window:win,api,getContex
     return payments.refresh();
   }
   function invalidate(){
+    permissionView++;
     payments.clear();permissions.clear();
     if(sheet.open)sheet.close();
   }

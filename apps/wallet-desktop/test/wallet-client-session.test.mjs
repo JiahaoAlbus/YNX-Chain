@@ -14,8 +14,7 @@ import {installedClientRegistry,clientNetwork,walletApplication} from '../src/wa
 
 const publicOnly=JSON.parse(readFileSync(new URL('./fixtures/pq-account-initial-public.json',import.meta.url))).expected;
 const account=publicOnly.owner,guard={account,assert(){}};
-function storage(){
-  const key=randomBytes(32);
+function storage(key=randomBytes(32)){
   return {isEncryptionAvailable:()=>true,encryptString(raw){
     const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv);
     return Buffer.concat([iv,cipher.update(raw),cipher.final(),cipher.getAuthTag()]);
@@ -96,8 +95,8 @@ test('ordinary macOS identity, original nonce and device bind the negative retur
   assert.equal((await open().callback(raw)).matched,false);
 });
 
-function publicRequest(t){
-  const dir=space(t),safe=storage(),at=new Date(),deviceId='wm-'+'89'.repeat(32);
+function publicRequest(t,safe=storage()){
+  const dir=space(t),at=new Date(),deviceId='wm-'+'89'.repeat(32);
   const binding={protocolVersion:PQ_PROTOCOL_VERSION,suite:PQ_SUITE,chainId:clientNetwork,owner:account,
     pkA:Buffer.from(publicOnly.pkA,'hex').toString('base64url'),pkB:Buffer.from(publicOnly.pkB,'hex').toString('base64url')};
   const application=walletApplication(binding,deviceId,'installed-application');
@@ -232,4 +231,261 @@ test('separate Main IPCs borrow a current selection, never a completed guard or 
   await lifecycle.run(()=>client.manage('current',key));
   await lifecycle.run(()=>client.manage('stop',key));
   await assert.rejects(lifecycle.run(()=>client.assertTransferDevice()));
+});
+
+import {runInNewContext} from 'node:vm';
+function coldHistory(client,rows=[],lease=guard){
+  const main=readFileSync(new URL('../src/main.mjs',import.meta.url),'utf8');
+  const start=main.indexOf("handleWalletIPC('wallet:device-registration-history'");
+  const end=main.indexOf("handleWalletIPC('wallet:device-registration-outcome'",start);
+  assert.ok(start>=0&&end>start);
+  let handler;
+  runInNewContext(main.slice(start,end),{
+    handleWalletIPC:(_,fn)=>{handler=fn;},sensitiveIPC:fn=>fn(),keyAccess:{current:()=>lease},
+    accountChangeInProgress:false,walletClient:client,walletAuthority:{transactionSender:{submissions:{intentStore:{
+      async sessionRecoverySummaries(owner,current){assert.equal(owner,lease.account);current();return rows;}
+    }}}}
+  });
+  return handler({});
+}
+
+// Existing public fixtures only. No authorizer, issuer, Native or network.
+async function rememberedPublicRequest(t,wrapper){
+  const {dir,safe,at,deviceId,binding,application,registrationOriginal,request}=publicRequest(t,wrapper);
+  const requestDigest=productSessionRequestDigest(pinned,request,at);
+  const pending={requestOriginal:canonicalJSON(request),requestDigest,registrationOriginal,
+    account,networkId:clientNetwork,assertCurrent(){}};
+  const inbox=originalJournal(join(dir,'wallet-client-applications-v1'));
+  inbox.claim('request',application.operationId,application.original);
+  inbox.claim('receipt',application.operationId,canonicalJSON({
+    version:1,operationId:application.operationId,digest:application.digest,received:true}));
+  const readBinding=async()=>({deviceId,publicBinding:binding});
+  const session=(read=readBinding,lease=guard)=>walletClientSession({
+    vault:{authorization:{current:()=>lease},readWalletApplicationBinding:read},
+    profilePath:dir,safe,checkInstallation(){},
+    store:{readSessionOriginal(){assert.fail('never enter session completion');}},
+    finalization:{finalizeWalletOriginal(){assert.fail('never finalize');}}
+  });
+  await session().remember(pending);
+  const raw=createProductSessionReturnURL(pinned,request,{result:'rejected',reason:'user_rejected'},at);
+  return {session,readBinding,requestDigest,pending,raw,dir,safe,request,application};
+}
+
+test('ordinary Wallet Main cold history retains a pre-approval reference without a later session row',
+  {skip:only.skip||!pinned},async t=>{
+  const {session,requestDigest,pending,request,application}=await rememberedPublicRequest(t);
+  const app=session();
+  const rows=await coldHistory(app);
+  assert.equal(rows.length,1);
+  const row=rows[0];
+  assert.equal(row.productId,'wallet');
+  assert.equal(row.localReferenceOnly,true);
+  assert.equal(row.requestDigest,requestDigest);
+  assert.equal(row.applicationOperationId,application.operationId);
+  assert.equal(row.createdAt,request.issuedAt);
+  assert.equal(row.expiresAt,request.expiresAt);
+  assert.equal(row.queryOnly,true);
+  for(const name of ['registered','newSession','transactionAuthorized','retryAuthorized','remoteRevocationConfirmed'])
+    assert.equal(row[name],false,name);
+  for(const name of ['registrationOriginal','requestOriginal','sessionOriginal','nonce','state','deviceId',
+     'signed','completionResponseRetained','recordVersion','account'])assert.equal(Object.hasOwn(row,name),false,name);
+  const read=await app.manage('reference',requestDigest);
+  assert.equal(read.account,account);assert.equal(read.phase,'unknown');assert.equal(read.requestDigest,requestDigest);
+  assert.equal(read.applicationOperationId,row.applicationOperationId);assert.equal(read.outcomeUnknown,true);
+  assert.equal(read.transactionAuthorized,false);assert.equal(read.retryAuthorized,false);
+  await assert.rejects(session().remember(pending),{code:'WALLET_CLIENT_QUERY_ONLY'});
+  const later=await coldHistory(session(),[{recordVersion:2,productId:'wallet',requestDigest,pairEntered:false}]);
+  assert.equal(later.length,1);assert.equal(later[0].recordVersion,2);
+  await session().manage('stop',requestDigest);
+  const stopped=await session().manage('reference',requestDigest);
+  assert.equal(stopped.phase,'stopped');assert.equal(stopped.remoteRevocationConfirmed,false);
+  assert.equal((await coldHistory(session()))[0].requestDigest,requestDigest);
+});
+
+test('a local stop while a return waits for its device invalidates the in-flight callback after cold lookup',
+  {skip:only.skip||!pinned},async t=>{
+  const {session,requestDigest,readBinding,raw}=await rememberedPublicRequest(t);
+  const entered=Promise.withResolvers(),resume=Promise.withResolvers();
+  const waiting=session(async()=>{entered.resolve();await resume.promise;return readBinding();});
+  const callback=waiting.callback(raw);
+  await entered.promise;
+  // Simulate the same local veto already committed by the original owner.
+  // The delayed callback must see that veto before displaying a match.
+  await session().manage('stop',requestDigest);
+  resume.resolve();
+  const result=await callback;
+  assert.equal(result.matched,false);
+  assert.equal(result.authorityGranted,false);
+  assert.equal(result.outcomeUnknown,true);
+  assert.equal((await session().manage('status',requestDigest)).phase,'stopped');
+});
+
+
+import {readdirSync} from 'node:fs';
+import {isWalletClientReturn,consumeWalletClientReturn} from '../src/wallet-client-return.mjs';
+
+test('a cold request remains local to the selected ordinary Wallet application and never repairs a broken index',
+  {skip:only.skip||!pinned},async t=>{
+  const {session,readBinding,requestDigest,dir,pending}=await rememberedPublicRequest(t);
+  const foreign={account:'0x'+(account[2]==='b'?'c':'b').repeat(40),assert(){}};
+  const other=session(()=>assert.fail('foreign device lookup'),foreign);
+  assert.equal((await coldHistory(other,[],foreign)).length,0);
+  await assert.rejects(other.manage('reference',requestDigest));
+  const changed=session(async()=>({...await readBinding(),deviceId:'wm-'+'00'.repeat(32)}));
+  const prior=await coldHistory(changed);
+  assert.equal(prior.length,1);assert.equal(prior[0].localReferenceUnavailable,true);
+  assert.ok(!JSON.stringify(prior).includes(requestDigest));
+  await assert.rejects(changed.manage('reference',requestDigest));
+  const root=join(dir,'wallet-device-sessions-v1');
+  const originalPath=join(root,'state-'+requestDigest+'.json');
+  const original=readFileSync(originalPath);
+  const index=join(root,readdirSync(root).find(name=>name.startsWith('return-')));
+  const damaged=(requestDigest[0]==='c'?'e':'c').repeat(64);
+  writeFileSync(index,damaged);
+  const unavailable=await coldHistory(session());
+  assert.equal(unavailable.length,1);assert.equal(unavailable[0].localReferenceUnavailable,true);
+  assert.ok(!JSON.stringify(unavailable).includes(requestDigest));
+  await assert.rejects(session().manage('reference',requestDigest));
+  await assert.rejects(session().remember(pending),{code:'WALLET_CLIENT_QUERY_ONLY'});
+  assert.equal(readFileSync(index,'utf8'),damaged);
+  assert.deepEqual(readFileSync(originalPath),original);
+});
+
+test('ordinary Wallet callback and local history both retire across cancellation and encrypted generation changes',
+  {skip:only.skip||!pinned},async t=>{
+  for(const reason of ['cancel','revision']){
+    const {session,requestDigest,readBinding,raw,dir,safe}=await rememberedPublicRequest(t);
+    const entered=Promise.withResolvers(),resume=Promise.withResolvers();
+    const waiting=session(async()=>{entered.resolve();await resume.promise;return readBinding();});
+    const callback=waiting.callback(raw);
+    await entered.promise;
+    if(reason==='cancel')waiting.cancel();
+    else{
+      const ledger=walletDeviceLedger(dir,safe);
+      const saved=await ledger.load(requestDigest,guard);
+      await ledger.transition(saved,'finalizing',null,guard);
+    }
+    resume.resolve();
+    const result=await callback;
+    assert.equal(result.matched,false);assert.equal(result.outcomeUnknown,true);
+    assert.equal(result.authorityGranted,false);
+    const history=await coldHistory(session());
+    assert.equal(history.length,1);assert.equal(history[0].requestDigest,requestDigest);
+    assert.equal(history[0].phase,'unknown');
+    assert.equal((await session().manage('status',requestDigest)).phase,reason==='cancel'?'review':'finalizing');
+  }
+});
+
+test('Main routes an ordinary cold rejection only to the client consumer without exposing callback data',
+  {skip:only.skip||!pinned},async t=>{
+  const {session,raw,requestDigest,request}=await rememberedPublicRequest(t);
+  const main=readFileSync(new URL('../src/main.mjs',import.meta.url),'utf8');
+  const begin=main.indexOf('async function handleCallback(rawValue)');
+  const end=main.indexOf('  const payInvoice =',begin);
+  assert.ok(begin>=0&&end>begin);
+  const messages=[],client=session();
+  const context={Buffer,consumeWalletClientReturn,isWalletClientReturn,walletClient:client,localAccountQA:false,
+    keyAccess:{status:()=>({locked:false,authenticating:false}),run:read=>read()},
+    mainWindow:{isDestroyed:()=>false,webContents:{send:(name,message)=>messages.push([name,message])}}};
+  const handle=runInNewContext(main.slice(begin,end)+'}\nhandleCallback',context);
+  await handle(raw);
+  assert.equal(messages.length,1);
+  const [channel,result]=messages[0];
+  assert.equal(channel,'wallet:authorization-error');
+  assert.equal(result.code,'WALLET_CLIENT_REJECTION_REPORTED');
+  assert.equal(result.matched,true);assert.equal(result.outcomeUnknown,true);
+  for(const k of ['transactionAuthorized','authorityGranted','retryAuthorized','sessionCreated','acceptedForReview','callbackEmitted'])
+    assert.equal(result[k],false,k);
+  const rawReference=request.callback+'?'+new URLSearchParams({result:'reference',
+    reference:'ynxpsr1_'+'P'.repeat(43),nonce:request.nonce,state:request.state});
+  await handle(rawReference);
+  assert.equal(messages[1][1].code,'WALLET_CLIENT_REFERENCE_UNKNOWN');
+  assert.equal(messages[1][1].authorityGranted,false);
+  assert.equal(messages[1][1].outcomeUnknown,true);
+  assert.equal(messages[1][1].matched,false);
+  for(const secret of [request.nonce,request.state,requestDigest,'ynxpsr1_'])assert.ok(!JSON.stringify(messages).includes(secret));
+  assert.equal((await session().manage('status',requestDigest)).phase,'review');
+  assert.equal((await coldHistory(session()))[0].requestDigest,requestDigest);
+});
+
+
+import {existsSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+
+test('a fresh Node process can query the retained same request before and after local stop',
+  {skip:only.skip||!pinned},async t=>{
+  // Fixed public test bytes stand in only for the OS storage wrapper in
+  // these isolated processes. No account secret, issuer or device is opened.
+  const safe=storage(Buffer.alloc(32,42));
+  const {session,dir,readBinding,requestDigest}=await rememberedPublicRequest(t,safe);
+  const input=JSON.stringify({dir,account,requestDigest,binding:await readBinding()});
+  const program=[
+    "import {createCipheriv,createDecipheriv,randomBytes} from 'node:crypto';",
+    "import {readFileSync} from 'node:fs';",
+    "import {walletClientSession} from './src/wallet-client-session.mjs';",
+    "import assert from 'node:assert/strict';",
+    storage.toString(),
+    "const {dir,account,binding,requestDigest}=JSON.parse(readFileSync(0,'utf8'));",
+    "const uncalled=()=>assert.fail('no new operation');",
+    "const api=walletClientSession({profilePath:dir,safe:storage(Buffer.alloc(32,42)),checkInstallation(){},",
+    "  vault:{authorization:{current:()=>({account,assert(){}})},readWalletApplicationBinding:async()=>binding},",
+    "  store:{readSessionOriginal:uncalled},finalization:{finalizeWalletOriginal:uncalled}});",
+    "const {complete,rows}=await api.localReferences(new Set());",
+    "assert.ok(complete);assert.equal(rows.length,1);assert.equal(rows[0].requestDigest,requestDigest);",
+    "const read=await api.manage('reference',rows[0].requestDigest);",
+    "assert.equal(read.applicationOperationId,rows[0].applicationOperationId);",
+    "assert.equal(read.outcomeUnknown,true);assert.equal(read.transactionAuthorized,false);",
+    "assert.equal(read.remoteRevocationConfirmed,false);assert.equal(read.retryAuthorized,false);",
+    "process.stdout.write(read.phase);"
+  ].join('\n');
+  const query=()=>{
+    const result=spawnSync(process.execPath,['--no-addons','--input-type=module','-e',program],{
+      cwd:fileURLToPath(new URL('..',import.meta.url)),input,encoding:'utf8',env:{},maxBuffer:16384,timeout:15000
+    });
+    assert.equal(result.status,0,result.stderr);return result.stdout;
+  };
+  assert.equal(query(),'unknown');
+  await session().manage('stop',requestDigest);
+  assert.equal(query(),'stopped');
+});
+
+test('reading before a first application creates no account, inbox or session store',only,async t=>{
+  const dir=space(t);
+  const app=walletClientSession({profilePath:dir,safe:storage(),checkInstallation(){},
+    vault:{authorization:{current:()=>guard},readWalletApplicationBinding(){assert.fail('no device read');}}});
+  assert.equal((await coldHistory(app)).length,0);
+  await assert.rejects(app.manage('reference','b'.repeat(64)));
+  assert.equal(existsSync(join(dir,'wallet-device-sessions-v1')),false);
+  assert.equal(existsSync(join(dir,'wallet-client-applications-v1')),false);
+});
+
+test('an interrupted local history check never projects a previous owner or opens a new review',
+  {skip:only.skip||!pinned},async t=>{
+  const {session,requestDigest,readBinding}=await rememberedPublicRequest(t);
+  const entered=Promise.withResolvers(),resume=Promise.withResolvers();
+  const waiting=session(async()=>{entered.resolve();await resume.promise;return readBinding();});
+  const history=coldHistory(waiting);
+  await entered.promise;waiting.cancel();resume.resolve();
+  const rows=await history;
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].localReferenceUnavailable,true);
+  assert.ok(!JSON.stringify(rows).includes(requestDigest));
+  assert.equal((await coldHistory(session()))[0].requestDigest,requestDigest);
+});
+
+
+import {renameSync} from 'node:fs';
+test('losing a previously read application directory never resets it to an empty first run',
+  {skip:only.skip||!pinned},async t=>{
+  const {session,dir,pending,requestDigest}=await rememberedPublicRequest(t);
+  assert.equal((await coldHistory(session()))[0].requestDigest,requestDigest);
+  const root=join(dir,'wallet-device-sessions-v1');
+  renameSync(root,join(dir,'retained-public-history'));
+  const rows=await coldHistory(session());
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].localReferenceUnavailable,true);
+  await assert.rejects(session().manage('reference',requestDigest));
+  await assert.rejects(session().remember(pending));
+  assert.equal(existsSync(root),false);
 });

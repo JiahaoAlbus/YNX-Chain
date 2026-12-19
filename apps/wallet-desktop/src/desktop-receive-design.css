@@ -1,22 +1,23 @@
 /* Yank Receive uses the original canvas and controls. Preserve the QR quiet
    zone. Neither theme nor motion settings may filter, crop or invert the code. */
 #receive-sheet.receive-design {
-  width:min(804px,calc(100vw - 48px)); padding:28px 32px; max-height:calc(100dvh - 48px);
+  width:min(844px,calc(100vw - 48px)); padding:28px 32px; max-height:calc(100dvh - 48px);
   color:var(--ynx-text); background:var(--ynx-surface); border:1px solid var(--ynx-border);
   border-radius:var(--ynx-radius-panel); overflow:auto;
 }
 .receive-design .receive-columns {
-  display:grid; grid-template-columns:254px minmax(0,1fr); align-items:start; gap:32px; margin-block:20px;
+  display:grid; grid-template-columns:266px minmax(0,1fr); align-items:start; gap:32px; margin-block:20px 24px;
 }
 .receive-code-column,.receive-address-column { min-width:0; }
 .receive-design .receive-code-column { text-align:center; }
-.receive-design .receive-network-label {
-  width:fit-content; margin:0 auto 16px; background:var(--ynx-brand-tint); color:var(--ynx-brand);
-  font-size:.933333rem; font-weight:600; border-radius:18px; padding:6px 14px;
+#receive-sheet .receive-network-label {
+  margin:0 0 12px; color:var(--ynx-body); font-size:.966667rem; font-weight:600;
+  direction:ltr; unicode-bidi:isolate;
 }
 .receive-code-slot {
-  position:relative; width:min(254px,100%); aspect-ratio:1; display:grid; place-items:center; margin:0 auto;
-  border:1px solid var(--ynx-border); border-radius:20px; background:var(--ynx-qr-bg); padding:6px;
+  position:relative; width:min(266px,100%); aspect-ratio:1; display:grid; grid-template-columns:minmax(0,1fr);
+  place-items:center; margin:0 auto; border:1px solid var(--ynx-border); border-radius:16px;
+  background:var(--ynx-qr-bg); padding:12px; forced-color-adjust:none;
 }
 .receive-code-slot canvas {
   display:block; width:100%; height:auto; max-width:240px; max-height:240px; aspect-ratio:1; margin:0; padding:0;
@@ -29,29 +30,29 @@
 .receive-code-placeholder progress { width:96px; height:6px; accent-color:#002fa7; }
 .receive-design[data-receive-state='unavailable'] .receive-code-slot { background:var(--ynx-surface-secondary); }
 .receive-design[data-receive-state='unavailable'] .receive-code-placeholder { color:var(--ynx-body); }
-.receive-design label[for='receive-address'],.receive-design label[for='receive-evm-address'] { font-size:1rem; margin:4px 0 8px; }
-.receive-design :is(#receive-address,#receive-evm-address) {
-  display:block; width:100%; min-height:52px; field-sizing:content; padding:12px 14px; resize:none;
-  font:500 1rem/1.65 var(--ynx-font-mono); direction:ltr; unicode-bidi:isolate;
+#receive-sheet label[for='receive-address'],#receive-sheet label[for='receive-evm-address'] { display:block; font-size:1rem; margin:0 0 12px; }
+#receive-sheet :is(#receive-address,#receive-evm-address) {
+  display:block; width:100%; min-height:52px; field-sizing:content; padding:14px 16px; resize:none;
+  font:500 1.066667rem/1.65 var(--ynx-font-mono); direction:ltr; unicode-bidi:isolate;
   text-align:start; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text;
-  color:var(--ynx-text); background:var(--ynx-surface-secondary); border:1px solid var(--ynx-border); border-radius:12px;
+  color:var(--ynx-text); background:var(--ynx-surface-secondary); border:1px solid transparent; border-radius:var(--ynx-radius-control);
 }
-.receive-design .receive-network-warning,.receive-design .receive-compatibility-label {
-  margin:16px 0; padding:12px 16px; border-radius:12px; color:var(--ynx-warning); background:var(--ynx-warning-bg); font-size:.933333rem;
+#receive-sheet .receive-network-warning,#receive-sheet .receive-compatibility-label {
+  margin:12px 0 20px; color:var(--ynx-warning); font-size:.933333rem; line-height:1.55;
 }
-.receive-design .receive-compatibility-label { margin:0 auto 12px; }
+#receive-sheet .receive-compatibility-label { margin:0 auto 12px; font-weight:600; }
 .receive-design #receive-qr-status,.receive-design #receive-status { margin:12px 0 4px; font-size:.933333rem; color:var(--ynx-body); overflow-wrap:anywhere; }
 .receive-design[data-receive-state='unavailable'] #receive-qr-status { color:var(--ynx-danger); background:var(--ynx-danger-bg); padding:12px; border-radius:12px; }
-.receive-design .receive-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-top:16px; }
+.receive-design .receive-actions { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr)); gap:10px; margin-top:16px; }
 .receive-design .receive-actions button { padding-inline:12px; min-height:48px; }
-.receive-design #check-receive-balance:not([hidden]) { display:block; width:100%; margin-block-start:12px; }
+.receive-design #check-receive-balance:not([hidden]) { display:block; width:100%; margin-block-start:10px; min-height:44px; }
 .receive-design #check-receive-balance[hidden] { display:none; }
 .receive-design #download-receiving-png,.receive-design .receive-retry { display:block; width:100%; margin:8px 0 0; min-height:44px; font-size:.966667rem; }
-.receive-design #download-receiving-png:enabled:not(:hover) { color:var(--ynx-brand); background:transparent; }
+.receive-design :is(#download-receiving-png,#check-receive-balance):enabled:not(:hover) { color:var(--ynx-brand); background:transparent; }
 .receive-design #receive-compatibility { margin-top:12px; border-top:1px solid var(--ynx-border); padding-top:8px; }
 .receive-design #receive-compatibility summary { color:var(--ynx-brand); }
 .receive-design .receive-compatibility-select { margin-top:12px; }
-.receive-design>.muted { color:var(--ynx-body); font-size:.933333rem; }
+#receive-sheet.receive-design>.muted { border-block-start:1px solid var(--ynx-border); padding-block-start:16px; margin:0; color:var(--ynx-body); font-size:.933333rem; }
 .receive-design>p:not([id]):not([class]) { display:none; }
 .receive-design[hidden],.address-resolver-design[hidden],.receive-design [hidden],.address-resolver-design [hidden] { display:none!important; }
 
@@ -72,11 +73,14 @@
 .address-resolver-design[data-resolver-state='unconfirmed'] [role='status'] { color: var(--ynx-warning); }
 .address-resolver-design .resolver-evidence { margin-top: 20px; font-size:.933333rem; color: var(--ynx-text-secondary); }
 
-@media(max-width:760px) {
+@media(min-width:44rem) and (max-width:808px) {
+  #receive-sheet.receive-design { width:calc(100vw - 24px); max-height:calc(100dvh - 24px); padding:20px 24px; }
+  .receive-design .receive-columns { gap:20px; margin-block:12px 16px; }
+}
+@media(width < 44rem) {
   #receive-sheet.receive-design { padding:20px 24px; width:min(490px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); }
   .receive-design .receive-columns { grid-template-columns:minmax(0,1fr); gap:16px; margin-block:12px; }
   .receive-design .receive-actions { gap:8px; }
-  .receive-design .receive-network-label { margin-bottom:12px; }
 }
 @media(max-width:400px) {
   #receive-sheet.receive-design { padding:16px; }
@@ -84,4 +88,103 @@
 }
 @media(prefers-reduced-motion:reduce) {
   .receive-design *,.address-resolver-design * { animation:none!important; transition:none!important; }
+}
+
+/* Both sheets keep their native document and tab order. A code, an address
+   and a draft are independent pieces of information, not nested cards. */
+.desktop-approved :is(#send-sheet,#receive-sheet) { scroll-padding-block:16px; }
+.desktop-approved :is(#send-sheet,#receive-sheet) :is(button,input,textarea,summary) {
+  scroll-margin-block:8px;
+}
+.desktop-approved :is(#send-sheet,#receive-sheet) :is(button,input,textarea,summary):focus-visible {
+  outline:2px solid var(--ynx-focus); outline-offset:3px;
+}
+.desktop-approved :is(#send-sheet #prepare-transfer,#receive-sheet #copy-address):enabled {
+  color:var(--ynx-on-action,var(--ynx-surface)); background:var(--ynx-action,var(--ynx-text));
+}
+.desktop-approved :is(#send-sheet #prepare-transfer,#receive-sheet #copy-address):enabled:hover {
+  background:var(--ynx-action-hover,var(--ynx-body));
+}
+.desktop-approved :is(#send-sheet .recipient-tools button,#receive-sheet #copy-receiving-link):enabled {
+  color:var(--ynx-text); background:var(--ynx-surface-secondary);
+}
+.desktop-approved :is(#send-sheet .recipient-tools button,#receive-sheet #copy-receiving-link):enabled:hover {
+  background:var(--ynx-border);
+}
+.desktop-approved #send-sheet #transfer-form { min-width:0; container-type:inline-size; }
+.desktop-approved #send-sheet #transfer-to {
+  width:100%; min-height:48px; margin-block-end:10px;
+  font:500 .966667rem/1.5 var(--ynx-font-mono); direction:ltr; unicode-bidi:isolate;
+}
+.desktop-approved #send-sheet .recipient-tools { display:flex; flex-wrap:wrap; gap:8px; }
+.desktop-approved #send-sheet .recipient-tools button { min-height:44px; padding:9px 14px; font-size:.966667rem; }
+.desktop-approved #send-sheet :is(#recipient-hint,#native-amount-hint) { margin:8px 0 12px; line-height:1.5; color:var(--ynx-body); }
+.desktop-approved #send-sheet #transfer-amount {
+  width:100%; padding-inline:14px; min-height:56px; font-size:clamp(1.066667rem,6.55cqi,1.866667rem);
+  font-weight:600; font-variant-numeric:tabular-nums; direction:ltr; unicode-bidi:isolate;
+}
+.desktop-approved #send-sheet #prepare-transfer { width:100%; margin-block-start:8px; }
+.desktop-approved #send-sheet #transfer-result:has(> .transfer-draft-sheet) {
+  container:transfer-preview / inline-size; min-width:0;
+  margin:24px 0 0; padding:20px 0 0; border-block-start:1px solid var(--ynx-border);
+  background:transparent; border-radius:0; white-space:normal; text-wrap:wrap;
+  color:var(--ynx-text); font-size:1rem; line-height:1.5;
+}
+#send-sheet .transfer-draft-sheet {
+  display:grid; grid-template-columns:minmax(0,1fr); row-gap:10px;
+  overflow-wrap:anywhere; user-select:text; font-variant-numeric:tabular-nums;
+}
+#send-sheet .transfer-draft-header {
+  display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 12px;
+  align-items:baseline; margin-block-end:6px;
+}
+#send-sheet .transfer-draft-state { font-weight:650; font-size:1.066667rem; }
+#send-sheet .transfer-draft-network { direction:ltr; unicode-bidi:isolate; font-size:.933333rem; color:var(--ynx-body); }
+#send-sheet .transfer-draft-row {
+  display:grid; grid-template-columns:minmax(0,max-content) minmax(0,1fr); align-items:baseline; column-gap:16px;
+}
+#send-sheet .transfer-draft-label { color:var(--ynx-body); }
+#send-sheet .transfer-draft-value { min-width:0; text-align:end; font-weight:550; }
+#send-sheet .transfer-draft-value bdi { direction:ltr; unicode-bidi:isolate; overflow-wrap:anywhere; }
+#send-sheet .transfer-draft-address .transfer-draft-value { font:500 .933333rem/1.6 var(--ynx-font-mono); }
+#send-sheet .transfer-draft-amount { margin-block-start:6px; border-block-start:1px solid var(--ynx-border); padding-block-start:16px; }
+#send-sheet .transfer-draft-total {
+  border-block-end:1px solid var(--ynx-border); padding-block-end:14px; margin-block-end:2px;
+}
+#send-sheet .transfer-draft-total .transfer-draft-label { font-weight:600; color:var(--ynx-text); }
+#send-sheet .transfer-draft-total .transfer-draft-value { font-size:1.533333rem; font-weight:700; line-height:1.3; letter-spacing:-.015em; }
+#send-sheet :is(.transfer-draft-height,.transfer-draft-registration,.transfer-draft-balance,.transfer-draft-notice) {
+  color:var(--ynx-body); font-size:.933333rem;
+}
+#send-sheet .transfer-draft-warning { color:var(--ynx-warning); font-weight:550; }
+#send-sheet .transfer-draft-notice { margin-block-start:2px; }
+@container transfer-preview (max-width:26rem) {
+  #send-sheet .transfer-draft-address { grid-template-columns:minmax(0,1fr); gap:2px; }
+  #send-sheet .transfer-draft-address .transfer-draft-value { text-align:start; }
+  #send-sheet .transfer-draft-balance { grid-template-columns:minmax(0,1fr); gap:2px; }
+}
+@container transfer-preview (max-width:19rem) {
+  #send-sheet .transfer-draft-row { grid-template-columns:minmax(0,1fr); row-gap:2px; }
+  #send-sheet .transfer-draft-value { text-align:start; }
+  #send-sheet .transfer-draft-total .transfer-draft-value { font-size:1.333333rem; }
+}
+
+/* Only an actual local draft creates a second column. Progress, errors and
+   external reviews retain the original single-column form. */
+@media (min-width:64rem) {
+  .desktop-approved #send-sheet[open]:not([hidden]):has(> #transfer-result > .transfer-draft-sheet) {
+    display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); grid-auto-rows:max-content;
+    align-content:start; align-items:start; column-gap:28px;
+    width:min(70rem,calc(100vw - 56px));
+  }
+  #send-sheet:has(> #transfer-result > .transfer-draft-sheet) > :not(#transfer-form,#transfer-result) { grid-column:1/-1; }
+  #send-sheet:has(> #transfer-result > .transfer-draft-sheet) #transfer-form { grid-column:1; margin-block-start:8px; }
+  #send-sheet:has(> #transfer-result > .transfer-draft-sheet) label[for='transfer-to'] { margin-block-start:0; }
+  .desktop-approved #send-sheet #transfer-result:has(> .transfer-draft-sheet) {
+    grid-column:2; margin:8px 0 0; padding:0; padding-inline-start:28px;
+    border-block-start:0; border-inline-start:1px solid var(--ynx-border);
+  }
+}
+@media (prefers-reduced-motion:reduce) {
+  #send-sheet *,#receive-sheet * { animation:none!important; transition:none!important; }
 }

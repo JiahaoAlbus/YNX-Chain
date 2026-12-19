@@ -7,7 +7,7 @@ import {homedir} from 'node:os';
 import {createHash} from 'node:crypto';
 
 const title='YNX Wallet Device Lab';
-export const deviceLabVersion='0.6.11-testnet.22';
+export const deviceLabVersion='0.6.11-testnet.24';
 const fail=()=>{throw Error('DEVICE_LAB_PACKAGE_INVALID');};
 function ensure(test){if(!test)fail();}
 function controlled(p,directory,max=0){

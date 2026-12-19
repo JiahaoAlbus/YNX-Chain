@@ -468,3 +468,73 @@ test('known-hash UI rejects inconsistent IPC reference/receipt or a substituted 
   assert.match(text(f.ui.element),/unconfirmed/);assert(!text(f.ui.element).includes('archiveReceipt.principalAtoms'));assert.ok(archiveQuery(f));assert.equal(f.reviews(),0);assert(node(f,'select').disabled);
  }
 });
+
+test('archive recovery keeps both original GETs through repeated receipt loss, pending totals and same-account reopen',async()=>{
+ const {f,reads,projection}=await openAggregate({lost:true,refunds:30,pending:1,receiptFault:'lost'});
+ const form=knownHashForm(f),selected=projection.receipts[2].nativeHash;
+ await enterKnownHash(form,selected);await form.fire('submit');await tick();
+ const oldReceipt=archiveButton(f),oldAggregate=archiveQuery(f);assert.ok(oldReceipt&&oldAggregate);
+ await oldReceipt.fire('click');await tick();
+ assert.equal(reads.length,3);assert.deepEqual(reads[2],reads[1]);assert(reads[1][1].endsWith('/originals/'+selected+'/receipt'));
+ assert.ok(archiveQuery(f),'a repeated lost receipt must not erase the order lookup');
+ assert.ok(archiveButton(f));assert.ok(node(f,'select').disabled);
+ await oldAggregate.fire('click');await oldReceipt.fire('click');await tick();assert.equal(reads.length,3);
+ await f.ui.close();await f.ui.open();assert.ok(archiveQuery(f));assert.ok(archiveButton(f));
+ await archiveQuery(f).fire('click');await tick();
+ assert.equal(reads.length,4);assert.deepEqual(reads[3],reads[0]);
+ assert.match(text(f.ui.element),/累计已付 100.*累计退款 30.*净支付 70/);
+ assert.ok(archiveButton(f),'pending aggregate must not erase the lost original receipt');
+ assert.match(text(f.ui.element),/UNKNOWN/);assert.ok(node(f,'select').disabled);
+ assert(reads.every(([method,,body])=>method==='GET'&&body===undefined));assert.equal(f.reviews(),0);
+});
+
+test('a completed archive keeps its own aggregate GET from refund detail without retaining a different order',async()=>{
+ const {f,reads,projection}=await openAggregate({refunds:30});
+ await receiptButtons(f)[0].fire('click');await tick();
+ assert.match(text(f.ui.element),/Refund 1 · Refunded to date 1 · Net then 99/);
+ assert.ok(archiveQuery(f));assert.ok(archiveButton(f));assert.equal(node(f,'select').disabled,false);
+ await archiveButton(f).fire('click');await tick();
+ assert.ok(archiveQuery(f));assert.deepEqual(reads[2],reads[1]);
+ await archiveQuery(f).fire('click');await tick();assert.deepEqual(reads[3],reads[0]);
+ assert.match(text(f.ui.element),/累计已付 100.*累计退款 30.*净支付 70/);
+ const stale=archiveQuery(f),other={...aggregateRef,sourceOrder:'order:second',nativeHash:projection.receipts[1].nativeHash};
+ f.api.nativePayInvoke=async req=>{f.calls.push(req);throw Error('PUBLIC_LOST');};
+ await send(f,'recover-archive',other);await stale.fire('click');await tick();
+ assert.deepEqual(f.calls,[{action:'recover-archive',...other}]);
+ assert.equal(archiveQuery(f),undefined);assert(!text(f.ui.element).includes(aggregateRef.sourceOrder));
+ assert.ok(archiveButton(f));assert.equal(reads.length,4);assert.equal(f.reviews(),0);
+});
+
+test('locking a repeated receipt GET retains both original reads for its account only and discards a late response',async()=>{
+ let release,count=0;
+ const {f,reads,projection}=await openAggregate({lost:true,waitForReceipt:()=>++count===2?new Promise(resolve=>{release=resolve}):undefined});
+ const form=knownHashForm(f),selected=projection.receipts[1].nativeHash;
+ await enterKnownHash(form,selected);await form.fire('submit');await tick();
+ const oldReceipt=archiveButton(f),oldAggregate=archiveQuery(f);
+ await oldReceipt.fire('click');await tick();assert.equal(reads.length,3);assert.equal(typeof release,'function');
+ f.set({locked:true,keyRevision:2});await f.ui.invalidate();
+ assert(!text(f.ui.element).includes(selected));assert.equal(archiveQuery(f),undefined);
+ await f.ui.close();f.set({locked:false,account:'0x'+'b'.repeat(40),keyRevision:3});await f.ui.open();
+ release();await tick();await oldReceipt.fire('click');await oldAggregate.fire('click');await tick();
+ assert(!text(f.ui.element).includes(selected));assert(!text(f.ui.element).includes('archiveReceipt.principalAtoms'));
+ assert.equal(archiveButton(f),undefined);assert.equal(archiveQuery(f),undefined);assert.equal(reads.length,3);
+ await f.ui.close();f.set({account,keyRevision:4});await f.ui.open();
+ assert.ok(archiveQuery(f));assert.ok(archiveButton(f));assert.ok(text(f.ui.element).includes(selected));
+ assert.ok(node(f,'select').disabled);assert.match(text(f.ui.element),/UNKNOWN/);assert.equal(reads.length,3);assert.equal(f.reviews(),0);
+});
+
+test('bounded lost receipt selectors remain distinct and an explicit read cannot replace a sibling',async()=>{
+ const {f,reads,projection}=await openAggregate({lost:true,refunds:10,receiptFault:'lost'});
+ const buttons=()=>all(f.ui.element,n=>n.type==='button'&&n.textContent.startsWith('Recover original archive'));
+ for(const receipt of projection.receipts.slice(1,9)){
+  const form=knownHashForm(f);await enterKnownHash(form,receipt.nativeHash);await form.fire('submit');await tick();
+ }
+ assert.equal(reads.length,8);assert.equal(buttons().length,7);assert.ok(archiveQuery(f));
+ assert.match(text(f.ui.element),/Keep the existing recovery references/);
+ await buttons()[3].fire('click');await tick();
+ assert.deepEqual(reads[8],reads[4]);assert.equal(buttons().length,7);assert.ok(archiveQuery(f));
+ await f.ui.close();await f.ui.open();assert.equal(reads.length,9);assert.equal(buttons().length,7);
+ for(const receipt of projection.receipts.slice(1,8))assert.ok(text(f.ui.element).includes(receipt.nativeHash));
+ assert(!text(f.ui.element).includes(projection.receipts[8].nativeHash));
+ assert(reads.every(([method,,body])=>method==='GET'&&body===undefined));assert.equal(f.reviews(),0);
+});

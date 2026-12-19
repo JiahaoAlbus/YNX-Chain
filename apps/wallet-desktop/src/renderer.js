@@ -1539,28 +1539,61 @@ document.querySelector("#transfer-form").addEventListener("submit", async event 
       if(!draft?.ok||!v||v.from!==account||v.network!=='ynx_6423-1'||v.asset!=='YNXT'||v.signed!==false||v.submitted!==false){
         output.textContent=zh?'请核对金额，并使用另一个有效的 YNX 收款地址。':'Check the amount and enter another valid YNX address.';return;
       }
+      // One replaceable subtree inside the existing live region. Editing or
+      // locking clears it synchronously with the same textContent reset.
+      const span=(name,text)=>{
+        const node=document.createElement('span');
+        node.className='transfer-draft-'+name;
+        if(text!==undefined)node.textContent=text;
+        return node;
+      };
+      const preview=span('sheet'),header=span('header');
+      header.append(span('state',zh?'转账草稿 · 未签名，未发送':'Draft · Not signed or sent'),
+        '\n',span('network','YNX Testnet · 6423'));
+      preview.append(header);
+      const field=(kind,label,value)=>{
+        const row=span('row'),data=span('value'),literal=document.createElement('bdi');
+        row.classList.add('transfer-draft-'+kind);
+        literal.dir='ltr';literal.textContent=value;
+        data.append(literal);
+        row.append(span('label',label),' ',data);
+        preview.append('\n',row);
+      };
+      const note=(kind,text)=>preview.append('\n',span(kind,text));
+      field('address',zh?'付款人':'From',v.from);
+      field('address',zh?'收款人':'To',v.to);
+      field('amount',zh?'金额':'Amount',v.amount+' YNXT');
+      field('fee',zh?'预计手续费':'Estimated fee',v.fee+' YNXT');
+      field('total',zh?'预计合计':'Estimated total',v.total+' YNXT');
       const snapshot=v.comparison;
-      const notes=[];
       if(!snapshot||snapshot.state==='unavailable'){
-        notes.push(zh?'未能核对余额，请检查网络。':'Balance not verified. Check your connection.');
+        note('warning',zh?'未能核对余额，请检查网络。':'Balance not verified. Check your connection.');
       }else{
-        notes.push((zh?'本机测试链 · 区块高度 ':'Local test chain · height ')+snapshot.height);
+        note('height',(zh?'本机测试链 · 区块高度 ':'Local test chain · height ')+snapshot.height);
         if(snapshot.state==='absent'){
-          notes.push(zh?'此链上还没有该付款账户的记录。':'Sender absent on this chain.');
+          note('warning',zh?'此链上还没有该付款账户的记录。':'Sender absent on this chain.');
         }else{
-          notes.push((zh?'查询余额 ':'Observed balance ')+snapshot.balance+' YNXT · nonce '+snapshot.nonce,
-            snapshot.state==='insufficient'?(zh?'余额不足以支付金额和手续费。':'Insufficient balance including the fee.'):
-            (zh?'预计剩余 ':'Estimated remaining ')+snapshot.after+' YNXT');
-          if(snapshot.registration==='absent')notes.push(zh?'此高度尚无双钥登记记录。':'No dual-key registration at this height.');
-          else if(snapshot.registration==='recorded')notes.push(zh?'发现登记记录，仍需验证当前授权。':'Registration recorded. Current authorization unverified.');
-          else notes.push(zh?'未能核对同一高度的双钥登记。':'Dual-key registration not verified at this height.');
+          field('balance',zh?'查询余额':'Observed balance',snapshot.balance+' YNXT · nonce '+snapshot.nonce);
+          if(snapshot.state==='insufficient')note('warning',zh?'余额不足以支付金额和手续费。':'Insufficient balance including the fee.');
+          else field('remaining',zh?'预计剩余':'Estimated remaining',snapshot.after+' YNXT');
+          if(snapshot.registration==='absent')note('registration',zh?'此高度尚无双钥登记记录。':'No dual-key registration at this height.');
+          else if(snapshot.registration==='recorded')note('registration',zh?'发现登记记录，仍需验证当前授权。':'Registration recorded. Current authorization unverified.');
+          else note('registration',zh?'未能核对同一高度的双钥登记。':'Dual-key registration not verified at this height.');
         }
       }
-      output.textContent=[zh?'转账草稿 · 未签名，未发送':'Draft · Not signed or sent',
-        'YNX Testnet · 6423',(zh?'付款人 ':'From ')+v.from,(zh?'收款人 ':'To ')+v.to,
-        (zh?'金额 ':'Amount ')+v.amount+' YNXT',(zh?'预计手续费 ':'Estimated fee ')+v.fee+' YNXT',
-        (zh?'预计合计 ':'Estimated total ')+v.total+' YNXT',...notes,
-        zh?'仅供核对，此版本不能提交。':'Review only. Submission unavailable in this build.'].join('\n');
+      note('notice',zh?'仅供核对，此版本不能提交。':'Review only. Submission unavailable in this build.');
+      output.replaceChildren(preview);
+      // A short window can leave the whole preview below the fold. Reveal
+      // only the part that fits beside the original button, never moving
+      // focus or scrolling the underlying account page. Disabling the
+      // submitter during the read can temporarily return focus to the body.
+      const sheet=document.querySelector('#send-sheet');
+      if(event.submitter===button&&document.hasFocus()&&[button,sheet,document.body].includes(document.activeElement)){
+        const viewport=sheet.getBoundingClientRect(),summary=output.getBoundingClientRect();
+        const room=Math.min(button.getBoundingClientRect().top,summary.top)-viewport.top-12;
+        const overflow=summary.bottom-viewport.bottom+12;
+        if(room>0&&overflow>0)sheet.scrollTop+=Math.min(room,overflow);
+      }
       return;
     }
     const result = await window.ynxWallet.prepareTransfer({ to: recipient, amount });

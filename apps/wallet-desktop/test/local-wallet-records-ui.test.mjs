@@ -16,12 +16,13 @@ const source=readFileSync(new URL('../src/renderer.js',import.meta.url),'utf8');
 function element(){
   const listeners={};
   return {open:false,hidden:false,textContent:'',value:'',children:[],
+    setAttribute(name,value){this[name]=value;},
     addEventListener(name,fn){listeners[name]=fn;},emit(name){return listeners[name]?.();},
     append(...rows){this.children.push(...rows);},replaceChildren(...rows){this.children=rows;},
     showModal(){this.open=true;},close(){this.open=false;this.emit('close');}};
 }
 const text=node=>[node.textContent,...node.children.map(text)].join(' ');
-function fixture({payments=()=>[payment],permissions=()=>[grant],readiness=()=>sampleReadiness}={}){
+function fixture({payments=()=>[payment],permissions=()=>[grant],readiness=()=>sampleReadiness,selections}={}){
   const calls=[],channels=new Map(),elements=new Map();
   const get=id=>{
     if(!elements.has(id)){
@@ -39,14 +40,16 @@ function fixture({payments=()=>[payment],permissions=()=>[grant],readiness=()=>s
     transactionSender:{submissions:{intentStore:{localPaymentRecords(user,network,guard){
       guard();assert.equal(user,state.account);assert.equal(network,networkId);return payments();
     }}}},
+    localPermissionSelections:selections,
     permissions:{localAccountGrants(user,guard){guard();assert.equal(user,state.account);return permissions();}}
   };
-  installLocalRecordReaders({handle:(key,fn)=>channels.set(key,fn),networkId,changing:()=>false,authority:()=>wallet,
+  installLocalRecordReaders({allowLocalRemoval:!!selections,handle:(key,fn)=>channels.set(key,fn),networkId,changing:()=>false,authority:()=>wallet,
     security:{status:()=>({...state}),assertUnlocked(){if(state.locked)throw Error();}},
     reply:async fn=>{try{return {ok:true,value:await fn()};}catch{return {ok:false,error:'DO_NOT_DISPLAY'};}}});
   const read=(key,...args)=>{calls.push([key,...args]);return channels.get('wallet:'+key)({event:true},...args);};
   const api={localAccountQA:true,localPaymentRecords:(...args)=>read('local-payment-records',...args),
     localAppPermissions:(...args)=>read('local-app-permissions',...args),runtimeReadiness:async()=>({ok:true,value:await readiness()})};
+  if(selections)api.removeLocalGrant=(...args)=>read('remove-local-grant',...args);
   const ui=mountLocalWalletRecordsUI({document:doc,window:win,api,getContext:()=>({...state})});
   const runtime=mountRuntimeReadinessUI({document:doc,api});
   return {get,connections,settings,win,doc,api,calls,state,ui,runtime};
@@ -298,4 +301,100 @@ test('payment lookup distinguishes a referenced payment hash from its unknown re
  assert.doesNotMatch(text(list),/部分匹配|完全匹配/);
  assert.deepEqual(f.calls,[['local-payment-records']]);
  f.win.emit('blur');assert.equal(list.children.length,0);assert.equal(input.value,'');
+});
+
+// The real local IPC registrar consumes the entire list's one-time selection
+// on first removal. Only the isolated in-memory selections below can change.
+async function removalFixture(){
+ const otherSite={...grant,origin:'https://unrelated.invalid'};
+ const entered=Promise.withResolvers(),finish=Promise.withResolvers(),removed=[];
+ const f=fixture({selections:async(owner,current)=>{
+   current();
+   const rows=owner===second?[otherSite]:removed.length?[otherSite]:[grant,otherSite];
+   return rows.map(row=>({row,remove:async()=>{
+     entered.resolve();
+     if(await finish.promise!==true)return false;
+     removed.push(row.origin);return true;
+   }}));
+ }});
+ f.connections.hidden=false;await f.ui.sync();
+ const list=f.get('local-app-permissions-list'),refresh=f.get('local-app-permissions-refresh');
+ const status=f.get('local-app-permissions-status');
+ const confirmAt=index=>{
+   const item=list.children[index];
+   item.children.find(n=>n.className==='local-remove').onclick();
+   return item.children.find(n=>n.className==='local-confirm');
+ };
+ const calls=()=>f.calls.map(([name])=>name);
+ return {...f,otherSite,entered,finish,removed,list,refresh,status,confirmAt,calls};
+}
+test('local removal retires all old confirmations and waits for the original result before relabel or readback',async()=>{
+ const f=await removalFixture(),first=f.confirmAt(0),secondConfirm=f.confirmAt(1);
+ const removing=first.onclick();await f.entered.promise;
+ await secondConfirm.onclick();
+ assert.deepEqual(f.calls(),['local-app-permissions','remove-local-grant']);
+ assert.equal(f.list.children.length,0);assert.equal(f.refresh.disabled,true);
+ await f.refresh.emit('click');
+ f.doc.documentElement.lang='zh-Hans';
+ const relabel=f.ui.relabel();
+ assert.match(f.status.textContent,/正在撤销/);assert.equal(f.calls().length,2);
+ f.finish.resolve(true);await Promise.all([removing,relabel]);
+ assert.deepEqual(f.removed,[grant.origin]);
+ assert.deepEqual(f.calls(),['local-app-permissions','remove-local-grant','local-app-permissions']);
+ assert.ok(text(f.list).includes(f.otherSite.origin));assert.ok(!text(f.list).includes(grant.origin));
+ assert.equal(f.refresh.disabled,false);
+});
+test('unconfirmed local removal discards every consumed ticket and requires an explicit read, never another removal',async()=>{
+ const f=await removalFixture(),first=f.confirmAt(0),stale=f.confirmAt(1);
+ const removing=first.onclick();await f.entered.promise;
+ f.finish.resolve(false);await removing;
+ assert.match(f.status.textContent,/Removal unconfirmed/);
+ assert.equal(f.list.children.length,0);assert.equal(f.refresh.disabled,false);
+ await stale.onclick();await first.onclick();
+ assert.deepEqual(f.calls(),['local-app-permissions','remove-local-grant']);
+ await f.refresh.emit('click');
+ assert.equal(f.list.children.length,2);assert.ok(text(f.list).includes(grant.origin));
+ assert.deepEqual(f.calls(),['local-app-permissions','remove-local-grant','local-app-permissions']);
+ assert.deepEqual(f.removed,[]);
+});
+test('a late local removal never reloads another account or repaints after lock or focus loss',async()=>{
+ for(const action of ['switch','lock','blur']){
+   const f=await removalFixture(),first=f.confirmAt(0),stale=f.confirmAt(1);
+   const removing=first.onclick();await f.entered.promise;
+   if(action==='switch'){f.state.account=second;f.state.revision++;await f.ui.sync();}
+   if(action==='lock'){f.state.locked=true;f.state.revision++;await f.ui.sync();}
+   if(action==='blur')f.win.emit('blur');
+   const before=text(f.list),status=f.status.textContent;
+   f.finish.resolve(true);await removing;await stale.onclick();
+   assert.equal(text(f.list),before);assert.equal(f.status.textContent,status);
+   assert.equal(f.calls().filter(name=>name==='remove-local-grant').length,1);
+   assert.equal(f.calls().length,action==='switch'?3:2);
+   assert.equal(f.list.children.length,action==='switch'?1:0);
+   assert.ok(!text(f.list).includes(grant.origin));
+ }
+});
+
+test('lost reply after a local removal shows uncertainty until a fresh list verifies what is currently saved',async()=>{
+ const f=await removalFixture(),remove=f.api.removeLocalGrant;
+ f.api.removeLocalGrant=async ticket=>{await remove(ticket);throw Error('PUBLIC lost acknowledgement');};
+ const removing=f.confirmAt(0).onclick();await f.entered.promise;
+ f.finish.resolve(true);await removing;
+ assert.deepEqual(f.removed,[grant.origin]);
+ assert.match(f.status.textContent,/Removal unconfirmed/);assert.equal(f.list.children.length,0);
+ await f.refresh.emit('click');
+ assert.ok(text(f.list).includes(f.otherSite.origin));assert.ok(!text(f.list).includes(grant.origin));
+ assert.deepEqual(f.calls(),['local-app-permissions','remove-local-grant','local-app-permissions']);
+});
+
+test('local removal A to B to A waits for completion but never adopts a prior selection outcome',async()=>{
+ const f=await removalFixture(),removing=f.confirmAt(0).onclick();await f.entered.promise;
+ f.state.account=second;await f.ui.sync();
+ f.state.account=account;
+ const reopened=f.ui.sync();
+ assert.equal(f.list.children.length,0);
+ assert.equal(f.calls().length,3);
+ f.finish.resolve(false);
+ await Promise.all([removing,reopened]);
+ assert.equal(f.list.children.length,2);assert.ok(text(f.list).includes(grant.origin));
+ assert.deepEqual(f.calls(),['local-app-permissions','remove-local-grant','local-app-permissions','local-app-permissions']);
 });

@@ -326,6 +326,32 @@ async function exercise(mode){
     page.on('console',msg=>{if(msg.type()==='info'&&msg.text()==='Wallet UA focus lost')console.log(step,'lost focus');if(msg.type()==='error')console.log('renderer console error',msg.location()?.lineNumber);});
     const click=async selector=>{step=mode+' '+selector;console.log(step);await page.locator(selector).click()};
     const visible=selector=>page.locator(selector).waitFor({state:'visible'});
+    // Capture only public surfaces of our freshly generated, sealed-observation
+    // lab. Never screenshot an unlock, seed, approval or backup dialog.
+    const publicScene=async(name,required)=>{
+      const out=process.env.YNX_QA_PUBLIC_SCREENS;
+      if(!out||!packagedLab||priorLab||devicePrior||intakeRun||!lab?.sealed||!bundle)return;
+      const p=fs.lstatSync(out);
+      assert.ok(fs.realpathSync(out)===out&&p.isDirectory()&&p.uid===process.getuid()&&(p.mode&0o7777)===0o700);
+      assert.ok(['welcome','receive','history','locked','connections','first-account','first-receive'].includes(name));
+      await visible(required);
+      await page.evaluate(()=>document.fonts.ready.then(()=>true));
+      const validate=async()=>{
+        assert.ok(await page.locator(required).isVisible());
+        const dialogs=await page.locator('dialog[open]').evaluateAll(nodes=>nodes.map(n=>n.id));
+        assert.deepEqual(dialogs,name==='receive'||name==='first-receive'?['receive-sheet']:[]);
+        assert.equal(await page.locator('input[type=password]:visible,#mnemonic-words:visible').count(),0);
+        const fields=await page.locator('textarea:visible').evaluateAll(nodes=>nodes.map(n=>({
+          id:n.id,readOnly:n.readOnly,publicYNX:n.id==='receive-address'&&n.value===document.getElementById('selected-account-address')?.textContent&&/^ynx1[a-z0-9]+$/.test(n.value)
+        })));
+        assert.deepEqual(fields,dialogs.length?[{id:'receive-address',readOnly:true,publicYNX:true}]:[]);
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Document clipped in '+name);
+      };
+      await validate();
+      const png=await page.screenshot({animations:'disabled'});
+      await validate();
+      fs.writeFileSync(path.join(out,name+'.png'),png,{flag:'wx',mode:0o600,flush:true});
+    };
     const fill=async(selector,value)=>page.locator(selector).fill(value);
     const password=async setup=>{
       await fill('#local-password',passwords[index]);
@@ -412,6 +438,7 @@ async function exercise(mode){
     if(mode!=='cold'&&mode!=='bound'&&mode!=='reopened'){
       await page.waitForFunction(()=>!document.querySelector('#unlock-wallet').disabled);
       const setupLabel=await page.locator('#unlock-wallet').textContent();
+      if(mode==='create')await publicScene('welcome','#desktop-start-ynx');
       await click('#desktop-start-ynx');await password(true);
       await page.waitForFunction(label=>!document.querySelector('#unlock-wallet').disabled&&document.querySelector('#unlock-wallet').textContent!==label,setupLabel);
       await click('#unlock-wallet');await password(false);
@@ -475,6 +502,17 @@ async function exercise(mode){
     if(lab){
       if(lab.sealed)absent=true; // new desktop identities were never funded on this pre-existing Android ledger
       await checkIsolated();
+      if(mode==='create'&&!originalQR){
+        const activityLink='#desktop-activity .desktop-overview-recent>.text-button';
+        await visible(activityLink);
+        assert.equal(await page.locator(activityLink).evaluate(node=>{
+          const r=node.ownerDocument.createRange();r.selectNodeContents(node);
+          const text=r.getBoundingClientRect(),bounds=node.getBoundingClientRect();
+          return r.getClientRects().length===1 && text.left>=bounds.left-1 && text.right<=bounds.right+1 &&
+            bounds.right<=document.documentElement.clientWidth+1;
+        }),true,'The activity link must fit on one line within its button');
+        await publicScene('first-account','#selected-account-address');
+      }
       if(lab.sealed&&process.env.YNX_OBSERVATION_EVIDENCE&&mode==='cold'&&!checkOnly){
         await page.screenshot({path:process.env.YNX_OBSERVATION_EVIDENCE});
       }
@@ -505,6 +543,8 @@ async function exercise(mode){
     const img=await page.locator('#receive-qr').evaluate(canvas=>({png:canvas.toDataURL('image/png').split(',')[1],width:canvas.width,height:canvas.height,data:Array.from(canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data)}));
     const qr=jsqr(Uint8ClampedArray.from(img.data),img.width,img.height);
     assert.ok(qr?.data==='ynx:'+account+'?chainId=ynx_6423-1&asset=YNXT');
+    if(mode==='create'&&!originalQR)await publicScene('first-receive','#receive-qr');
+    if(checkReceiveBalance)await publicScene('receive','#receive-qr');
     latestQR=img.png;
     if(!originalQR)originalQR=latestQR;
     if(checkReceiveBalance){
@@ -532,6 +572,7 @@ async function exercise(mode){
       }else{
         await visible('.local-remove');
         assert.equal(await page.textContent('.local-origin strong'),retired);
+        if(mode==='cold')await publicScene('connections','#local-app-permissions');
         await click('.local-remove');await click('.local-cancel');
         assert.equal(await savedPermission.hasAccount(retired,selectedAccount),true);
         await click('.local-remove');await click('.local-confirm');
@@ -852,8 +893,20 @@ async function exercise(mode){
     }
     await click('[data-view="history"]');
     await visible('#original-transfer-recovery');
+    if(mode==='cold'){
+      if(!upgrading){
+        const archive=page.locator('#original-transfer-recovery');
+        const zh=await page.evaluate(()=>document.documentElement.lang.startsWith('zh'));
+        assert.equal(await archive.locator('h2').innerText(),zh?'历史转账':'Historical transfer recovery');
+        assert.doesNotMatch(await archive.innerText(),zh?/Refresh saved originals/:/历史转账/);
+        assert.equal(await archive.locator('button').count(),1);
+        console.log('Single-language archive on a new account, read-only refresh');
+      }
+      await publicScene('history','#transaction-history');
+    }
     if(!upgrading)await payments('#open-payment-records');
     await click('#lock-wallet');await visible('#desktop-unlock');
+    if(mode==='cold')await publicScene('locked','#desktop-unlock');
     if(!upgrading){
       for(const method of ['localPaymentRecords','localAppPermissions']){
         assert.equal(await page.evaluate(async method=>(await window.ynxWallet[method]()).ok,method),false);

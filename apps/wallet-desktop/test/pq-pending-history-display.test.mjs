@@ -6,6 +6,7 @@ import {projectPendingTransactions} from '../src/transaction-resolution-display.
 import {appendPQFinalityActions} from '../src/wallet-pq-finality-ui.mjs';
 import {TransactionSubmissions} from '../src/transaction-submissions.mjs';
 import {FileTransactionIntentStore} from '../src/transaction-intent-store.mjs';
+import {createPQTransferPreview} from '../src/wallet-pq-transfer-preview.mjs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
@@ -94,6 +95,103 @@ test('hung archive reads cannot indefinitely hide the original or accumulate aft
  const saturated=await submissions.list(account);assert.equal(saturated.length,1);assert.equal(saturated[0].signingUnknown,true);assert.equal(pending.length,2);
  pending[0]([terminal(1)]);await Promise.resolve();await Promise.resolve();
  const recovered=submissions.list(account);assert.equal(pending.length,3);pending[2]([terminal(1)]);const rows=await recovered;assert.equal(rows.length,2);assert.equal(rows[0].signingUnknown,true);assert.equal(rows[1].hash,hash(1));pending[1]([]);
+});
+test('a cold transfer keeps its checked original ID when both optional archive reads time out',async t=>{
+ const directory=await fs.mkdtemp(path.join(tmpdir(),'ynx-cold-transfer-recheck-'));
+ t.after(()=>fs.rm(directory,{recursive:true,force:true}));
+ const filePath=path.join(directory,'journal.json'),operationId='PUBLIC-UNSIGNED',networkId='22'.repeat(32);
+ // An unsigned public intent only. No permission, conversion to V2, signer or transport.
+ const intent=createPQTransferPreview({id:operationId,origin:'ynx-wallet:local-pq',method:'ynx_signPQNativeTransfer',
+  params:[],createdAt:'2026-10-30T00:00:00.000Z',review:{title:'PUBLIC',account,chainId:networkId,
+   nativeChainId:'6423',from:account,to:'0x'+'33'.repeat(20),amount:'4',fee:'1',nonce:'2',policyRevision:'1',
+   expiresAt:'2026-10-30T00:00:10.000Z',warning:'Public DATA only'}},{account,networkId});
+ await new FileTransactionIntentStore({filePath}).reserveOriginal(account,'pq-transfer',{operationId,intent});
+ const bytes=await fs.readFile(filePath),store=new FileTransactionIntentStore({filePath});
+ const read=store.unresolvedPreparation.bind(store),archives=[];let reads=0;
+ store.unresolvedPreparation=owner=>{reads++;return read(owner);};
+ store.pqSummaries=()=>new Promise(resolve=>archives.push(resolve));
+ const service=new TransactionSubmissions({intentStore:store});
+ t.mock.timers.enable({apis:['setTimeout']});
+ try{
+  for(let i=1;i<=3;i++){
+   const pending=service.list(account);
+   if(i<=2){
+    for(let turn=0;turn<1000&&archives.length<i;turn++)await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(archives.length,i);t.mock.timers.tick(2000);
+   }
+   const rows=projectPendingTransactions(envelope(await pending),account);
+   assert.equal(rows.length,1);assert.equal(rows[0].signingUnknown,true);assert.equal(rows[0].canRetryExact,false);
+   assert.equal(rows[0].signingIntent?.operationId,operationId);assert.equal(rows[0].signingIntent.amountAtoms,'4');
+   assert.equal(rows[0].originalQuery,undefined);assert.equal(reads,2*i,'always recheck the disk marker');
+  }
+  assert.equal(archives.length,2);assert.deepEqual(await fs.readFile(filePath),bytes);
+ }finally{for(const release of archives)release([]);}
+});
+async function saturateOptionalArchives(t,unresolvedPreparation){
+ t.mock.timers.enable({apis:['setTimeout']});
+ const archives=[],local={kind:'native',native:null};
+ const store={localOriginal:owner=>owner===account?null:local,unresolvedPreparation,
+  pqSummaries:()=>new Promise(resolve=>archives.push(resolve))};
+ const service=new TransactionSubmissions({intentStore:store});
+ t.after(()=>{for(const release of archives)release([]);});
+ const blocked=['22','33'].map(byte=>service.list('0x'+byte.repeat(20)));
+ assert.equal(archives.length,2);t.mock.timers.tick(2000);await Promise.all(blocked);
+ return {service,archives};
+}
+test('a changed, failed or missing marker during a saturated archive lookup never restores old facts',async t=>{
+ const marker={account,kind:'pq-migration',operationId:'PUBLIC-first'};let reads=0;
+ const {service,archives}=await saturateOptionalArchives(t,()=>{
+  if(++reads%2)return marker;
+  if(reads===2)return {...marker,operationId:'PUBLIC-other'};
+  if(reads===4)throw Error('PUBLIC read failure');
+  return null;
+ });
+ const changed=error=>error.data?.code==='TRANSACTION_PENDING_SNAPSHOT_CHANGED';
+ await assert.rejects(service.list(account),changed);
+ const [generic]=await service.list(account);assert.equal(generic.signingUnknown,true);
+ assert.equal(generic.canRetryExact,false);assert.equal(generic.signingOperation,undefined);
+ await assert.rejects(service.list(account),changed);assert.equal(reads,6);assert.equal(archives.length,2);
+});
+test('timed out spillover rechecks hold the same two cold slots and release only on physical settlement',async t=>{
+ const marker={account,kind:'pq-migration',operationId:'PUBLIC-cold'},rechecks=[];let reads=0;
+ const {service,archives}=await saturateOptionalArchives(t,()=>{
+  if(++reads%2)return marker;
+  return new Promise(resolve=>rechecks.push(resolve));
+ });
+ try{
+  for(let i=1;i<=2;i++){
+   const pending=service.list(account);await new Promise(resolve=>setImmediate(resolve));
+   assert.equal(rechecks.length,i);t.mock.timers.tick(2000);
+   const [row]=await pending;assert.equal(row.signingUnknown,true);assert.equal(row.signingOperation,undefined);
+  }
+  await assert.rejects(service.list(account),error=>error.data?.code==='TRANSACTION_PENDING_READ_BUSY');
+  assert.equal(reads,4);assert.equal(archives.length,2);
+  rechecks[0](marker);await new Promise(resolve=>setImmediate(resolve));
+  const fresh=service.list(account);await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(rechecks.length,3);rechecks[2](marker);
+  const [row]=await fresh;assert.equal(row.signingOperation.operationId,marker.operationId);assert.equal(row.canRetryExact,false);
+ }finally{for(const release of rechecks)release(marker);}
+});
+test('one recheck in each pool still prevents a third physical marker recheck',async t=>{
+ const marker={account,kind:'pq-migration',operationId:'PUBLIC-checked'},rechecks=[];
+ let first=true;
+ const {service,archives}=await saturateOptionalArchives(t,()=>{
+  if(first){first=false;return marker;}
+  return new Promise(resolve=>rechecks.push(resolve));
+ });
+ const start=()=>{first=true;return service.list(account);},settle=()=>new Promise(resolve=>setImmediate(resolve));
+ try{
+  const cold=start();await settle();assert.equal(rechecks.length,1);t.mock.timers.tick(2000);await cold;
+  archives[0]([]);await settle();
+  const history=start();await settle();assert.equal(archives.length,3);archives[2]([]);
+  await settle();assert.equal(rechecks.length,2);t.mock.timers.tick(2000);await history;
+  const [row]=await start();assert.equal(rechecks.length,2);
+  assert.equal(row.signingUnknown,true);assert.equal(row.signingOperation,undefined);
+  rechecks[0](marker);await settle();
+  const refreshed=start();await settle();assert.equal(rechecks.length,3);rechecks[2](marker);
+  const [fresh]=await refreshed;assert.equal(fresh.signingOperation.operationId,marker.operationId);
+  assert.equal(fresh.canRetryExact,false);
+ }finally{for(const release of rechecks)release(marker);}
 });
 test('pending view refuses a local original replaced during asynchronous archive lookup',async()=>{
  let local={kind:'native',native:null},release,entered;const ready=new Promise(resolve=>{entered=resolve}),gate=new Promise(resolve=>{release=resolve});

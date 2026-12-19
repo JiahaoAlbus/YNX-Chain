@@ -24,7 +24,6 @@
     <div class="rail-link"><button type="button" class="nav-item" data-view="settings" data-desktop-en="Settings" data-desktop-zh="设置">Settings</button><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h4 M11 6h10 M3 18h9 M16 18h5 M11 6a2 2 0 1 0-4 0 2 2 0 1 0 4 0 M16 18a2 2 0 1 0-4 0 2 2 0 1 0 4 0"/></svg></div>
   </nav>
   <div class="sidebar-footer">
-    <span class="testnet-badge" data-desktop-en="YNX Testnet" data-desktop-zh="YNX 测试网">YNX Testnet</span>
     <p data-desktop-en="Test assets have no monetary value." data-desktop-zh="测试资产没有实际货币价值。">Test assets have no monetary value.</p>
   </div>
 </aside>
@@ -42,51 +41,25 @@
 <section class="view-panel" data-panel="overview">
 <section id="assets" hidden aria-live="polite">
   <div class="balance-card">
-    <svg class="balance-engraving" viewBox="0 0 520 310" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1">
-      <path d="
-        M2 320 C158 270 294 45 530 20
-        M10 320 C163 263 302 50 530 29
-        M18 320 C168 256 310 55 530 38
-        M26 320 C173 249 318 60 530 47
-        M34 320 C178 242 326 65 530 56
-        M42 320 C183 235 334 70 530 65
-        M50 320 C188 228 342 75 530 74
-        M58 320 C193 221 350 80 530 83
-        M66 320 C198 214 358 85 530 92
-        M74 320 C203 207 366 90 530 101
-        M82 320 C208 200 374 95 530 110
-        M90 320 C213 193 382 100 530 119
-        M98 320 C218 186 390 105 530 128
-        M106 320 C223 179 398 110 530 137
-        M114 320 C228 172 406 115 530 146
-        M122 320 C233 165 414 120 530 155
-        M130 320 C238 158 422 125 530 164
-        M138 320 C243 151 430 130 530 173
-        M146 320 C248 144 438 135 530 182
-        M154 320 C253 137 446 140 530 191
-        M162 320 C258 130 454 145 530 200
-        M170 320 C263 123 462 150 530 209
-        M178 320 C268 116 470 155 530 218
-        M186 320 C273 109 478 160 530 227
-        M194 320 C278 102 486 165 530 236"/>
-    </svg>
     <div class="balance-heading">
       <div class="selected-account"><span id="selected-account-name"></span><bdi id="selected-account-address" dir="ltr"></bdi></div>
       <span class="yank-control"><button type="button" id="refresh-balance" class="text-button" data-desktop-en="Refresh" data-desktop-zh="刷新">Refresh</button><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4v6h-6 M3 20v-6h6 M21 10a9.25 9.25 0 0 0-16.5-3 M3 14a9.25 9.25 0 0 0 16.5 3"/></svg></span>
     </div>
     <div class="balance-label" data-desktop-en="Account balance" data-desktop-zh="账户余额">Account balance</div>
-    <h2 class="balance" aria-describedby="balance-status"><span id="balance-value">—</span><small>YNXT</small></h2>
-    <p id="balance-status" class="muted" role="status">Balance has not been checked.</p>
-    <div class="wallet-actions">
-      <span class="yank-control"><button id="open-receive" class="primary" type="button" aria-haspopup="dialog">Receive</button><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h6v6H3z M15 3h6v6h-6z M3 15h6v6H3z M15 15h2v2h-2z M21 15v6h-6 M3 12h3 M12 3v3 M12 10v2h4 M12 18v3"/></svg></span>
-      <span class="yank-control"><button id="open-send" type="button" aria-haspopup="dialog">Send YNXT</button><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5 M6 5h13v13"/></svg></span>
-      <span class="yank-control"><button type="button" id="open-native-pay" data-desktop-en="Pay" data-desktop-zh="付款">Pay</button><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21z M9 8h6 M9 12h6"/></svg></span>
+    <div class="balance-line">
+      <h2 class="balance" aria-describedby="balance-status"><span id="balance-value">—</span><small>YNXT</small></h2>
+      <div class="wallet-actions">
+        <span class="yank-control"><button id="open-receive" class="primary" type="button" aria-haspopup="dialog">Receive</button><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h6v6H3z M15 3h6v6h-6z M3 15h6v6H3z M15 15h2v2h-2z M21 15v6h-6 M3 12h3 M12 3v3 M12 10v2h4 M12 18v3"/></svg></span>
+        <span class="yank-control"><button id="open-send" type="button" aria-haspopup="dialog">Send YNXT</button><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5 M6 5h13v13"/></svg></span>
+        <span class="yank-control"><button type="button" id="open-native-pay" data-desktop-en="Pay" data-desktop-zh="付款">Pay</button><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21z M9 8h6 M9 12h6"/></svg></span>
+      </div>
     </div>
+    <p id="balance-status" class="muted" role="status">Balance has not been checked.</p>
   </div>
-  <p class="qa-only qa-note" data-desktop-en="Test accounts only. You can preview a transfer, but sending, payments and app approvals are disabled." data-desktop-zh="仅限测试账户。可核对转账草稿，无法发送、付款或批准应用请求。">Test accounts only. You can preview a transfer, but sending, payments and app approvals are disabled.</p>
+  <p class="qa-only qa-note" data-desktop-en="Test accounts only. Preview transfers only. Payments and app approvals are off." data-desktop-zh="仅限测试账户。转账仅可预览，暂不能付款或授权应用。">Test accounts only. Preview transfers only. Payments and app approvals are off.</p>
   <div class="desktop-assets-layout" id="desktop-activity">
     <section id="native-holdings" class="desktop-panel">
-      <div class="asset-heading"><h3 data-desktop-en="Tokens" data-desktop-zh="代币">Tokens</h3><span data-desktop-en="YNX Testnet" data-desktop-zh="YNX 测试网">YNX Testnet</span></div>
+      <div class="asset-heading"><h3 data-desktop-en="Tokens" data-desktop-zh="代币">Tokens</h3></div>
       <div class="asset-row">
         <span class="asset-icon"><img src="ynx-logo.png" width="798" height="420" alt=""></span>
         <div><strong>YNXT</strong><span data-desktop-en="Native token" data-desktop-zh="原生代币">Native token</span></div>

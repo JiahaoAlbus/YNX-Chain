@@ -173,15 +173,48 @@ test('Yank 21 isolates signed amounts without reversing the currency or clipping
  }
  assert.match(layout,/\.desktop-approved \.balance\s*\{[^}]*direction:\s*ltr/);
  const link=layout.match(/\.desktop-overview-recent>\.text-button\s*\{([^}]*)\}/)?.[1];
- const shift=Number(link.match(/margin-inline-start:\s*-(\d+)px/)?.[1]);
+ assert.match(link,/margin:\s*0;/);
+ assert.doesNotMatch(link,/margin-inline.*-/);
+ assert.match(layout,/@container holdings \(min-width:31rem\)[^}]*min-inline-size:max-content;\s*white-space:nowrap/);
+ const shift=0;
  const gutter=Number(layout.match(/@media\(max-width:740px\)\s*\{\s*:root\s*\{\s*--ynx-gutter:(\d+)px/)?.[1]);
  const ring=layout.match(/:focus-visible\s*\{\s*outline:(\d+)px[^;]*;\s*outline-offset:(\d+)px/);
  assert.ok(shift+Number(ring[1])+Number(ring[2])<=gutter,'Keep the full focus outline inside either narrow edge');
 });
-test('Yank 21 shields the refresh label from the engraved lines in every button state',()=>{
- const fills=[...layout.matchAll(/#refresh-balance(?::hover:enabled|:disabled)?\s*\{[^}]*?background:([^;}]+)/g)].map(m=>m[1].trim());
- assert.equal(fills.length,3);
- for(const fill of fills) assert.match(fill,/^#[\da-f]{6}$/i);
+test('Yank 23 keeps refresh unobscured with legible text in both light and dark themes',()=>{
+ const doc=mounted();
+ // The old artwork and all instances of the duplicated network badge are gone.
+ assert.equal(!!doc.querySelector('.balance-engraving'),false);
+ assert.equal(!!doc.querySelector('.testnet-badge'),false);
+ assert.ok(doc.getElementById('desktop-network-chip'));
+ assert.ok(doc.querySelector('.balance-line'));
+ assert.doesNotMatch(layout,/repeating-radial-gradient|balance-engraving/);
+ const rules=[...layout.matchAll(/#refresh-balance(?::hover:enabled|:disabled)?\s*\{([^}]*)\}/g)];
+ assert.equal(rules.length,3);
+ const themes=[...layout.matchAll(/:root(?:\[data-theme='dark'\])?\s*\{([^}]*?--ynx-action:[^}]*)\}/g)];
+ assert.equal(themes.length,2);
+ const luminance=hex=>{
+  assert.match(hex,/^#(?:[\da-f]{6}|[\da-f]{3})$/i);
+  const full=hex.length===4?hex.slice(1).split('').map(v=>v+v).join(''):hex.slice(1);
+  return [.2126,.7152,.0722].reduce((sum,w,i)=>{
+   const n=parseInt(full.slice(i*2,i*2+2),16)/255;
+   return sum+w*(n<=.04045?n/12.92:((n+.055)/1.055)**2.4);
+  },0);
+ };
+ for(const [,theme] of themes){
+  const colors=new Map([['--ynx-bg','#ffffff'],...Array.from(theme.matchAll(/(--ynx-[a-z-]+)\s*:\s*(#[a-f0-9]+)\s*;/g),([,k,v])=>[k,v])]);
+  const contrast=(ink,surface)=>{
+   const values=[ink,surface].map(key=>luminance(colors.get(key)));
+   assert.ok((Math.max(...values)+.05)/(Math.min(...values)+.05)>=4.5,ink+' on '+surface);
+  };
+  contrast('--ynx-on-action','--ynx-action');
+  contrast('--ynx-on-action','--ynx-action-hover');
+  for(const [,rule] of rules){
+   const [ink,fill]=['color','background'].map(key=>rule.split(';').map(s=>s.trim()).find(s=>s.startsWith(key+':'))?.match(/var\((--ynx-[a-z-]+)\)/)?.[1]);
+   assert.ok(ink&&fill);
+   contrast(ink,fill);
+  }
+ }
 });
 test('Yank 21 follows the current reduced motion setting when scrolling to a panel',async()=>{
  const seen=[];

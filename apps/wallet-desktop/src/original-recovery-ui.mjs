@@ -7,6 +7,14 @@ const STATES=new Set(['ready','approval-pending','burn-ready','burn-pending','at
 const OP_STATES=new Set(['review','dispatching','unknown','submitted','included','reverted','cancelled']);
 const STEPS=new Set(['approve','burn','mint']);
 const OBSERVATIONS=new Set(['pending','receipt-observed','proof-observed','included','finalized','reverted']);
+const ZH_HISTORY=Object.freeze({
+ ready:'待处理','approval-pending':'等待批准','burn-ready':'待销毁','burn-pending':'销毁待确认',
+ 'attestation-pending':'等待证明','mint-ready':'待铸造','mint-pending':'铸造待确认',
+ completed:'历史记录显示已完成',failed:'历史记录显示失败',cancelled:'已取消',
+ approve:'批准',burn:'销毁',mint:'铸造',review:'待审阅',dispatching:'正在发送',unknown:'结果未知',
+ submitted:'已提交',included:'已收录',reverted:'已回退',pending:'待确认','receipt-observed':'已观察到回执',
+ 'proof-observed':'已观察到证明',finalized:'节点报告已确认'
+});
 function data(value,name){const d=value&&typeof value==='object'&&Object.getOwnPropertyDescriptor(value,name);if(!d||!Object.hasOwn(d,'value'))throw Error('ORIGINAL_HISTORY_INVALID');return d.value;}
 function projectHistory(result,account){
  if(data(result,'ok')!==true)throw Error('ORIGINAL_HISTORY_UNAVAILABLE');const value=data(result,'value');
@@ -33,21 +41,58 @@ export function createOriginalRecoveryUI({document,root,api,getContext,schedule=
  const element=(tag,text)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=text;return node;};
  const bounded=async(account,action)=>{if(physical.size>=2||[...physical].some(item=>item.account===account))throw Error('ORIGINAL_READ_BUSY');const token={account};physical.add(token);let promise;try{promise=Promise.resolve(action())}catch(error){physical.delete(token);throw error}const settled=()=>{physical.delete(token);const pending=queuedRefresh;if(!pending)return;queuedRefresh=null;if(pending.epoch===epoch&&current(pending.context)){busy=false;void refresh()}};promise.then(settled,settled);let timer;const deadline=new Promise((_,reject)=>{timer=schedule(()=>reject(Error('ORIGINAL_READ_TIMEOUT')),15000);timer?.unref?.()});try{return await Promise.race([promise,deadline])}finally{cancel(timer)}};
  function reset(){epoch++;records=[];busy=false;shownContext=null;stale=false;refreshOwner=null;queuedRefresh=null;root.replaceChildren();root.hidden=true;}
- function refreshButton(){const button=element('button','Refresh saved originals / 刷新原记录');button.type='button';button.disabled=busy;button.addEventListener('click',()=>void refresh());return button;}
- function showError(message){root.hidden=false;root.replaceChildren(element('h2','Historical transfer recovery / 历史转账恢复'),element('p',message),refreshButton());}
+ // Only leaf labels participate in the normal desktop language switch.
+ // Repainting their text never fetches, duplicates or authorizes an operation.
+ function setLabel(node,en,zh){
+  if(node.dataset){node.dataset.desktopEn=en;node.dataset.desktopZh=zh;}
+  node.textContent=document.documentElement?.lang?.startsWith('zh')?zh:en;
+  return node;
+ }
+ function label(tag,en,zh){return setLabel(element(tag),en,zh);}
+ function heading(){
+  const title=label('h2','Historical transfer recovery','历史转账');
+  const button=label('button','Refresh saved originals','刷新记录');
+  button.type='button';button.disabled=busy;button.addEventListener('click',()=>void refresh());
+  const bar=element('div');bar.className='archive-heading';bar.append(title,button);
+  return bar;
+ }
+ function showError(en,zh){
+  root.hidden=false;
+  root.replaceChildren(heading(),label('p',en,zh));
+ }
  function paint(context){
-  root.replaceChildren();root.hidden=false;
-  root.append(element('h2','Historical transfer recovery / 历史转账恢复'),element('p','Stored history only. Check the same original operation; do not resend. A configured-node observation is not independent finality. / 仅查看已保存的历史；请核对同一原操作，不要重发。节点观察不是独立最终确认。'),refreshButton());
-  if(stale)root.append(element('p','Previously verified saved history; refresh did not complete. This is not a fresh observation. / 显示此前核实的已保存历史；刷新未完成，这不是新的观察结果。'));
-  if(records.length===0)root.append(element('p','No original history was found on this device. This does not prove no earlier operation. / 此设备未找到原历史记录；这不能证明此前没有操作。'));
-  for(const record of records){const row=element('div');row.append(element('p',`Original ${record.id} · ${record.state} · ${record.amount} USDC base units`),element('p',`Account ${record.account} · Recipient ${record.recipient}`));if(record.storageUncertain)row.append(element('p','Original storage status is uncertain. / 原记录保存状态未知。'));
-   for(const op of record.operations){const line=element('div');line.append(element('p',`${op.step} · ${op.state} · ${op.hash??'hash unavailable'}`));
-    if(!stale&&!['review','cancelled'].includes(op.state)){const button=element('button','Check original / 只读核对原操作'),feedback=element('p');button.type='button';feedback.setAttribute('role','status');button.disabled=busy;button.addEventListener('click',()=>void observe(context,record,op,button,feedback));line.append(button,feedback)}row.append(line)}root.append(row)}
+  root.replaceChildren(heading());root.hidden=false;
+  if(records.length===0){
+   root.append(label('p','No original history was found on this device. This does not prove no earlier operation.','本机未找到旧记录，不能据此判断是否发过交易。'));
+   return;
+  }
+  root.append(label('p','Stored history only. Check the original operation. Do not resend. A node report is not independent finality.','仅供核对已保存的记录。节点报告不代表最终确认，请不要重发。'));
+  if(stale)root.append(label('p','Previously verified saved history. Refresh failed. This is not a fresh observation.','刷新未完成，下方保留上次核对的记录。'));
+  for(const record of records){
+   const row=element('div');row.className='archive-record';
+   row.append(
+    label('p',`Original ${record.id} · ${record.state} · ${record.amount} USDC base units`,`记录 ${record.id} · ${ZH_HISTORY[record.state]} · ${record.amount} USDC 最小单位`),
+    label('p',`Account ${record.account} · Recipient ${record.recipient}`,`账户 ${record.account} · 收款方 ${record.recipient}`));
+   if(record.storageUncertain)row.append(label('p','Original storage status is uncertain.','原记录是否已保存仍不确定。'));
+   for(const op of record.operations){
+    const line=element('div');line.className='archive-operation';
+    line.append(label('p',`${op.step} · ${op.state} · ${op.id}`,`${ZH_HISTORY[op.step]} · ${ZH_HISTORY[op.state]} · 原操作 ${op.id}`),
+     op.hash?element('p',op.hash):label('p','Transaction hash unavailable','暂无交易哈希'));
+    if(!stale&&!['review','cancelled'].includes(op.state)){
+     const button=label('button','Check original','核对原交易'),feedback=element('p');
+     button.type='button';feedback.setAttribute('role','status');button.disabled=busy;
+     button.addEventListener('click',()=>void observe(context,record,op,button,feedback));
+     line.append(button,feedback);
+    }
+    row.append(line);
+   }
+   root.append(row);
+  }
  }
  async function observe(context,record,operation,button,feedback){
-  if(stale||busy||!current(context)||!records.includes(record))return;const selected=++epoch;busy=true;button.disabled=true;feedback.textContent='Checking the original transaction… / 正在核对原交易…';
-  try{const result=projectObservation(await bounded(context.account,()=>api.crossChainObserve({id:record.id,operationId:operation.id})),record,operation);if(epoch!==selected||!current(context)||!records.includes(record))return;feedback.textContent=`Configured-node observation: ${result.state} · ${result.hash}. No independent finality or retry permission. / 节点观察不代表独立最终确认，也不允许重发。`;}
-  catch{if(epoch===selected&&current(context)&&records.includes(record))feedback.textContent='Original observation unavailable. Preserve this record; do not resend. / 原操作暂无法核对；请保留记录，不要重发。';}
+  if(stale||busy||!current(context)||!records.includes(record))return;const selected=++epoch;busy=true;button.disabled=true;setLabel(feedback,'Checking the original transaction…','正在核对原交易…');
+  try{const result=projectObservation(await bounded(context.account,()=>api.crossChainObserve({id:record.id,operationId:operation.id})),record,operation);if(epoch!==selected||!current(context)||!records.includes(record))return;setLabel(feedback,`Configured-node observation: ${result.state} · ${result.hash}. No independent finality or retry permission.`,`节点报告：${ZH_HISTORY[result.state]} · ${result.hash}。这不代表最终确认，请不要重发。`);}
+  catch{if(epoch===selected&&current(context)&&records.includes(record))setLabel(feedback,'Original observation unavailable. Preserve this record. Do not resend.','暂时无法核对原交易，请保留记录，不要重发。');}
   finally{if(epoch===selected&&current(context)){busy=false;button.disabled=false}}
  }
  async function refresh(){
@@ -58,12 +103,12 @@ export function createOriginalRecoveryUI({document,root,api,getContext,schedule=
   if(!context)return;const selected=epoch;
   if(physical.size>=2||[...physical].some(item=>item.account===context.account)){
    queuedRefresh={context,epoch:selected};busy=true;
-   if(keep)paint(context);else showError('Historical records could not be verified yet. Waiting for an earlier read to finish. / 尚无法核实历史记录，正在等待先前读取结束。');
+   if(keep)paint(context);else showError('Historical records could not be verified yet. Waiting for an earlier read to finish.','上次查询尚未结束，请稍候。');
    return;
   }
   const owner={context};refreshOwner=owner;busy=true;
   try{const result=await bounded(context.account,()=>api.crossChainHistory()),next=projectHistory(result,context.account);if(epoch!==selected)return;if(!current(context)){reset();return}records=next;shownContext=context;stale=false;busy=false;paint(context)}
-  catch{if(epoch!==selected)return;if(!current(context)){reset();return}busy=false;if(keep)paint(context);else showError('Historical records could not be verified. Their absence is not proof of no prior operation. / 无法核实历史记录；缺少记录不代表此前没有操作。')}
+  catch{if(epoch!==selected)return;if(!current(context)){reset();return}busy=false;if(keep)paint(context);else showError('Historical records could not be verified. Their absence is not proof of no prior operation.','未能读取历史记录，不能据此判断是否发过交易。请稍后刷新。')}
   finally{if(refreshOwner===owner)refreshOwner=null}
  }
  return Object.freeze({refresh,invalidate:reset,dispose(){disposed=true;reset()}});

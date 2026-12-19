@@ -110,10 +110,17 @@ export class TransactionSubmissions {
     if (!this.intentStore) throw failure("TRANSACTION_JOURNAL_UNAVAILABLE", "A durable transaction journal is required before signing or broadcasting.");
     return this.intentStore.snapshot();
   }
-  async #boundedOriginalRead(action,reads=this.#archiveReads){
-    if(reads.size>=2)return {complete:false,error:failure('TRANSACTION_PENDING_READ_BUSY','Earlier original journal reads are still running. Preserve the original records.')};
+  async #boundedOriginalRead(action,reads=this.#archiveReads,{recheck=false}={}){
+    // An optional archive can stall beyond its deadline. Its slots must
+    // not hide a readable cold marker. Charge each recheck to exactly one
+    // existing pool and keep the two-recheck limit across both pools.
+    if(recheck&&reads.size>=2)reads=this.#coldReads;
+    if(reads.size>=2||recheck&&[...this.#archiveReads,...this.#coldReads].filter(token=>token.recheck).length>=2)
+      return {complete:false,error:failure('TRANSACTION_PENDING_READ_BUSY','Earlier original journal reads are still running. Preserve the original records.')};
+    const token={recheck};reads.add(token);
     try{
-      const physical=Promise.resolve(action()),token={};reads.add(token);
+      let physical;
+      try{physical=Promise.resolve(action());}catch(error){reads.delete(token);throw error;}
       physical.then(()=>reads.delete(token),()=>reads.delete(token));
       let timer;const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>reject(failure('TRANSACTION_PENDING_READ_TIMEOUT','Original journal read timed out. Preserve the original records.')),2000);timer?.unref?.();});
       try{return {complete:true,value:await Promise.race([physical,deadline])};}finally{clearTimeout(timer);}
@@ -131,7 +138,7 @@ export class TransactionSubmissions {
     const assertLocal=()=>{if(this.intentStore?.originalOwnerRevision?.(account)!==revision||this.intentStore?.localOriginal?.(account)!==local||preparation===null&&local&&JSON.stringify(localPendingRow(account,local))!==JSON.stringify(row))throw failure('TRANSACTION_PENDING_SNAPSHOT_CHANGED','Refresh the original transaction records.');};
     assertLocal();
     if(preparation!==null){
-      const recheck=await this.#boundedOriginalRead(()=>this.intentStore.unresolvedPreparation(account));
+      const recheck=await this.#boundedOriginalRead(()=>this.intentStore.unresolvedPreparation(account),this.#archiveReads,{recheck:true});
       assertLocal();
       // If the cold marker cannot be rechecked, retain only generic UNKNOWN.
       // Neither an old intent nor separately read history can be trusted as a

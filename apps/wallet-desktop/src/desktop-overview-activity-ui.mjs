@@ -19,8 +19,9 @@ export function createDesktopOverviewActivityUI({document:doc,parent,securityCar
    else if(!history.loaded&&rows.length===0)recentCard.append(make('p',t('Saved activity has not been verified.','已保存活动尚未核对。')));
    else if(history.loaded&&rows.length===0)recentCard.append(make('p',t('No verified completed transfers saved for this account.','本机暂无已核对的转出记录。')));
   }
-  const info=make('details');info.append(make('summary',t('About these records','记录说明')),make('p',t('Independent consensus finality is not supplied.','本机记录不能独立证明最终到账。')));
-  const all=make('button',t('View all transactions','查看全部交易'));all.type='button';all.className='text-button';const before={...actor};all.addEventListener('click',()=>{if(current(before))openHistory();});recentCard.append(all,make('p',t('Local outgoing records only. UNKNOWN operations stay in Transactions. Check the original before taking any further action.','仅显示本机转出记录。结果未知时，请在交易记录中查询原交易，切勿重发。'),'desktop-overview-caption'),info);
+  const info=make('details');info.append(make('summary',t('About these records','记录说明')),make('p',t('Independent consensus finality is not supplied.','本机记录不能单独证明到账。')));
+  const all=make('button',t('View all transactions','查看全部交易'));all.type='button';all.className='text-button';const before={...actor};all.addEventListener('click',()=>{if(current(before))openHistory();});const explanation=make('p',t('Local outgoing records only. UNKNOWN operations stay in Transactions. Check the original before taking any further action.','这里只显示本机已核对的转出记录。结果未知时请查原交易，切勿重发。'),'desktop-overview-caption');
+  info.append(explanation);recentCard.append(all,info);
  }
  function updatePending(value){if(!current(actor)||value?.account!==actor.account||value.revision!==actor.revision)return;const counts=[value.matchingCount,value.unassignedCount];queued=counts.every(v=>Number.isSafeInteger(v)&&v>=0&&v<=65)?{matchingCount:counts[0],unassignedCount:counts[1]}:null;render();}
  function updateHistory(view,sourceActor){if(!current(actor)||sourceActor?.account!==actor.account||sourceActor.revision!==actor.revision)return;

@@ -53,3 +53,35 @@ test('a stale image stops before preparing a device review or effect',async()=>{
  await assert.rejects(f.handlers.get('wallet:prepare-device-registration')({}),error);
  assert.deepEqual(f.calls,[]);
 });
+
+test('pre-approval Wallet references are projected once and cannot carry a grant or obscure older rows',async()=>{
+ const f=fixture(),old='f'.repeat(64),requestDigest='b'.repeat(64);
+ const handler=f.handlers.get('wallet:device-registration-history');
+ f.context.keyAccess.current=()=>({account:'PUBLIC-account',assert(){}});
+ f.context.walletAuthority={transactionSender:{submissions:{intentStore:{
+  async sessionRecoverySummaries(){return [{recordVersion:2,requestDigest:old,productId:'developer'}];}
+ }}}};
+ const metadata={productId:'wallet',localReferenceOnly:true,requestDigest,applicationOperationId:'a'.repeat(64),
+  createdAt:'2026-12-19T12:30:00.000Z',expiresAt:'2026-12-19T12:33:00.000Z',phase:'unknown',queryOnly:true,
+  registered:false,newSession:false,transactionAuthorized:false,retryAuthorized:false,remoteRevocationConfirmed:false,
+  outcomeUnknown:true,nonce:'PUBLIC_DO_NOT_PROJECT',requestOriginal:'PUBLIC_DO_NOT_PROJECT'};
+ let patch={};
+ f.context.walletClient={async localReferences(known){
+  assert.equal(known.size,1);assert.ok(known.has(old));
+  return {complete:true,rows:[{...metadata,requestDigest:old},{...metadata,...patch},{...metadata}]};
+ }};
+ const rows=await handler({});
+ assert.equal(rows.length,2);
+ assert.equal(rows[0].recordVersion,2);assert.equal(rows[1].requestDigest,requestDigest);
+ assert.ok(!JSON.stringify(rows).includes('PUBLIC_DO_NOT_PROJECT'));
+ for(const bad of [{phase:'observed'},{retryAuthorized:true},{productId:'developer'},{remoteRevocationConfirmed:true},
+    {transactionAuthorized:true},{applicationOperationId:'unbound'},{createdAt:metadata.expiresAt}]){
+  patch=bad;
+  const refused=await handler({});
+  assert.equal(refused.length,2);assert.equal(refused[0].requestDigest,old);
+  assert.equal(refused[1].localReferenceUnavailable,true);assert.equal(refused[1].outcomeUnknown,true);
+  assert.equal(Object.hasOwn(refused[1],'requestDigest'),false);
+ }
+ f.context.walletClient.localReferences=async()=>{f.context.accountChangeInProgress=true;return {complete:true,rows:[]};};
+ await assert.rejects(handler({}),/WALLET_CLIENT_CHANGED/);
+});

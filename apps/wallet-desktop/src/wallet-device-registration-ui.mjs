@@ -17,9 +17,63 @@ export function bindDeviceRegistrationUI({root,api,readContext,readCreation}){
  const sameSnapshot=before=>{const now=readContext();return now.account===before.account&&now.revision===before.revision;};
  const same=before=>{const now=readContext();return !now.locked&&now.account===before.account&&now.revision===before.revision;};
  const rememberError=(selection,message)=>{error={selection,message};};
+ // A request can reach Main's encrypted journal before a pairing record
+ // exists. Keep those references out of all approval and completion routes.
+ function renderReference(row){
+  const text=(zh,en)=>root.documentElement?.lang?.startsWith('zh')?zh:en;
+  const item=root.createElement('article'),result=root.createElement('p');
+  result.setAttribute?.('role','status');
+  const unavailable=text('本机申请记录未能完整核对。请保留原记录，稍后再查，不要重复申请。',
+    'Local requests could not be fully checked. Keep the originals and check again without reapplying.');
+  const selected=historySelection,here=()=>historySelection===selected&&same(selected)&&item.isConnected!==false;
+  if(row.localReferenceUnavailable){
+    const retry=root.createElement('button');
+    result.textContent=unavailable;retry.type='button';
+    retry.textContent=text('重新读取本机记录','Read local history again');
+    retry.addEventListener('click',async()=>{
+      if(retry.disabled||busy||!here())return;
+      retry.disabled=true;await refresh();
+    });
+    item.append(result,retry);history.append(item);return;
+  }
+  const title=root.createElement('p'),lookup=root.createElement('button');
+  title.textContent=text('钱包身份申请 · ','Wallet identity request · ')+new Date(row.createdAt).toLocaleString();
+  item.append(title);
+  for(const [label,value] of [[text('原申请编号','Request ID'),row.applicationOperationId],
+      [text('原请求摘要','Request digest'),row.requestDigest]]){
+    const name=root.createElement('span'),id=root.createElement('p');
+    name.textContent=label;id.textContent=value;id.dir='ltr';if(id.style)id.style.overflowWrap='anywhere';
+    item.append(name,id);
+  }
+  const message=phase=>phase==='stopped'?
+    text('本机已停用，服务端撤销尚未确认。','Stopped on this Mac. Server revocation is unconfirmed.'):
+    text('本机保留了原申请，登记和授权结果未知。只能核对记录，请勿重复申请。',
+      'The original request is on this Mac. Enrollment and access are unknown. Check the record without reapplying.');
+  result.textContent=message(row.phase);
+  lookup.type='button';lookup.textContent=text('核对本机原申请','Check original request on this Mac');
+  lookup.disabled=typeof api.manageOriginalSession!=='function';
+  lookup.addEventListener('click',async()=>{
+   if(lookup.disabled||busy||!here())return;
+   lookup.disabled=true;result.textContent=text('正在核对原申请…','Checking the original request…');
+   try{
+    const answer=await api.manageOriginalSession('reference',row.requestDigest);
+    if(!here())return;
+    const v=answer?.value;
+    if(answer?.ok!==true||v?.account!==selected.account||v.localReferenceOnly!==true||
+      v.productId!=='wallet'||v.queryOnly!==true||v.outcomeUnknown!==true||
+      ['requestDigest','applicationOperationId','createdAt','expiresAt'].some(k=>v[k]!==row[k])||
+      ['registered','newSession','transactionAuthorized','retryAuthorized','remoteRevocationConfirmed'].some(k=>v[k]!==false)||
+      !['unknown','stopped'].includes(v.phase))throw Error('Unbound original request');
+    result.textContent=message(v.phase);
+   }catch{if(here())result.textContent=unavailable;}
+   finally{if(here())lookup.disabled=false;}
+  });
+  item.append(result,lookup);history.append(item);
+ }
  function renderHistory(){
   if(!history)return;history.replaceChildren();if(!historySelection||!same(historySelection))return;
   for(const row of historyRows){
+   if(row.localReferenceOnly||row.localReferenceUnavailable){renderReference(row);continue;}
    const item=root.createElement('article'),title=root.createElement('p'),button=root.createElement('button'),result=root.createElement('p');
    title.textContent=`${row.productId} · ${row.createdAt}`;button.type='button';button.textContent='查看原记录（只读） / View original record';
    const cacheKey=historySelection.account+':'+historySelection.revision+':'+row.requestDigest;result.textContent=outcomes.get(cacheKey)??(row.pairEntered===false?accountApprovalText(row.signed):null)??(row.pairEntered?'原请求已进入，未获得再次发送权限。 / Original request entered; resending is not authorized.':'原设备操作记录已保留；这里只能查询。 / Original device operation retained; query only.');
@@ -105,8 +159,18 @@ export function bindDeviceRegistrationUI({root,api,readContext,readCreation}){
   const selected=snapshot(),revision=++generation;
   try{const result=await api.deviceRegistrationStatus();if(revision!==generation||!sameSnapshot(selected))return;if(result?.ok)render(result.value);
    if(readContext().locked)return;
-   if(history&&typeof api.deviceRegistrationHistory==='function'){const rows=await api.deviceRegistrationHistory();if(revision!==generation||!same(selected))return;if(rows?.ok&&Array.isArray(rows.value)){historyRows=rows.value;historySelection=selected;}}
-  }catch{}finally{render();}
+   if(history&&typeof api.deviceRegistrationHistory==='function'){
+    const rows=await api.deviceRegistrationHistory();
+    if(revision!==generation||!same(selected))return;
+    if(!rows?.ok||!Array.isArray(rows.value))throw Error('History unavailable');
+    historyRows=rows.value;historySelection=selected;
+   }
+  }catch{
+   // Never leave a prior review or an apparent empty result after a failed read.
+   if(history&&selected.account&&revision===generation&&same(selected)&&typeof api.deviceRegistrationHistory==='function'){
+    historyRows=[{localReferenceUnavailable:true}];historySelection=selected;
+   }
+  }finally{render();}
  }
  prepare.addEventListener('click',async()=>{
   if(prepare.disabled||busy)return;const selected=snapshot();busy=true;error=null;render();

@@ -1,13 +1,16 @@
 // Main only. Match the original outbound registration before any callback or
 // device read. This local store cannot authorize a transaction or issue a role.
-import {join} from 'node:path';
+import {join,resolve} from 'node:path';
+import {lstatSync,realpathSync} from 'node:fs';
+import {opendir} from 'node:fs/promises';
 import {createCipheriv,createDecipheriv,randomBytes} from 'node:crypto';
 import {canonicalJSON,prepareWalletAttempt,parseProductSessionWalletURL,productSessionRequestDigest} from '@ynx-chain/wallet-auth';
 import {inspectProductSessionDeviceRegistrationOriginalV4Data} from '@ynx-chain/wallet-auth/product-session-device-registration-v4';
 import {pqPublicBindingToRegistrationKeys} from '@ynx-chain/wallet-auth/pq-wallet-authorization';
 import {PasswordVaultFile} from './password-vault-file.mjs';
+import {privateFileObservation} from './private-file-observation.mjs';
 import {walletApplication,installedClientRegistry,clientNetwork,sha256} from './wallet-client-application.mjs';
-import {originalJournal} from './wallet-client-ledger.mjs';
+import {originalJournal,readWalletJournalRecord} from './wallet-client-ledger.mjs';
 import {consumeWalletClientReturn,isWalletClientReturn} from './wallet-client-return.mjs';
 import {walletV4StorageKey,prepareWalletTransferObservation,readWalletCurrent,inspectWalletClientOriginalDATA} from './wallet-v4-current.mjs';
 
@@ -56,22 +59,48 @@ function open(safe,key,original){
   }finally{raw.fill(0);}
 }
 
+// Preserve originalJournal's parent policy without creating a directory
+// during a read, including on a device with no previous applications.
+function assertProfile(profilePath){
+  check(process.getuid()!==0&&resolve(profilePath)===profilePath);
+  const parent=lstatSync(profilePath);
+  check(parent.isDirectory()&&parent.uid===process.getuid()&&!(parent.mode&0o022)&&
+    realpathSync.native(profilePath)===profilePath);
+}
+
 // The caller supplies Electron's safeStorage in the installed macOS Main.
 // There is no portable plaintext fallback, even for a local stop.
 export function walletDeviceLedger(profilePath,safe){
   const root=join(profilePath,'wallet-device-sessions-v1');
   const index=()=>originalJournal(root);
   const file=key=>new PasswordVaultFile(join(root,'state-'+digest(key)+'.json'));
+  // Reading history must never create a missing directory or publish an index.
+  function existingRoot(){
+    assertProfile(profilePath);
+    // Keep process-local loss distinct from an initial read, including if
+    // the session owner was closed and re-created. This is no recovery proof
+    // across an OS restart or after loss of the whole profile.
+    const seen=privateFileObservation(root);
+    const stat=lstatSync(root,{throwIfNoEntry:false});
+    if(!stat){
+      if(seen.required())fail('WALLET_CLIENT_RECORD_UNAVAILABLE');
+      return null;
+    }
+    check(stat.isDirectory()&&stat.uid===process.getuid()&&!(stat.mode&0o077)&&realpathSync.native(root)===root);
+    seen.observe();return stat;
+  }
   // A stop is a non-authoritative veto. It must survive a process death
   // or a stale state file between the claim and the encrypted state update.
   function isStopped(key){
-    const marker=index().read('stop',digest(key));
+    check(existingRoot());
+    const marker=readWalletJournalRecord(root,'stop',digest(key));
     if(marker===null)return false;
     check(marker===key);
     return true;
   }
-  async function load(key,guard){
-    guard.assert();index();
+  async function readState(key,guard){
+    guard.assert();
+    if(!existingRoot())return null;
     const saved=await file(key).read();guard.assert();
     if(!saved)return null;
     const row=open(safe,key,saved.text);guard.assert();
@@ -79,10 +108,16 @@ export function walletDeviceLedger(profilePath,safe){
     // of a local veto. An older or damaged state never supplies this field.
     check(Object.hasOwn(row,'localRevocation')&&
       (row.phase==='stopped'?row.localRevocation===key:row.localRevocation===null));
-    check(['review','finalizing','bound','stopped'].includes(row.phase)&&row.account===guard.account&&
+    check(['review','finalizing','bound','stopped'].includes(row.phase)&&
       row.networkId===clientNetwork&&row.version===1);
     if(isStopped(key))row.phase='stopped';
     return {row,digest:saved.digest};
+  }
+  async function load(key,guard){
+    const saved=await readState(key,guard);
+    guard.assert();
+    if(saved)check(saved.row.account===guard.account);
+    return saved;
   }
   async function save(row,expected,guard){
     guard.assert();const key=digest(row.requestDigest);
@@ -103,14 +138,67 @@ export function walletDeviceLedger(profilePath,safe){
     guard.assert();check(index().claim('return',id,digest(row.requestDigest)));
     await save({...row,localRevocation:null},null,guard);
   }
-  async function lookup(nonce,state,guard){
-    guard.assert();const key=index().read('return',indexKey(nonce,state));
+  function assertIndex(row){
+    assertProfile(profilePath);
+    const {nonce,state}=JSON.parse(row.requestOriginal);
+    check(readWalletJournalRecord(root,'return',indexKey(nonce,state))===row.requestDigest);
+  }
+  async function find(nonce,state,guard){
+    guard.assert();if(!existingRoot())return null;
+    const key=readWalletJournalRecord(root,'return',indexKey(nonce,state));
     if(!key)return null;
     const saved=await load(digest(key),guard);
     if(!saved)return null;
     const request=JSON.parse(saved.row.requestOriginal);
     check(request.nonce===nonce&&request.state===state);
-    return saved.row;
+    assertIndex(saved.row);
+    return saved;
+  }
+  async function lookup(nonce,state,guard){
+    return (await find(nonce,state,guard))?.row??null;
+  }
+  // The historical layout has no account in its filenames. Resolve existing
+  // nonce claims against encrypted originals inside Main only. Never pass a
+  // different owner's data, a filename, a callback or a token to the visitor.
+  async function visitReferences(guard,known,visit){
+    guard.assert();
+    const before=existingRoot();
+    if(!before)return true;
+    const claims=new Map(),states=new Set();
+    let count=0,complete=true;
+    for await(const entry of await opendir(root)){
+      guard.assert();
+      // Bound work even if a damaged directory is filled with unrelated files.
+      // A partial listing never proves absence or authorizes a new review.
+      if(++count>256){complete=false;break;}
+      const name=/^(return|state)-([a-f0-9]{64})\.json$/.exec(entry.name);
+      if(!name)continue;
+      if(!entry.isFile()){complete=false;continue;}
+      if(name[1]==='state'){states.add(name[2]);continue;}
+      try{
+        const key=digest(readWalletJournalRecord(root,'return',name[2]));
+        if(claims.has(key)){complete=false;claims.set(key,null);}
+        else claims.set(key,name[2]);
+      }catch{complete=false;}
+    }
+    for(const key of states){
+      guard.assert();
+      if(known.has(key))continue;
+      const claim=claims.get(key);
+      if(!claim){complete=false;continue;}
+      try{
+        const saved=await readState(key,guard);
+        guard.assert();check(saved);
+        if(saved.row.account!==guard.account)continue;
+        const {nonce,state}=JSON.parse(saved.row.requestOriginal);
+        check(indexKey(nonce,state)===claim);
+        await visit(saved);
+      }catch{guard.assert();complete=false;}
+    }
+    for(const key of claims.keys())if(!states.has(key))complete=false;
+    guard.assert();
+    const after=existingRoot();
+    return complete&&!!after&&before.dev===after.dev&&before.ino===after.ino&&before.ctimeMs===after.ctimeMs;
   }
   async function transition(saved,phase,sessionOriginal,guard){
     const {row}=saved;
@@ -124,7 +212,7 @@ export function walletDeviceLedger(profilePath,safe){
     const revision=await save(next,saved.digest,guard);
     return {row:next,digest:revision};
   }
-  return Object.freeze({load,remember,lookup,transition,isStopped});
+  return Object.freeze({load,remember,lookup,find,assertIndex,visitReferences,transition,isStopped});
 }
 
 function pendingView(row,current){
@@ -144,11 +232,14 @@ export function walletClientSession({vault,store,finalization,profilePath,safe,c
     const {deviceId,publicBinding}=await vault.readWalletApplicationBinding(clientNetwork,'installed-application');
     guard.assert();check(publicBinding.owner===guard.account);
     const application=walletApplication(publicBinding,deviceId,'installed-application');
-    const inbox=originalJournal(join(profilePath,'wallet-client-applications-v1'));
-    const {operationId,digest,original}=application;
-    check(inbox.read('request',operationId)===original&&
-      inbox.read('receipt',operationId)===canonicalJSON({version:1,operationId,digest,received:true}));
+    assertApplication(application);
     return application;
+  }
+  function assertApplication({operationId,digest,original}){
+    assertProfile(profilePath);
+    const inbox=join(profilePath,'wallet-client-applications-v1');
+    check(readWalletJournalRecord(inbox,'request',operationId)===original&&
+      readWalletJournalRecord(inbox,'receipt',operationId)===canonicalJSON({version:1,operationId,digest,received:true}));
   }
   function match(row,application){
     const {identity}=application.body,request=JSON.parse(row.requestOriginal);
@@ -179,17 +270,84 @@ export function walletClientSession({vault,store,finalization,profilePath,safe,c
     pending.assertCurrent();await ledger.remember(row,guard);pending.assertCurrent();guard.assert();
     return row.requestDigest;
   }
+  let attemptEpoch=0;
+  function liveLease(guard){
+    const epoch=attemptEpoch;
+    return ()=>{
+      guard.assert();checkInstallation();
+      if(epoch!==attemptEpoch)fail('WALLET_CLIENT_NOT_CURRENT');
+    };
+  }
+  async function unchanged(saved,guard,application,live){
+    live();
+    const latest=await ledger.load(saved.row.requestDigest,guard);
+    live();
+    check(latest&&latest.digest===saved.digest&&latest.row.phase===saved.row.phase);
+    ledger.assertIndex(saved.row);assertApplication(application);
+    live();
+  }
   async function callback(raw){
     if(!isWalletClientReturn(raw)||Buffer.byteLength(raw)>4096)return consumeWalletClientReturn(raw);
-    const guard=checked(),params=new URL(raw).searchParams;
-    const row=await ledger.lookup(params.get('nonce'),params.get('state'),guard);
-    if(!row||row.phase==='stopped')return consumeWalletClientReturn(raw);
-    match(row,await selected(guard));
-    return consumeWalletClientReturn(raw,pendingView(row,()=>{checkInstallation();guard.assert();}));
+    const guard=checked(),lease=liveLease(guard),params=new URL(raw).searchParams;
+    const saved=await ledger.find(params.get('nonce'),params.get('state'),guard);
+    if(!saved||saved.row.phase==='stopped')return consumeWalletClientReturn(raw);
+    const {row}=saved;
+    lease();
+    const application=await selected(guard);
+    match(row,application);
+    const live=()=>{
+      lease();
+      if(stopped.has(row.requestDigest)||ledger.isStopped(row.requestDigest))
+        fail('WALLET_CLIENT_NOT_CURRENT');
+      ledger.assertIndex(row);
+    };
+    const result=await consumeWalletClientReturn(raw,pendingView(row,live));
+    if(result.matched||result.code==='WALLET_CLIENT_REFERENCE_UNKNOWN'){
+      try{await unchanged(saved,guard,application,live);live();}
+      catch{return consumeWalletClientReturn(raw);}
+    }
+    return result;
+  }
+  // Read an original application even after its review window has closed.
+  // Using its issuance time here reconstructs a historical digest only. It
+  // can never select a live session, offer approval, or enter finalization.
+  async function reference(saved,guard,application,live){
+    const {row}=saved;
+    const request=match(row,application);
+    const issued=new Date(request.issuedAt);
+    check(issued.toISOString()===request.issuedAt&&
+      productSessionRequestDigest(installedClientRegistry(),request,issued)===row.requestDigest);
+    await unchanged(saved,guard,application,live);
+    return Object.freeze({...immutable,localReferenceOnly:true,productId:'wallet',
+      requestDigest:row.requestDigest,applicationOperationId:application.operationId,
+      createdAt:request.issuedAt,expiresAt:request.expiresAt,queryOnly:true,
+      registered:false,newSession:false,outcomeUnknown:true,
+      phase:row.phase==='stopped'?'stopped':'unknown'});
+  }
+  async function localReferences(known){
+    const guard=checked(),live=liveLease(guard),rows=[];
+    let application;
+    const complete=await ledger.visitReferences(guard,known,async saved=>{
+      live();
+      application??=await selected(guard);
+      live();
+      rows.push(await reference(saved,guard,application,live));
+    });
+    live();
+    return Object.freeze({rows:Object.freeze(rows),complete});
   }
   let selectedSession=null;
   async function manage(action,requestDigest){
     if(arguments.length!==2)fail('WALLET_CLIENT_BAD_ACTION');
+    if(action==='reference'){
+      const guard=checked(),live=liveLease(guard);
+      const saved=await ledger.load(digest(requestDigest),guard);
+      live();check(saved);
+      const application=await selected(guard);
+      live();
+      const row=await reference(saved,guard,application,live);
+      live();return Object.freeze({...row,account:guard.account});
+    }
     return processSession(action,requestDigest,null);
   }
   // A completed IPC lease must expire. Carry only a selector across IPCs,
@@ -320,5 +478,5 @@ export function walletClientSession({vault,store,finalization,profilePath,safe,c
       return Object.freeze({...view('observed'),expiresAt:result.expiresAt,checkedAt:new Date(observedAt).toISOString()});
     }finally{if(busy.get(key)===ctrl)busy.delete(key);}
   }
-  return Object.freeze({remember,callback,manage,assertTransferDevice,prepareTransfer,cancel(){selectedSession=null;for(const ctrl of busy.values())ctrl.abort();}});
+  return Object.freeze({remember,callback,manage,localReferences,assertTransferDevice,prepareTransfer,cancel(){attemptEpoch++;selectedSession=null;for(const ctrl of busy.values())ctrl.abort();}});
 }
