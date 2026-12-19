@@ -1,5 +1,6 @@
 // Build the original Android Auth C++ cohort only. No runtime, application
-// objects, test drivers, deployment rows, key or enrollment data in this .a.
+// objects, test drivers or private keys. Four arguments always produce zero
+// rows. The optional release mode accepts no row, path or compiler override.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -8,13 +9,17 @@ import {basename,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const input=process.argv.slice(2);
+const requested=input.length===5&&input[4]==='--reviewed-release';
+if(requested)input.pop();
 assert(input.length===4&&input.every(Boolean),
- 'Usage: node build-archive.mjs AUTH_SOURCE CORE18_INCLUDE NDK FRESH_OUTPUT');
+ 'Usage: node build-archive.mjs AUTH_SOURCE CORE18_INCLUDE NDK FRESH_OUTPUT [--reviewed-release]');
+const review=requested?(await import('./reviewed-release-1219/inputs.mjs')).openReviewedBuild():null;
 const [auth,core,ndk,out]=input.map(p=>resolve(p));
 const here=fileURLToPath(new URL('.',import.meta.url));
 const mod=resolve(here,'../..');
 const host=process.platform==='darwin'?'darwin-x86_64':'linux-x86_64';
 const tools=join(ndk,'toolchains/llvm/prebuilt',host,'bin');
+review?.checkCompiler(tools);
 const bytes=file=>{assert(lstatSync(file).isFile(),file);return readFileSync(file);};
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const checked=(file,hash)=>{
@@ -58,7 +63,27 @@ const names=['MobileCanonicalDATA','MobileHeldOriginals','MobileOriginalJournal'
  'MobileSourceMath','AndroidSelectedOriginal'];
 const compiler='aarch64-linux-android24-clang++';
 const flags=['-std=c++17','-fPIC','-Os','-fvisibility=hidden','-ffile-prefix-map='+out+'=.','-I.'];
-for(const name of names)tool(compiler,...flags,'-c',name+'.cpp','-o',name+'.o');
+const header='ReviewedAndroidRows.hpp';
+const recheck=()=>{
+ if(!review)return;
+ review.recheck();
+ checked(join(here,'source-pins.json'),sha(pinFile));
+ checked(join(stage,header),review.comparison.headerSHA256);
+ for(const [key,hash] of Object.entries(pins.inputs)){
+  const name=basename(key);
+  checked(join(stage,name),pins.patched[name]??hash);
+ }
+ for(const [key,hash] of Object.entries(pins.module)){
+  if(!key.startsWith('android/src/')&&key!=='native/MobileSecure43.cpp')checked(join(stage,basename(key)),hash);
+ }
+};
+if(review)write(join(stage,header),review.header);
+recheck();
+for(const name of names){
+ const extra=review&&name==='MobileQualifiedOriginal'?['-include',header]:[];
+ tool(compiler,...flags,...extra,'-c',name+'.cpp','-o',name+'.o');
+}
+recheck();
 const objects=names.map(name=>name+'.o');
 const archive='libynx_auth_mobile.a';
 const target=join(out,archive);
@@ -76,6 +101,13 @@ for(const name of ['ynx_auth_mobile_pq_capture_v1','ynx_auth_mobile_pq_begin_sig
 const result={archive,sha256:sha(bytes(target)),abi:'arm64-v8a',api:24,ndk:'27.1.12297006',
  sourcePinsSHA256:sha(pinFile),compiler:tool(compiler,'--version').split('\n')[0],
  objects:Object.fromEntries(objects.map(name=>[name,sha(bytes(join(stage,name)))])),
- reviewedRows:0,deviceRegistration:false,authenticatedDispatch:false,releaseQualified:false};
+ reviewedRows:review?.comparison.reviewedRows??0,deviceRegistration:false,authenticatedDispatch:false,releaseQualified:false};
+if(review){
+ const {members}=await import('./reviewed-release-1219/archive.mjs');
+ assert.deepEqual(members(checked(target,result.sha256)),result.objects);
+ review.checkCompiler(tools);
+ result.review=review.comparison;
+ recheck();
+}
 write(join(out,'archive.json'),JSON.stringify(result,null,2)+'\n');
 console.log(JSON.stringify(result));
