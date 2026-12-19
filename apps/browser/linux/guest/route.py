@@ -48,7 +48,8 @@ REASON = {
     "chain_config": "Tor 未采用指定的 Nym 入口",
     "uplink_lost": "组合线路的 Nym 连接已中断，网页访问已暂停",
     "uplink_timeout": "等待组合线路的 Nym 连接超时",
-    "resumed": "设备已唤醒，请重新连接",
+    "resumed": "系统从休眠中恢复，连接已停止。请重新连接",
+    "watchdog_gap": "连接保护未及时响应，已停止联网。请重新连接",
     "control_lost": "保护进程已退出，请重新连接",
     "expired": "连接状态已过期",
     "policy_expired": "连接配置已过期",
@@ -68,6 +69,7 @@ REASON = {
     "directory_rollover": "Nym 节点正在换期，请在名单更新后重新连接",
     "directory_timestamp": "无法核实 Nym 节点的更新时间，请稍后重试",
     "directory_epoch": "Nym 节点列表正在更新，请稍后重试",
+    "directory_epoch_time_mismatch": "Nym 返回的节点周期与当前时间不符，请稍后重试",
     "directory_publication_pending": "Nym 正在发布新一轮节点列表，请稍后重试",
     "directory_query_failed": "未能取得 Nym 网络信息，请重新连接",
     "directory_expired": "Nym 连接信息已过期，请重新获取",
@@ -443,7 +445,7 @@ class Controller:
             boundary = self.message.get("next_epoch")
             now = uptime()
             if type(boundary) in (float, int) and now < boundary <= now + 300:
-                return f"Nym 节点换期还需约 {max(1, int(boundary - now))} 秒，目录更新后请重试"
+                return f"Nym 约 {max(1, math.ceil(boundary - now))} 秒后换期，目录更新后请重试"
         if isinstance(reason, str) and reason.startswith("control_") and reason != "control_lost":
             return REASON["tor_control"] if self.mode in ("tor", "chain") else "连接控制已中断"
         return REASON.get(reason, "连接中断，请重试")

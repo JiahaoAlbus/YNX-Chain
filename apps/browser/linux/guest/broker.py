@@ -142,6 +142,26 @@ def directory_freshness(value):
     return value["epoch_remaining_s"]
 
 
+def rollover_boundary(remaining, now):
+    # A long transfer can enter the final five-minute window after the first
+    # freshness record. Retain the original boundary, not a fresh five minutes
+    # from the time we stop. This hint does not admit or retry any traffic.
+    if type(remaining) in (int, float) and 0 < remaining <= 86400:
+        return now + remaining
+    return None
+
+
+def watchdog_reason(boot_gap, monotonic_gap):
+    # CLOCK_BOOTTIME includes guest suspend. MONOTONIC excludes it. A paused
+    # host VM, a busy event loop and delayed scheduling can all stall both
+    # clocks for the same interval as seen by this process.
+    if not 0 <= boot_gap < 3.0 or monotonic_gap < 0:
+        if 0 <= monotonic_gap < boot_gap - 0.5:
+            return "resumed"
+        return "watchdog_gap"
+    return None
+
+
 def terminal_progress(mode, value):
     """Terminal facts cannot set a mode, issue an approval or contain vendor text."""
     if not isinstance(value, dict) or set(value) != {
@@ -177,6 +197,7 @@ class Broker:
         self.closing = asyncio.Event()
         self.end = asyncio.Event()
         self.last = uptime()
+        self.last_awake = time.monotonic()
         self.network = None
         self.watch_host = mode != "standard" and host_link.required()
         self.host_key = None
@@ -290,6 +311,7 @@ class Broker:
         self.supervisor_reported = asyncio.Event()
         self.supervisor_stopping = False
         self.last = uptime()
+        self.last_awake = time.monotonic()
         self.nonce += 1
         self.session_base = self.relay.total
         self.progress, self.reason, self.phase = 0, "", ""
@@ -335,9 +357,14 @@ class Broker:
         try:
             while not self.closing.is_set():
                 now = uptime()
+                awake = time.monotonic()
                 if self.mode != "standard" and not self.end.is_set():
-                    if now - self.last > 3.0:
-                        self.stop("resumed")
+                    reason = watchdog_reason(now - self.last, awake - self.last_awake)
+                    if reason:
+                        self.stop(reason)
+                        log("watchdog", mode=self.mode, reason=reason,
+                            gap_ms=round((now - self.last) * 1000),
+                            awake_ms=round((awake - self.last_awake) * 1000))
                     elif not self.same_link():
                         self.stop("host_link_lost")
                     elif (self.mode == "chain" and self.coupling
@@ -349,7 +376,7 @@ class Broker:
                         self.stop("listener_lost")
                     elif self.network is not None and self.network != uplink():
                         self.stop("network_changed")
-                self.last = now
+                self.last, self.last_awake = now, awake
                 self.emit()
                 await asyncio.sleep(0.45)
         except (OSError, ValueError, IndexError):
@@ -444,8 +471,7 @@ class Broker:
                     last_snapshot = msg["directory"]
                 if self.transport == "nym" and state == "bootstrapping" and "freshness" in msg:
                     remaining = directory_freshness(msg["freshness"])
-                    self.rollover_at = (uptime() + remaining
-                                        if remaining is not None and 0 < remaining <= 300 else None)
+                    self.rollover_at = rollover_boundary(remaining, uptime())
                 if state == "heartbeat":
                     if (self.state not in ("ready", "checking") or type(msg.get("pid")) is not int
                             or msg["pid"] != self.child or not self.identity()

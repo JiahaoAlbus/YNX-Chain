@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import fcntl
+from html import escape
 import json
 import os
 import re
@@ -164,6 +165,24 @@ def web_address(value):
                 and (parts.port is None or 0 < parts.port < 65536))
     except (ValueError, TypeError, AttributeError):
         return False
+
+
+def private_address_document(target):
+    """Start exactly one address-bar GET in the WebContent process.
+
+    On WebKitGTK 2.54.3 the first load_uri / load_request can lose its
+    pending SOCKS connection to G_IO_ERROR_CANCELLED at 10s. A declarative
+    navigation from a local document instead follows the page navigation
+    path. The empty document has no script, external resources or referrer.
+    Only the real remote response may retire the previous view.
+    """
+    if not web_address(target):
+        raise ValueError('不支持此地址')
+    return ('<!doctype html><meta charset="utf-8">'
+            '<meta http-equiv="Content-Security-Policy" '
+            'content="default-src \'none\'; base-uri \'none\'; form-action \'none\'">'
+            '<meta name="referrer" content="no-referrer">'
+            f'<meta http-equiv="refresh" content="0;url={escape(target, quote=True)}">')
 
 
 def same_private_target(actual, expected):
@@ -1373,11 +1392,10 @@ class Browser:
             if not self._available() or tab.view is not view:
                 raise ValueError('连接已停止，未发送请求')
             self._mount_private_presentation(tab, view, tab.opening)
-            # Native address-bar loading creates a new GET, without deriving a
-            # Referer from the restored history. Unlike a meta refresh, it adds
-            # a normal history entry without a fixed delay or a local shim.
-            # The exact-target/GET/no-Referer policy still admits the request.
-            view.load_uri(url)
+            # A fresh view, with the prior session restored above, preserves
+            # native history without a timer. _policy still admits only the
+            # exact, explicitly requested GET and its permitted redirects.
+            view.load_html(private_address_document(url), 'about:blank')
         except Exception:
             self._discard_opening(tab)
             raise

@@ -40,6 +40,7 @@ UPSTREAM_CGROUP = '/system.slice/ynx-uplink.service'
 SESSION_SECONDS = 110
 MAX_SESSION_SECONDS = 3600
 CAPTURE_FRESH_SECONDS = 120
+DIRECTORY_RESERVE_SECONDS = 300
 ROOTS = [
     dict(purpose='directoryHTTPS', scheme='https', host='validator.nymtech.net', port=443, addresses=['92.39.63.14']),
     dict(purpose='chainRPC', scheme='https', host='rpc.nymtech.net', port=443,
@@ -156,6 +157,21 @@ def freshness_record(line):
     elapsed, remaining, age, delta = map(int, match.groups())
     return dict(epoch_elapsed_s=elapsed/1000, epoch_remaining_s=remaining/1000,
                 refresh_age_s=age/1000, epoch_delta=delta)
+
+def directory_window(freshness):
+    # Rejection-only metadata from this original child's preflight. It never
+    # supplies a directory, endpoint, authority, cache acceptance or retry.
+    elapsed = freshness['epoch_elapsed_s']
+    remaining = freshness['epoch_remaining_s']
+    span = elapsed + remaining
+    if (not all(math.isfinite(x) for x in (elapsed, remaining, span))
+            or not 599.998 <= span <= 86400.002 or freshness['epoch_delta'] != 0):
+        return None
+    if elapsed < 0 or remaining <= 0:
+        # An epoch/UTC disagreement cannot identify which clock/source is wrong.
+        return (0.0, 'directory_epoch_time_mismatch')
+    return (max(0.0, remaining - DIRECTORY_RESERVE_SECONDS), 'directory_rollover')
+
 
 class Blocked(Exception):
     """Fixed reason only; never send raw SDK error text to the UI."""
@@ -329,7 +345,7 @@ class Selection:
             freshness = dict(epoch_elapsed_s=round(now-start, 3), epoch_remaining_s=round(end-now, 3),
                              refresh_age_s=round(now-refreshed, 3),
                              epoch_delta=m['absolute_epoch_id']-e['total_elapsed_epochs'])
-            if start <= now < end and now >= end - 300:
+            if start <= now < end and now >= end - DIRECTORY_RESERVE_SECONDS:
                 raise DirectoryFreshnessFailure('directory_rollover', freshness)
             if not start <= now < end or not -60 <= now - refreshed <= length['secs']:
                 raise DirectoryFreshnessFailure('directory_stale', freshness)
@@ -589,6 +605,7 @@ class Diagnostics:
         self.emitted = 0
         self.terminal_reason = None
         self.freshness_pending = None
+        self.freshness_anchor = None
         self.sdk_stage = None
         self.control_failure = None
     def control(self, item):
@@ -666,6 +683,8 @@ class Diagnostics:
         freshness = freshness_record(raw)
         if freshness is not None:
             self.freshness_pending = freshness
+            if self.freshness_anchor is None:
+                self.freshness_anchor = (dict(freshness), time.monotonic(), time.time())
             return
         if len(raw) > 8192:
             return
@@ -712,6 +731,10 @@ class Diagnostics:
         # These are fixed upstream errors. Only their static codes leave this class.
         for literal, reason in self.selection_codes.items():
             if text.strip() in (literal, 'Error: ' + literal, 'An error occurred: ' + literal):
+                if reason == 'directory_stale' and self.freshness_anchor is not None:
+                    window = directory_window(self.freshness_anchor[0])
+                    if window is not None and window[1] == 'directory_epoch_time_mismatch':
+                        reason = window[1]
                 self.reason = self.reason or reason
                 return
         for literal in self.gateway_codes:
@@ -1245,7 +1268,7 @@ class Session:
              self.last_directory if state == 'blocked' else None, self.port,
              self.terminal_result if state == 'blocked' else None,
              self.last_freshness if state == 'blocked' else None)
-    def check(self, deadline, *, timeout_reason=None):
+    def check(self, deadline, *, timeout_reason=None, directory_wall_end=None):
         if self.cancelled.is_set():
             raise Cancelled
         if self.upstream_owner is not None:
@@ -1264,6 +1287,18 @@ class Session:
             self.require_runtime_view()
         if self.child:
             self.child.require_output()
+            if timeout_reason == 'directory_total_timeout':
+                if directory_wall_end is not None and time.time() >= directory_wall_end:
+                    raise Blocked(self.directory_deadline_reason('directory_policy_expired'))
+                with self.child.lock:
+                    anchor = self.child.diagnostics.freshness_anchor
+                    first_reason = self.child.diagnostics.reason
+                if anchor is not None:
+                    window = directory_window(anchor[0])
+                    if (window is not None and
+                            (time.monotonic() >= anchor[1] + window[0]
+                             or time.time() >= anchor[2] + window[0])):
+                        raise Blocked(first_reason if first_reason is not None else window[1])
         if time.monotonic() - self.last_resource >= 1:
             self.last_resource = time.monotonic()
             if shutil_free(self.root) < 128 * 1024**2:
@@ -1344,7 +1379,8 @@ class Session:
         self.notify('bootstrapping', phase=phase)
         while child.process.poll() is None:
             self.observations(child)
-            self.check(deadline, timeout_reason=timeout_reason)
+            self.check(deadline, timeout_reason=timeout_reason,
+                       directory_wall_end=wall_end if phase == 'directory' else None)
             if wall_end is not None and time.time() >= wall_end:
                 raise Blocked(self.directory_deadline_reason('directory_policy_expired')
                               if phase == 'directory' else 'policy_expired')
@@ -1358,7 +1394,8 @@ class Session:
         code = child.process.wait()
         timeout_reason = 'directory_total_timeout' if phase == 'directory' else None
         def current():
-            self.check(deadline, timeout_reason=timeout_reason)
+            self.check(deadline, timeout_reason=timeout_reason,
+                       directory_wall_end=wall_end if phase == 'directory' else None)
             if wall_end is not None and time.time() >= wall_end:
                 raise Blocked(self.directory_deadline_reason('directory_policy_expired')
                               if phase == 'directory' else 'policy_expired')

@@ -1,4 +1,5 @@
 """Offline UI and Search controller checks only. No guest or network."""
+from html.parser import HTMLParser
 from pathlib import Path
 import sys
 import tempfile
@@ -7,7 +8,7 @@ from unittest import TestCase, main
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from ui.browser import Browser, Tab, same_private_target
+from ui.browser import Browser, Tab, same_private_target, PAINT_BOOLEAN_SCRIPT, PAINT_WORLD
 from search.engines import Search
 
 
@@ -66,7 +67,31 @@ class NavigationTests(TestCase):
         b._view = create
         return b, tab, prior, created
 
-    def test_native_load_preserves_one_literal_destination(self):
+    def assert_private_get(self, view, target):
+        """One user-directed GET, no code, resource loads or delayed retry."""
+        nodes = []
+        class Document(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                nodes.append((tag, dict(attrs)))
+        view.load_html.assert_called_once()
+        body, base = view.load_html.call_args.args
+        self.assertEqual(base, 'about:blank')
+        parser = Document()
+        parser.feed(body)
+        parser.close()
+        self.assertEqual(nodes, [
+            ('meta', {'charset': 'utf-8'}),
+            ('meta', {'http-equiv': 'Content-Security-Policy',
+                      'content': "default-src 'none'; base-uri 'none'; form-action 'none'"}),
+            ('meta', {'name': 'referrer', 'content': 'no-referrer'}),
+            ('meta', {'http-equiv': 'refresh', 'content': '0;url=' + target}),
+        ])
+        view.load_uri.assert_not_called()
+        view.load_request.assert_not_called()
+        for call in view.evaluate_javascript.call_args_list:
+            self.assertEqual(call.args[:4], (PAINT_BOOLEAN_SCRIPT, -1, PAINT_WORLD, 'ynx-local-presentation'))
+
+    def test_private_load_preserves_one_literal_destination(self):
         target = self.url + '&amp;x="<img/src=https://bad.invalid>"#tail'
         for route in ('tor', 'nym', 'chain'):
             for existing in (True, False):
@@ -74,14 +99,12 @@ class NavigationTests(TestCase):
                     b, t, prior, created = self.session(route, existing=existing)
                     b._load(t, target)
                     view, = created
-                    view.load_uri.assert_called_once_with(target)
-                    view.load_html.assert_not_called()
-                    view.load_request.assert_not_called()
+                    self.assert_private_get(view, target)
                     view.evaluate_javascript.assert_not_called()
                     if existing:
                         calls = view.method_calls
                         restored = next(i for i, c in enumerate(calls) if c[0] == 'restore_session_state')
-                        loaded = next(i for i, c in enumerate(calls) if c[0] == 'load_uri')
+                        loaded = next(i for i, c in enumerate(calls) if c[0] == 'load_html')
                         self.assertLess(restored, loaded)
                         prior.destroy.assert_not_called()
                     else:
@@ -127,13 +150,12 @@ class NavigationTests(TestCase):
                     view.load_html.assert_not_called()
                     view.destroy.assert_called_once_with()
 
-    def test_success_keeps_prior_until_real_response_with_native_load(self):
+    def test_success_keeps_prior_until_real_response(self):
         for route in ('tor', 'nym', 'chain'):
             b, t, prior, created = self.session(route)
             b._load(t, self.url)
             view, = created
-            view.load_uri.assert_called_once_with(self.url)
-            view.load_html.assert_not_called()
+            self.assert_private_get(view, self.url)
             view.restore_session_state.assert_called_once_with(prior.get_session_state.return_value)
             for event in (1, 2, 3):
                 b._load_changed(view, event, t)
@@ -179,7 +201,7 @@ class NavigationTests(TestCase):
                 prior.go_forward.assert_not_called()
                 prior.load_uri.assert_not_called()
                 prior.reload.assert_not_called()
-                candidate.load_uri.assert_called_once_with(self.url)
+                self.assert_private_get(candidate, self.url)
 
     def test_back_forward_after_presenting_uses_native_history_only(self):
         b, t, prior, created = self.session()
@@ -196,8 +218,7 @@ class NavigationTests(TestCase):
         b.go_forward()
         candidate.go_back.assert_called_once_with()
         candidate.go_forward.assert_called_once_with()
-        candidate.load_uri.assert_called_once_with(self.url)
-        candidate.load_html.assert_not_called()
+        self.assert_private_get(candidate, self.url)
         candidate.reload.assert_not_called()
         prior.load_uri.assert_not_called()
 
@@ -219,7 +240,7 @@ class NavigationTests(TestCase):
         b.Gtk.MessageDialog.assert_called_once()
         replay.ignore.assert_called_once_with()
         replay.use.assert_not_called()
-        candidate.load_uri.assert_called_once_with(self.url)
+        self.assert_private_get(candidate, self.url)
         prior.load_uri.assert_not_called()
 
     def test_real_search_keeps_route_and_ordinary_path(self):
@@ -229,8 +250,11 @@ class NavigationTests(TestCase):
             self.assertEqual(kind, 'url')
             b._load(t, target)
             view, = created
-            view.load_uri.assert_called_once_with(target)
-            view.load_html.assert_not_called()
+            if route == 'standard':
+                view.load_uri.assert_called_once_with(target)
+                view.load_html.assert_not_called()
+            else:
+                self.assert_private_get(view, target)
             view.restore_session_state.assert_not_called()
 
     def test_rejects_route_loss_mismatch_referrer_duplicate_and_write(self):

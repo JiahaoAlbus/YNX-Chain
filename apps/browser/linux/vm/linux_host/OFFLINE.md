@@ -25,6 +25,7 @@ cd YNX-Browser-Linux-Offline-VERSION
 默认安装和资料位置是 `~/.local/share/ynx-browser-vm`。如需自定义，所有命令一致使用 `./ynx-browser --root /absolute/private/location ...`，
 原启动器要求仅本人可访问的资料目录，不修改异常已有权限。`--qemu-img /path/to/qemu-img` 也是动作前的公共参数。
 现有同版本不会覆盖；已安装后使用 start。升级前先在来宾内正常关机并备份资料。
+首次安装中断且尚无版本选择记录时，可重跑同一 install；只有已落盘副本与本包逐项一致才补完选择，不覆盖资料。已有选择或异常数据不会自动改写。
 
 `start` 只读取已安装的标准 ARM64 固件位置（Debian AAVMF或QEMU edk2）；找不到时明确停止，不猜用x86固件：
 

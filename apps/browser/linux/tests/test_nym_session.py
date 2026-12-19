@@ -614,7 +614,7 @@ class TerminalControls(unittest.TestCase):
     def process_reader(self, program, startup=False, delay=0):
         child = self.child_reader(nym.Startup(selection(), nym.digest(ADDRESS.encode())) if startup else None)
         child.process = subprocess.Popen([sys.executable, '-c', program], stdin=subprocess.DEVNULL,
-                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
         def reap_and_report():
             clean = child.stop()
             print(json.dumps(dict(localChildPID=child.process.pid, originalWait=child.process.returncode,
@@ -786,7 +786,8 @@ class TerminalControls(unittest.TestCase):
         return value
 
     def test_only_complete_adjacent_epoch_publication_is_retryable(self):
-        now = time.time()
+        # Exact representable boundary: datetime formats only microseconds.
+        now = 1800000000.0
         original = self.pending(now)
         with self.assertRaisesRegex(nym.Blocked, 'directory_publication_pending'):
             nym.Selection(nym.encoded(original), now=now)
@@ -933,7 +934,7 @@ class DirectoryDeadlineControls(unittest.TestCase):
         with mock.patch.object(nym, 'Child', return_value=child):
             with self.assertRaisesRegex(nym.Blocked, '^directory_total_timeout$'):
                 session.command(['ynx-reviewed-directory'], 120, 4096, 'directory', directory=True)
-        self.assertEqual(session.check.call_args_list, [mock.call(120, timeout_reason='directory_total_timeout'), mock.call(110, timeout_reason='directory_total_timeout')])
+        self.assertEqual(session.check.call_args_list, [mock.call(120, timeout_reason='directory_total_timeout'), mock.call(110, timeout_reason='directory_total_timeout', directory_wall_end=9999999999)])
         self.assertIsNone(session.selection)
 
     def test_directory_policy_expiry_is_distinct(self):
@@ -976,6 +977,132 @@ class DirectoryDeadlineControls(unittest.TestCase):
         with self.assertRaisesRegex(nym.Blocked, '^directory_total_timeout$'):
             session.check(0, timeout_reason='directory_total_timeout')
         self.assertIsNone(session.child.diagnostics.first_failure)
+
+
+class DirectoryWindowControls(unittest.TestCase):
+    process_reader = TerminalControls.process_reader
+    temporary = ControllerControls.temporary
+    child_reader = ControllerControls.child_reader
+    frame = b'YNX_DIRECTORY_FRESHNESS epoch_elapsed_ms=3280340 epoch_remaining_ms=319660 refresh_age_ms=230000 epoch_delta=0'
+
+    def session(self, frame=None):
+        session = nym.Session(self.temporary(), 180)
+        session.owner = mock.Mock()
+        session.owner.poll.return_value = []
+        session.last_resource = 10**9
+        session.child = self.child_reader()
+        session.child.process = mock.Mock(pid=12345)
+        session.child.process.poll.return_value = None
+        with mock.patch.object(nym.time, 'monotonic', return_value=100), mock.patch.object(nym.time, 'time', return_value=1000):
+            session.child.diagnostics.line(self.frame if frame is None else frame)
+        return session
+
+    def test_8115_mid_body_stops_at_original_300s_reserve_not_after_full_download(self):
+        session = self.session()
+        session.child.diagnostics.line(b'directory endpoint=described page=Some(0) phase=Body elapsed_ms=19000 status=Some(200) body_bytes=600000')
+        with mock.patch.object(nym.time, 'monotonic', return_value=119.65), mock.patch.object(nym.time, 'time', return_value=1019.65):
+            session.check(210, timeout_reason='directory_total_timeout')
+        with mock.patch.object(nym.time, 'monotonic', return_value=119.67), mock.patch.object(nym.time, 'time', return_value=1019.67):
+            with self.assertRaisesRegex(nym.Blocked, '^directory_rollover$'):
+                session.check(210, timeout_reason='directory_total_timeout')
+        self.assertIsNone(session.selection)
+        self.assertFalse(session.ready)
+        self.assertEqual(session.child.diagnostics.last['body_bytes'], 600000)
+
+    def test_original_total_cancel_and_actual_failure_remain_first(self):
+        session = self.session()
+        session.cancelled.set()
+        with self.assertRaises(nym.Cancelled):
+            session.check(0, timeout_reason='directory_total_timeout')
+        session.cancelled.clear()
+        with mock.patch.object(nym.time, 'monotonic', return_value=110):
+            with self.assertRaisesRegex(nym.Blocked, '^directory_total_timeout$'):
+                session.check(110, timeout_reason='directory_total_timeout')
+        session.child.diagnostics.line(b'directory endpoint=described page=Some(0) phase=Body elapsed_ms=18000 status=Some(200) body_bytes=600000 failure=BodyIdleTimedOut')
+        with mock.patch.object(nym.time, 'monotonic', return_value=120), mock.patch.object(nym.time, 'time', return_value=1020):
+            with self.assertRaisesRegex(nym.Blocked, '^directory_body_idle_timeout$'):
+                session.check(210, timeout_reason='directory_total_timeout')
+
+    def test_no_clock_rollback_or_repeated_frame_extends_window(self):
+        session = self.session()
+        with mock.patch.object(nym.time, 'monotonic', return_value=115), mock.patch.object(nym.time, 'time', return_value=900):
+            session.child.diagnostics.line(self.frame)
+        with mock.patch.object(nym.time, 'monotonic', return_value=120), mock.patch.object(nym.time, 'time', return_value=901):
+            with self.assertRaisesRegex(nym.Blocked, '^directory_rollover$'):
+                session.check(210, timeout_reason='directory_total_timeout')
+        session = self.session()
+        with mock.patch.object(nym.time, 'monotonic', return_value=101), mock.patch.object(nym.time, 'time', return_value=1021):
+            with self.assertRaisesRegex(nym.Blocked, '^directory_rollover$'):
+                session.check(210, timeout_reason='directory_total_timeout')
+
+    def test_expired_epoch_metadata_is_not_proof_local_clock_is_wrong(self):
+        session = self.session(b'YNX_DIRECTORY_FRESHNESS epoch_elapsed_ms=3612277 epoch_remaining_ms=-12277 refresh_age_ms=393288 epoch_delta=0')
+        session.child.diagnostics.line(b'An error occurred: Directory freshness stale')
+        self.assertEqual(nym.Session.exit_reason(session.child, 'directory', 1), 'directory_epoch_time_mismatch')
+        self.assertIsNone(session.selection)
+        self.assertFalse(session.ready)
+
+    def test_publication_pending_keeps_original_full_snapshot_retry_path(self):
+        session = self.session(b'YNX_DIRECTORY_FRESHNESS epoch_elapsed_ms=100000 epoch_remaining_ms=3500000 refresh_age_ms=200000 epoch_delta=-1')
+        with mock.patch.object(nym.time, 'monotonic', return_value=120), mock.patch.object(nym.time, 'time', return_value=1020):
+            session.check(210, timeout_reason='directory_total_timeout')
+        self.assertIsNone(session.child.diagnostics.reason)
+        # Existing PublicationControls verify complete batches, one same-budget
+        # GET retry, cancellation, no mutation and no mixing of table bytes.
+
+    def test_reserve_is_shared_with_actual_final_selection(self):
+        now = 1800000000
+        value = document(now)
+        value['epoch']['current_epoch_start'] = dt.datetime.fromtimestamp(now-3299, dt.timezone.utc).isoformat()
+        nym.Selection(nym.encoded(value), now=now)
+        with mock.patch.object(nym, 'DIRECTORY_RESERVE_SECONDS', 301):
+            with self.assertRaisesRegex(nym.Blocked, '^directory_rollover$'):
+                nym.Selection(nym.encoded(value), now=now)
+            self.assertEqual(nym.directory_window(dict(epoch_elapsed_s=3299, epoch_remaining_s=301, epoch_delta=0))[0], 0)
+
+    def test_real_short_pipe_cancellation_uses_original_child_cleanup(self):
+        line = b'YNX_DIRECTORY_FRESHNESS epoch_elapsed_ms=3299990 epoch_remaining_ms=300010 refresh_age_ms=100000 epoch_delta=0\n'
+        child = self.process_reader('import os,time; os.write(2, '+repr(line)+'); time.sleep(2)')
+        session = nym.Session(self.temporary(), 180)
+        session.owner = mock.Mock()
+        session.owner.poll.return_value = []
+        session.last_resource = 10**9
+        session.child = child
+        until = time.monotonic()+.5
+        while child.diagnostics.freshness_anchor is None and time.monotonic()<until:
+            time.sleep(.005)
+        self.assertIsNotNone(child.diagnostics.freshness_anchor)
+        time.sleep(.02)
+        with self.assertRaisesRegex(nym.Blocked, '^directory_rollover$'):
+            session.check(time.monotonic()+2, timeout_reason='directory_total_timeout')
+        self.assertTrue(session.cleanup())
+        self.assertIsNotNone(child.process.returncode)
+        self.assertTrue(all(child.eof))
+        self.assertFalse(session.ready)
+        self.assertIsNone(session.selection)
+
+    def test_original_wall_policy_cutoff_is_not_replaced_by_reserve_reason(self):
+        session = self.session()
+        with mock.patch.object(nym.time, 'monotonic', return_value=120), mock.patch.object(nym.time, 'time', return_value=1020):
+            with self.assertRaisesRegex(nym.Blocked, '^directory_policy_expired$'):
+                session.check(210, timeout_reason='directory_total_timeout', directory_wall_end=1010)
+        session.cancelled.set()
+        with self.assertRaises(nym.Cancelled):
+            session.check(0, timeout_reason='directory_total_timeout', directory_wall_end=0)
+
+    def test_rejection_fence_cannot_be_applied_to_runtime_lease(self):
+        session = self.session()
+        with mock.patch.object(nym.time, 'monotonic', return_value=120), mock.patch.object(nym.time, 'time', return_value=1020):
+            session.check(210)
+        self.assertFalse(session.ready)
+        self.assertIsNone(session.selection)
+
+    def test_metadata_without_valid_epoch_span_does_not_grant_or_replace_validator(self):
+        session = self.session(b'YNX_DIRECTORY_FRESHNESS epoch_elapsed_ms=1 epoch_remaining_ms=1 refresh_age_ms=1 epoch_delta=0')
+        with mock.patch.object(nym.time, 'monotonic', return_value=120), mock.patch.object(nym.time, 'time', return_value=1020):
+            session.check(210, timeout_reason='directory_total_timeout')
+        self.assertIsNone(session.selection)
+        self.assertFalse(session.ready)
 
 
 class ReplySessionControls(unittest.TestCase):

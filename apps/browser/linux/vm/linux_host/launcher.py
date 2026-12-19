@@ -94,7 +94,27 @@ def install(package, image, template, root, qemu_img):
         releases = private_dir(root / 'releases')
         target = releases / metadata['version']
         if target.exists() or target.is_symlink():
-            raise ValueError('此版本已存在；保留原件，不覆盖。')
+            selection = root / 'selection.json'
+            if selection.exists() or selection.is_symlink():
+                raise ValueError('此版本已存在；保留原件，不覆盖。')
+            # A first install can lose power after publishing the complete
+            # release but before selecting it. Never recopy or infer validity
+            # from its presence: recheck it against this explicit input package.
+            private_dir(target)
+            if (validate_release(target) != metadata
+                    or digest(target / 'release.json') != digest(package / 'release.json')):
+                raise ValueError('未选中的版本与本次输入不一致；保留原件。')
+            for name, key in (('Browser.qcow2', 'imageSHA256'),
+                              ('EmptyProfiles.qcow2', 'templateSHA256')):
+                if digest(target / name) != metadata[key]:
+                    raise ValueError('未选中的镜像摘要不符；保留原件。')
+                check_qcow(target / name, qemu_img)
+            if selection.exists() or selection.is_symlink():
+                raise ValueError('版本选择记录已变化；保留原件。')
+            atomic_json(selection, {'current': metadata['version'], 'previous': None,
+                                    'profileSchema': 1})
+            return {'version': metadata['version'], 'installed': str(target), 'root': str(root),
+                    'guestBoot': 'NOT TESTED', 'profileChanged': False, 'resumed': True}
         available = shutil.disk_usage(root).free
         required = regular(image).st_size + regular(template).st_size + 3 * 1024**3
         if available < required:

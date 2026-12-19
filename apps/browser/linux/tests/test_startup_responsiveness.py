@@ -187,6 +187,30 @@ class SelectedRestore(TestCase):
 
 
 class Progress(TestCase):
+    def test_rollover_boundary_survives_long_read_but_never_opens_route(self):
+        # Valid at the first progress report, inside the 300s guard on fail.
+        boundary = broker.rollover_boundary(319.661, 4082.010)
+        c = object.__new__(route.Controller)
+        c._connected = c._requested_stop = False
+        c._poll = Mock()
+        c.mode = 'nym'
+        c.message = dict(state='blocked', reason='directory_rollover', next_epoch=boundary)
+        with patch.object(route, 'uptime', return_value=4164.919):
+            self.assertIn('237 秒', c.status())
+            self.assertFalse(c.ready())
+        with patch.object(route, 'uptime', return_value=4401.8):
+            self.assertNotIn('秒', c.status())
+            self.assertFalse(c.ready())
+        for t in (True, -1, 0, None, float('nan'), float('inf'), 86401):
+            self.assertIsNone(broker.rollover_boundary(t, 4082))
+
+    def test_watchdog_does_not_claim_wake_on_scheduler_delay(self):
+        self.assertIsNone(broker.watchdog_reason(.452, .451))
+        self.assertEqual(broker.watchdog_reason(3.0, 3.0), 'watchdog_gap')
+        self.assertEqual(broker.watchdog_reason(3.42, 3.42), 'watchdog_gap')
+        self.assertEqual(broker.watchdog_reason(3.42, .42), 'resumed')
+        self.assertEqual(broker.watchdog_reason(-1, .45), 'watchdog_gap')
+
     @patch.object(broker, 'log')
     def test_read_counts_not_a_success_signal(self, log):
         frame = dict(endpoint='described', page=0, phase='Body', elapsed_ms=7412,

@@ -114,6 +114,110 @@ class FilesystemTests(unittest.TestCase):
         self.assertEqual(profile.read_bytes(), b'user data')
         self.assertFalse((self.state / 'releases/81.11.1.1').exists())
 
+    def interrupted_first_install(self):
+        original = launcher.atomic_json
+        def fail_selection(path, value):
+            if Path(path) == self.state / 'selection.json':
+                raise OSError('controlled first selection interruption')
+            return original(path, value)
+        with mock.patch.object(launcher, 'atomic_json', side_effect=fail_selection):
+            with self.assertRaisesRegex(OSError, 'first selection interruption'):
+                self.install()
+        release = self.state / 'releases/81.10.1.1'
+        self.assertTrue((release / 'Browser.qcow2').is_file())
+        self.assertFalse((self.state / 'selection.json').exists())
+        return release
+
+    def test_first_install_selection_interruption_can_resume_without_recopy_or_profile_change(self):
+        release = self.interrupted_first_install()
+        profile = self.state / 'Profiles-v1.qcow2'
+        profile.write_bytes(b'owned restored profile must remain')
+        profile.chmod(0o600)
+        partial = self.state / '.selection.json-interrupted'
+        partial.write_bytes(b'UNKNOWN-PARTIAL-MUST-STAY')
+        before = {path.name: (path.stat().st_ino, common.digest(path)) for path in release.iterdir()}
+        with mock.patch.object(launcher, 'copy_verified', side_effect=AssertionError('must not recopy')):
+            result = self.install()
+        self.assertTrue(result['resumed'])
+        self.assertEqual(before, {path.name: (path.stat().st_ino, common.digest(path))
+                                  for path in release.iterdir()})
+        self.assertEqual(profile.read_bytes(), b'owned restored profile must remain')
+        self.assertEqual(partial.read_bytes(), b'UNKNOWN-PARTIAL-MUST-STAY')
+        selected, record = launcher.release_at(self.state)
+        self.assertEqual(selected, release)
+        self.assertEqual(record['version'], '81.10.1.1')
+        self.assertEqual(common.read_json(self.state / 'selection.json')['previous'], None)
+
+    def test_resume_requires_independently_matching_complete_release(self):
+        release = self.interrupted_first_install()
+        for name in ('launcher.py', 'release.json', 'Browser.qcow2', 'EmptyProfiles.qcow2'):
+            with self.subTest(name=name):
+                path = release / name
+                before = path.read_bytes()
+                path.chmod(0o600)
+                path.write_bytes(b'unknown incomplete or tampered input')
+                with self.assertRaises((ValueError, KeyError)):
+                    self.install()
+                self.assertFalse((self.state / 'selection.json').exists())
+                self.assertEqual(path.read_bytes(), b'unknown incomplete or tampered input')
+                path.write_bytes(before)
+                path.chmod(0o444)
+
+    def test_resume_rechecks_installed_disk_format_before_selection(self):
+        release = self.interrupted_first_install()
+        def inspect(path, *args):
+            if Path(path) == release / 'Browser.qcow2':
+                raise ValueError('controlled invalid installed qcow2')
+        with mock.patch.object(launcher, 'check_qcow', side_effect=inspect) as checked:
+            with self.assertRaisesRegex(ValueError, 'installed qcow2'):
+                self.install()
+        self.assertFalse((self.state / 'selection.json').exists())
+        self.assertIn(mock.call(release / 'Browser.qcow2', Path('/unused/qemu-img')), checked.call_args_list)
+
+    def test_resume_preserves_unknown_selection_and_never_replaces_selected_version(self):
+        release = self.interrupted_first_install()
+        selection = self.state / 'selection.json'
+        selection.write_bytes(b'UNKNOWN-SELECTION-MUST-STAY')
+        selection.chmod(0o600)
+        with self.assertRaises(ValueError):
+            self.install()
+        self.assertEqual(selection.read_bytes(), b'UNKNOWN-SELECTION-MUST-STAY')
+        selection.unlink()
+        selection.symlink_to('missing-unknown-selection')
+        with self.assertRaises(ValueError):
+            self.install()
+        self.assertTrue(selection.is_symlink())
+        self.assertTrue((release / 'Browser.qcow2').is_file())
+
+    def test_resume_preserves_selection_appearing_during_independent_validation(self):
+        release = self.interrupted_first_install()
+        selection = self.state / 'selection.json'
+        def inspect(path, *args):
+            if Path(path) == release / 'Browser.qcow2':
+                selection.write_bytes(b'NEW-UNKNOWN-SELECTION-MUST-STAY')
+                selection.chmod(0o600)
+        with mock.patch.object(launcher, 'check_qcow', side_effect=inspect):
+            with self.assertRaises(ValueError):
+                self.install()
+        self.assertEqual(selection.read_bytes(), b'NEW-UNKNOWN-SELECTION-MUST-STAY')
+
+    def test_resume_rejects_symbolic_or_open_release_directory_without_repair(self):
+        release = self.interrupted_first_install()
+        saved = release.with_name('retained-original')
+        release.rename(saved)
+        release.symlink_to(saved.name, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            self.install()
+        self.assertTrue(release.is_symlink())
+        self.assertTrue((saved / 'Browser.qcow2').is_file())
+        release.unlink()
+        saved.rename(release)
+        release.chmod(0o755)
+        with self.assertRaises(ValueError):
+            self.install()
+        self.assertEqual(stat.S_IMODE(release.stat().st_mode), 0o755)
+        self.assertFalse((self.state / 'selection.json').exists())
+
     def test_busy_profile_rejects_install_rollback_and_backup(self):
         self.install()
         with common.gate(self.state):
