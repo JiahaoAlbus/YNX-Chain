@@ -1,4 +1,4 @@
-# YNX Browser VM · Windows QA1 · Debian ARM64 81.16
+# YNX Browser VM · Windows QA2 · Debian ARM64 81.17
 
 这是独立的 Windows 主机启动器。它在 QEMU 窗口内启动原版 Debian 浏览器，Tor 和 Nym 的连接、验证、搜索和下载仍由来宾系统负责。Windows 普通浏览器 QA6 的安装、WebView2 InPrivate 和用户资料保持独立。启动器没有将主机浏览器接入隐私网络的能力。
 
@@ -9,12 +9,12 @@
 - 使用未提权的 Windows 10 2004 或更新版 x64 账户，或 Windows 11 ARM64 账户，保留至少 3 GiB 可用内存和初次复制以外的 3 GiB 磁盘空间。请使用本机固定卷，路径不要经过链接、云端占位符或共享目录。
 - 从管理员或发行人员已经核实的本机 QEMU 安装中选择 `qemu-system-aarch64.exe` 和 `qemu-img.exe` 所在目录。要求版本相同且至少为 8.2，包含 SDL、TCG、user 网络、virtio、带 zstd 的 qcow2 和 ARM64 UEFI 支持。程序不从 PATH 猜测安装，不下载或安装依赖，运行前由供件人确认工具及其库的来源和完整性。启动器记录工具指纹，无法自行证明其发布者身份。
 - 从同一安装目录内指定配套的 `edk2-aarch64-code.fd` 和 `edk2-arm-vars.fd`，每个 64 MiB。11.2 新版变量名、MSYS2 同前缀布局和标准 AAVMF 配对见 [供件说明](SUPPLY.md)。旧版文件名和大小依据 [QEMU 的 ARM64 描述文件](https://raw.githubusercontent.com/qemu/qemu/v10.2.0/pc-bios/descriptors/60-edk2-aarch64.json) 和 [virt 的双闪存布局](https://raw.githubusercontent.com/qemu/qemu/v10.2.0/hw/arm/virt.c)。
-- 准备 81.16 的原始 `image.json`、`Build.json` 或 `release.json` 中的一份，及对应的系统盘与空白资料盘。程序只读取记录中的身份字段，磁盘路径必须另行明确提供。不会加载其他平台的启动文件。
+- 准备 81.17 的原始 `image.json`、`Build.json` 或 `release.json` 中的一份，及对应的系统盘与空白资料盘。程序只读取记录中的身份字段，磁盘路径必须另行明确提供。不会加载其他平台的启动文件。
 
-| 81.16 发行输入 | SHA-256 |
+| 81.17 发行输入 | SHA-256 |
 | --- | --- |
-| 系统盘 Browser.qcow2 | `a4869c6a6026080cb762b9dbb1057d2e2b4f6e34756ae6a1409870bf2d6cf0ba` |
-| 来宾应用包的记录值 | `74d037086245b4e9dcef3056f4f23051c0ed73a5c52df1a054ae12b351e1aae0` |
+| 系统盘 Browser.qcow2 | `0676c79844a84384c7aacd76a9beb77ce950b6133235a468f57e5709e6ea3362` |
+| 来宾应用包的记录值 | `e576d93f301c372126c8c47b3e8c8320ab9d5013b47f23fccfc8abd31281f279` |
 | 空资料盘 EmptyProfiles.qcow2 | `8fef20aeef87467e67b710fcbc3476300db4dbca6a7f742962e46b78497b1c9b` |
 
 安装输入由发行方提供。启动器对两份磁盘文件重新计算摘要，核对记录内的应用包摘要。系统盘使用 [qcow2](https://www.qemu.org/docs/master/interop/qcow2.html) 格式，每次运行均由新的写入层承接改动。
@@ -25,9 +25,9 @@
 
 ```powershell
 $sealed = @(
-  '--record', 'D:\YNX\81.16\image.json',
-  '--image', 'D:\YNX\81.16\Browser.qcow2',
-  '--template', 'D:\YNX\81.16\EmptyProfiles.qcow2'
+  '--record', 'D:\YNX\81.17\image.json',
+  '--image', 'D:\YNX\81.17\Browser.qcow2',
+  '--template', 'D:\YNX\81.17\EmptyProfiles.qcow2'
 )
 .\YNXBrowser.VM.exe verify @sealed
 if ($LASTEXITCODE -ne 0) { throw '请检查原版输入' }

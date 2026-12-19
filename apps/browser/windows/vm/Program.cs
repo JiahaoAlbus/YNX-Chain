@@ -9,7 +9,7 @@ namespace YNXBrowser.VM;
 internal static class Program
 {
     const string Help = """
-        YNX Browser VM · Windows QA1 · Debian ARM64 81.16
+        YNX Browser VM · Windows QA2 · Debian ARM64 81.17
         self-check
         verify --record FILE --image QCOW2 --template QCOW2
         probe --output NEW_DIR --allow-tcg --qemu-dir DIR --firmware-code FILE --firmware-vars FILE
@@ -86,7 +86,7 @@ internal static class Program
         if (receipt != null && image != null && template != null)
         {
             Guest.Verify(receipt, image, template);
-            Console.WriteLine("Debian ARM64 81.16 系统盘和新资料盘模板的 SHA-256 校验通过。");
+            Console.WriteLine("Debian ARM64 81.17 系统盘和新资料盘模板的 SHA-256 校验通过。");
         }
         else Guest.Require(options.Mode == Operation.Probe, "All sealed inputs are required.");
         if (options.Mode == Operation.Verify) return 0;

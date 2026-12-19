@@ -49,9 +49,9 @@ internal static class Guest
 {
     // Sealed guest offline-13 + clean profile template. These are release
     // inputs. Never replace them with hashes inferred from an installed disk.
-    internal const string Version = "81.16";
-    internal const string Image = "a4869c6a6026080cb762b9dbb1057d2e2b4f6e34756ae6a1409870bf2d6cf0ba";
-    internal const string Deb = "74d037086245b4e9dcef3056f4f23051c0ed73a5c52df1a054ae12b351e1aae0";
+    internal const string Version = "81.17";
+    internal const string Image = "0676c79844a84384c7aacd76a9beb77ce950b6133235a468f57e5709e6ea3362";
+    internal const string Deb = "e576d93f301c372126c8c47b3e8c8320ab9d5013b47f23fccfc8abd31281f279";
     internal const string Template = "8fef20aeef87467e67b710fcbc3476300db4dbca6a7f742962e46b78497b1c9b";
     internal const long SystemSize = 12L << 30;
     internal const string Link = "org.ynx.browser.link";
@@ -161,7 +161,7 @@ internal static class Guest
     internal static void Verify(Stream receipt, Stream image, Stream template)
     {
         ValidateReceipt(receipt);
-        Require(Hash(image) == Image, "The system disk does not match the sealed 81.16 guest.");
+        Require(Hash(image) == Image, "The system disk does not match the sealed 81.17 guest.");
         Require(Hash(template) == Template, "The supplied template is not the clean YNX profile disk.");
         ValidateHeader(image, true);
         ValidateHeader(template, false);

@@ -11,7 +11,7 @@ internal static class Qemu
     {
         static string Drive(string file) => file.Replace(",", ",,", StringComparison.Ordinal);
         return [
-            "-name", "YNX Browser VM 81.16", "-no-user-config", "-nodefaults",
+            "-name", "YNX Browser VM 81.17", "-no-user-config", "-nodefaults",
             "-machine", "virt,highmem=on", "-accel", "tcg,thread=multi", "-cpu", "max",
             "-m", "2460", "-smp", "3", "-no-reboot",
             "-drive", "if=pflash,format=raw,readonly=on,file=" + Drive(code),

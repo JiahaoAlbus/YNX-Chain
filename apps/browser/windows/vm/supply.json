@@ -1,6 +1,6 @@
 {
   "schema": "ynx-windows-vm-public-inputs-v1",
-  "guest": "81.16",
+  "guest": "81.17",
   "winget": {
     "version": "11.1.0",
     "manifest": "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/s/SoftwareFreedomConservancy/QEMU/11.1.0/SoftwareFreedomConservancy.QEMU.installer.yaml",

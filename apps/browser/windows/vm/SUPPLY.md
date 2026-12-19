@@ -1,4 +1,4 @@
-# Windows VM QA1 的本机供件与断网检查
+# Windows VM QA2 的本机供件与断网检查
 
 ## 来源和适用范围
 
@@ -49,9 +49,9 @@ if ($LASTEXITCODE -ne 0) { throw '固件验证失败' }
 
 ```powershell
 $sealed = @(
-  '--record', 'D:\YNX\81.16\image.json',
-  '--image', 'D:\YNX\81.16\Browser.qcow2',
-  '--template', 'D:\YNX\81.16\EmptyProfiles.qcow2'
+  '--record', 'D:\YNX\81.17\image.json',
+  '--image', 'D:\YNX\81.17\Browser.qcow2',
+  '--template', 'D:\YNX\81.17\EmptyProfiles.qcow2'
 )
 .\YNXBrowser.VM.exe probe @tools @sealed --output D:\QA\probe-8116
 if ($LASTEXITCODE -ne 0) { throw '主机或封存输入检查失败' }
@@ -86,15 +86,15 @@ python -I -B tests/installed.py --kit $kit --sha256 $approved --rid win-x64 --ou
 if ($LASTEXITCODE -ne 0) { throw '启动器成品验证失败' }
 ```
 
-在受信工具、空模板和实际 81.16 系统盘齐全的独立低权 Windows 环境中，复用前文的 `$tools`、`$sealed`，只需执行下列完整命令即可同时覆盖成品自检。ARM64 必须切换到对应的已核实安装包、工具和 `win-arm64`。
+在受信工具、空模板和实际 81.17 系统盘齐全的独立低权 Windows 环境中，复用前文的 `$tools`、`$sealed`，只需执行下列完整命令即可同时覆盖成品自检。ARM64 必须切换到对应的已核实安装包、工具和 `win-arm64`。
 
 ```powershell
-python -I -B tests/installed.py --kit $kit --sha256 $approved --rid win-x64 --output D:\QA\installed-8116 --desktop @tools @sealed
+python -I -B tests/installed.py --kit $kit --sha256 $approved --rid win-x64 --output D:\QA\installed-8117 --desktop @tools @sealed
 if ($LASTEXITCODE -ne 0) { throw '断网来宾桌面未通过' }
 ```
 
 - 使用解包后成品的 `desktop` 入口。新建系统写入层、空白资料副本及独立固件变量。只给本次诊断进程一条本地标准输入输出控制管道，移除网卡、网络后端和真实在线通知，使用 `-display none`。不触发 Windows 宿主键鼠，不抓取宿主桌面。
-- 读取 [QEMU 来宾显示缓冲区](https://raw.githubusercontent.com/qemu/qemu/v11.2.0/qapi/ui.json)的 PPM 帧。按 81.16 GTK 标准首页的标签带、工具栏、标识和搜索按钮分区特征，连续两次确认后才算观察到首帧。随后只在来宾内发送左 Ctrl+Alt+0 和左 Ctrl+Alt+1，验证选择页并返回普通首页。`firstObservedMs` 包含离散采样误差，不用作精准性能对标。
+- 读取 [QEMU 来宾显示缓冲区](https://raw.githubusercontent.com/qemu/qemu/v11.2.0/qapi/ui.json)的 PPM 帧。按 81.17 GTK 标准首页的标签带、工具栏、标识和搜索按钮分区特征，连续两次确认后才算观察到首帧。随后只在来宾内发送左 Ctrl+Alt+0 和左 Ctrl+Alt+1，验证选择页并返回普通首页。`firstObservedMs` 包含离散采样误差，不用作精准性能对标。
 - 请求正常关机，要求 [SHUTDOWN 来宾事件](https://raw.githubusercontent.com/qemu/qemu/v11.2.0/qapi/run-state.json) 为 `guest-shutdown`、进程退出码 0，随后重新核对资料副本。首次显示观察期至多 600 秒，切换各 45 秒，协议总期限 810 秒。失败时先请求正常关机并等待，紧急退出仅限本次全新无网诊断进程，始终记为失败。
 - 验收记录位于输出目录的 `installed.json` 和 `offline-guest/desktop.json`。三份已确认的 `.ppm` 仅保存在本机，可按记录逐张复查。出现 `desktop-failed.json`、无正常退出或缺任一结果时保留未通过。此检查不证明宿主 SDL 的呈现和快捷键、联网或 Tor/Nym 整窗隔离。现有 QA6 受控工作流只执行解包自检。桌面命令需显式提供全部输入并另外运行。
 

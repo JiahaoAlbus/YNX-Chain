@@ -259,6 +259,6 @@ internal static class HeadlessProbe
             applicationDebSHA256 = Guest.Deb, diskBindings = true, osBooted = false, network = false,
             realUserProfile = false, torTested = false, nymTested = false
         });
-        Console.WriteLine("81.16 已核盘与设备绑定。来宾 CPU 始终暂停，尚未验收浏览器和隐私连接。");
+        Console.WriteLine("81.17 已核盘与设备绑定。来宾 CPU 始终暂停，尚未验收浏览器和隐私连接。");
     }
 }

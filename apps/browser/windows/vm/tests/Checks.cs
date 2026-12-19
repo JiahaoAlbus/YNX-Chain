@@ -47,7 +47,7 @@ static partial class Checks
         });
         Guest.ValidateReceipt(Bytes(release));
         Guest.ValidateReceipt(Bytes(JsonSerializer.Serialize(new {
-            launcher = "81.16.1", guest = Guest.Version,
+            launcher = "81.17.1", guest = Guest.Version,
             applicationDebSHA256 = Guest.Deb, imageSHA256 = Guest.Image, templateSHA256 = Guest.Template
         })));
         foreach (string hash in new[] { Guest.Deb, Guest.Image, Guest.Template })

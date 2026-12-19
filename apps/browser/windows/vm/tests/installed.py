@@ -1,7 +1,7 @@
 """Check the actual installed ZIP payload in a fresh local directory.
 
 Default checks use only the launcher itself. The optional desktop run needs
-all explicit, verified runtime and 81.16 inputs and never captures the host.
+all explicit, verified runtime and 81.17 inputs and never captures the host.
 """
 import argparse
 import ctypes
@@ -112,7 +112,7 @@ def invoke(exe, work, args, expected=0, timeout=45):
 def self_check(exe, work, rid, approved, expected):
     result = json.loads(invoke(exe, work, ["self-check"]).stdout)
     arch = "Arm64" if rid == "win-arm64" else "X64"
-    kit.require(result == dict(schema="ynx-windows-vm-self-v1", guest="81.16", architecture=arch,
+    kit.require(result == dict(schema="ynx-windows-vm-self-v1", guest="81.17", architecture=arch,
                                launcherSHA256=expected["YNXBrowser.VM.exe"], nativePathObservation=True,
                                launchedQemu=False, networkRequested=False), "Invalid self-check receipt.")
     bad = work / "wrong media, 资料.json"
@@ -133,7 +133,7 @@ def desktop(exe, work, options):
                        "--firmware-vars", options.firmware_vars, "--record", options.record,
                        "--image", options.image, "--template", options.template], timeout=None)
     receipt = json.loads(kit.plain(output / "desktop.json").read_bytes())
-    kit.require(receipt["schema"] == "ynx-vm-guest-desktop-v1" and receipt["guest"] == "81.16" and
+    kit.require(receipt["schema"] == "ynx-vm-guest-desktop-v1" and receipt["guest"] == "81.17" and
                 receipt["exitCode"] == 0 and receipt["shutdownObserved"] is True and
                 all(receipt[name] is False for name in ("hostDisplay", "guestNetwork", "productionProfile",
                                                         "torTested", "nymTested")), "Invalid guest result.")

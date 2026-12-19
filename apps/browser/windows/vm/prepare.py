@@ -26,7 +26,7 @@ HERE = Path(__file__).resolve().parent
 SUPPLY_SHA = "079b5aefec1445df066a8c9fc86845d411be45c2791f4ab8eb435fed370aac46"
 NUGET_SHA = "b7cffc8d4d34db26dd1e3c81bf8ed211122df892b26542306e8506b9ea66df89"
 SDK = "8.0.428"
-VERSION = "0.4.3-windows-vm-qa1"
+VERSION = "0.4.3-windows-vm-qa2"
 MACHINE = {"win-x64": 0x8664, "win-arm64": 0xAA64}
 PROGRAM = ("YNXBrowser.VM.csproj", "vm.manifest", "GuestProcess.cs", "HeadlessProbe.cs", "HostPulse.cs",
            "DiskNames.cs", "DesktopProbe.cs",
