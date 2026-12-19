@@ -1,10 +1,42 @@
 #include "AndroidReviewBind.h"
+#include "PendingSelection.h"
+#include "NativeAccountPicker.h"
 #include <cstdio>
 #include <string>
 #include <thread>
 using ynx::mobilepq::review::Child;
 
+namespace ynx::mobilepq::picker {
+// This test only drives the review after selection. No account UI is available.
+int32_t platformShow(uint64_t, const std::vector<std::string>&) noexcept { return unavailable; }
+void platformDismiss(uint64_t) noexcept {}
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_ynx_wallet_pq_NativeSelectedApproval_nativeSelectionStopped(JNIEnv*, jobject);
+
 namespace {
+using ynx::mobilepq::picker::PendingSelection;
+using ynx::mobilepq::picker::PendingSelectionScope;
+
+void JNICALL revokeWhileWaiting(JNIEnv*, jobject) {
+    auto request = PendingSelectionScope::bound();
+    if (request) std::thread([request] { request->stop(); }).join();
+}
+
+bool bindPoll(JNIEnv* env) {
+    jclass type = env->FindClass("com/ynx/wallet/pq/NativeSelectedApproval");
+    if (!type) return false;
+    JNINativeMethod methods[] = {
+        {const_cast<char*>("nativeSelectionStopped"), const_cast<char*>("()Z"),
+         reinterpret_cast<void*>(Java_com_ynx_wallet_pq_NativeSelectedApproval_nativeSelectionStopped)},
+        {const_cast<char*>("revokeWhileWaiting"), const_cast<char*>("()V"),
+         reinterpret_cast<void*>(revokeWhileWaiting)}
+    };
+    const auto status = env->RegisterNatives(type, methods, 2);
+    env->DeleteLocalRef(type);
+    return status == JNI_OK;
+}
+
 bool sameActor(JavaVM* vm, const Child& child) {
     JNIEnv* env = nullptr;
     const auto status = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
@@ -27,6 +59,23 @@ bool check(JavaVM* vm, bool borrowed) {
     const auto initialState = borrowed ? JNI_OK : JNI_EDETACHED;
     // Exercise early rejection and two outstanding children on one worker.
     const std::string digest(64, '0');
+    // A cancelled pending request never starts first review. Stopping during
+    // the synchronous call keeps the original child until its real close ACK.
+    Child revoked, skipped;
+    {
+        auto request = std::make_shared<PendingSelection>();
+        PendingSelectionScope scope(request);
+        if (revoked.confirm("pending", digest, digest, 2, 1000) != 9903 ||
+            !request->stopped() || !revoked.held || revoked.current() ||
+            skipped.confirm("dismissed", digest, digest, 2, 1000) != 9903 ||
+            skipped.held || !skipped.close()) return false;
+    }
+    const auto outstanding = revoked.held;
+    if (PendingSelectionScope::bound() || revoked.close() || outstanding != revoked.held ||
+        !revoked.close() || revoked.held ||
+        vm->GetEnv(reinterpret_cast<void**>(&after), JNI_VERSION_1_6) != initialState) return false;
+    std::printf("%s: revoke during review, deny new review, retain child until ACK\n",
+                borrowed ? "borrowed" : "native");
     Child unavailable, dismissed, failed;
     if (unavailable.confirm("unavailable", digest, digest, 2, 1000) != 9902 ||
         unavailable.held || !unavailable.close() ||
@@ -75,7 +124,7 @@ int main(int argc, char** argv) {
     JavaVM* vm = nullptr;
     JNIEnv* env = nullptr;
     if (JNI_CreateJavaVM(&vm, &env, &args) != JNI_OK ||
-        !ynx::mobilepq::review::bindAndroid(env)) return 2;
+        !ynx::mobilepq::review::bindAndroid(env) || !bindPoll(env)) return 2;
     bool ok = true;
     for (bool borrowed : {false, true}) {
         std::thread worker([&] { if (!check(vm, borrowed)) ok = false; });

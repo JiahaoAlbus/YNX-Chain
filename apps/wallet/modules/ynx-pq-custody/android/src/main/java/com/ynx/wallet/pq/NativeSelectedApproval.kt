@@ -18,6 +18,7 @@ import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -37,8 +38,14 @@ internal class NativeSelectedApproval private constructor(
     @Volatile private var ui: ConfirmationPrompt? = null
     private var signed: ByteArray? = null
 
+    private external fun nativeSelectionStopped(): Boolean
+
     private fun live(): Boolean {
         val owner = host.get() ?: return false
+        // Only the synchronous custody actor owns the selection scope.
+        // The callback merely records what the UI returned. It cannot grant
+        // approval without the actor rechecking revocation before signing.
+        if (Thread.currentThread() === actor && nativeSelectionStopped()) retired.set(true)
         return !retired.get() && SystemClock.elapsedRealtime() < deadline &&
             owner === NativeSelectedAccountUI.resumedHost()
     }
@@ -65,6 +72,27 @@ internal class NativeSelectedApproval private constructor(
         }
         require(level >= protection)
         return key to public
+    }
+
+    // The system callback must stay the only producer of the actual answer.
+    // A revoke wakes this worker within one bounded wait, never by completing
+    // a synthetic dismissal. close() still owns the original prompt and ACK.
+    private fun awaitAnswer(): ByteArray? {
+        while (!answer.isDone) {
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0) throw TimeoutException()
+            if (nativeSelectionStopped()) {
+                retired.set(true)
+                runCatching { ui?.cancelPrompt() }
+                return null
+            }
+            try {
+                return answer.get(minOf(remaining, 100L), TimeUnit.MILLISECONDS)
+            } catch (_: TimeoutException) {
+                // Recheck on this same actor, including after a prompt race.
+            }
+        }
+        return answer.getNow(null)
     }
 
     fun approve(): Int {
@@ -96,12 +124,12 @@ internal class NativeSelectedApproval private constructor(
                 answer.complete(null)
                 return 9902
             }
-            val raw = answer.get((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
-                ?: return 9903
+            val raw = awaitAnswer() ?: return 9903
             if (!live() || !OriginalConfirmationPayload.matches(raw, prompt, extra)) return 9904
             signed = Signature.getInstance("SHA256withECDSA").run {
                 initSign(key)
                 update(raw)
+                if (!live()) return 9903
                 sign()
             }
             if (current()) 0 else 9904

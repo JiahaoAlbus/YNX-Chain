@@ -2,6 +2,7 @@
 #include "SerialCustodyWorker.h"
 #include "RuntimeBinding.h"
 #include "NativeAccountPicker.h"
+#include "PendingSelection.h"
 #include <atomic>
 #include <mutex>
 namespace ynx::mobilepq {
@@ -164,10 +165,23 @@ bool install(jsi::Runtime& rt,std::shared_ptr<facebook::react::CallInvoker> invo
   android_selection::TransferIntent intent{args[0].asString(rt).utf8(rt),args[1].asString(rt).utf8(rt),
     args[2].asString(rt).utf8(rt),args[3].asString(rt).utf8(rt),args[4].asString(rt).utf8(rt)};
   if(!intent.valid())throw jsi::JSError(rt,"PQ_ARGUMENTS_INVALID");
-  return promise(rt,owner,[owner,intent]{
+  auto selection=std::make_shared<picker::PendingSelection>();
+  auto stop=jsi::Function::createFromHostFunction(rt,jsi::PropNameID::forAscii(rt,"cancelPendingSelection"),0,
+   [selection](jsi::Runtime& rt,const jsi::Value&,const jsi::Value*,size_t n)->jsi::Value{
+    if(n)throw jsi::JSError(rt,"PQ_ARGUMENTS_INVALID");
+    selection->stop();
+    return jsi::Value::undefined();
+   });
+  auto result=promise(rt,owner,[owner,intent,selection]{
+   picker::PendingSelectionScope scope(selection);
+   // Even on cancellation adopt and deliver the actual partial child for
+   // normal cleanup. Never resolve early or replace a pending operation.
    auto session=owner->worker->prepareSelectedTransfer(intent);
    return [owner,session](jsi::Runtime& rt)->jsi::Value{return jsi::Object::createFromHostObject(rt,std::make_shared<Held>(owner,session));};
   });
+  try{result.asObject(rt).setProperty(rt,"cancelPendingSelection",std::move(stop));}
+  catch(...){selection->stop();} // preserve the original return and drain path
+  return result;
  }));
  api.setProperty(rt,"prepareSelectedOriginalQuery",jsi::Function::createFromHostFunction(rt,jsi::PropNameID::forAscii(rt,"prepareSelectedOriginalQuery"),0,
  [owner](jsi::Runtime& rt,const jsi::Value&,const jsi::Value*,size_t count)->jsi::Value{

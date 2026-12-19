@@ -228,6 +228,57 @@ function transferControl(change:Record<string,unknown>={},ack=true){
   const {host}=fixture(api);host.initializePQNativeHost();
   return {host,calls};
 }
+test('cancel the pending transfer itself before first review; wait for the original late child even on shutdown',async()=>{
+  for(const phase of ['picker','returning','shutdown','reentrant','hook-error','legacy','close-pending']){
+    const abort=new AbortController();
+    const child=operation({close:()=>outcome(phase!=='close-pending')});
+    let deliver!:(value:unknown)=>void,stops=0,finished=false;
+    const pending=Object.assign(new Promise(resolve=>{deliver=resolve}),phase==='legacy'?{}:{
+      cancelPendingSelection(){
+        assert.equal(this,pending);
+        ++stops;
+        if(phase==='hook-error')throw Error('PUBLIC_DISMISS_UNCONFIRMED');
+      }
+    });
+    const {host}=fixture({reviewedTransferNetwork:()=>intent.network,prepareSelectedTransfer(){
+      if(phase==='reentrant')abort.abort();
+      return pending;
+    }});
+    host.initializePQNativeHost();
+    const work=host.reviewSelectedTransfer(intent,()=>{},abort.signal,()=>assert.fail())
+      .finally(()=>{finished=true});
+    await Promise.resolve();
+    if(phase==='returning')deliver(child.value);
+    const shutdown=phase==='shutdown'?host.retirePQNativeHostForAppShutdown():null;
+    if(!shutdown)abort.abort();
+    if(phase!=='returning')await Promise.resolve();
+    assert.equal(stops,phase==='legacy'?0:1,phase);
+    assert.equal(finished,false);
+    assert.deepEqual(child.calls,[]);
+    assert.throws(()=>host.reviewSelectedTransfer(intent,()=>{},new AbortController().signal,()=>{}),/PQ_TRANSFER_BUSY/);
+    deliver(child.value);
+    await assert.rejects(work,/PQ_TRANSFER_STALE/);
+    await shutdown;
+    const drain=['copyOriginalPublicOutcome','cancel','retire','join','close'];
+    if(phase==='close-pending')drain.push('copyOriginalPublicOutcome');
+    assert.deepEqual(child.calls,drain);
+    assert.equal(host.readPQNativeHostStatus().retainedChildren,phase==='close-pending'?1:0);
+  }
+});
+test('a failed pending native selection still reports the original error after revocation',async()=>{
+  const abort=new AbortController();
+  const {host}=fixture({reviewedTransferNetwork:()=>intent.network,prepareSelectedTransfer(){
+    let reject!:(cause:Error)=>void;
+    return Object.assign(new Promise((_,fail)=>{reject=fail}),{
+      cancelPendingSelection(){reject(Error('PQ_NATIVE_OPERATION_RETAINED'))}
+    });
+  }});
+  host.initializePQNativeHost();
+  const work=host.reviewSelectedTransfer(intent,()=>{},abort.signal,()=>assert.fail());
+  await Promise.resolve();
+  abort.abort();
+  await assert.rejects(work,/PQ_NATIVE_OPERATION_RETAINED/);
+});
 test('original device approval and separate submission gesture stay on the selected child; no finality from ACK',async()=>{
   const {host,calls}=transferControl();
   const result=await host.reviewSelectedTransfer(intent,()=>{},new AbortController().signal,(_:unknown,request:()=>void)=>{

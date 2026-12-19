@@ -277,11 +277,19 @@ export function reviewSelectedTransfer(input:PQIntent,assertCurrent:()=>void,sig
     throw Error('PQ_TRANSFER_BUSY');
   const intent=Object.freeze({...input});
   let cancelled=false,child:PQHeldOperation|undefined,release:((send:boolean)=>void)|undefined;
+  // Android runs the account picker and protected confirmation before
+  // delivering the held child. This hook revokes just that pending selection.
+  // Its return (or failure on an older bridge) never acknowledges closure.
+  let pendingSelection:(Promise<PQHeldOperation>&{cancelPendingSelection?:()=>void})|undefined;
+  const stopSelecting=()=>{
+    try{pendingSelection?.cancelPendingSelection?.()}catch{/* still adopt and drain the original */}
+  };
   let cancellation:Promise<void>|undefined;
   const stop=()=>{
     if(cancelled)return;
     cancelled=true;
     release?.(false);
+    stopSelecting();
     if(child){
       const op=child;
       const row=children.get(op)!;
@@ -298,7 +306,11 @@ export function reviewSelectedTransfer(input:PQIntent,assertCurrent:()=>void,sig
   signal.addEventListener('abort',stop);
   const run=async():Promise<TransferOutcome>=>{
     check();
-    const op=await selectOriginalTransfer(intent);
+    const selection=selectOriginalTransfer(intent);
+    pendingSelection=selection;
+    if(cancelled)stopSelecting(); // reentrant abort during native preparation
+    let op:PQHeldOperation;
+    try{op=await selection}finally{pendingSelection=undefined}
     selectionPending=false;
     if(children.has(op))throw Error('PQ_ORIGINAL_ALREADY_HELD');
     const row:Child={closed:false,failureCount:0};children.set(op,row);child=op;

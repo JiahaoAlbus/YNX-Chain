@@ -1,6 +1,7 @@
 // PUBLIC UI callback seam only. No real account inventory, Root, Source,
 // approval, credential, OS UI or protected selected7 factory is exercised.
 #include "NativeAccountPicker.h"
+#include "PendingSelection.h"
 #include <atomic>
 #include <cassert>
 #include <functional>
@@ -76,5 +77,35 @@ int main(){
   assert(closeAwaitDismissal(id,5)==pending&&releaseClosed(id)==pending);
   assert(!selected(id,0,0));presentationClosed(id);assert(!releaseClosed(id));
  });
- std::cout<<"21 PUBLIC picker lifetime controls passed; no real UI/account/Source/approval claim\n";
+ control("revoking a queued transfer prevents first presentation",[]{
+  Fixture f;auto selection=std::make_shared<PendingSelection>();
+  selection->stop();PendingSelectionScope scope(selection);
+  uint64_t id=0;assert(open(f.binding,{choice},1000,&id)==cancelled&&!id&&!shows&&!dismisses);
+ });
+ control("revocation wakes its ticket only and still requires physical closure",[]{
+  Fixture f;auto other=f.openOne();auto selection=std::make_shared<PendingSelection>();
+  PendingSelectionScope scope(selection);auto id=f.openOne();auto epoch=snapshot();
+  std::thread revoker([&]{selection->stop();selection->stop();});
+  uint32_t row=57;assert(takeDismissed(id,epoch,&row)==cancelled&&row==57);revoker.join();
+  assert(dismisses==1&&!presentationCurrent(id)&&!selected(id,0,0)&&releaseClosed(id)==pending);
+  assert(presentationCurrent(other));f.dispose(id);f.dispose(other);
+ });
+ control("revocation after a choice cannot be superseded by its dismissal callback",[]{
+  Fixture f;auto selection=std::make_shared<PendingSelection>();PendingSelectionScope scope(selection);
+  auto id=f.openOne();auto epoch=snapshot();assert(selected(id,0,0));selection->stop();
+  presentationClosed(id);uint32_t row=56;assert(takeDismissed(id,epoch,&row)==cancelled&&row==56);
+  assert(!close(id)&&!releaseClosed(id));
+ });
+ control("after dismissal only the pending first review loses its actor epoch",[]{
+  Fixture f;auto selection=std::make_shared<PendingSelection>();auto epoch=snapshot();
+  {
+   PendingSelectionScope scope(selection);auto id=f.openOne();assert(selected(id,0,0));
+   presentationClosed(id);uint32_t row=55;assert(!takeDismissed(id,epoch,&row)&&row==0);
+   assert(!close(id)&&!releaseClosed(id)&&current(epoch));
+   std::thread revoker([&]{selection->stop();});revoker.join();
+   assert(!current(epoch)&&!dismisses);
+  }
+  assert(current(epoch));auto next=f.openOne();selection->stop();assert(presentationCurrent(next));f.dispose(next);
+ });
+ std::cout<<"25 PUBLIC picker lifetime controls passed; no real UI/account/Source/approval claim\n";
 }

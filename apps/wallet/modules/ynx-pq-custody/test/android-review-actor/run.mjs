@@ -20,6 +20,7 @@ try {
   run('clang++', ['-std=c++17', '-pthread', '-Wall', '-Wextra', '-Werror',
     '-include', join(headers, 'jni.h'), '-idirafter', headers, '-I', join(root, 'native'),
     join(tests, 'actor.cpp'), join(root, 'android/src/main/cpp/AndroidReview.cpp'),
+    join(root, 'native/NativeAccountPicker.cpp'),
     '-L', vm, '-ljvm', '-Wl,-rpath,' + vm, '-o', 'check'])
   run(join(work, 'check'), [work])
 } finally {

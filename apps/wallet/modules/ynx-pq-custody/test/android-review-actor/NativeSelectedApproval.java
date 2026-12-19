@@ -9,16 +9,28 @@ final class NativeSelectedApproval {
     private boolean closeAttempt;
     private final boolean throwDuringApprove;
 
-    private NativeSelectedApproval(boolean fail) { throwDuringApprove = fail; }
+    private final boolean stopDuringApprove;
+    private native boolean nativeSelectionStopped();
+    private native void revokeWhileWaiting();
+
+    private NativeSelectedApproval(String prompt) {
+        throwDuringApprove = "throw".equals(prompt);
+        stopDuringApprove = "pending".equals(prompt);
+    }
 
     static NativeSelectedApproval create(String prompt, String pin, String binding, int level, int timeout) {
         if ("unavailable".equals(prompt)) return null;
-        return new NativeSelectedApproval("throw".equals(prompt));
+        return new NativeSelectedApproval(prompt);
     }
 
     int approve() {
         if (Thread.currentThread() != actor) return 9901;
         if (throwDuringApprove) throw new IllegalStateException("public rejection");
+        if (nativeSelectionStopped()) return 9901;
+        if (stopDuringApprove) {
+            revokeWhileWaiting();
+            if (!nativeSelectionStopped()) return 9901;
+        }
         return 9903; // dismissed
     }
 

@@ -1,4 +1,5 @@
 #include "NativeAccountPicker.h"
+#include "PendingSelection.h"
 #include <chrono>
 #include <array>
 #include <condition_variable>
@@ -12,6 +13,7 @@ namespace ynx::mobilepq::picker {
 namespace {
 using Clock=std::chrono::steady_clock;
 struct Ticket {
+ const std::shared_ptr<PendingSelection> selection=PendingSelectionScope::bound();
  const std::thread::id actor=std::this_thread::get_id();
  uint64_t binding=0,generation=0;size_t count=0;Clock::time_point deadline;
  bool retired=false,responded=false,uiClosed=false;uint32_t index=0;int32_t result=pending;
@@ -21,10 +23,24 @@ std::mutex mutex;std::map<uint64_t,std::shared_ptr<Ticket>>tickets;
 uint64_t generation=1;
 uint64_t currentBinding=0,lastBinding=0,nextTicket=1;bool runtimeRetired=true;
 std::shared_ptr<Ticket>get(uint64_t id){auto it=tickets.find(id);return it==tickets.end()?nullptr:it->second;}
-bool active(const Ticket&t){return !runtimeRetired&&currentBinding==t.binding&&t.generation==generation&&!t.retired&&Clock::now()<t.deadline;}
+bool active(const Ticket&t){return (!t.selection||!t.selection->stopped())&&!runtimeRetired&&currentBinding==t.binding&&t.generation==generation&&!t.retired&&Clock::now()<t.deadline;}
 bool lowerHex(const std::string&s,size_t n){return s.size()==n&&s.find_first_not_of("0123456789abcdef")==std::string::npos;}
 bool operation(const std::string&s){return !s.empty()&&s.size()<=128&&s.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:-")==std::string::npos;}
 void cancel(Ticket&t,int32_t reason){t.retired=true;if(!t.responded){t.responded=true;t.result=reason;}t.changed.notify_all();}
+}
+void PendingSelection::stop()noexcept{
+ // Never invalidate the account epoch globally. A different operation may
+ // already be visible by the time a delayed call from JS reaches us.
+ if(stopped_.exchange(true))return;
+ try{
+  std::array<uint64_t,32>dismiss{};size_t count=0;
+  {std::lock_guard<std::mutex>guard(mutex);
+   for(auto&[id,t]:tickets)if(t->selection.get()==this){
+    cancel(*t,cancelled);
+    if(!t->uiClosed)dismiss[count++]=id;
+   }}
+  for(size_t i=0;i<count;++i)platformDismiss(dismiss[i]);
+ }catch(...){/* the stop bit remains set; UI release still requires its ACK */}
 }
 bool bindRuntime(uint64_t binding)noexcept{try{std::lock_guard<std::mutex>lock(mutex);if(currentBinding)return currentBinding==binding&&!runtimeRetired;if(!binding||binding<=lastBinding)return false;lastBinding=currentBinding=binding;runtimeRetired=false;return true;}catch(...){return false;}}
 void retireRuntime(uint64_t binding)noexcept{
@@ -43,7 +59,7 @@ int32_t open(uint64_t binding,const std::vector<AccountChoice>&choices,uint32_t 
    labels.push_back(c.account+"\nNetwork: "+c.network+"\nOriginal operation: "+c.originalOperation);
   }
   auto t=std::make_shared<Ticket>();t->binding=binding;t->count=choices.size();t->deadline=Clock::now()+std::chrono::milliseconds(timeout);uint64_t id;
-  {std::lock_guard<std::mutex>lock(mutex);if(!binding||binding!=currentBinding||runtimeRetired)return unavailable;if(tickets.size()>=32||nextTicket==uint64_t(std::numeric_limits<int64_t>::max()))return capacity;t->generation=generation;id=nextTicket++;tickets.emplace(id,t);*out=id;}
+  {std::lock_guard<std::mutex>lock(mutex);if(!binding||binding!=currentBinding||runtimeRetired)return unavailable;if(t->selection&&t->selection->stopped())return cancelled;if(tickets.size()>=32||nextTicket==uint64_t(std::numeric_limits<int64_t>::max()))return capacity;t->generation=generation;id=nextTicket++;tickets.emplace(id,t);*out=id;}
   const auto rc=platformShow(id,labels);
   if(rc){std::lock_guard<std::mutex>lock(mutex);cancel(*t,rc);t->uiClosed=true;} // platform contract: no work posted
   return rc;
@@ -63,7 +79,7 @@ SelectionEpoch snapshot()noexcept{
 }
 bool current(SelectionEpoch epoch)noexcept{
  const auto now=snapshot();
- return epoch.runtime&&epoch.runtime==now.runtime&&epoch.generation==now.generation;
+ return !PendingSelectionScope::stopped()&&epoch.runtime&&epoch.runtime==now.runtime&&epoch.generation==now.generation;
 }
 void invalidateSelections()noexcept{
  try{

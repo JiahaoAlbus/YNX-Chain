@@ -103,9 +103,30 @@ if (walletLinkRecord != null && (!(walletLinkRecord instanceof String && walletL
 }
 def reviewedAndroidBuild = findProperty("ynxReviewedAndroidBuild")
 def reviewedAndroidSigner = findProperty("ynxReviewedAndroidSignerSHA256")
-if (reviewedAndroidBuild != null || reviewedAndroidSigner != null) {
+// A first installation cannot already have the device key it is about to
+// create. Permit a separate reviewed enrollment APK, never a fallback when
+// transaction admission fails or an enrollment request is incomplete.
+def enrollmentAndroidBuild = findProperty("ynxEnrollmentAndroidBuild")
+def enrollmentAndroidSigner = findProperty("ynxEnrollmentAndroidSignerSHA256")
+def enrollmentOnly = enrollmentAndroidBuild != null || enrollmentAndroidSigner != null
+def transactionReview = reviewedAndroidBuild != null || reviewedAndroidSigner != null
+if (enrollmentOnly && transactionReview) {
+    throw new GradleException("Choose enrollment or transaction custody, not both")
+}
+if (enrollmentOnly) {
+    if (!(enrollmentAndroidBuild instanceof String && enrollmentAndroidBuild ==~ /[1-9][0-9]{0,9}/) ||
+        enrollmentAndroidBuild.toLong() <= 71L || enrollmentAndroidBuild.toLong() > 2100000000L ||
+        !(enrollmentAndroidSigner instanceof String && enrollmentAndroidSigner ==~ /[0-9a-f]{64}/) ||
+        !findProperty("ynxAuthMobilePQArchive") || !findProperty("ynxAuthMobileCoreRuntime") ||
+        !walletLinkRecord || !ynxReleaseSigningConfigured) {
+        throw new GradleException("First enrollment requires a new release build, release signer, unique link and split inputs")
+    }
+}
+def releaseApprovalBuild = enrollmentOnly ? enrollmentAndroidBuild : reviewedAndroidBuild
+def releaseApprovalSigner = enrollmentOnly ? enrollmentAndroidSigner : reviewedAndroidSigner
+if (transactionReview) {
     if (!(reviewedAndroidBuild instanceof String && reviewedAndroidBuild ==~ /[1-9][0-9]{0,9}/) ||
-        reviewedAndroidBuild.toLong() <= 69L || reviewedAndroidBuild.toLong() > 2100000000L ||
+        reviewedAndroidBuild.toLong() <= 71L || reviewedAndroidBuild.toLong() > 2100000000L ||
         !(reviewedAndroidSigner instanceof String && reviewedAndroidSigner ==~ /[0-9a-f]{64}/) ||
         !findProperty("ynxAuthMobilePQArchive") || !findProperty("ynxAuthMobileCoreRuntime") ||
         !walletLinkRecord || !ynxReleaseSigningConfigured) {
@@ -242,20 +263,20 @@ android {
     applicationVariants.configureEach { variant ->
         if (variant.buildType.name == "release" && project.findProperty("ynxAuthMobileCoreRuntime")) {
             variant.outputs.each { output ->
-                output.versionCodeOverride = reviewedAndroidBuild != null ? reviewedAndroidBuild.toInteger() : 60
-                output.versionNameOverride = reviewedAndroidBuild != null ? "1.0.${reviewedAndroidBuild}-testnet-preview-custody" : "1.0.54-testnet-preview-custody"
+                output.versionCodeOverride = releaseApprovalBuild != null ? releaseApprovalBuild.toInteger() : 60
+                output.versionNameOverride = releaseApprovalBuild != null ? "1.0.${releaseApprovalBuild}-testnet-preview-custody" : "1.0.54-testnet-preview-custody"
             }
         }
         if (variant.buildType.name == "deviceLab") {
             variant.outputs.each { output ->
-                output.versionCodeOverride = 69
-                output.versionNameOverride = "1.0.63-testnet-preview-device-lab"
+                output.versionCodeOverride = 71
+                output.versionNameOverride = "1.0.65-testnet-preview-device-lab"
             }
         }
         if (variant.buildType.name == "custodyLab") {
             variant.outputs.each { output ->
-                output.versionCodeOverride = 68
-                output.versionNameOverride = "1.0.62-testnet-preview-custody-lab"
+                output.versionCodeOverride = 70
+                output.versionNameOverride = "1.0.64-testnet-preview-custody-lab"
             }
         }
         if (variant.buildType.name == "secure") {
@@ -324,6 +345,12 @@ if (splitCore) {
 // Never strip or substitute the pinned arm64 c-shared Core. Keep the
 // qualified combined archive path independent of the split runtime check.
 androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    if (enrollmentOnly && variant.buildType != "release") {
+        def forbidden = variant.name.capitalize()
+        tasks.matching { it.name in ["pre${forbidden}Build", "package${forbidden}", "install${forbidden}", "assemble${forbidden}", "bundle${forbidden}"] }
+            .configureEach { doFirst { throw new GradleException("First enrollment requires the exact release variant") } }
+        return
+    }
     if (!(variant.buildType in ["debug", "release", "custodyLab", "deviceLab"])) return
     if (variant.buildType in ["custodyLab", "deviceLab"]) variant.packaging.jniLibs.keepDebugSymbols.add("**/libynx_lab_runtime.so")
     variant.packaging.jniLibs.keepDebugSymbols.add("**/libynx_artifact_release.so")
@@ -339,16 +366,28 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
     if (!archiveInput) throw new GradleException("A split Core requires the matching Android Auth archive")
     def archiveFile = file(archiveInput)
     def releaseAsset = new File(projectRoot, "android/app/src/release/assets/ynx-approval-issuer-p256.v2")
+    def enrollmentScript = new File(projectRoot, "scripts/enrollment-release-1219/release.mjs")
     def verifiedInput = tasks.register("check${suffix}WalletCustodyInput", Exec) {
         workingDir projectRoot
         inputs.files(archiveFile, new File(archiveFile.parentFile, "archive.json"), file(runtime))
         inputs.files(fileTree(approvalScripts) { include "*.mjs" })
         if (reviewedAndroidSigner != null) inputs.file(releaseAsset)
+        if (enrollmentOnly) {
+            inputs.files(enrollmentScript, new File(enrollmentScript.parentFile, "review.mjs"), releaseAsset)
+        }
         // Deliberately no outputs. Re-read the exact receipt and the native
         // objects even if packaging or native compilation is up to date.
         doFirst {
             if (variant.outputs.size() != 1) throw new GradleException("Expected one arm64 custody build")
             def build = variant.outputs.first().versionCode.get()
+            if (enrollmentOnly) {
+                if (kind != "release" || build.toString() != enrollmentAndroidBuild) {
+                    throw new GradleException("First enrollment version or variant mismatch")
+                }
+                commandLine "node", "--no-addons", "--no-global-search-paths", enrollmentScript.absolutePath,
+                    "preflight", archiveFile.absolutePath, file(runtime).absolutePath, enrollmentAndroidBuild, enrollmentAndroidSigner
+                return
+            }
             commandLine "node", "--no-addons", new File(approvalScripts, "verify.mjs").absolutePath,
                 kind, archiveFile.absolutePath, file(runtime).absolutePath, build.toString()
             if (reviewedAndroidSigner != null) {
@@ -387,11 +426,11 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
             }
         }
     }
-    if (kind == "release" && reviewedAndroidSigner != null) {
+    if (kind == "release" && releaseApprovalSigner != null) {
         // packageRelease stages a candidate for an independent byte review.
         // Neither assembly nor installation may consume a candidate without
         // comparing it against that separate, protected original.
-        def comparison = new File(projectRoot, "scripts/android-approval/signed-package-1219/release.mjs")
+        def comparison = enrollmentOnly ? enrollmentScript : new File(projectRoot, "scripts/android-approval/signed-package-1219/release.mjs")
         def linkDirectory = new File(projectRoot, "modules/ynx-pq-custody/android/build/custody-link/${walletLinkRecord}")
         def matchPackage = { String mode ->
             tasks.register("${mode}${suffix}SignedCustody", Exec) {
@@ -402,7 +441,7 @@ androidComponents.onVariants(androidComponents.selector().all()) { variant ->
                 doFirst {
                     commandLine "node", "--no-addons", "--no-global-search-paths", comparison.absolutePath,
                         mode, apkDir.get().asFile.absolutePath, archiveFile.absolutePath, file(runtime).absolutePath,
-                        ndk, tools, reviewedAndroidBuild, linkDirectory.absolutePath, reviewedAndroidSigner
+                        ndk, tools, releaseApprovalBuild, linkDirectory.absolutePath, releaseApprovalSigner
                 }
             }
         }

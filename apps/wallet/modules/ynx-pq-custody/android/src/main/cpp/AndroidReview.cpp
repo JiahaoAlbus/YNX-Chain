@@ -1,4 +1,5 @@
 #include "AndroidReviewBind.h"
+#include "PendingSelection.h"
 #include <mutex>
 namespace ynx::mobilepq::review {
 namespace {
@@ -60,6 +61,7 @@ int32_t Child::confirm(const std::string&prompt,const std::string&pin,const std:
  try{
   if(held||pin.size()!=64||binding.size()!=64||prompt.empty()||prompt.size()>1024||
      timeout>120000||timeout<1000)return 9901;
+  if(picker::PendingSelectionScope::stopped())return 9903;
   Env s(true);if(!s.e)return 9902;
   if(s.e->PushLocalFrame(8)<0){s.failed();return 9902;}
   auto p=s.e->NewStringUTF(prompt.c_str());
@@ -72,16 +74,18 @@ int32_t Child::confirm(const std::string&prompt,const std::string&pin,const std:
   if(held)++actor.children; // partial holds survive dismissal/exception until close ACK
   auto error=s.failed();s.e->PopLocalFrame(nullptr);
   if(error||!held)return 9902;
+  if(picker::PendingSelectionScope::stopped())return 9903;
   auto result=s.e->CallIntMethod(held,approveMethod);
-  return s.failed()?9902:result;
+  if(s.failed())return 9902;
+  return !result&&picker::PendingSelectionScope::stopped()?9903:result;
  }catch(...){return 9902;}
 }
 bool Child::current()const noexcept{
  try{
-  if(!held)return false;
+  if(!held||picker::PendingSelectionScope::stopped())return false;
   Env s;if(!s.e)return false;
   auto accepted=s.e->CallBooleanMethod(held,currentMethod);
-  return !s.failed()&&accepted==JNI_TRUE;
+  return !s.failed()&&accepted==JNI_TRUE&&!picker::PendingSelectionScope::stopped();
  }catch(...){return false;}
 }
 bool Child::close()noexcept{
@@ -93,4 +97,10 @@ bool Child::close()noexcept{
   s.e->DeleteGlobalRef(held);held=nullptr;--actor.children;return true;
  }catch(...){return false;}
 }
+}
+// Only called on the synchronous custody actor, never the UI callback.
+// A stopped approval must still close through its exact system callback.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_ynx_wallet_pq_NativeSelectedApproval_nativeSelectionStopped(JNIEnv*,jobject){
+ return ynx::mobilepq::picker::PendingSelectionScope::stopped()?JNI_TRUE:JNI_FALSE;
 }
