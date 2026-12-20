@@ -1,0 +1,246 @@
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+
+namespace YNXBrowser.VM;
+
+[UnmanagedFunctionPointer(CallingConvention.Winapi)]
+internal delegate int TaskDialogCallback(nint window, uint notification, nuint wparam, nint lparam, nint data);
+
+// Windows SDK CommCtrl.h packs both TaskDialog structures to one byte.
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+internal struct NativeTaskButton { public int Id; public nint Text; }
+
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode, Pack = 1)]
+internal struct NativeTaskConfig
+{
+    public uint Size;
+    public nint Owner, Instance;
+    public uint Flags, CommonButtons;
+    [MarshalAs(UnmanagedType.LPWStr)] public string? Title;
+    public nint MainIcon;
+    [MarshalAs(UnmanagedType.LPWStr)] public string? Instruction, Content;
+    public uint ButtonCount;
+    public nint Buttons;
+    public int DefaultButton;
+    public uint RadioCount;
+    public nint Radios;
+    public int DefaultRadio;
+    [MarshalAs(UnmanagedType.LPWStr)] public string? Verification, Expanded, ExpandedControl, CollapsedControl;
+    public nint FooterIcon;
+    [MarshalAs(UnmanagedType.LPWStr)] public string? Footer;
+    [MarshalAs(UnmanagedType.FunctionPtr)] public TaskDialogCallback? Callback;
+    public nint CallbackData;
+    public uint Width;
+}
+
+[SupportedOSPlatform("windows10.0.19041")]
+internal sealed class NativeSetupDialogs : ISetupDialogs
+{
+    const string Caption = "YNX Browser VM · Windows QA5";
+    const int Continue = 200, Cancel = 2;
+    const uint AllowCancel = 0x0008, Timer = 0x0800, Marquee = 0x0400, NoDefaultRadio = 0x4000;
+    const uint ClickButton = 0x0400 + 102, ProgressMarquee = 0x0400 + 107, EnableButton = 0x0400 + 111;
+
+    [DllImport("comctl32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern int TaskDialogIndirect(ref NativeTaskConfig config, out int button, out int radio, out int verification);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern nint SendMessageW(nint window, uint message, nuint wparam, nint lparam);
+
+    sealed class Buttons : IDisposable
+    {
+        readonly List<nint> text = [];
+        public nint Pointer { get; }
+        public uint Count { get; }
+        public Buttons(IEnumerable<(int Id, string Text)> entries)
+        {
+            var values = entries.ToArray();
+            Count = checked((uint)values.Length);
+            if (Count == 0) return;
+            int size = Marshal.SizeOf<NativeTaskButton>();
+            Pointer = Marshal.AllocHGlobal(checked(size * values.Length));
+            try
+            {
+                for (int i = 0; i < values.Length; i++)
+                {
+                    nint value = Marshal.StringToHGlobalUni(values[i].Text);
+                    text.Add(value);
+                    Marshal.StructureToPtr(new NativeTaskButton { Id = values[i].Id, Text = value }, Pointer + i * size, false);
+                }
+            }
+            catch { Dispose(); throw; }
+        }
+        public void Dispose()
+        {
+            foreach (var item in text) Marshal.FreeHGlobal(item);
+            text.Clear();
+            Marshal.FreeHGlobal(Pointer);
+        }
+    }
+
+    static (int Button, int Radio) Dialog(string title, string content,
+        IEnumerable<(int Id, string Text)> buttons, IEnumerable<(int Id, string Text)>? radios = null,
+        bool cancellable = true, TaskDialogCallback? callback = null)
+    {
+        using var choices = new Buttons(buttons);
+        using var options = new Buttons(radios ?? []);
+        var config = new NativeTaskConfig {
+            Size = checked((uint)Marshal.SizeOf<NativeTaskConfig>()), Title = Caption,
+            Instruction = title, Content = content, ButtonCount = choices.Count, Buttons = choices.Pointer,
+            DefaultButton = cancellable ? Cancel : Continue, RadioCount = options.Count, Radios = options.Pointer,
+            Flags = (cancellable ? AllowCancel : 0) | (options.Count > 0 ? NoDefaultRadio : 0) |
+                    (callback != null ? Timer | Marquee : 0), Callback = callback, Width = 390
+        };
+        int result = TaskDialogIndirect(ref config, out int pressed, out int selected, out _);
+        GC.KeepAlive(callback);
+        Marshal.ThrowExceptionForHR(result);
+        return (pressed, selected);
+    }
+
+    public string? ChooseRelease(IReadOnlyList<SetupChoice> choices)
+    {
+        while (true)
+        {
+            var selected = Dialog("选择本次使用的系统版本",
+                "仅显示本启动器已审核的原版发行号。请明确选择，不会自动升级或换到其他版本。\n\n" +
+                "各版本共用当前用户原有资料盘；已有会话请先在虚拟机内正常关机。",
+                [(Continue, "继续"), (Cancel, "退出")],
+                choices.Select((item, index) => (1000 + index, item.Release +
+                    (item.Installed ? " · 已导入，启动时重新核验" : " · 尚未导入"))));
+            if (selected.Button != Continue) return null;
+            int index = selected.Radio - 1000;
+            if (index >= 0 && index < choices.Count) return choices[index].Release;
+            Notice("请选择完整发行号", "尚未选定版本，没有导入或启动任何系统。");
+        }
+    }
+
+    public string? ChooseArchive(GuestRelease pin) =>
+        Pick("选择 " + pin.Release + " 原始离线包（不要解压）", false, "原始离线包", "*.tar", pin.Name);
+
+    public bool ConfirmImport(GuestRelease pin, string path) => Dialog("导入 " + pin.Release + "？",
+        "原始文件：\n" + path + "\n\n预期整包 SHA-256：\n" + pin.ArchiveHash +
+        "\n\n将按长度、摘要和原清单核对，只导入该版本的系统盘、原记录与空模板；不覆盖现有系统或资料。" +
+        "\n原包即使属于另一已审核版本也会拒绝。完成导入后仍可取消启动。",
+        [(Continue, "核验并导入此版本"), (Cancel, "取消")]).Button == Continue;
+
+    public void Import(GuestRelease pin, Action install)
+    {
+        Task? worker = null;
+        TaskDialogCallback callback = (window, notification, wparam, _, _) =>
+        {
+            if (notification == 0) // TDN_CREATED: no disk work before a native dialog exists.
+            {
+                SendMessageW(window, EnableButton, Continue, 0);
+                SendMessageW(window, ProgressMarquee, 1, 0);
+                worker = Task.Run(install);
+            }
+            if (notification == 4 && worker?.IsCompleted == true) // TDN_TIMER
+            {
+                SendMessageW(window, EnableButton, Continue, 1);
+                SendMessageW(window, ClickButton, Continue, 0);
+            }
+            return notification == 2 && worker?.IsCompleted != true ? 1 : 0; // block premature close
+        };
+        try
+        {
+            Dialog("正在核验并导入 " + pin.Release,
+                "首次需要读取并复制原版系统，速度取决于本机磁盘。此动画不代表完成比例。\n\n" +
+                "请等待本步骤安全完成；不会覆盖已有资料，也不会在导入后自动启动。",
+                [(Continue, "请等待核验完成")], cancellable: false, callback: callback);
+        }
+        catch
+        {
+            // Never abandon a worker with private files open if native UI failed.
+            try { worker?.GetAwaiter().GetResult(); } catch { }
+            throw;
+        }
+        Guest.Require(worker != null, "The native import dialog did not start. Nothing was imported.");
+        worker!.GetAwaiter().GetResult();
+        Notice("已导入 " + pin.Release, "接下来可选择 QEMU。取消后仅退出启动器，已核验的系统与原资料会保留。");
+    }
+
+    public string? ChooseQemu() => Pick("选择已核实的 QEMU 程序目录", true, "", "", null);
+
+    public bool ConfirmStart(GuestRelease pin, string bin) => Dialog("打开 " + pin.Release + "？",
+        "本机 QEMU 目录：\n" + bin + "\n\n这是 ARM64 TCG 软件模拟，可能明显较慢，不会自动降级到其他执行方式。" +
+        "\n本程序不下载、安装或批准 QEMU；请先核实它及固件来源。所有原校验仍会执行。" +
+        "\n\n启动后请保留启动器控制台。在来宾按 Ctrl+Alt+0 选择关闭虚拟机，等待资料盘检查完成。" +
+        "\n来宾内的 Tor/Nym 仍须独立连接并通过验证，本机提示不代表隐私连接成功。",
+        [(Continue, "我同意慢速 TCG，打开此版本"), (Cancel, "取消")]).Button == Continue;
+
+    internal static void Notice(string title, string message) =>
+        Dialog(title, message, [(Cancel, "确定")]);
+
+    internal static bool Again(bool success, string message) => Dialog(
+        success ? "虚拟机会话已结束" : "本次操作未完成",
+        message + "\n\n已产生的导入或会话材料会保留；不会因退出或重试而删除、重建资料盘。只有再次明确选择和同意后才会启动。",
+        [(Continue, "返回版本选择"), (Cancel, "退出")]).Button == Continue;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct Filter
+    {
+        [MarshalAs(UnmanagedType.LPWStr)] public string Name;
+        [MarshalAs(UnmanagedType.LPWStr)] public string Pattern;
+    }
+    [ComImport, Guid("42f85136-db7e-439c-85f1-e4075d135fc8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IFileDialog
+    {
+        [PreserveSig] int Show(nint owner);
+        void SetFileTypes(uint count, [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] Filter[] filters);
+        void SetFileTypeIndex(uint index);
+        void GetFileTypeIndex(out uint index);
+        void Advise(nint events, out uint cookie);
+        void Unadvise(uint cookie);
+        void SetOptions(uint options);
+        void GetOptions(out uint options);
+        void SetDefaultFolder(IShellItem folder);
+        void SetFolder(IShellItem folder);
+        void GetFolder(out IShellItem folder);
+        void GetCurrentSelection(out IShellItem item);
+        void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name);
+        void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string name);
+        void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title);
+        void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+        void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+        void GetResult(out IShellItem item);
+    }
+    [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellItem
+    {
+        void BindToHandler(nint context, ref Guid handler, ref Guid iid, out nint result);
+        void GetParent(out IShellItem parent);
+        void GetDisplayName(uint kind, out nint text);
+    }
+
+    static string? Pick(string title, bool folder, string filterName, string pattern, string? suggested)
+    {
+        object? created = null;
+        IShellItem? item = null;
+        try
+        {
+            created = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("dc1c5a9c-e88a-4dde-a5a1-60f82a20aef7"), true)!);
+            var dialog = (IFileDialog)created!;
+            // Filesystem-only, existing paths, no cwd change, no link resolution or recent-file entry.
+            uint flags = 0x40 | 0x800 | 0x8 | 0x100000 | 0x02000000 | (folder ? 0x20u : 0x1000u);
+            dialog.SetOptions(flags);
+            dialog.SetTitle(title);
+            dialog.SetOkButtonLabel(folder ? "使用此 QEMU 目录" : "选择原包");
+            if (!folder)
+            {
+                dialog.SetFileTypes(1, [new Filter { Name = filterName, Pattern = pattern }]);
+                if (suggested != null) dialog.SetFileName(suggested);
+            }
+            int result = dialog.Show(0);
+            if (result == unchecked((int)0x800704c7)) return null;
+            Marshal.ThrowExceptionForHR(result);
+            dialog.GetResult(out item);
+            item.GetDisplayName(0x80058000, out nint path); // SIGDN_FILESYSPATH
+            try { return Marshal.PtrToStringUni(path) ?? throw new InvalidDataException("No local selection."); }
+            finally { Marshal.FreeCoTaskMem(path); }
+        }
+        finally
+        {
+            if (item != null) Marshal.FinalReleaseComObject(item);
+            if (created != null) Marshal.FinalReleaseComObject(created);
+        }
+    }
+}

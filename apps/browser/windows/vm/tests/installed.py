@@ -198,6 +198,71 @@ def desktop(exe, work, options):
           "First observed ms", receipt["frames"]["first-standard"]["firstObservedMs"])
 
 
+def installed_picker(exe, work):
+    """Disposable CI only. Exercise exactly the published EXE and cancel before selecting any file."""
+    import time
+    from ctypes import wintypes as w
+
+    kit.require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and
+                os.environ.get("YNX_WINDOWS_QA_DISPOSABLE") == "1", "Requires a disposable hosted desktop.")
+    u = ctypes.WinDLL("user32", use_last_error=True)
+    enum_proc = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    u.EnumWindows.argtypes = [enum_proc, w.LPARAM]
+    u.IsWindowVisible.argtypes = [w.HWND]
+    u.GetWindowThreadProcessId.argtypes = [w.HWND, ctypes.POINTER(w.DWORD)]
+    u.GetWindowTextW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
+    u.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+
+    def owns(hwnd):
+        pid = w.DWORD()
+        return (child.poll() is None and u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)) and
+                pid.value == child.pid and u.IsWindowVisible(hwnd))
+
+    def visible(label, diagnostic):
+        found = []
+
+        @enum_proc
+        def inspect(hwnd, unused):
+            if owns(hwnd):
+                title = ctypes.create_unicode_buffer(160)
+                if u.GetWindowTextW(hwnd, title, len(title)) and title.value == label:
+                    found.append(hwnd)
+            return True
+
+        end = time.monotonic() + 18
+        while child.poll() is None and time.monotonic() < end:
+            kit.require(u.EnumWindows(inspect, 0), "Cannot enumerate launcher windows.")
+            if found:
+                kit.require(len(found) == 1, "Ambiguous launcher dialog.")
+                return found[0]
+            time.sleep(.15)
+        raise ValueError("Missing installed " + diagnostic + " dialog.")
+
+    def post(window, message, parameter):
+        kit.require(owns(window) and u.PostMessageW(window, message, parameter, 0),
+                    "Lost the installed launcher dialog.")
+
+    # No global keystrokes, screenshot, shell, synthetic approval or storage import.
+    for args in ([], ["gui"]):
+        child = subprocess.Popen([str(exe), *args], cwd=work, stdin=subprocess.DEVNULL,
+                                 env=clean_env(work), creationflags=subprocess.CREATE_NO_WINDOW)
+        try:
+            picker = visible("YNX Browser VM · Windows QA5", "version")
+            if args:
+                post(picker, 0x400 + 110, 1002)  # TDM_CLICK_RADIO_BUTTON, release 81.20.1.1
+                post(picker, 0x400 + 102, 200)   # TDM_CLICK_BUTTON, Continue
+                chooser = visible("选择 81.20.1.1 原始离线包（不要解压）", "offline archive")
+                post(chooser, 0x10, 0)           # WM_CLOSE leaves file selection empty
+            else:
+                post(picker, 0x400 + 102, 2)     # Cancel from the double-click entry
+            kit.require(child.wait(timeout=10) == 0, "Launcher cancellation did not exit cleanly.")
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                child.wait(timeout=5)
+    print("PASS installed Windows QA5 version selection and archive picker cancellation. No guest started.")
+
+
 def valid_inputs(args):
     media = sum(p is not None for p in (args.record, args.image, args.template))
     firmware = sum(p is not None for p in (args.firmware_code, args.firmware_vars))
@@ -214,6 +279,7 @@ def main():
     parser.add_argument("--sha256", required=True, type=str.lower)
     parser.add_argument("--rid", required=True, choices=kit.MACHINE)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--dialogs", action="store_true")
     parser.add_argument("--desktop", action="store_true")
     parser.add_argument("--expect-guest")
     parser.add_argument("--allow-tcg", action="store_true")
@@ -228,6 +294,8 @@ def main():
     work = kit.fresh(args.output)
     exe = install(package, files, args.sha256, work / "YNX VM, 本机检查", args.rid)
     self_check(exe, work, args.rid, args.sha256, files)
+    if args.dialogs:
+        installed_picker(exe, work)
     if args.desktop:
         desktop(exe, work, args)
 

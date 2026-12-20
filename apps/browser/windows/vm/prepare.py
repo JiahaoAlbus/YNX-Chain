@@ -27,11 +27,11 @@ HERE = Path(__file__).resolve().parent
 SUPPLY_SHA = "3f0f8847ff7e9d1d6089db152aa8a7c7f1d1176cfdb3bd925fbee6beb643f8b0"
 NUGET_SHA = "b7cffc8d4d34db26dd1e3c81bf8ed211122df892b26542306e8506b9ea66df89"
 SDK = "8.0.428"
-VERSION = "0.4.3-windows-vm-qa4"
+VERSION = "0.4.3-windows-vm-qa5"
 MACHINE = {"win-x64": 0x8664, "win-arm64": 0xAA64}
 PROGRAM = ("YNXBrowser.VM.csproj", "vm.manifest", "GuestProcess.cs", "HeadlessProbe.cs", "HostPulse.cs",
            "DiskNames.cs", "DesktopProbe.cs", "OfflineMedia.cs", "Setup.cs", "GuestRelease.cs",
-           "Models.cs", "Program.cs", "Qemu.cs", "QemuSupply.cs", "RuntimeInputs.cs", "Storage.cs")
+           "Models.cs", "Program.cs", "SetupFlow.cs", "NativeSetupDialogs.cs", "Qemu.cs", "QemuSupply.cs", "RuntimeInputs.cs", "Storage.cs")
 EXTRAS = ("README.md", "SUPPLY.md", "supply.json")
 FLASH = 64 << 20
 

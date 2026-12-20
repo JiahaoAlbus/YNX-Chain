@@ -1,0 +1,95 @@
+using System.Runtime.InteropServices;
+using YNXBrowser.VM;
+
+static partial class Checks
+{
+    sealed class SetupDialogs : ISetupDialogs
+    {
+        internal string? Release = "81.20.1.1", Archive = @"D:\资料, 原包\81.20.1.1.tar", Qemu = @"C:\Program Files\QEMU, 本机";
+        internal bool ImportAccepted = true, StartAccepted = true;
+        internal int Archives, Imports, Folders, Consents;
+        internal IReadOnlyList<SetupChoice>? Choices;
+        public string? ChooseRelease(IReadOnlyList<SetupChoice> choices) { Choices = choices; return Release; }
+        public string? ChooseArchive(GuestRelease release) { Archives++; return Archive; }
+        public bool ConfirmImport(GuestRelease release, string archive) => ImportAccepted;
+        public void Import(GuestRelease release, Action install) { Imports++; install(); }
+        public string? ChooseQemu() { Folders++; return Qemu; }
+        public bool ConfirmStart(GuestRelease release, string qemu) { Consents++; return StartAccepted; }
+    }
+
+    static void SetupFlowChecks()
+    {
+        int before = assertions;
+        Assert(Marshal.SizeOf<NativeTaskConfig>() == 160 && Marshal.SizeOf<NativeTaskButton>() == 12 &&
+               Marshal.OffsetOf<NativeTaskConfig>(nameof(NativeTaskConfig.Callback)).ToInt32() == 140 &&
+               Marshal.OffsetOf<NativeTaskButton>(nameof(NativeTaskButton.Text)).ToInt32() == 4,
+               "official 64-bit TaskDialog packed ABI, no native call");
+        var latest = GuestRelease.Exact("81.20.1.1")!;
+        var installed = new HashSet<string>();
+        var ui = new SetupDialogs();
+        int imports = 0;
+        bool Present(GuestRelease pin) => installed.Contains(pin.Release);
+        void Install(string archive, GuestRelease expected)
+        {
+            Assert(archive == ui.Archive && expected == latest, "exact archive path and embedded selected pin reach original import adapter");
+            installed.Add(expected.Release);
+            imports++;
+        }
+        var phases = new List<string>();
+        var first = SetupFlow.Prepare(ui, Present, Install, phases.Add)!;
+        Assert(phases.SequenceEqual(new[] { "graphical version selection", "original archive selection",
+            "original archive import consent", "offline archive verification and import",
+            "local QEMU directory selection", "explicit TCG consent" }), "GUI reports the actual failing stage without recording paths");
+        Assert(first.Mode == Operation.Open && first.GuestVersion == latest.Release && first.Run &&
+               first.QemuRoot == ui.Qemu && first.Record == null && first.Bundle == null &&
+               ui.Imports == 1 && ui.Consents == 1 && imports == 1,
+               "first GUI intent imports once then uses normal explicit Open/TCG options without shell path changes");
+        Assert(ui.Choices!.Select(choice => choice.Release).SequenceEqual(GuestRelease.All.Select(pin => pin.Release)) &&
+               !ui.Choices!.Any(choice => choice.Installed), "only compiled approved exact releases enter chooser");
+        var again = SetupFlow.Prepare(ui, Present, Install)!;
+        Assert(again.GuestVersion == latest.Release && ui.Archives == 1 && ui.Imports == 1 &&
+               ui.Consents == 2 && ui.Choices!.Single(choice => choice.Release == latest.Release).Installed,
+               "existing media reused without reimport, fresh launch still requires consent");
+
+        foreach (string stage in new[] { "version", "archive", "import", "folder", "tcg" })
+        {
+            var stop = new SetupDialogs();
+            if (stage == "version") stop.Release = null;
+            if (stage == "archive") stop.Archive = null;
+            if (stage == "import") stop.ImportAccepted = false;
+            if (stage == "folder") stop.Qemu = null;
+            if (stage == "tcg") stop.StartAccepted = false;
+            int writes = 0;
+            var state = new HashSet<string>();
+            var result = SetupFlow.Prepare(stop, pin => state.Contains(pin.Release), (path, pin) => { writes++; state.Add(pin.Release); });
+            Assert(result == null, "explicit cancel at " + stage + " never yields a launch request");
+            Assert(writes == (stage is "folder" or "tcg" ? 1 : 0), "cancel preserves already authorized import only at " + stage);
+        }
+        foreach (string unknown in new[] { "", "81.19", "latest", "81.20.1.2", "../81.20.1.1" })
+        {
+            var bad = new SetupDialogs { Release = unknown };
+            Refuse<InvalidDataException>(() => SetupFlow.Prepare(bad, _ => false, (_, _) =>
+                throw new InvalidOperationException("unexpected write")), "GUI cannot add/shorten a release authority");
+            Assert(bad.Archives == 0 && bad.Folders == 0 && bad.Consents == 0, "unknown release stops before file selection or launch consent");
+        }
+        var old = new SetupDialogs { Release = "81.19.1.1" };
+        var chosen = SetupFlow.Prepare(old, _ => true, (_, _) => throw new Exception("no reimport"))!;
+        Assert(chosen.GuestVersion == "81.19.1.1" && old.Archives == 0 && old.Imports == 0,
+               "double click does not implicitly upgrade an explicitly selected old installed system");
+
+        var failed = new SetupDialogs();
+        Refuse<InvalidDataException>(() => SetupFlow.Prepare(failed, _ => false, (_, _) =>
+            throw new InvalidDataException("controlled import refusal")), "failed original validation propagates");
+        Assert(failed.Folders == 0 && failed.Consents == 0, "failed import cannot continue to QEMU selection or consent");
+        var unpublished = new SetupDialogs();
+        Refuse<InvalidDataException>(() => SetupFlow.Prepare(unpublished, _ => false, (_, _) => { }),
+                                      "successful UI return without published media is not an installation");
+        Assert(unpublished.Folders == 0, "unpublished media cannot start");
+        int selectedReads = 0;
+        bool published = false;
+        var raced = new SetupDialogs();
+        SetupFlow.Prepare(raced, pin => pin == latest && (++selectedReads == 1 || published), (_, _) => published = true);
+        Assert(raced.Imports == 1 && published, "the displayed installed label cannot bypass a fresh presence check");
+        Console.WriteLine($"PASS GUI preparation {assertions - before} assertions. Native dialogs=False. VM launched=False.");
+    }
+}

@@ -39,7 +39,7 @@ internal static class Setup
         return (release, Storage.Existing(target!));
     }
 
-    static bool Present(GuestRelease pin) =>
+    internal static bool Present(GuestRelease pin) =>
         Storage.Present(Path.Combine(LocalData, "YNXBrowserVM", pin.FolderName), true);
 
     internal static Options Installed(Options options, (GuestRelease Pin, string Folder)? isolated = null)
@@ -79,7 +79,7 @@ internal static class Setup
     internal static Options? Interactive()
     {
         RuntimeInputs.NativeArchitecture();
-        Console.WriteLine("YNX Browser VM · Windows QA4 · Debian ARM64");
+        Console.WriteLine("YNX Browser VM · Windows QA5 · Debian ARM64");
         if (RuntimeInformation.OSArchitecture == Architecture.Arm64)
             Console.WriteLine("Windows 11 ARM64 为实验性支持，需要原生 ARM64 工具。");
         Console.WriteLine("本窗口可安装本地离线包或启动虚拟机。输入 0 退出。");

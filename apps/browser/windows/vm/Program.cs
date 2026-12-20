@@ -9,8 +9,9 @@ namespace YNXBrowser.VM;
 internal static class Program
 {
     const string Help = """
-        YNX Browser VM · Windows QA4 · Debian ARM64
-        Double-click for interactive install and launch. No automatic downloads.
+        YNX Browser VM · Windows QA5 · Debian ARM64
+        Double-click or use gui for native file/folder dialogs. No automatic downloads.
+        gui
         self-check
         qemu-source
         verify-qemu --installer LOCAL_FILE
@@ -34,11 +35,11 @@ internal static class Program
         """;
     static string phase = "arguments";
 
+    [STAThread]
     static int Main(string[] args)
     {
         if (args is ["--help"]) { Console.WriteLine(Help); return 0; }
-        bool interactive = args.Length == 0 && !Console.IsInputRedirected &&
-                           !Console.IsOutputRedirected && !Console.IsErrorRedirected;
+        bool interactive = args.Length == 0 || args is ["gui"];
         try
         {
             bool self = args is ["self-check"];
@@ -63,12 +64,7 @@ internal static class Program
                 }
                 return 0;
             }
-            if (interactive)
-            {
-                phase = "interactive setup";
-                options = Setup.Interactive();
-                if (options == null) return 0;
-            }
+            if (interactive) return Graphical();
             return Execute(options!);
         }
         catch (Exception e)
@@ -91,6 +87,47 @@ internal static class Program
                 Console.ReadLine();
             }
             return phase == "arguments" ? 2 : 1;
+        }
+    }
+
+    [SupportedOSPlatform("windows10.0.19041")]
+    static int Graphical()
+    {
+        RuntimeInputs.NativeArchitecture();
+        var dialogs = new NativeSetupDialogs();
+        while (true)
+        {
+            bool success = false;
+            string message;
+            try
+            {
+                phase = "graphical version selection";
+                var selected = SetupFlow.Prepare(dialogs, Setup.Present, (path, expected) =>
+                {
+                    Setup.Install(path, expected: expected);
+                }, step => phase = step);
+                if (selected == null) return 0;
+                Console.WriteLine("已明确同意本次 TCG 启动。请保留本启动器窗口，按来宾 Ctrl+Alt+0 正常关机。");
+                Execute(selected);
+                success = true;
+                message = "虚拟机已退出，资料盘完整性检查通过。";
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine($"YNX VM stopped during {phase}. {error.GetType().Name}");
+                string detail = error switch
+                {
+                    InvalidDataException or TimeoutException => error.Message,
+                    UnauthorizedAccessException => "请使用未提权的普通 Windows 用户，核对本机目录权限，不要改用管理员启动。",
+                    Win32Exception native => "Windows 错误 " + native.NativeErrorCode,
+                    COMException native => "Windows 界面对话框错误 0x" + native.HResult.ToString("X8"),
+                    IOException => "本地文件、磁盘或会话不可用。请保留现场，确认旧会话已正常退出。",
+                    _ => error.GetType().Name
+                };
+                message = "阶段：" + phase + "\n" + detail +
+                    "\n\n未自动重试或切换版本。固件配对、QEMU 来源及会话恢复说明见随包 SUPPLY.md / README.md。";
+            }
+            if (!NativeSetupDialogs.Again(success, message)) return success ? 0 : 1;
         }
     }
 

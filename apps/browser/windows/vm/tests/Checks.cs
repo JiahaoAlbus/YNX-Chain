@@ -247,6 +247,7 @@ static partial class Checks
         string output = Directory.CreateDirectory(files[0]).FullName;
         var pin = Inputs(files.Length >= 2 ? files[1] : null);
         ReleaseChecks();
+        SetupFlowChecks();
         OfflineChecks(files.Length == 3 ? files[2] : null, pin);
         StorageAndArguments(output);
         ProbeChecks();

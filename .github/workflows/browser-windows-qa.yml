@@ -63,6 +63,8 @@ jobs:
         timeout-minutes: 3
         env:
           TARGET_RID: ${{ matrix.rid }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          YNX_WINDOWS_QA_DISPOSABLE: '1'
           DOTNET_CLI_TELEMETRY_OPTOUT: '1'
           DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: '1'
         run: |
@@ -83,13 +85,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows VM launcher-only package failed' }
           $kit = Join-Path $stage 'launcher/kit'
           $digest = (Get-Content "$kit/PACKAGE.json" -Raw | ConvertFrom-Json).sha256
-          python -I -B "$vm/tests/installed.py" --kit $kit --sha256 $digest --rid $env:TARGET_RID --output "$stage/installed"
+          python -I -B "$vm/tests/installed.py" --dialogs --kit $kit --sha256 $digest --rid $env:TARGET_RID --output "$stage/installed"
           if ($LASTEXITCODE -ne 0) { throw 'Installed VM ZIP, native observation or media refusal failed' }
           # Only validated, redistributable launcher files belong in this QA artifact.
           # Do not export guest storage, telemetry, snapshots, host firmware or logs.
           $output = Join-Path $root 'vm-launcher'
           New-Item -ItemType Directory -Path $output | Out-Null
-          $archive = Get-Item -LiteralPath (Join-Path $kit "YNX-Browser-VM-0.4.3-windows-vm-qa4-$($env:TARGET_RID).zip")
+          $archive = Get-Item -LiteralPath (Join-Path $kit "YNX-Browser-VM-0.4.3-windows-vm-qa5-$($env:TARGET_RID).zip")
           if ((Get-FileHash $archive.FullName -Algorithm SHA256).Hash -ne $digest) { throw 'VM package changed after verification' }
           Copy-Item -LiteralPath $archive.FullName -Destination $output
           Copy-Item -LiteralPath "$kit/PACKAGE.json" -Destination $output

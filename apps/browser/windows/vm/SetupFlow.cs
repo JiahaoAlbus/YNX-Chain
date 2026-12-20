@@ -1,0 +1,48 @@
+namespace YNXBrowser.VM;
+
+internal sealed record SetupChoice(string Release, bool Installed);
+
+// Dialogs collect intent only. The compiled catalog and original install/open
+// operations remain the authority; no path or UI label can approve a release.
+internal interface ISetupDialogs
+{
+    string? ChooseRelease(IReadOnlyList<SetupChoice> choices);
+    string? ChooseArchive(GuestRelease release);
+    bool ConfirmImport(GuestRelease release, string archive);
+    void Import(GuestRelease release, Action install);
+    string? ChooseQemu();
+    bool ConfirmStart(GuestRelease release, string qemu);
+}
+
+internal static class SetupFlow
+{
+    internal static Options? Prepare(ISetupDialogs ui, Func<GuestRelease, bool> present,
+                                     Action<string, GuestRelease> install, Action<string>? phase = null)
+    {
+        phase?.Invoke("graphical version selection");
+        var choices = GuestRelease.All.Select(pin => new SetupChoice(pin.Release, present(pin))).ToArray();
+        string? requested = ui.ChooseRelease(choices);
+        if (requested == null) return null;
+        var selected = GuestRelease.Exact(requested)
+            ?? throw new InvalidDataException("Choose an approved full release number.");
+        // Recheck after selection; a displayed status is never installation authority.
+        if (!present(selected))
+        {
+            phase?.Invoke("original archive selection");
+            string? archive = ui.ChooseArchive(selected);
+            if (archive == null) return null;
+            phase?.Invoke("original archive import consent");
+            if (!ui.ConfirmImport(selected, archive)) return null;
+            phase?.Invoke("offline archive verification and import");
+            ui.Import(selected, () => install(archive, selected));
+            Guest.Require(present(selected), "Import did not publish the selected media. Nothing was started.");
+        }
+        phase?.Invoke("local QEMU directory selection");
+        string? bin = ui.ChooseQemu();
+        if (bin == null) return null;
+        phase?.Invoke("explicit TCG consent");
+        if (!ui.ConfirmStart(selected, bin)) return null;
+        // Same parser and exact release selection as the audited CLI. No shell.
+        return Options.Parse(["open", "--guest", selected.Release, "--qemu-dir", bin, "--allow-tcg"]);
+    }
+}
