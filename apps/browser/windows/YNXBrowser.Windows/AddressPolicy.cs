@@ -80,7 +80,7 @@ internal sealed record SearchChoice(string Engine, string Template)
 internal static class AddressPolicy
 {
     internal const string Blank = "about:blank";
-    internal const string OnionWarning = "Onion addresses require an approved Tor session. Nothing was sent to a search engine.";
+    internal const string OnionWarning = "此原生窗口不打开 .onion，也未发送至搜索引擎。请使用独立虚拟机中的 Tor 并等待实际验证；Ctrl+Shift+P 查看说明。";
 
     internal static bool HasOnion(string text)
     {

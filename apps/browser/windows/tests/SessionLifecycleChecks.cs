@@ -100,6 +100,50 @@ static class Checks
     {
         root = Path.GetFullPath(Environment.GetCommandLineArgs()[1]);
         Directory.CreateDirectory(root);
+        await Case("qa9-vm-guide-never-sends-the-active-query-or-launches-a-page", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            Assert(w.TestHasVmGuide, "VM entry guidance is absent");
+            w.TestHomeDraft("QA 私人草稿 不可传送");
+            var core = w.TestCore(0);
+            int controllers = TestHost.ControllerCalls, navigations = TestHost.NavigatedUrls.Count;
+            w.TestVmGuide();
+            string text = System.Windows.MessageBox.LastText;
+            Assert(text.Contains("0.4.3-windows-vm-qa6-win-x64.zip") &&
+                text.Contains("0.4.3-windows-vm-qa6-win-arm64.zip") &&
+                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa6") &&
+                text.Contains("81.21.1.1") && text.Contains("81.20.1.1") && text.Contains("不会启动虚拟机") &&
+                text.Contains("不能单独证明发布者身份") && !text.Contains(w.TestHomeText),
+                "guide misrepresents identity/launch authority or includes the active query");
+            Assert(TestHost.ControllerCalls == controllers && TestHost.NavigatedUrls.Count == navigations &&
+                w.TestCore(0) == core && w.TestHomeText == "QA 私人草稿 不可传送" && !File.Exists(file),
+                "guide changed the current controller, query, navigation or ordinary recovery");
+            w.TestClose();
+        });
+        await Case("qa9-vm-guide-shortcut-keeps-private-context-local", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank, true);
+            Assert(w.TestHasVmGuide, "VM entry guidance is absent");
+            w.TestHomeDraft("无痕资料 不可传送");
+            Assert(w.TestVmGuideKey() && System.Windows.MessageBox.LastTitle == "Tor / Nym 独立虚拟机说明",
+                "Ctrl+Shift+P did not open the same read-only guide");
+            Assert(w.TestCore(0).Profile.IsInPrivateModeEnabled && w.TestHomeText == "无痕资料 不可传送" &&
+                w.TestPrivateCount == 1 && TestHost.NavigatedUrls.Count == 0 && !File.Exists(file) &&
+                !System.Windows.MessageBox.LastText.Contains(w.TestHomeText), "guide exposed or changed private context");
+            w.TestClose();
+        });
+        await Case("qa9-vm-guide-is-inert-after-window-retirement", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            Assert(w.TestHasVmGuide, "VM entry guidance is absent");
+            w.TestClose();
+            int calls = System.Windows.MessageBox.Calls;
+            w.TestVmGuide();
+            Assert(System.Windows.MessageBox.Calls == calls, "retired window opened a late modal guide");
+        });
         await Case("qa8-inline-close-keeps-background-selection-draft-and-controller", async file =>
         {
             var w = new MainWindow(file);
@@ -273,7 +317,7 @@ static class Checks
             Assert(w.TestHasHome, "native home unavailable");
             w.TestHomeDraft("secret-check.onion");
             await w.TestHomeSubmit();
-            Assert(TestHost.NavigatedUrls.Count == 0 && w.TestStatus.Contains("Nothing was sent") &&
+            Assert(TestHost.NavigatedUrls.Count == 0 && w.TestStatus.Contains("未发送至搜索引擎") &&
                 w.TestHomeText == "secret-check.onion", "home sent an onion address to a search engine");
             await w.TestOpen(AddressPolicy.Blank, true);
             w.TestModeInformation();
@@ -296,7 +340,7 @@ static class Checks
             {
                 w.TestDraft("中文浏览");
                 await w.TestSubmit();
-                Assert(w.TestCount == 1 && w.TestIdentity.StartsWith("Standard · "),
+                Assert(w.TestCount == 1 && w.TestIdentity.StartsWith("普通网络 · "),
                     "the first Enter was declined because the previous session was still being read");
                 await Wait(() => TestHost.NavigatedUrls.Count == 1);
                 await w.TestWrites();
@@ -356,7 +400,7 @@ static class Checks
                 Assert(TestHost.NavigatedUrls.Count == 0 && !File.Exists(Path.Combine(Path.GetDirectoryName(file)!, "history.jsonl")),
                     "cancelled early request or an old tab issued a request");
                 if (cause == "edit") Assert(w.TestAddressText == "修改后的草稿", "late input erased the draft");
-                if (cause == "private") Assert(w.TestIdentity.StartsWith("InPrivate"), "reading the file switched away from InPrivate");
+                if (cause == "private") Assert(w.TestIdentity.StartsWith("本机无痕（普通网络）"), "reading the file switched away from InPrivate");
                 if (cause != "exit") w.TestClose();
                 Assert(cause == "clear" ? !File.Exists(file) : Urls(file).SequenceEqual(new[] { "https://qa.invalid/retained" }),
                     "cancelled early entry damaged previous records");
@@ -375,13 +419,13 @@ static class Checks
             await Wait(() => TestHost.ControllerCalls == 1);
             w.TestDraft("pending private draft");
             await w.TestSubmit();
-            Assert(w.TestCount == 0 && TestHost.NavigatedUrls.Count == 0 && w.TestStatus.Contains("verified"),
+            Assert(w.TestCount == 0 && TestHost.NavigatedUrls.Count == 0 && w.TestStatus.Contains("验证"),
                 "unconfirmed private input created an ordinary tab");
             engine.SetResult();
             await opening;
             recovery.SetResult();
             await reading;
-            Assert(w.TestIdentity.StartsWith("InPrivate") && w.TestAddressText == "pending private draft" &&
+            Assert(w.TestIdentity.StartsWith("本机无痕（普通网络）") && w.TestAddressText == "pending private draft" &&
                 TestHost.NavigatedUrls.Count == 0, "late startup replayed or erased ambiguous input");
             w.TestClose();
             Assert(Urls(file).SequenceEqual(new[] { "https://qa.invalid/saved" }) &&
@@ -416,7 +460,7 @@ static class Checks
                     Assert(w.TestAddressText == "", "a failed private draft was visible in Standard");
                     await w.TestOpen(AddressPolicy.Blank, true);
                 }
-                Assert(w.TestAddressText == "private input" && w.TestIdentity.StartsWith("InPrivate") &&
+                Assert(w.TestAddressText == "private input" && w.TestIdentity.StartsWith("本机无痕（普通网络）") &&
                     TestHost.NavigatedUrls.Count == 0, "private draft lost or sent on late initialization");
                 w.TestClose();
                 Assert(Urls(file).SequenceEqual(new[] { "https://qa.invalid/ordinary" }) &&
@@ -479,7 +523,7 @@ static class Checks
                 if (action == "private")
                 {
                     await w.TestOpenPicker();
-                    Assert(w.TestIdentity.StartsWith("InPrivate") && w.TestUnassigned() == null &&
+                    Assert(w.TestIdentity.StartsWith("本机无痕（普通网络）") && w.TestUnassigned() == null &&
                         TestHost.ControllerCalls == 3, "private picker prepared a Standard controller");
                 }
                 Assert(w.TestUnassigned() == null && w.ViewHost.Children.Count == w.TestViewCount, "unowned controller leaked");
@@ -524,7 +568,7 @@ static class Checks
             await w.TestCloseTab();
             w.TestDraft("仍可编辑");
             Assert(!gate.Task.IsCompleted && !w.TestWrites().IsCompleted && w.TestSelected == 0 &&
-                w.TestAddressText == "仍可编辑" && w.TestIdentity == "Standard · qa.invalid",
+                w.TestAddressText == "仍可编辑" && w.TestIdentity == "普通网络 · qa.invalid",
                 "tab close stalled behind an earlier recovery write");
             gate.SetResult();
             await w.TestWrites();
@@ -562,7 +606,7 @@ static class Checks
                     views[1 - selected].Visibility == System.Windows.Visibility.Collapsed,
                     "inactive controller remained in the layout pass");
                 Assert(w.TestAddressText == (selected == 0 ? "ordinary draft" : "private draft") &&
-                    w.TestIdentity == (selected == 0 ? "Standard · qa.invalid" : "InPrivate · qa.invalid"),
+                    w.TestIdentity == (selected == 0 ? "普通网络 · qa.invalid" : "本机无痕（普通网络） · qa.invalid"),
                     "switch copied a draft or profile identity");
             }
             Assert(ReferenceEquals(w.TestCore(0), ordinary) && ReferenceEquals(w.TestCore(1), hidden) &&
@@ -580,12 +624,12 @@ static class Checks
             int touched = w.Identity.Writes;
             w.TestDraft("中文草稿");
             core.Complete(core.Latest);
-            Assert(touched == w.Identity.Writes && w.TestIdentity == "Standard · fresh.invalid" &&
+            Assert(touched == w.Identity.Writes && w.TestIdentity == "普通网络 · fresh.invalid" &&
                 w.TestAddressText == "中文草稿", "same live source republished the identity on completion");
             core.NavigateFromPage("https://fresh.invalid/next", true);
             core.CurrentUri = new Uri("https://other.invalid/final");
             core.Complete(core.Latest);
-            Assert(w.TestIdentity == "Standard · other.invalid" && w.TestAddressText == "中文草稿",
+            Assert(w.TestIdentity == "普通网络 · other.invalid" && w.TestAddressText == "中文草稿",
                 "changed completion failed to refresh identity or lost a draft");
             core.NavigateFromPage("https://other.invalid/intermediate", true);
             core.CurrentUri = new Uri("https://blocked.onion/");
@@ -643,7 +687,7 @@ static class Checks
             var w = new MainWindow(file);
             var startup = w.TestRestore();
             await Wait(() => TestHost.EnvironmentCalls == 1);
-            Assert(w.TestCount == 1 && w.TestSelected == 0 && w.TestIdentity == "Standard · New tab" &&
+            Assert(w.TestCount == 1 && w.TestSelected == 0 && w.TestIdentity == "普通网络 · 新标签页" &&
                 w.TestEngine == "Bing" && TestHost.ControllerCalls == 0, "cold local tab waited for engine");
             w.TestDraft("我的初稿");
             await w.TestSubmit();
@@ -673,7 +717,7 @@ static class Checks
                 await Wait(() => TestHost.ControllerCalls == 1);
                 w.TestDraft("never send");
                 await w.TestSubmit();
-                Assert(w.TestStatus.Contains("Stop"), "no visible cancellation affordance");
+                Assert(w.TestStatus.Contains("停止"), "no visible cancellation affordance");
                 switch (action)
                 {
                     case "edit": w.TestDraft("revised draft"); break;
@@ -699,10 +743,10 @@ static class Checks
                 if (action == "exit") return;
                 if (action == "edit") Assert(w.TestAddressText == "revised draft", "controller replaced an edit");
                 if (action == "switch")
-                    Assert(w.TestSelected == 1 && w.TestIdentity.StartsWith("InPrivate") &&
+                    Assert(w.TestSelected == 1 && w.TestIdentity.StartsWith("本机无痕（普通网络）") &&
                         w.TestAddressText == "private draft", "late ordinary attachment stole private focus");
                 if (action == "onion")
-                    Assert(w.TestStatus.Contains("Nothing was sent"), "late controller hid onion warning");
+                    Assert(w.TestStatus.Contains("未发送至搜索引擎"), "late controller hid onion warning");
                 if (action == "clear")
                 {
                     await w.TestClear();
@@ -839,7 +883,7 @@ static class Checks
             w.TestDraft("private input");
             gate.SetResult();
             await Wait(() => request.Completed == 1);
-            Assert(w.TestSelected == 1 && w.TestIdentity.StartsWith("InPrivate") && w.TestAddressText == "private input" &&
+            Assert(w.TestSelected == 1 && w.TestIdentity.StartsWith("本机无痕（普通网络）") && w.TestAddressText == "private input" &&
                 ReferenceEquals(request.NewWindow, w.TestCore(2)) && !w.TestCore(2).Profile.IsInPrivateModeEnabled,
                 "late popup crossed the active context");
             w.TestClose();
@@ -967,7 +1011,7 @@ static class Checks
                 var w = new MainWindow(file);
                 var restoring = w.TestRestore();
                 await Wait(() => TestHost.EnvironmentCalls == 1);
-                Assert(w.TestAddressText == saved[0] && w.TestIdentity == "Standard · Saved tab" &&
+                Assert(w.TestAddressText == saved[0] && w.TestIdentity == "普通网络 · 已保存的地址" &&
                     TestHost.NavigatedUrls.Count == 0 && TestHost.ControllerCalls == 0,
                     "saved address was shown as a live page or waited for the runtime");
                 Task? switched = null;
@@ -998,7 +1042,7 @@ static class Checks
                 }
                 else Assert(TestHost.NavigatedUrls.Count == 0, "stale startup address escaped");
                 if (action == "draft") Assert(w.TestAddressText == "未发送的草稿", "overwrote draft");
-                if (action == "reject-onion") Assert(w.TestStatus.Contains("Nothing was sent"), "lost policy warning");
+                if (action == "reject-onion") Assert(w.TestStatus.Contains("未发送至搜索引擎"), "lost policy warning");
                 if (action == "clear")
                 {
                     Assert(w.TestCount == 1 && w.TestTitle(0) == "新标签页" && w.TestAddressText == "",
@@ -1020,7 +1064,7 @@ static class Checks
                 "background restore loaded an ordinary site under InPrivate");
             await w.TestClear();
             Assert(w.TestStatus.Contains("some website data could not") && w.TestCount == 1 &&
-                w.TestAddressText == "private draft" && w.TestIdentity.StartsWith("InPrivate"),
+                w.TestAddressText == "private draft" && w.TestIdentity.StartsWith("本机无痕（普通网络）"),
                 "clear claimed a missing ordinary profile or changed private input");
             w.TestClose();
             Assert(!File.Exists(file) && TestHost.NavigatedUrls.Count == 0, "clear restored retired ordinary data");
@@ -1242,7 +1286,7 @@ static class Checks
         {
             var w = new MainWindow(file);
             await w.TestRestore();
-            Assert(w.TestCount == 1 && w.TestAddressText == "" && w.TestIdentity == "Standard · New tab", "first start is not local");
+            Assert(w.TestCount == 1 && w.TestAddressText == "" && w.TestIdentity == "普通网络 · 新标签页", "first start is not local");
             await w.TestOpen(AddressPolicy.Blank);
             Assert(TestHost.EnvironmentCalls == 1 && TestHost.ControllerCalls == 2, "ordinary tabs did not share one environment");
             Assert(ReferenceEquals(w.TestCore(0).Environment, w.TestCore(1).Environment), "ordinary environments diverged");
@@ -1389,7 +1433,7 @@ static class Checks
             background.Popup("https://qa.invalid/child");
             await Wait(() => w.TestCount == 3);
             Assert(w.TestPrivateCount == 2 && w.TestCore(2).Profile.IsInPrivateModeEnabled, "popup learned privacy from the active tab");
-            Assert(w.TestSelected == 1 && w.TestIdentity.StartsWith("Standard"), "background private popup stole address focus");
+            Assert(w.TestSelected == 1 && w.TestIdentity.StartsWith("普通网络"), "background private popup stole address focus");
             w.TestShow(2);
             var permission = w.TestCore(2).AskPermission();
             Assert(!permission.Completed, "permission review re-entered the callback");
@@ -1431,7 +1475,7 @@ static class Checks
             w.TestDraft("secret draft");
             gate.SetResult();
             await pending;
-            Assert(w.TestCount == 3 && w.TestSelected == 2 && w.TestIdentity.StartsWith("InPrivate") &&
+            Assert(w.TestCount == 3 && w.TestSelected == 2 && w.TestIdentity.StartsWith("本机无痕（普通网络）") &&
                    w.TestAddressText == "secret draft" && TestHost.NavigatedUrls.SequenceEqual(new[] { "https://qa.invalid/a" }),
                    "late restoration moved input or sent a background request");
             w.TestClose();

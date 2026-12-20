@@ -39,7 +39,7 @@ static partial class Checks
         {
             using var record = File.OpenRead(receipt);
             pin = Guest.AuthenticateRecord(record);
-            Assert(Guest.Hash(record) == pin.BuildHash, "matching original sealed Mac Build.json only");
+            Assert(Guest.Hash(record) == pin.BuildHash, "matching original publisher receipt only");
         }
         string release = JsonSerializer.Serialize(new {
             schema = "ynx-linux-host-v1", guest = pin.Version, guestArchitecture = "aarch64", profileSchema = 1,
@@ -85,6 +85,14 @@ static partial class Checks
             Guest.ValidateInfo(doc.RootElement, true);
         }
         CheckInfo(info);
+        var latest = GuestRelease.Named("81.21.1.1");
+        using var sealedInfo = JsonDocument.Parse(info);
+        string reconstructed = JsonSerializer.Serialize(new {
+            imageSHA256 = latest.Image, debSHA256 = latest.Deb, info = sealedInfo.RootElement
+        });
+        Assert(Guest.ValidateReceipt(Bytes(reconstructed)) == latest, "well-formed seal identifies candidate");
+        Refuse<InvalidDataException>(() => Guest.AuthenticateRecord(Bytes(reconstructed)),
+                                     "copied hashes without the exact receipt do not authenticate a new seal");
         Refuse<InvalidDataException>(() => CheckInfo(info.Replace("false", "true")), "dirty disk");
         foreach (string key in new[] { "backing-filename", "data-file" })
             Refuse<InvalidDataException>(() => CheckInfo("{\"" + key + "\":\"ref\"," + info[1..]), "external reference");

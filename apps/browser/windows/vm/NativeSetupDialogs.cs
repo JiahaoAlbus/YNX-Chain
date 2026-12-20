@@ -36,7 +36,7 @@ internal struct NativeTaskConfig
 [SupportedOSPlatform("windows10.0.19041")]
 internal sealed class NativeSetupDialogs : ISetupDialogs
 {
-    const string Caption = "YNX Browser VM · Windows QA5";
+    const string Caption = "YNX Browser VM · Windows QA6";
     const int Continue = 200, Cancel = 2;
     const uint AllowCancel = 0x0008, Timer = 0x0800, Marquee = 0x0400, NoDefaultRadio = 0x4000;
     const uint ClickButton = 0x0400 + 102, ProgressMarquee = 0x0400 + 107, EnableButton = 0x0400 + 111;

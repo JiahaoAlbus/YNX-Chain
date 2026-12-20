@@ -27,8 +27,10 @@ namespace System.Windows
     {
         public static MessageBoxResult Next = MessageBoxResult.Yes;
         public static string LastText = "", LastTitle = "";
+        public static int Calls;
         public static MessageBoxResult Show(string text, string title, MessageBoxButton buttons = MessageBoxButton.OK)
         {
+            Calls++;
             LastText = text;
             LastTitle = title;
             return Next;
@@ -47,7 +49,7 @@ namespace System.Windows.Input
 {
     public enum Key
     {
-        Enter, L, T, N, W
+        Enter, L, T, N, W, P
     }
     [Flags]
     public enum ModifierKeys

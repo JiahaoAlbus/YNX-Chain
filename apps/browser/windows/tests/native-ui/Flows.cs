@@ -70,7 +70,7 @@ sealed partial class Probe
         bool parsed = Uri.TryCreate(Address(), UriKind.Absolute, out var url);
         bool host = parsed && IsBingHost(url!);
         bool query = host && BingQuery(url!);
-        bool match = query && Label("Identity").Equals("Standard · " + url!.IdnHost, StringComparison.OrdinalIgnoreCase);
+        bool match = query && Label("Identity").Equals("普通网络 · " + url!.IdnHost, StringComparison.OrdinalIgnoreCase);
         Metric("bingAddress", match ? "matchingQueryAndIdentity" : query ? "identityPending" :
                host ? "bingOtherPathOrQuery" : parsed ? "otherSite" : "notYetUrl");
         if (host && (url!.AbsolutePath.Contains("/challenge", StringComparison.OrdinalIgnoreCase) ||
@@ -479,7 +479,7 @@ sealed partial class Probe
         Wait(() =>
         {
             string address = Address();
-            bool expected = ExactIana(address) && Label("Identity") == "Standard · www.iana.org";
+            bool expected = ExactIana(address) && Label("Identity") == "普通网络 · www.iana.org";
             Metric(metric + "Address", expected ? "iana" :
                 Uri.TryCreate(address, UriKind.Absolute, out var site) && IsBingHost(site) ? "bing" : "pendingOrUnexpected");
             bool clicked = metric == "resultLanding";
@@ -490,12 +490,12 @@ sealed partial class Probe
                 Metric("resultLandingLast", kind);
                 if (kind == "verification") throw new Rejected("SiteVerificationOrRefusal");
                 string status = Label("Security");
-                Metric("resultLandingState", status.StartsWith("Loading", StringComparison.Ordinal) ? "loading" :
+                Metric("resultLandingState", status.StartsWith("正在加载", StringComparison.Ordinal) ? "loading" :
                     status.StartsWith("HTTPS", StringComparison.Ordinal) ? "https" :
                     status.Contains("popup", StringComparison.OrdinalIgnoreCase) ? "popupFailure" :
                     status.Contains("could not finish", StringComparison.Ordinal) ? "windowFailure" :
-                    status.StartsWith("Navigation did not", StringComparison.Ordinal) ? "navigationFailure" :
-                    status.StartsWith("WebView2 stopped", StringComparison.Ordinal) ? "engineStopped" : "other");
+                    status.StartsWith("导航未完成", StringComparison.Ordinal) ? "navigationFailure" :
+                    status.StartsWith("网页组件已停止", StringComparison.Ordinal) ? "engineStopped" : "other");
             }
             var documents = clicked ? Content(Root()) : Documents();
             Metric(metric + "DocumentCount", documents.Length);
@@ -537,19 +537,19 @@ sealed partial class Probe
         // new-window result. This avoids automatically replaying Bing on restart.
         for (int i = 0; i < 4; i++)
         {
-            if (Label("Identity") == "Standard · New tab" && Address() == "") return;
+            if (Label("Identity") == "普通网络 · 新标签页" && Address() == "") return;
             string previous = Address();
             Click("CloseTab");
-            Wait(() => Address() != previous || Label("Identity") == "Standard · New tab", "SearchTabDidNotClose", 5000);
+            Wait(() => Address() != previous || Label("Identity") == "普通网络 · 新标签页", "SearchTabDidNotClose", 5000);
             if (Address() == "")
-                Wait(() => Label("Identity").StartsWith("Standard · ", StringComparison.Ordinal), "LocalTabNotReady", 6000);
+                Wait(() => Label("Identity").StartsWith("普通网络 · ", StringComparison.Ordinal), "LocalTabNotReady", 6000);
         }
         throw new Rejected("CouldNotRetireSearchTabs");
     }
 
     void Direct()
     {
-        Require(Label("Identity").StartsWith("Standard · ", StringComparison.Ordinal), "NotStandard");
+        Require(Label("Identity").StartsWith("普通网络 · ", StringComparison.Ordinal), "NotStandard");
         long submitted = Submit(Iana);
         WaitForIana("direct", submitted);
     }
@@ -557,7 +557,7 @@ sealed partial class Probe
     void NewBlank()
     {
         Click("NewTab");
-        Wait(() => Label("Identity") == "Standard · New tab" && Address() == "" && Selected("Tabs") == "新标签页", "NewTabNotReady", 10000);
+        Wait(() => Label("Identity") == "普通网络 · 新标签页" && Address() == "" && Selected("Tabs") == "新标签页", "NewTabNotReady", 10000);
         Require(!Field("TabStrip").Current.IsOffscreen &&
             Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == "", "NativeHomeOrTabStripUnavailable");
     }
@@ -653,7 +653,7 @@ sealed partial class Probe
                 .Single().Current.AutomationId == selectedId && Address() == localDraft &&
             Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == localDraft,
             "BackgroundCloseChangedSelectedTabOrDraft", 4000);
-        Require(Label("Identity") == "Standard · New tab", "BackgroundCloseChangedLocalIdentity");
+        Require(Label("Identity") == "普通网络 · 新标签页", "BackgroundCloseChangedLocalIdentity");
         address.SetValue("");
         Wait(() => Address() == "" && Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == "",
             "LocalPreviewDraftDidNotClear", 4000);
@@ -661,6 +661,21 @@ sealed partial class Probe
         Metric("tabCountOwnerPeerVerified", true);
         Metric("selectedCloseWithinTab", true);
         Metric("backgroundClosePreservedLocalDraft", true);
+    }
+
+    void VmEntryGuide()
+    {
+        string address = Address(), identity = Label("Identity"), tab = Selected("Tabs");
+        var menu = Field("MoreMenu");
+        Pattern<ExpandCollapsePattern>(menu, ExpandCollapsePattern.Pattern).Expand();
+        var entry = Field("VmGuide");
+        Require(entry.Current.ControlType == ControlType.MenuItem && entry.Current.IsEnabled && !entry.Current.IsOffscreen,
+            "VmGuideMenuUnavailable");
+        Pattern<InvokePattern>(entry, InvokePattern.Pattern).Invoke();
+        AcknowledgeVmGuide();
+        Require(Address() == address && Label("Identity") == identity && Selected("Tabs") == tab,
+            "VmGuideChangedCurrentPageOrMode");
+        Metric("nativeVmGuideReadOnly", true);
     }
 
     void Download()
@@ -713,7 +728,7 @@ sealed partial class Probe
             Pattern<SelectionItemPattern>(item!, SelectionItemPattern.Pattern).Select();
         }
         finally { if (dropdown.Current.ExpandCollapseState == ExpandCollapseState.Expanded) dropdown.Collapse(); }
-        Wait(() => Label("Identity") == (privacy ? "InPrivate · New tab" : "Standard · New tab"),
+        Wait(() => Label("Identity") == (privacy ? "本机无痕（普通网络） · 新标签页" : "普通网络 · 新标签页"),
             "TabSwitchFailed", 4000);
     }
 
@@ -721,7 +736,7 @@ sealed partial class Probe
     {
         NewBlank();
         Click("NewPrivate");
-        Wait(() => Label("Identity") == "InPrivate · New tab" && Address() == "", "InPrivateUnavailable", 12000);
+        Wait(() => Label("Identity") == "本机无痕（普通网络） · 新标签页" && Address() == "", "InPrivateUnavailable", 12000);
         Pattern<ValuePattern>(Field("Address"), ValuePattern.Pattern).SetValue(Draft);
         Wait(() => Address() == Draft, "CouldNotEnterDraft", 2000);
         Switch(false);
@@ -729,16 +744,16 @@ sealed partial class Probe
         Switch(true);
         Require(Address() == Draft, "DraftLostOnTabSwitch");
         Click("CloseTab");
-        Wait(() => Label("Identity") == "Standard · New tab" && Address() == "", "PrivateTabNotClosed", 5000);
+        Wait(() => Label("Identity") == "普通网络 · 新标签页" && Address() == "", "PrivateTabNotClosed", 5000);
     }
 
     void OnionBlock()
     {
-        Require(Label("Identity") == "Standard · New tab" && Address() == "", "NoLocalStandardTab");
+        Require(Label("Identity") == "普通网络 · 新标签页" && Address() == "", "NoLocalStandardTab");
         Submit("qa-check.onion");
-        Wait(() => Label("Security").Contains("Nothing was sent to a search engine", StringComparison.Ordinal),
+        Wait(() => Label("Security").Contains("未发送至搜索引擎", StringComparison.Ordinal),
                 "OnionRejectionMissing", 3000);
-        Require(Label("Identity") == "Standard · New tab" && Address() == "qa-check.onion", "UnexpectedOnionNavigation");
+        Require(Label("Identity") == "普通网络 · 新标签页" && Address() == "qa-check.onion", "UnexpectedOnionNavigation");
     }
 
     bool SnapshotHasIana(bool soleTab = false)
@@ -804,7 +819,7 @@ sealed partial class Probe
 
     void SelectSecondary(TimingOrigin origin, bool requireDownload)
     {
-        Require(ExactIana(Address()) && Label("Identity") == "Standard · www.iana.org", "WrongForegroundAfterRestart");
+        Require(ExactIana(Address()) && Label("Identity") == "普通网络 · www.iana.org", "WrongForegroundAfterRestart");
         var combo = Field("Tabs");
         var dropdown = Pattern<ExpandCollapsePattern>(combo, ExpandCollapsePattern.Pattern);
         long began = watch.ElapsedMilliseconds;
@@ -836,7 +851,7 @@ sealed partial class Probe
         Require(origin.Healthy && origin.ExactRequests == 2, "MissingOrRepeatedSecondaryNavigation");
         long closeStart = watch.ElapsedMilliseconds;
         Click("CloseTab");
-        Wait(() => ExactIana(Address()) && Label("Identity") == "Standard · www.iana.org", "ReferenceTabNotRestored", 4000);
+        Wait(() => ExactIana(Address()) && Label("Identity") == "普通网络 · www.iana.org", "ReferenceTabNotRestored", 4000);
         Metric("secondaryCloseToReferenceUiMs", watch.ElapsedMilliseconds - closeStart);
         Wait(() => SnapshotHasIana(soleTab: true), "RemovedSecondaryStillRecoverable", 4000, 50);
         Metric("secondaryCloseToSingleRecordObservedMs", watch.ElapsedMilliseconds - closeStart);
@@ -856,6 +871,7 @@ sealed partial class Probe
             Step("coldNativeEntry", 29, ColdEntry);
             Step("ownedLocalWindowCapture", 6, CaptureLocalTab);
             Step("ownedNewTabPreview", 16, CaptureNewTab);
+            Step("nativeVmEntryGuide", 10, VmEntryGuide);
             if (Step("bingRenderedResult", 36, Bing))
                 Step("bingResultToIana", 46, ClickResult);
             Metric("bingChallengeOrRefusal", searchChallenge);

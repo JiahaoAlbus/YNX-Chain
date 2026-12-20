@@ -137,15 +137,17 @@ internal static class Guest
 
     // Verify the actual publisher records even for the detached-disk CLI.
     // The original 81.19 image.json predates the host release manifest and
-    // follows its legacy disk-info contract. New versions need the reviewed
-    // Linux or Mac record, never a hand-written combination of hashes.
+    // follows its legacy disk-info contract. New sealed records require
+    // byte-for-byte identity with the approved Linux publisher receipt.
     internal static GuestRelease AuthenticateRecord(Stream receipt)
     {
         var release = ValidateReceipt(receipt);
         using var doc = Object(receipt);
         var metadata = doc.RootElement;
         if (metadata.TryGetProperty("debSHA256", out _))
-            Require(release.Version == "81.19" && !metadata.TryGetProperty("guest", out _) &&
+            Require((release.Version == "81.19" ||
+                     release.Version == "81.21" && Hash(receipt) == release.BuildHash) &&
+                    !metadata.TryGetProperty("guest", out _) &&
                     !metadata.TryGetProperty("launcher", out _) && !metadata.TryGetProperty("version", out _),
                     "Use the original approved host release or build record.");
         else

@@ -11,7 +11,7 @@ namespace YNXBrowser.Setup;
 internal sealed record Entry(string Path, long Bytes, string SHA256);
 internal sealed record Payload(string Version, string Rid, Entry[] Files)
 {
-    public const string ExpectedVersion = "0.4.3-windows-qa8";
+    public const string ExpectedVersion = "0.4.3-windows-qa9";
 
     public static Payload Read(Stream manifest, string rid)
     {

@@ -1,11 +1,11 @@
-YNX Browser Windows QA 8   0.4.3-windows-qa8
+YNX Browser Windows QA 9   0.4.3-windows-qa9
 适用于 Windows 10 版本 2004（内部版本 19041）及更高版本。请使用与你的电脑架构相符的包。
 这是未经正式签名的测试版本。请遵守 Windows 和组织的应用控制要求。
 
 使用方法
 1. 先核对收到的压缩包 SHA-256，再将整个 ZIP 解压到新文件夹。请保留所有子目录。
 2. 便携运行时打开 YNXBrowser.exe。若需安装，打开 Install-YNXBrowserQA.exe 并确认。
-3. 安装只复制当前用户需要的文件，并在开始菜单创建 YNX Browser Windows QA 8 快捷方式。
+3. 安装只复制当前用户需要的文件，并在开始菜单创建 YNX Browser Windows QA 9 快捷方式。
    已有同名目录或快捷方式会阻止覆盖。本包不修改系统默认浏览器或注册钱包协议。
 4. 浏览器已经包含 .NET 和 WPF。Windows 还需安装 Microsoft Edge WebView2 Evergreen Runtime。
    如缺少该组件，请通过微软官方渠道获取并遵守系统权限要求。
@@ -18,11 +18,11 @@ YNX Browser Windows QA 8   0.4.3-windows-qa8
    Bing 为新资料默认搜索引擎。可选 Google、Yandex、DuckDuckGo 和 Custom。
    自定义入口须采用 HTTPS，路径或查询部分使用一个 {query} 作为占位符。
 6. 点击 Downloads 可查看本标签的原生传输面板。菜单中的 Download history 只列普通模式已完成的下载。
-7. InPrivate 只隔离本地浏览资料，仍通过普通互联网连接。此 Windows 测试版不提供 Tor 或 Nym。
+7. InPrivate 只隔离本地浏览资料，仍通过普通互联网连接。原生 QA9 窗口不提供 Tor 或 Nym。
    私密下载会留下普通文件。关闭标签或清除浏览数据不会删除这些文件。
 
 当前用户路径
-程序安装到 %LOCALAPPDATA%\Programs\YNXBrowserQA\0.4.3-windows-qa8-<架构>。
+程序安装到 %LOCALAPPDATA%\Programs\YNXBrowserQA\0.4.3-windows-qa9-<架构>。
 便携和安装方式共享 %LOCALAPPDATA%\YNXBrowser\WindowsQA 下的测试资料。
 卸载时先退出程序，只移除对应版本的安装目录和开始菜单快捷方式。保留资料目录即可保留普通会话和偏好。
 
@@ -34,9 +34,9 @@ A successful cross-platform build does not establish a Windows launch or a live 
 
 Third-party license and notice files are in notices. Windows SDK license terms are available at https://aka.ms/WinSDKLicenseURL.
 
-QA7 升级到 QA8
-先退出正在运行的 Windows QA 浏览器，再校验并运行 QA8 安装器。
-QA8 使用单独版本目录和开始菜单快捷方式，保留 QA7 原件。
+QA8 升级到 QA9
+先退出正在运行的 Windows QA 浏览器，再校验并运行 QA9 安装器。
+QA9 使用单独版本目录和开始菜单快捷方式，保留 QA8 原件。
 新旧版本使用同一 WindowsQA 测试资料目录；不要同时运行两个版本。
 普通恢复记录、书签、历史和搜索偏好由原入口继续读取，不做自动清理或迁移。
 
@@ -46,4 +46,9 @@ QA8 使用单独版本目录和开始菜单快捷方式，保留 QA7 原件。
 主页搜索和地址栏使用同一当前引擎与草稿。输入内容或切换引擎不会自动发送搜索。
 Enter 提交，Ctrl+L 定位地址栏，Ctrl+T 新建标签，Ctrl+W 关闭当前标签，Ctrl+Shift+N 新建无痕标签。
 主页按钮在当前模式下新建本地主页，保留原网页和表单。
-模式说明可核对实际能力：无痕仍使用普通网络，此版本没有 Tor 或 Nym。
+模式说明可核对实际能力：无痕仍使用普通网络，匿名网络需要单独的虚拟机启动器。
+
+Tor 和 Nym 的使用入口
+打开菜单中的 Tor / Nym 说明，或按 Ctrl+Shift+P。此窗口不会自动切换网络或转交网址。
+如要尝试隔离系统，请另取同架构 VM-QA6、原版 Linux 81.21.1.1 离线 tar 以及经过核验的 QEMU。已有 81.20.1.1 可继续按版本选择。
+确认启动虚拟机后，在虚拟机内选择 Tor 或 Nym。系统运行速度和连接情况取决于本机与网络。

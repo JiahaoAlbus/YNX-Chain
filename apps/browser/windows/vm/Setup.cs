@@ -90,7 +90,7 @@ internal static class Setup
     internal static Options? Interactive()
     {
         RuntimeInputs.NativeArchitecture();
-        Console.WriteLine("YNX Browser VM · Windows QA5 · Debian ARM64");
+        Console.WriteLine("YNX Browser VM · Windows QA6 · Debian ARM64");
         if (RuntimeInformation.OSArchitecture == Architecture.Arm64)
             Console.WriteLine("Windows 11 ARM64 为实验性支持，需要原生 ARM64 工具。");
         Console.WriteLine("本窗口可安装本地离线包或启动虚拟机。输入 0 退出。");

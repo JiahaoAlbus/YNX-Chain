@@ -20,7 +20,7 @@ Startup reads and validates recovery data while WPF creates the window. All WebV
 
 The Downloads button opens the current page's WebView2 transfer panel. Menu > Download history lists completed ordinary downloads. A transfer interrupted before completion is not recorded as successful. Clearing site data removes the ordinary recovery snapshot and requests a WebView2 site-data clear. The command preserves the separate bookmark, history, download and search preference files as well as downloaded files.
 
-## Windows QA 8
+## Windows QA 9
 
 Use the .NET 8 SDK with WebView2 SDK 1.0.3537.50. The two supported build targets for this candidate are win-arm64 and win-x64. Run this from the Windows source directory, substituting the selected architecture in both places.
 
@@ -32,13 +32,13 @@ Keep the complete published directory together. Launch YNXBrowser.exe on Windows
 
 Cross-publish checks can verify PE architecture and the runtime files. A Windows run must separately confirm startup, navigation, private popup isolation, recovery, cancellation, and an actual completed transfer. The project does not claim a built or signed Windows package for public release on the basis of cross-compilation or handler tests.
 
-## QA8 native interface and upgrade
+## QA9 native interface and upgrade
 
 The native WPF interface uses a light tab strip, a horizontal toolbar and a local Chinese new-tab page. The main search box and address field share the active tab's draft, confirmed search choice and existing submit policy. Neither typing nor selecting an engine sends a query. The Home button opens a new local tab in the current mode so the previous document and forms stay intact. The four home shortcuts open existing bookmarks, history, completed-download records and browser menu controls.
 
 `Tabs` remains the native all-tabs ComboBox for accessibility, keyboard selection and the existing prepared-controller path. Its collapsed face shows only an icon and the actual tab count; opening it reveals every full tab title. `TabStrip` exposes the single horizontal selection, with a close button inside each tab. The active close keeps the `CloseTab` automation ID and Ctrl+W action. Closing a background tab preserves the selected controller, draft and scroll position. The new-tab and all-tabs buttons stay visible when the strip overflows. A newly activated tab is requested into view; background navigation and title updates do not request a scroll. Local labels are Chinese. The existing `Standard`/`InPrivate` site identity markers remain explicit, while the mode button explains the current network capability in Chinese. InPrivate is not Tor or Nym.
 
-QA8 installs into its own `0.4.3-windows-qa8-<rid>` folder and creates its own QA8 shortcut. QA7 files and shortcuts are kept. Both editions deliberately use the existing `WindowsQA` test profile, so exit the previous QA browser before opening QA8. No migration, profile clearing, automatic launch or background update occurs. Unknown recovery records retain the existing fail-closed behavior.
+QA9 installs into its own `0.4.3-windows-qa9-<rid>` folder and creates its own QA9 shortcut. QA8 files and shortcuts are kept. Both editions deliberately use the existing `WindowsQA` test profile, so exit the previous QA browser before opening QA9. No migration, profile clearing, automatic launch or background update occurs. Unknown recovery records retain the existing fail-closed behavior.
 
 The existing native UI probe also verifies the actual count, selected close-button bounds and background-close draft preservation on owned blank tabs, then exercises the home search button for the same bounded Bing stage and captures `observations/new-tab.png` after opening a new, owned local tab. Capture requires a Standard identity, an empty address and an empty visible home input before and after the capture. It never captures a real browsing page or a personal profile. This source change does not claim that the Windows screenshot or actual installation has run on macOS.
 
@@ -60,3 +60,14 @@ Only the separate native UI test host on a disposable GitHub-hosted Windows runn
 The Windows Wallet boundary now constructs the reviewed `ynx-browser-windows` authorization tuple with an operating-system CNG P-256 device key. The private key is non-exportable. Pending Nonce/expiry/product/callback/scope state is signed by that key before local persistence; callback state is single-use, exact-bound and fail-closed. Browser only launches Wallet review and validates the local callback envelope. Gateway signature and device-challenge verification remain mandatory, and Browser never signs a transaction or creates an authoritative Product Session.
 
 Updates are deliberately outside the app process: only a future signed MSIX/App Installer feed may update the app. Web content and AI responses cannot replace binaries.
+
+
+## 本轮原生 QA9：从普通浏览器进入独立 VM
+
+本轮网络模式按钮解释当前普通连接和本机无痕边界；无痕仍使用普通网络，不是 Tor/Nym。菜单 **Tor / Nym 独立虚拟机说明…** 或 **Ctrl+Shift+P** 打开只读说明，**Ctrl+Shift+N** 继续只新建本机无痕标签。指引不搜索、下载、运行程序，不读取或传送当前网址、查询、个人资料，也不会替你切换代理。
+
+本原生安装包尚未锁定一个可自动执行的 VM 同版完整文件清单/签名身份，因此这里不按环境变量、搜索目录、文件选择器或同名 exe 启动。请由用户核对同次交付包及发行方提供的独立摘要，完整解压匹配架构的 `YNX-Browser-VM-0.4.3-windows-vm-qa6-win-x64.zip` 或 `YNX-Browser-VM-0.4.3-windows-vm-qa6-win-arm64.zip`，再在该已核验目录双击 `YNXBrowser.VM.exe`。包内 `PACKAGE.json` 是清单，不能独立证明发布者身份。系统拒绝或缺包时停止，不移除保护或替换其他程序。
+
+新系统在启动器中明确选择 81.21.1.1，已有 81.20.1.1 可按启动器批准清单明确选择复用，不隐式升级。首次使用对应原 `.tar` 和已核实 QEMU，明确同意慢速 TCG。已有系统无需重导入，用户资料仍按独立 VM 的原合同保存。来宾 Ctrl+Alt+2 / 3 分别进入 Tor / Nym，等待实际连接验证；Ctrl+Alt+0 正常关机。原生窗口与来宾不会因为这条说明共享网页、搜索词或浏览资料。
+
+本次仅中文化常见启动、等待、加载、网络身份和 HTTP/HTTPS 状态，并提高主页占位提示、快捷键和状态文字对比度；技术品牌及原有权限/下载等特定审核对话框保留原合同。导航、引擎选择、持久化、隐私和安装/签名规则不变。

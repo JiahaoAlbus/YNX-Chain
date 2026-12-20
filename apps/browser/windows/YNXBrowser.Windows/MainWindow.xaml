@@ -186,10 +186,10 @@
           <Button AutomationProperties.AutomationId="Home" Click="Home" Style="{StaticResource IconButton}" AutomationProperties.Name="新标签主页" ToolTip="在当前模式打开新标签主页"><Path Style="{StaticResource Glyph}" Data="{StaticResource HomeIcon}"/></Button>
         </StackPanel>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
-          <Button AutomationProperties.AutomationId="Mode" Click="ModeInformation" Background="#EDF2FF" ToolTip="查看当前模式的真实能力" Padding="9,5">
+          <Button AutomationProperties.AutomationId="Mode" Click="ModeInformation" Background="#EDF2FF" AutomationProperties.Name="{Binding Text, ElementName=ModeLabel}" AutomationProperties.HelpText="本窗口使用普通网络。无痕仅隔离本机资料；Tor 和 Nym 使用独立虚拟机。" ToolTip="普通网络与本机无痕说明 · Tor / Nym 使用独立虚拟机" Padding="9,5">
             <TextBlock x:Name="ModeLabel" Text="准备中" Foreground="#002FA7" FontSize="12"/>
           </Button>
-          <Button AutomationProperties.AutomationId="NewPrivate" Click="NewPrivate" Style="{StaticResource IconButton}" AutomationProperties.Name="新建无痕标签页" ToolTip="新建无痕标签页 · Ctrl+Shift+N"><Path Style="{StaticResource Glyph}" Data="{StaticResource PrivateIcon}"/></Button>
+          <Button AutomationProperties.AutomationId="NewPrivate" Click="NewPrivate" Style="{StaticResource IconButton}" AutomationProperties.Name="新建本机无痕标签页（普通网络）" ToolTip="本机无痕，仍使用普通网络 · Ctrl+Shift+N"><Path Style="{StaticResource Glyph}" Data="{StaticResource PrivateIcon}"/></Button>
           <Button AutomationProperties.AutomationId="Bookmark" Click="Bookmark" Style="{StaticResource IconButton}" AutomationProperties.Name="收藏当前网页" ToolTip="收藏当前普通网页"><Path Style="{StaticResource Glyph}" Data="{StaticResource BookmarkIcon}"/></Button>
           <Button AutomationProperties.AutomationId="Downloads" Click="Downloads" Style="{StaticResource IconButton}" AutomationProperties.Name="下载" ToolTip="查看当前标签页下载"><Path Style="{StaticResource Glyph}" Data="{StaticResource DownloadIcon}"/></Button>
           <Menu Background="Transparent" VerticalAlignment="Center" FontSize="13">
@@ -202,6 +202,8 @@
               <MenuItem Header="下载记录" AutomationProperties.AutomationId="DownloadHistory" Click="ShowDownloads"/>
               <MenuItem Header="自定义搜索引擎…" AutomationProperties.AutomationId="CustomSearch" Click="EditCustom"/>
               <MenuItem Header="当前模式说明…" Click="ModeInformation"/>
+              <MenuItem Header="Tor / Nym 独立虚拟机说明…" AutomationProperties.AutomationId="VmGuide" Click="ShowVmGuide"
+                        InputGestureText="Ctrl+Shift+P" AutomationProperties.HelpText="只读说明，不启动程序或传送网页。请双击已核验的独立 Windows VM-QA6 启动器。"/>
               <Separator/>
               <MenuItem Header="Wallet" AutomationProperties.AutomationId="WalletBoundary" Click="WalletBoundary" x:Name="WalletItem"/>
               <MenuItem Header="页面 AI 信息" AutomationProperties.AutomationId="PageAi" Click="PageAi"/>
@@ -211,7 +213,7 @@
         </StackPanel>
         <Border Background="#F1F4F9" BorderBrush="#E8EDF6" BorderThickness="1" CornerRadius="20" MinWidth="180">
           <DockPanel>
-            <Path DockPanel.Dock="Left" Data="{StaticResource SearchIcon}" Stroke="#77879D" StrokeThickness="1.6" Width="15" Height="15" Stretch="Uniform" Margin="12,0,8,0"/>
+            <Path DockPanel.Dock="Left" Data="{StaticResource SearchIcon}" Stroke="#53647B" StrokeThickness="1.6" Width="15" Height="15" Stretch="Uniform" Margin="12,0,8,0"/>
             <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="Go" Click="Go" Style="{StaticResource IconButton}" AutomationProperties.Name="打开或搜索" ToolTip="打开或搜索 · Enter"><Path Style="{StaticResource Glyph}" Data="{StaticResource ArrowIcon}"/></Button>
             <ComboBox DockPanel.Dock="Right" x:Name="Engine" AutomationProperties.AutomationId="Engine" Width="112" Margin="3,3" Background="White"
                       SelectionChanged="EngineChanged" AutomationProperties.Name="搜索引擎" ToolTip="仅在提交时使用选择的搜索引擎"/>
@@ -230,8 +232,8 @@
     </DockPanel>
     <Border DockPanel.Dock="Bottom" Background="#F8FAFD" BorderBrush="#E5EAF2" BorderThickness="0,1,0,0" Padding="13,5">
       <DockPanel>
-        <TextBlock x:Name="Identity" AutomationProperties.AutomationId="Identity" DockPanel.Dock="Left" MaxWidth="320" Foreground="#4D607C" FontSize="11" Margin="0,0,18,0" TextTrimming="CharacterEllipsis"/>
-        <TextBlock x:Name="Security" AutomationProperties.AutomationId="Security" Foreground="#687A92" FontSize="11" TextTrimming="CharacterEllipsis"
+        <TextBlock x:Name="Identity" AutomationProperties.AutomationId="Identity" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" DockPanel.Dock="Left" MaxWidth="320" Foreground="#4D607C" FontSize="11" Margin="0,0,18,0" TextTrimming="CharacterEllipsis"/>
+        <TextBlock x:Name="Security" AutomationProperties.AutomationId="Security" Foreground="#53647B" FontSize="11" TextTrimming="CharacterEllipsis"
                    Text="正在启动网页组件…" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
       </DockPanel>
     </Border>
@@ -246,13 +248,13 @@
             <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="HomeSearchGo" Click="HomeGo" Width="42" Height="42" Style="{StaticResource PrimaryButton}" AutomationProperties.Name="搜索或打开网址" ToolTip="搜索或打开网址 · Enter"><Path Style="{StaticResource Glyph}" Data="{StaticResource ArrowIcon}"/></Button>
             <Grid>
               <TextBox x:Name="HomeInput" AutomationProperties.AutomationId="HomeSearch" TextChanged="HomeEdited" KeyDown="HomeKey" BorderThickness="0" Background="Transparent" FontSize="17" Padding="0,9" VerticalContentAlignment="Center" AutomationProperties.Name="主页网址或搜索内容"/>
-              <TextBlock Text="输入网址，或搜索你想了解的内容" Foreground="#94A0B2" FontSize="16" VerticalAlignment="Center" IsHitTestVisible="False">
+              <TextBlock Text="输入网址，或搜索你想了解的内容" Foreground="#53647B" FontSize="16" VerticalAlignment="Center" IsHitTestVisible="False">
                 <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=HomeInput}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
               </TextBlock>
             </Grid>
           </DockPanel>
         </Border>
-        <TextBlock x:Name="WelcomeText" AutomationProperties.AutomationId="WelcomeText" Text="" Visibility="Collapsed" TextWrapping="Wrap" TextAlignment="Center" Foreground="#77889F" FontSize="12" Margin="8,14,8,0"/>
+        <TextBlock x:Name="WelcomeText" AutomationProperties.AutomationId="WelcomeText" Text="" Visibility="Collapsed" TextWrapping="Wrap" TextAlignment="Center" Foreground="#53647B" FontSize="12" Margin="8,14,8,0"/>
         <WrapPanel HorizontalAlignment="Center" Margin="0,22,0,0">
           <Button AutomationProperties.AutomationId="HomeBookmarks" Click="ShowBookmarks" Margin="6,0" Padding="12,10" MinWidth="90">
             <StackPanel><Border Width="44" Height="44" CornerRadius="16" Background="#EAF0FF" Margin="0,0,0,8"><Path Style="{StaticResource Glyph}" Data="{StaticResource BookmarkIcon}" Stroke="#002FA7" Width="21" Height="21"/></Border><TextBlock Text="书签" HorizontalAlignment="Center"/></StackPanel>
@@ -267,7 +269,7 @@
             <StackPanel><Border Width="44" Height="44" CornerRadius="16" Background="#EAF0F5" Margin="0,0,0,8"><Path Style="{StaticResource Glyph}" Data="{StaticResource SettingsIcon}" Stroke="#667A91" Width="21" Height="21"/></Border><TextBlock Text="浏览设置" HorizontalAlignment="Center"/></StackPanel>
           </Button>
         </WrapPanel>
-        <TextBlock Text="Enter 打开或搜索　·　Ctrl+L 地址栏　·　Ctrl+T 新标签页" Foreground="#9AA7B8" FontSize="11" TextAlignment="Center" Margin="0,27,0,0"/>
+        <TextBlock Text="Enter 打开或搜索　·　Ctrl+L 地址栏　·　Ctrl+T 新标签页" Foreground="#53647B" FontSize="11" TextAlignment="Center" Margin="0,27,0,0"/>
       </StackPanel>
     </Grid>
   </DockPanel>

@@ -6,6 +6,7 @@ BCL file I/O. Async event signatures become Tasks so the test can await them.
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -26,6 +27,18 @@ out = args.output.resolve()
 out.mkdir(mode=0o700, parents=True, exist_ok=False)
 project = out / 'project'
 project.mkdir()
+contract_spec = importlib.util.spec_from_file_location('ynx_vm_guide_contract', HERE / 'test-vm-guide-contract.py')
+contract_module = importlib.util.module_from_spec(contract_spec)
+contract_spec.loader.exec_module(contract_module)
+if args.source.with_name('MainWindow.xaml').is_file():
+    vm_guide_contract = contract_module.evaluate(args.source.parent.parent)
+else:
+    default_source = HERE.parent / 'YNXBrowser.Windows/MainWindow.xaml.cs'
+    vm_guide_contract = {
+        'status': 'FAIL' if args.source.resolve() == default_source.resolve() else 'NOT_TESTED',
+        'boundary': 'STATIC_SOURCE_AND_CONTRAST_ONLY_NOT_CSHARP_OR_WINDOWS_RUNTIME',
+        'reason': 'The retained controller snapshot has no XAML companion.'}
+
 raw = args.source.read_bytes()
 source = raw.decode()
 ui_flow_raw = args.ui_flow_source.read_bytes()
@@ -138,6 +151,29 @@ public partial class MainWindow {
 }
 """
 (project / 'UiAccessors.cs').write_text(ui_accessors)
+has_vm_guide = 'void ShowVmGuide(object sender, RoutedEventArgs e)' in source
+vm_accessors = """namespace YNXBrowser.Windows;
+public partial class MainWindow {
+ public bool TestHasVmGuide => true;
+ public void TestVmGuide()=>ShowVmGuide(this,new System.Windows.RoutedEventArgs());
+ public bool TestVmGuideKey(){
+  var previous=System.Windows.Input.Keyboard.Modifiers;
+  try {
+   System.Windows.Input.Keyboard.Modifiers=System.Windows.Input.ModifierKeys.Control|System.Windows.Input.ModifierKeys.Shift;
+   var key=new System.Windows.Input.KeyEventArgs{Key=System.Windows.Input.Key.P};
+   OnKeyDown(this,key);return key.Handled;
+  } finally {System.Windows.Input.Keyboard.Modifiers=previous;}
+ }
+}
+""" if has_vm_guide else """namespace YNXBrowser.Windows;
+public partial class MainWindow {
+ public bool TestHasVmGuide => false;
+ public void TestVmGuide()=>throw new System.NotSupportedException("VM guide unavailable");
+ public bool TestVmGuideKey()=>false;
+}
+"""
+(project / 'VmGuideAccessors.cs').write_text(vm_accessors)
+
 inline_tabs = 'async Task CloseTabById(Guid? id)' in source
 inline_accessors = """using System;
 using System.Linq;
@@ -238,8 +274,8 @@ if xaml_path.is_file():
                      'source': str(xaml_path), 'sha256': hashlib.sha256(xaml_raw).hexdigest(),
                      'sourceUnchanged': xaml_path.read_bytes() == xaml_raw}
 result = {'status': 'PASS' if code == 0 and observed and observed['status'] == 'PASS' and
-          xaml_contract['status'] != 'FAIL' else 'FAIL',
-          'xamlContract': xaml_contract,
+          xaml_contract['status'] != 'FAIL' and vm_guide_contract['status'] != 'FAIL' else 'FAIL',
+          'xamlContract': xaml_contract, 'vmGuideContract': vm_guide_contract,
           'sourceSHA256': hashlib.sha256(raw).hexdigest(), 'source': str(args.source),
           'uiFlowSource': str(args.ui_flow_source), 'uiFlowSHA256': hashlib.sha256(ui_flow_raw).hexdigest(),
           'uiFlowUnchanged': args.ui_flow_source.read_bytes() == ui_flow_raw,
@@ -252,7 +288,7 @@ result = {'status': 'PASS' if code == 0 and observed and observed['status'] == '
                              'DOTNET_ADD_GLOBAL_TOOLS_TO_PATH', 'DOTNET_CLI_TELEMETRY_OPTOUT',
                              'DOTNET_MULTILEVEL_LOOKUP', 'NUGET_PACKAGES']},
           'harnessSHA256': {name: hashlib.sha256((project / name).read_bytes()).hexdigest()
-                           for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs', 'TestAccessors.cs', 'UiAccessors.cs', 'AddressPolicy.cs', 'InlineTabAccessors.cs']}}
+                           for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs', 'TestAccessors.cs', 'UiAccessors.cs', 'AddressPolicy.cs', 'InlineTabAccessors.cs', 'VmGuideAccessors.cs']}}
 (out / 'RESULT.json').write_text(json.dumps(result, indent=2) + '\n')
 print(json.dumps(result, indent=2))
 raise SystemExit(0 if result['status'] == 'PASS' else 1)

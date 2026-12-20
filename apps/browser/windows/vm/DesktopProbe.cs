@@ -36,11 +36,11 @@ internal static class ScreenSignature
                       source.Length - source.Position == 3L * width * height, "Invalid guest display dimensions.");
         if (width < 640 || height < 480) return GuestScreen.Other;
 
-        // 81.19 uses inline GTK styling. 81.20 ships ui/browser.css.
+        // 81.19 uses inline GTK styling. Reviewed 81.20/81.21 share compact CSS.
         // Do not accept the other version's screen on a mismatched disk.
         bool compact = release.Version switch
         {
-            "81.19" => false, "81.20" => true,
+            "81.19" => false, "81.20" or "81.21" => true,
             _ => throw new InvalidDataException("No reviewed layout for this guest.")
         };
         int tabs = 0, tools = 0, logo = 0, search = 0, standard = 0, paper = 0, panel = 0;

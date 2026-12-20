@@ -173,6 +173,28 @@ sealed partial class Probe
              "DialogDidNotClose", 12000);
     }
 
+    void AcknowledgeVmGuide()
+    {
+        var process = app ?? throw new Rejected("OwnedApplicationMissing");
+        const string title = "Tor / Nym 独立虚拟机说明";
+        IntPtr dialog = IntPtr.Zero;
+        Wait(() => (dialog = OwnWindow(process, title, true)) != IntPtr.Zero, "VmGuideDialogMissing", 4000);
+        var root = A.FromHandle(dialog);
+        Require(root.Current.ProcessId == process.Id && Name(root) == title, "VmGuideDialogOwnerMismatch");
+        string text = string.Join("\n", Descendants(root, ControlType.Text)
+            .Where(x => x.Current.ProcessId == process.Id).Select(Name));
+        Require(text.Contains("不会启动虚拟机", StringComparison.Ordinal) &&
+            text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa6", StringComparison.Ordinal) &&
+            text.Contains("0.4.3-windows-vm-qa6-win-x64.zip", StringComparison.Ordinal) &&
+            text.Contains("0.4.3-windows-vm-qa6-win-arm64.zip", StringComparison.Ordinal) &&
+            text.Contains("不能单独证明发布者身份", StringComparison.Ordinal), "VmGuideIdentityOrBoundaryMissing");
+        var buttons = Descendants(root, ControlType.Button).Where(x => x.Current.ProcessId == process.Id &&
+            x.Current.IsEnabled && !x.Current.IsOffscreen && (Name(x).Replace("&", "").Trim().ToUpperInvariant() is "OK" or "确定")).ToArray();
+        Require(buttons.Length == 1 && Owns(dialog, process.Id, title), "VmGuideAcknowledgementMissingOrAmbiguous");
+        Pattern<InvokePattern>(buttons[0], InvokePattern.Pattern).Invoke();
+        Wait(() => !Owns(dialog, process.Id, title), "VmGuideDidNotReturnToBrowser", 4000);
+    }
+
     void Install()
     {
         string file = Path.Combine(bundle, "Install-YNXBrowserQA.exe");
@@ -321,12 +343,12 @@ sealed partial class Probe
         app = launched;
         Wait(() => (main = OwnWindow(app, MainTitle, false)) != IntPtr.Zero, "BrowserWindowMissing", 20000);
         Metric(restart ? "restartWindowMs" : "firstWindowMs", watch.ElapsedMilliseconds - start);
-        Wait(() => Control("Address") != null && Control("Identity") is { } identity && Name(identity).StartsWith("Standard · ", StringComparison.Ordinal),
+        Wait(() => Control("Address") != null && Control("Identity") is { } identity && Name(identity).StartsWith("普通网络 · ", StringComparison.Ordinal),
             "BrowserUiNotReady", 18000);
         Metric(restart ? "restartUiReadyMs" : "firstUiReadyMs", watch.ElapsedMilliseconds - start);
         if (!restart)
         {
-            Require(Label("Identity") == "Standard · New tab" && Address() == "", "InitialStateMismatch");
+            Require(Label("Identity") == "普通网络 · 新标签页" && Address() == "", "InitialStateMismatch");
             MustBeAbsent(Path.Combine(profile, "state.json"));
             firstLaunch = start;
         }
@@ -349,21 +371,23 @@ sealed partial class Probe
         Metric("firstInputRecheckMs", checkedAt - returned);
         Metric("firstInputAcceptedMs", checkedAt - firstLaunch);
         Metric("firstInputRoundTripMs", checkedAt - before);
-        Metric("draftObservedWhileStarting", Label("Security").StartsWith("Starting WebView2", StringComparison.Ordinal));
+        string entryStatus = Label("Security");
+        Metric("draftObservedWhileStarting", entryStatus.StartsWith("正在启动网页组件", StringComparison.Ordinal) ||
+            entryStatus == "正在准备网页标签页…");
         bool preparing = false;
         Wait(() =>
         {
             string status = Label("Security");
-            if (!preparing && status == "Starting WebView2… Preparing the tab.")
+            if (!preparing && status == "正在准备网页标签页…")
             {
                 preparing = true;
                 Metric("firstControllerPhaseObservedMs", watch.ElapsedMilliseconds - firstLaunch);
             }
-            return status == "Ready";
+            return status == "就绪";
         }, "ColdWebView2NotReady", 24000, 50);
         Metric("controllerPhaseObserved", preparing);
         Metric("firstEngineReadyObservedMs", watch.ElapsedMilliseconds - firstLaunch);
-        Require(Address() == Query && Label("Identity") == "Standard · New tab", "ColdDraftLost");
+        Require(Address() == Query && Label("Identity") == "普通网络 · 新标签页", "ColdDraftLost");
         MustBeAbsent(Path.Combine(profile, "state.json"));
         MustBeAbsent(Path.Combine(profile, "history.jsonl"));
         value.SetValue("");
@@ -399,13 +423,13 @@ sealed partial class Probe
         VerifyTabStripControls();
         CaptureLocalTab("new-tab.png");
         Click("CloseTab");
-        Wait(() => Label("Identity") == "Standard · New tab" && Address() == "", "PreviewTabDidNotRetire", 4000);
+        Wait(() => Label("Identity") == "普通网络 · 新标签页" && Address() == "", "PreviewTabDidNotRetire", 4000);
     }
 
     void CaptureLocalTab(string filename)
     {
         Root();
-        Require(Label("Identity") == "Standard · New tab" && Address() == "" &&
+        Require(Label("Identity") == "普通网络 · 新标签页" && Address() == "" &&
             Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == "" &&
             !Field("HomeSearch").Current.IsOffscreen, "CaptureRestrictedToLocalTab");
         Require(GetClientRect(main, out var bounds) && bounds.Width > 350 && bounds.Height > 200 &&
@@ -418,7 +442,7 @@ sealed partial class Probe
             finally { graphics.ReleaseHdc(hdc); }
         }
         Root();
-        Require(Label("Identity") == "Standard · New tab" && Address() == "" &&
+        Require(Label("Identity") == "普通网络 · 新标签页" && Address() == "" &&
             Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == "", "CaptureContextChanged");
         var samples = new System.Collections.Generic.HashSet<int>();
         for (int y = 0; y < Math.Min(image.Height, 200); y += 3)

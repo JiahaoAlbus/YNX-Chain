@@ -73,6 +73,8 @@ jobs:
           $stage = Join-Path $env:RUNNER_TEMP ('ynx-vm-' + [Guid]::NewGuid().ToString('N'))
           $vm = 'apps/browser/windows/vm'
           New-Item -ItemType Directory -Path $stage | Out-Null
+          python -I -B "$vm/tests/check_catalog.py"
+          if ($LASTEXITCODE -ne 0) { throw 'VM guest catalog mismatch' }
           python -I -B "$vm/tests/check_prepare.py" "$stage/preparation" "$root/feed" $env:TARGET_RID
           if ($LASTEXITCODE -ne 0) { throw 'Windows VM local input checks failed' }
           dotnet build "$vm/tests/Checks.csproj" -c Release --configfile "$root/NuGet.Config" --disable-build-servers -m:1 -nr:false -p:UseAppHost=false
@@ -91,7 +93,7 @@ jobs:
           # Do not export guest storage, telemetry, snapshots, host firmware or logs.
           $output = Join-Path $root 'vm-launcher'
           New-Item -ItemType Directory -Path $output | Out-Null
-          $archive = Get-Item -LiteralPath (Join-Path $kit "YNX-Browser-VM-0.4.3-windows-vm-qa5-$($env:TARGET_RID).zip")
+          $archive = Get-Item -LiteralPath (Join-Path $kit "YNX-Browser-VM-0.4.3-windows-vm-qa6-$($env:TARGET_RID).zip")
           if ((Get-FileHash $archive.FullName -Algorithm SHA256).Hash -ne $digest) { throw 'VM package changed after verification' }
           Copy-Item -LiteralPath $archive.FullName -Destination $output
           Copy-Item -LiteralPath "$kit/PACKAGE.json" -Destination $output

@@ -56,7 +56,7 @@ Check(File.ReadAllText(Path.Combine(good, "keep.txt")) == "existing installation
 foreach (var bad in new[] { "../escape", "/absolute", "x/../test", "C:/escape", "file:stream", "YNXBROWSER.EXE", @"x\child" })
     Refused(() => Read(raw with { Files = [..list, list[0] with { Path = bad }] }, rid));
 Refused(() => Read(raw, "win-x64"));
-Refused(() => Read(raw with { Version = "0.4.3-windows-qa7" }, rid)); // an older payload cannot masquerade as QA8
+Refused(() => Read(raw with { Version = "0.4.3-windows-qa8" }, rid)); // an older payload cannot masquerade as QA9
 string fail = Path.Combine(parent, "fail");
 File.WriteAllText(Path.Combine(src, "coreclr.dll"), "CORECLR.DLL"); // same size, wrong hash
 Refused(() => payload.InstallFiles(src, parent, fail));

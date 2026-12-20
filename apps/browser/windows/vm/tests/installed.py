@@ -198,6 +198,13 @@ def desktop(exe, work, options):
           "First observed ms", receipt["frames"]["first-standard"]["firstObservedMs"])
 
 
+def picker_radio_id(releases, selected):
+    # Same ordinal order as GuestRelease.All and NativeSetupDialogs; name only,
+    # never authority to import a different archive or start a guest.
+    kit.require(type(selected) is str and selected in releases, "Select an exact reviewed dialog release.")
+    return 1000 + sorted(releases).index(selected)
+
+
 def installed_picker(exe, work):
     """Disposable CI only. Exercise exactly the published EXE and cancel before selecting any file."""
     import time
@@ -250,15 +257,17 @@ def installed_picker(exe, work):
     for folder in (local, roaming, profile / "Desktop", profile / "Documents"):
         folder.mkdir(parents=True)
     env = dict(clean_env(work), USERPROFILE=str(profile), APPDATA=str(roaming), LOCALAPPDATA=str(local))
-    for args in ([], ["gui"]):
+    releases = kit.reviewed_guests(kit.manifest(kit.HERE / "supply.json", kit.SUPPLY_SHA))
+    for selected in (None, *sorted(releases)):
+        args = [] if selected is None else ["gui"]
         child = subprocess.Popen([str(exe), *args], cwd=work, stdin=subprocess.DEVNULL,
                                  env=env, creationflags=subprocess.CREATE_NO_WINDOW)
         try:
-            picker = visible("YNX Browser VM · Windows QA5", "version")
-            if args:
-                post(picker, 0x400 + 110, 1002)  # TDM_CLICK_RADIO_BUTTON, release 81.20.1.1
+            picker = visible("YNX Browser VM · Windows QA6", "version")
+            if selected is not None:
+                post(picker, 0x400 + 110, picker_radio_id(releases, selected))  # TDM_CLICK_RADIO_BUTTON
                 post(picker, 0x400 + 102, 200)   # TDM_CLICK_BUTTON, Continue
-                chooser = visible("选择 81.20.1.1 原始离线包（不要解压）", "offline archive")
+                chooser = visible("选择 " + selected + " 原始离线包（不要解压）", "offline archive")
                 post(chooser, 0x10, 0)           # WM_CLOSE leaves file selection empty
             else:
                 post(picker, 0x400 + 102, 2)     # Cancel from the double-click entry
@@ -268,7 +277,7 @@ def installed_picker(exe, work):
                 child.terminate()
                 child.wait(timeout=5)
     kit.require(not (local / "YNXBrowserVM").exists(), "Cancellation wrote user data.")
-    print("PASS installed Windows QA5 version selection and archive picker cancellation. No guest started.")
+    print("PASS installed Windows QA6 version selection and archive picker cancellation. No guest started.")
 
 
 def valid_inputs(args):

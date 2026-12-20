@@ -40,7 +40,7 @@ public partial class MainWindow : Window
         public long NavigationGeneration;
         public readonly Dictionary<ulong, long> PendingNavigationGenerations = [];
         public string? Draft;
-        public string Status = "Ready";
+        public string Status = "就绪";
         public SearchChoice? PrivateSearch;
     }
 
@@ -103,7 +103,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 8 · WebView2";
+        Title = "YNX Browser · Windows QA 9 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -258,7 +258,7 @@ public partial class MainWindow : Window
         var runtime = new RuntimeTab(new(id, AddressPolicy.Blank, privacy ? "Private tab" : "New tab", privacy))
         {
             PrivateSearch = privacy ? ordinarySearch : null,
-            Status = privacy ? "InPrivate · separate local profile, ordinary Internet connection" : "Ready"
+            Status = privacy ? "本机无痕 · 独立临时资料，仍使用普通网络" : "就绪"
         };
         var generation = lifecycleGeneration;
         if (privacy) openingPrivate++;
@@ -301,10 +301,10 @@ public partial class MainWindow : Window
             FocusAddress(this, new());
     }
 
-    const string Starting = "Starting WebView2… You can type now.";
-    const string Preparing = "Starting WebView2… Preparing the tab.";
-    const string Paused = "Saved address paused. Press Enter to open it.";
-    const string Waiting = "Opening when WebView2 is ready… Edit or press Stop to cancel.";
+    const string Starting = "正在启动网页组件，可先输入网址或搜索。";
+    const string Preparing = "正在准备网页标签页…";
+    const string Paused = "已暂停保存的网址，按 Enter 主动打开。";
+    const string Waiting = "网页组件就绪后打开本次提交；编辑或按停止可取消。";
 
     static WebView2 NewView()
     {
@@ -337,7 +337,7 @@ public partial class MainWindow : Window
             SetStatus(tab, "This saved address is unavailable in the ordinary browser.");
             return;
         }
-        SetStatus(tab, "Loading saved page…");
+        SetStatus(tab, "正在加载保存的网页…");
         ExplicitNavigation(tab, () => tab.View.CoreWebView2.Navigate(saved.Url));
     }
 
@@ -372,7 +372,7 @@ public partial class MainWindow : Window
         tab.WaitingTarget = null;
         if (tab.Status is Starting or Preparing or Waiting)
         {
-            tab.Status = "Ready";
+            tab.Status = "就绪";
             if (active == tab && Selection != null && (Security.Text is Starting or Preparing or Waiting))
                 Security.Text = tab.Status;
         }
@@ -491,7 +491,7 @@ public partial class MainWindow : Window
                 runtime.NavigationCanRecord = runtime.CanRecordNavigation || runtime.ExplicitNavigationRequested || e.IsUserInitiated;
                 runtime.ExplicitNavigationRequested = false;
             }
-            SetStatus(runtime, "Loading…");
+            SetStatus(runtime, "正在加载…");
         };
         view.CoreWebView2.SourceChanged += (_, _) =>
         {
@@ -517,9 +517,9 @@ public partial class MainWindow : Window
             string title = page == null ? (runtime.State.Private ? "Private tab" : "New tab") : view.CoreWebView2.DocumentTitle;
             if (string.IsNullOrWhiteSpace(title)) title = page!.IdnHost;
             if (runtime.State.Title != title) runtime.State = runtime.State with { Title = title };
-            SetStatus(runtime, !success ? "Navigation did not complete. Check the address before retrying."
-                : page == null ? "Ready" : page.Scheme == "https"
-                ? "HTTPS · certificate checks by WebView2" : "HTTP · unencrypted connection");
+            SetStatus(runtime, !success ? "导航未完成，请核对网址后再重试。"
+                : page == null ? "就绪" : page.Scheme == "https"
+                ? "HTTPS · 证书由网页组件校验" : "HTTP · 未加密连接");
             if (success && source != AddressPolicy.Blank && runtime.NavigationCanRecord)
             {
                 if (!runtime.State.Private)
@@ -541,7 +541,7 @@ public partial class MainWindow : Window
             if (closedWindow || !all.Contains(runtime)) return;
             runtime.NavigationId = null;
             CancelPopups(runtime);
-            SetStatus(runtime, "WebView2 stopped. Reopen this tab or reload after reviewing the address.");
+            SetStatus(runtime, "网页组件已停止，请核对网址后重新打开或刷新。");
         };
         view.CoreWebView2.PermissionRequested += async (_, e) =>
         {
@@ -652,7 +652,7 @@ public partial class MainWindow : Window
                 privacy ? "Private tab" : "New tab", privacy))
             {
                 PrivateSearch = privacy ? source.PrivateSearch : null,
-                Status = privacy ? "InPrivate · separate local profile, ordinary Internet connection" : "Ready"
+                Status = privacy ? "本机无痕 · 独立临时资料，仍使用普通网络" : "就绪"
             };
             async Task Prepare()
             {
@@ -848,8 +848,8 @@ public partial class MainWindow : Window
             if (WelcomeText.Text != hint) WelcomeText.Text = hint;
             WelcomeText.Visibility = hint.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
-        string site = item.LivePage?.IdnHost ?? (item.Saved != null ? "Saved tab" : "New tab");
-        string identity = (item.State.Private ? "InPrivate · " : "Standard · ") + site;
+        string site = item.LivePage?.IdnHost ?? (item.Saved != null ? "已保存的地址" : "新标签页");
+        string identity = (item.State.Private ? "本机无痕（普通网络） · " : "普通网络 · ") + site;
         if (Identity.Text != identity) Identity.Text = identity;
         string mode = item.State.Private ? "无痕 · 普通网络" : "普通网络";
         if (ModeLabel.Text != mode) ModeLabel.Text = mode;
@@ -1293,7 +1293,7 @@ public partial class MainWindow : Window
             Refresh();
             Identity.Text = "";
             Welcome.Visibility = Visibility.Visible;
-            WelcomeText.Text = "Opening a local tab…";
+            WelcomeText.Text = "正在打开本机新标签页…";
             // Closing the last InPrivate tab discards it without sending any request.
             await BlankTab(tab.State.Private);
         }
@@ -1468,17 +1468,35 @@ public partial class MainWindow : Window
         if (!closedWindow && !clearing && active?.State.Url == AddressPolicy.Blank) HomeInput.Focus();
     }
 
+    const string VmGuideTitle = "Tor / Nym 独立虚拟机说明";
+    const string VmGuide = "只读说明：本窗口不会启动虚拟机，也不会传送网址、搜索词或个人资料。\n\n"
+        + "请使用同次交付、已按发布者摘要核对的 Windows VM-QA6 完整包：\n"
+        + "YNX-Browser-VM-0.4.3-windows-vm-qa6-win-x64.zip\n"
+        + "ARM64 设备请用 YNX-Browser-VM-0.4.3-windows-vm-qa6-win-arm64.zip，不能混用。\n"
+        + "PACKAGE.json 是文件清单，不能单独证明发布者身份。不要运行其他目录的同名程序。\n\n"
+        + "完整解压后，在该包目录双击：\n"
+        + "YNXBrowser.VM.exe · 0.4.3-windows-vm-qa6\n\n"
+        + "新系统明确选择 81.21.1.1；首次选取对应原 .tar 和已核实 QEMU，再同意慢速 TCG。已有 81.20.1.1 可按启动器清单明确选择复用，不必重导入或自动升级。\n"
+        + "进入虚拟机后，Ctrl+Alt+2 选择 Tor、Ctrl+Alt+3 选择 Nym，等待来宾实际验证；不是本窗口的无痕模式。\n"
+        + "结束时在来宾按 Ctrl+Alt+0 正常关机。缺少同版包或遇到系统拒绝时，停止并联系发行方，不替换或绕过。";
+
+    void ShowVmGuide(object sender, RoutedEventArgs e)
+    {
+        if (closedWindow) return;
+        MessageBox.Show(VmGuide, VmGuideTitle);
+    }
+
     void ModeInformation(object s, RoutedEventArgs e)
     {
         if (active == null)
         {
-            MessageBox.Show("尚未有已验证的活动标签页。\n\n此 Windows 版本不提供 Tor 或 Nym，也不会将未就绪的无痕模式当作普通连接使用。", "当前浏览模式");
+            MessageBox.Show("尚未有已验证的活动标签页。\n\n此 Windows 版本不提供 Tor 或 Nym，也不会将未就绪的无痕模式当作普通连接使用。\n\n独立 VM-QA6 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");
             return;
         }
         string explanation = active.State.Private
             ? "当前为无痕标签页。网站数据使用独立的临时本机资料，不写入普通历史、会话或书签。下载文件仍会保留。"
             : "当前为普通网络浏览。普通历史、书签和恢复记录保存在此 Windows QA 资料目录。";
-        MessageBox.Show(explanation + "\n\n此 Windows 原生版本未提供 Tor 或 Nym；无痕不隐藏 IP，也不等于代理线路。", "当前浏览模式");
+        MessageBox.Show(explanation + "\n\n此 Windows 原生版本未提供 Tor 或 Nym；无痕不隐藏 IP，也不等于代理线路。\n\nTor / Nym 请使用同次交付的独立 VM-QA6。浏览器菜单 → Tor / Nym 独立虚拟机说明（Ctrl+Shift+P）可查看文件名和步骤。", "当前浏览模式");
     }
 
     void HomeEdited(object s, System.Windows.Controls.TextChangedEventArgs e)
@@ -1527,7 +1545,7 @@ public partial class MainWindow : Window
         if (closedWindow || clearing) return Task.CompletedTask;
         if (openingPrivate > 0 && active?.State.Private != true)
         {
-            Security.Text = "InPrivate is still being verified. Review the tab and press Enter when ready.";
+            Security.Text = "正在验证本机无痕模式；请确认标签，就绪后再按 Enter。";
             return Task.CompletedTask;
         }
         ClaimEarlyInput();
@@ -1597,7 +1615,7 @@ public partial class MainWindow : Window
             {
                 item.Saved = null;
                 item.State = item.State with { Title = "New tab" };
-                item.Status = item.Engine == EngineState.Starting ? Starting : "Ready";
+                item.Status = item.Engine == EngineState.Starting ? Starting : "就绪";
             }
             item.CanRecordNavigation = false;
             item.ExplicitNavigationRequested = false;
@@ -1646,6 +1664,7 @@ public partial class MainWindow : Window
         else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.T) NewTab(s, new());
         else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.W) CloseTab(s, new());
         else if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.N) NewPrivate(s, new());
+        else if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.P) ShowVmGuide(s, new());
         else return;
         e.Handled = true;
     }

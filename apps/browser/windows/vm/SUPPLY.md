@@ -19,13 +19,13 @@ MSYS2 核对 11.2.0-1 的两份搬运包摘要。主包提供模拟器与固件�
 
 `supply.json` 的 `releases` 按完整发行号列出归档名、实际长度、镜像、空模板、应用包和构建记录的摘要。启动器与本机准备脚本使用同一份已核实清单的固定摘要。成品的 `PACKAGE.json` 在 `supportedGuestMedia` 中保留所有受支持的材料，`requiredOfflineMedia` 保留默认版本。切换版本仍要求独立确认目标。81.19.1.1 与 81.19.1.3 含有同一套来宾系统。核对任一发行包时都要检查该包的完整摘要和独立发行记录。仅凭分离磁盘与 Mac Build.json 或 image.json 无法证明 Linux 归档版本，回执的 `guestRelease` 保留为空。
 
-81.20.1.1 已按新的系统盘和发行记录列入清单。后续版本须由原负责人提供真实的 Mac Build.json、Linux PACKAGE.json、未改动的原 tar 和发布审核依据。核实两端系统盘、应用包、平台、资料格式与空盘身份后才可在源码中加入对应记录，并同步更新嵌入摘要和准备脚本摘要。旧版 81.19 的审核项与原始记录保持不变。缺少任一输入时不得猜测摘要、从已安装的用户资料盘提取模板或允许任意本机清单。新版本首页样式变化须单独核实断网诊断中的图像判据。
+81.20.1.1 已按新的系统盘和发行记录列入清单。后续版本须由原负责人提供对应的 image.json 或 Mac Build.json、Linux PACKAGE.json、未改动的原 tar 和发布审核依据。核实两端系统盘、应用包、平台、资料格式与空盘身份后才可在源码中加入对应记录，并同步更新嵌入摘要和准备脚本摘要。旧版 81.19 的审核项与原始记录保持不变。缺少任一输入时不得猜测摘要、从已安装的用户资料盘提取模板或允许任意本机清单。新版本首页样式变化须单独核实断网诊断中的图像判据。
 
 正常入口与断网诊断均将本机系统盘的当次写入层和 `virtio-blk-pci` 配对，按 [QEMU 启动优先级](https://www.qemu.org/docs/master/system/bootindex.html) 只给这个设备指定 `addr=0x07,bootindex=1`，保留资料盘序列 `YNXPROFILES1`。按 [QEMU PCI 插槽分配规则](https://raw.githubusercontent.com/qemu/qemu/v11.1.0/hw/pci/pci.c)，若系统盘先占用自动分配的插槽，后续显卡可能占用正常运行网卡保留的 0x04。断网诊断不接网卡，单跑断网模式无法发现该冲突。固件变量始终从已批准的原始模板复制到新目录。不要重用此前会话的变量、指定其他机器的 PCI 地址或更改固件信任。记录中的 `systemBootIndex` 和 `systemPciSlot` 表示请求的启动优先级与系统盘地址，固件实际选择及桌面显示仍需相应主机验证。
 
 ## 三套原始 tar 的成品验收
 
-使用已审核的原始 tar 即可，无需另装 Linux 或手工解包。离线安装和启动参见 [Windows 首次使用](README.md)。以下三份均为本地 QA 材料。默认供件是 81.20.1.1。已有旧包的安装不会自动切换。
+使用已审核的原始 tar 即可，无需另装 Linux 或手工解包。离线安装和启动参见 [Windows 首次使用](README.md)。下表保留原三份本地 QA 材料。新增的 81.21.1.1 见下一节。已有旧包的安装不会自动切换。
 
 | 核对内容 | 81.19.1.1 | 81.19.1.3 | 81.20.1.1 |
 | --- | --- | --- | --- |
@@ -39,18 +39,44 @@ MSYS2 核对 11.2.0-1 的两份搬运包摘要。主包提供模拟器与固件�
 在原发行方本地工作目录可使用下列可选检查。它对同一份原始 tar 顺序只读一次，同时核对整包、两份磁盘和两个 JSON 文件，输出摘要，不复制镜像。仅用于可信原件。Windows 安装入口会自行复核，无需用户执行这一步。
 
 ```powershell
-python -I -B tests/check_offline.py --guest 81.20.1.1 'D:\YNX\YNX-Browser-Linux-Offline-81.20.1.1.tar'
+python -I -B tests/check_offline.py --guest 81.21.1.1 'D:\YNX\YNX-Browser-Linux-Offline-81.21.1.1.tar'
 ```
 
 在没有 Python 的普通用户电脑上，可直接从已批准并解开的启动器运行一次断网验收。下方目录要求全新，导入只发生在本次检查目录。保留源文件和原资料盘。启动器确认存在唯一配套 EDK2 时可省略固件路径，其他情况使用下文完整参数。
 
 ```powershell
-$bundle = 'D:\YNX\YNX-Browser-Linux-Offline-81.20.1.1.tar'
-.\YNXBrowser.VM.exe desktop --bundle $bundle --expect-release 81.20.1.1 --qemu-dir 'C:\Program Files\qemu' --allow-tcg --output 'D:\QA\desktop-8120'
+$bundle = 'D:\YNX\YNX-Browser-Linux-Offline-81.21.1.1.tar'
+.\YNXBrowser.VM.exe desktop --bundle $bundle --expect-release 81.21.1.1 --qemu-dir 'C:\Program Files\qemu' --allow-tcg --output 'D:\QA\desktop-8121'
 if ($LASTEXITCODE -ne 0) { throw '来宾桌面未验收，请保留检查目录' }
 ```
 
 已有 `tools.json` 与 `desktop.json` 时按文末判据核实。诊断目录可能含磁盘、来宾图像及本机日志，不要作为公开构建产物上传。将 `desktop` 改为 `probe` 并使用不同的新目录，可只测试固件和挂盘。
+
+## QA6 与 Linux 81.21.1.1
+
+本次使用 Debian 直接封装的 `YNX-Browser-Linux-Offline-81.21.1.1.tar`。完整 tar 保持原样，大小为 795299840 字节。新记录与原三条记录共存，安装时必须显式选择版本。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| 原始 tar | `1dcba3d1eaf39c0c7b4d1ea7b49dfcb603303b9822e1df8515b6706b180e143f` |
+| tools/release.json | `dc43bdf3f82e12e9148398c4b5e148524a377a707153d27955ed0f4fe9709e5d` |
+| OFFLINE.json | `f67b32397cb9dba0b1c9d7cc94ea286acfd5e445c87e89e5c71f00f5638a9987` |
+| image.json | `605b6a7616dbeac10eb2ad7e3030493c95b1049059e72df6552776c40ffbe9f3` |
+| 系统盘 | `182c259a9b9e4fcef267a2635ea267d72c8ce45eb935c80cc31a32c5bbaed512` |
+| 来宾 Debian 包 | `1c9e624df1331f07f4782312a3269bde071497b8222134042684b7f3d7977c5e` |
+| supply.json | `6c84d612f98318e86d57afefa7345f7e1a63e290d9d988a265083fe0c005412b` |
+
+sourceBuildRecordSHA256 绑定封存的 image.json 全文。分离盘校验仍核对原始记录、系统盘和空白模板。完整发行号只来自审核过的 Linux 发行清单。81.19 原有兼容逻辑仅适用于 81.19。保留 LF 行尾并同步核对 GuestRelease.cs 的 CatalogDigest 与 prepare.py 的 SUPPLY_SHA。
+
+独立 Windows VM 版本为 0.4.3-windows-vm-qa6，普通 Windows QA9 保持独立。原 .NET SDK 8.0.428、8.0.34 运行包、x64/ARM64 两套本地 feed、签名验证与包的 191 文件边界不变。真正生成最终件前执行：
+
+```powershell
+python -I -B tests/check_catalog.py
+```
+
+默认入口严格校验当前真实嵌入清单和两端固定摘要，并拒绝缺 81.21 的旧三项清单。只做源码/名字控制时可显式加 --source-only；这不会验证新实物、编译 C# 或生成验收结果，不能替代默认 CI/发布校验。随后仍须执行原 tests/check_prepare.py、本版 C# Checks、两架构 prepare.py package 及成品校验。
+
+本版图形取消检查按原生选择页的同一排序依次选择全部四个完整发行号，然后取消原包对话框；不再硬编码第三个 radio。升级仍通过新的 media-81.21.1.1 目录发布，拒绝覆盖旧介质，共用原 Profiles-v1 及互斥，不创建或复制新用户身份。81.21 沿用 81.20 compact 判据；实际受控空白 PPM、Windows 图形对话框、TCG 启动和正常关机需由原负责人另行完成。
 
 ## 准备命令
 
@@ -123,15 +149,15 @@ python -I -B tests/installed.py --kit $kit --sha256 $approved --rid win-x64 --ou
 if ($LASTEXITCODE -ne 0) { throw '启动器成品验证失败' }
 ```
 
-在受信工具和原始 81.20.1.1 tar 齐全的独立低权 Windows 环境中，复用前文的 `$bundle`、`$tools`。原包命令会覆盖成品自检。若持有独立的发行记录和两份磁盘，可将 `--bundle $bundle` 替换为前文的 `@sealed`，两种输入不得混用。ARM64 必须切换到对应的已核实安装包、工具和 `win-arm64`。
+在受信工具和原始 81.21.1.1 tar 齐全的独立低权 Windows 环境中，复用前文的 `$bundle`、`$tools`。原包命令会覆盖成品自检。若持有独立的发行记录和两份磁盘，可将 `--bundle $bundle` 替换为前文的 `@sealed`，两种输入不得混用。ARM64 必须切换到对应的已核实安装包、工具和 `win-arm64`。
 
 ```powershell
-python -I -B tests/installed.py --kit $kit --sha256 $approved --rid win-x64 --output D:\QA\installed-8120 --desktop --expect-guest 81.20.1.1 @tools --bundle $bundle
+python -I -B tests/installed.py --kit $kit --sha256 $approved --rid win-x64 --output D:\QA\installed-8121 --desktop --expect-guest 81.21.1.1 @tools --bundle $bundle
 if ($LASTEXITCODE -ne 0) { throw '断网来宾桌面未通过' }
 ```
 
 - 使用解包后成品的 `desktop` 入口。新建系统写入层、空白资料副本及独立固件变量。只给本次诊断进程一条本地标准输入输出控制管道，移除网卡、网络后端和真实在线通知，使用 `-display none`。不触发 Windows 宿主键鼠，不抓取宿主桌面。
-- 读取 [QEMU 来宾显示缓冲区](https://raw.githubusercontent.com/qemu/qemu/v11.2.0/qapi/ui.json)的 PPM 帧。依据已核实的来宾版本检测其首页。81.19 使用原标签带、工具栏、标识和搜索按钮。81.20 要求新版标签带、白色工具栏、分隔线、页面底色、中央标识、输入区、提交按钮和下方四种快捷操作色块同时出现。连接异常条会阻止首页通过。连续两次确认后才算观察到首帧。随后只在来宾内发送左 Ctrl+Alt+0 和左 Ctrl+Alt+1，验证选择页并返回普通首页。`firstObservedMs` 包含离散采样误差，不用作精准性能对标。
+- 读取 [QEMU 来宾显示缓冲区](https://raw.githubusercontent.com/qemu/qemu/v11.2.0/qapi/ui.json)的 PPM 帧。依据已核实的来宾版本检测其首页。81.19 使用原标签带、工具栏、标识和搜索按钮。81.20/81.21 要求相同 compact 标签带、白色工具栏、分隔线、页面底色、中央标识、输入区、提交按钮和下方四种快捷操作色块同时出现。连接异常条会阻止首页通过。连续两次确认后才算观察到首帧。随后只在来宾内发送左 Ctrl+Alt+0 和左 Ctrl+Alt+1，验证选择页并返回普通首页。`firstObservedMs` 包含离散采样误差，不用作精准性能对标。
 - 请求正常关机，要求 [SHUTDOWN 来宾事件](https://raw.githubusercontent.com/qemu/qemu/v11.2.0/qapi/run-state.json) 为 `guest-shutdown`、进程退出码 0，随后重新核对资料副本。首次显示观察期至多 600 秒，切换各 45 秒，协议总期限 810 秒。失败时先请求正常关机并等待，紧急退出仅限本次全新无网诊断进程，始终记为失败。
 - 验收记录位于输出目录的 `installed.json` 和 `offline-guest/desktop.json`。三份已确认的 `.ppm` 仅保存在本机，可按记录逐张复查。出现 `desktop-failed.json`、无正常退出或缺任一结果时保留未通过。此检查不证明宿主 SDL 的呈现和快捷键、联网或 Tor/Nym 整窗隔离。现有 Windows 受控工作流只执行启动器、管道与解包自检。桌面命令需显式提供全部输入并另外运行。
 

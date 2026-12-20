@@ -199,7 +199,7 @@ sealed partial class Probe
         var root = ComparisonRoot(baseline);
         var docs = Content(root);
         if (docs.Length != 1 || Name(docs[0]) != origin.Title) return null;
-        if (!baseline && (Address() != origin.Url || Label("Identity") != "Standard · 127.0.0.1")) return null;
+        if (!baseline && (Address() != origin.Url || Label("Identity") != "普通网络 · 127.0.0.1")) return null;
         var links = Descendants(docs[0], ControlType.Hyperlink);
         if (links.Length != 1 || Name(links[0]) != origin.Link) return null;
         A anchor = links[0];
@@ -285,7 +285,7 @@ sealed partial class Probe
         bool stayedFocused = focused && GetForegroundWindow() == window;
         Metric(key + "FocusAtBothEndpoints", stayedFocused);
         if (!baseline)
-            Wait(() => ExactIana(Address()) && Label("Identity") == "Standard · www.iana.org" &&
+            Wait(() => ExactIana(Address()) && Label("Identity") == "普通网络 · www.iana.org" &&
                  Label("Security").StartsWith("HTTPS", StringComparison.Ordinal), "ComparisonStandardUrlUnconfirmed", 6500);
         else
             Wait(() => VerifyEdgeUrl(key), "ComparisonEdgeUrlUnconfirmed", 6500);
@@ -301,7 +301,7 @@ sealed partial class Probe
         Require(Env("YNX_WINDOWS_QA_EDGE_COMPARE") == "1" && Env("YNX_WINDOWS_QA_DISPOSABLE") == "1" &&
             Env("GITHUB_ACTIONS") == "true" && Env("RUNNER_ENVIRONMENT") == "github-hosted" && Env("RUNNER_OS") == "Windows",
             "DisposableComparisonRequired");
-        Require(ExactIana(Address()) && Label("Identity") == "Standard · www.iana.org", "NoStandardBaseline");
+        Require(ExactIana(Address()) && Label("Identity") == "普通网络 · www.iana.org", "NoStandardBaseline");
         using var origin = new TimingOrigin();
         Metric("comparisonMethod", "realIanaLinkInvokeToVisibleUiaContent");
         Metric("comparisonWarmOrder", "YNX,Edge,Edge,YNX");
@@ -343,10 +343,10 @@ sealed partial class Probe
             edge?.Dispose();
             edge = null;
             if (!expired && (Address() == origin.Url || ExactIana(Address())) &&
-                Label("Identity").StartsWith("Standard · ", StringComparison.Ordinal))
+                Label("Identity").StartsWith("普通网络 · ", StringComparison.Ordinal))
             {
                 Click("CloseTab");
-                Wait(() => ExactIana(Address()) && Label("Identity") == "Standard · www.iana.org",
+                Wait(() => ExactIana(Address()) && Label("Identity") == "普通网络 · www.iana.org",
                     "RestoredReferenceTabUnavailable", 4500);
                 Wait(() => SnapshotHasIana(soleTab: true), "RemovedComparisonTabStillRecoverable", 4000, 50);
             }

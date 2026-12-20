@@ -94,7 +94,7 @@ static partial class Checks
                repack.ReleaseHash != baseRelease.ReleaseHash && repack.FolderName != baseRelease.FolderName &&
                repack.RevisionFor(baseRelease.ReleaseHash) == null, "same guest, independent records and folders");
         var second = GuestRelease.Named("81.20.1.1");
-        Assert(GuestRelease.Default == second && GuestRelease.Named("81.20") == second &&
+        Assert(GuestRelease.Named("81.20") == second &&
                second.Image == "40ac3456aeeb57f7df9f5bb59ef185f8646b24df9629f348e93edb2d27b5e255" &&
                second.Deb == "3bdbadf0bb7e797d2d9ec1d31c6570bb25903a5ed5f4917bfa8a4d46e6d92614" &&
                second.Bytes == 794767360 && second.Template == baseRelease.Template,
@@ -119,6 +119,22 @@ static partial class Checks
             });
             Refuse<InvalidDataException>(() => Guest.ValidateReceipt(Bytes(mix)), "no cross-version deb mixing");
         }
+        var newest = GuestRelease.Named("81.21.1.1");
+        Assert(GuestRelease.Default == newest && GuestRelease.Named("81.21") == newest &&
+               newest.Version == "81.21" && newest.Template == baseRelease.Template &&
+               newest.TemplateBytes == baseRelease.TemplateBytes && newest.FolderName == "media-81.21.1.1",
+               "new exact release retains the same profile seed with separate system media");
+        foreach (var old in new[] { baseRelease, repack, second })
+        {
+            Assert(GuestRelease.SelectInstalled(old.Release, _ => true) == old &&
+                   GuestRelease.SelectInstalled(null, selected => selected == old) == old,
+                   "all three old releases remain independently selectable without automatic replacement");
+            Refuse<InvalidDataException>(() => GuestRelease.SelectInstalled(newest.Release, selected => selected == old),
+                                         "missing new media cannot fall back to an old installed system");
+            Refuse<InvalidDataException>(() => GuestRelease.FromImage(old.Image, newest.Release), "old disk cannot be relabeled new");
+            Refuse<InvalidDataException>(() => GuestRelease.IdentifyArchive(old.Bytes, old.ArchiveHash, newest),
+                                         "old archive cannot satisfy the explicit new import");
+        }
         Assert(ProfileContract.FirstUse(false, false, false), "fresh installation may initialize once");
         foreach (bool marked in new[] { true, false })
             foreach (bool previous in new[] { true, false })
@@ -142,11 +158,12 @@ static partial class Checks
         Assert(Options.Parse(["verify", ..bundle]).Mode == Operation.Verify, "read-only archive verification");
         Assert(Options.Parse(["install", ..bundle]).Mode == Operation.Install, "current-user install");
         foreach (var mode in new[] { "install", "verify" })
-            Assert(Options.Parse([mode, ..bundle, "--expect-release", "81.20.1.1"]).ExpectedRelease == "81.20.1.1",
-                   "explicit expected archive selection");
+            foreach (var release in GuestRelease.All)
+                Assert(Options.Parse([mode, ..bundle, "--expect-release", release.Release]).ExpectedRelease == release.Release,
+                       "explicit expected archive selection " + release.Release);
         Assert(Options.Parse(["desktop", ..bundle, ..tools, "--expect-release", "81.20.1.1", "--output", "out"])
                .ExpectedRelease == "81.20.1.1", "check exact guest before any diagnostic boot");
-        foreach (var name in new[] { "81.20", "81.19", "81.21.1.1", "" })
+        foreach (var name in new[] { "81.20", "81.19", "81.21", "81.21.1.2", "" })
             Refuse<InvalidDataException>(() => GuestRelease.Exact(name), "no ambiguous or unreviewed import");
         Assert(Options.Parse(["open", ..tools]).Run && Options.Parse(["open", ..tools, ..code]).Run,
                "open needs emulation consent and selected local tools");
@@ -158,6 +175,7 @@ static partial class Checks
             ["verify", "--record", "r", "--image", "i", "--template", "t", "--expect-release", "81.20.1.1"],
             ["open", ..tools, "--expect-release", "81.20.1.1"],
             ["install", ..bundle, "--expect-release", "81.20.1.1", "--expect-release", "81.19.1.3"],
+            ["open", ..tools, "--url", "https://example.invalid/"],
             [], ["install"], ["open"], ["open", "--qemu-dir", "qemu"], ["open", "--allow-tcg"],
             ["open", ..tools, ..bundle], ["install", ..tools, ..bundle], ["verify", ..bundle, ..bundle],
             ["verify", ..bundle, "--record", "r", "--image", "i", "--template", "t"],

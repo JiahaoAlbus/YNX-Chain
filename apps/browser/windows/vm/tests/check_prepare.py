@@ -49,6 +49,16 @@ def main():
             "New archive must have an unambiguous release.")
     require(releases["81.20.1.1"]["archiveSHA256"] ==
             "c2827e96ef3b34fe09d9d106418f31fe3c597c58aa3ca7163436ae9a3eb2af0f", "New package identity changed.")
+    require(kit.resolve_release(releases, "81.21") == kit.resolve_release(releases, "81.21.1.1") == "81.21.1.1",
+            "81.21 must resolve only its exact reviewed original release.")
+    rejected(lambda: kit.resolve_release(releases, "81.21.1.2"))
+    absent = deepcopy(dist)
+    del absent["releases"]["81.21.1.1"]
+    absent["guest"] = "81.20"
+    rejected(lambda: kit.reviewed_guests(absent))
+    mixed = deepcopy(dist)
+    mixed["releases"]["81.21.1.1"]["imageSHA256"] = releases["81.20.1.1"]["imageSHA256"]
+    rejected(lambda: kit.reviewed_guests(mixed))
     rejected(lambda: kit.resolve_release(releases, "81.20.1.2"))
     wrong = deepcopy(dist)
     del wrong["releases"]["81.20.1.1"]

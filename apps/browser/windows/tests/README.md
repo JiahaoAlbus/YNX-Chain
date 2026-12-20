@@ -72,3 +72,12 @@ The same native UIA entry, now targeting QA8, tests the real `TabStrip` selectio
 Actual x64 and ARM64 run 50566805746 stopped at `MissingControl_TabCount`: WPF's ComboBox peer exposes its items, not every decorative control-template child. The visible number remains bound to `Tabs.Tag`; the ComboBox's own Name and HelpText now bind to that same Tag. The original all-tabs selection, keyboard and prepared-controller handlers are unchanged. The UIA probe checks the enabled visible ComboBox bounds, strict canonical count in Name, matching HelpText, actual strip item count, and the decremented count after background close. It does not require a decorative TextBlock peer. A finite wait permits the two owner bindings to settle on separate dispatcher turns, but still requires their exact agreement and the expected count. Permanent inconsistency fails; the last fixed classification and numeric count identify that local failure.
 
 Close buttons are real item-content Buttons, not ComboBox chrome. The probe now scopes each close lookup to its actual ListItem and requires exactly one matching identity, correct accessible label, Invoke pattern, enabled visible bounds inside that item, and unchanged selection/draft after invocation. Missing or ambiguous peers have distinct selected/background error codes with numeric peer counts; no website labels or page contents are added to logs. These native peer/geometry checks still require the actual Windows run; XML and cross-compilation cannot pass them on macOS. The failed original run remains a failure.
+
+
+## QA9 独立 VM 只读入口与中文状态
+
+新增菜单 `VmGuide` 和 Ctrl+Shift+P 仅显示固定的 VM-QA6 文件名、同版校验边界及81.21.1.1 与已有 81.20.1.1 使用步骤，不查找或执行程序，不接收页面/查询参数。原 Mode、Address、Identity、Security 等 AutomationId 保留；普通/无痕身份及常见状态以实际中文文本断言。Ctrl+Shift+N、引擎和原数据合同保留。
+
+`test-vm-guide-contract.py --output <new-dir>` 是纯 Python 的源合同/对比度检查，不编译、不联网、不开 GUI。它检查只读方法、菜单/键盘接线、精确架构包名、VM 版本、保护说明和常用文字对比度。它不能证明 C# 编译或实际 WPF/键盘/系统提示。
+
+原 lifecycle 入口增加三项实际处理器回归（显式 WPF/WebView2 替身）：普通草稿不进入说明、不新建控制器或导航，私密快捷键不改变资料，以及关窗后不再弹出说明。原 Windows UIA 添加 `nativeVmEntryGuide`，从本进程 MoreMenu 打开原生说明，核完整文件名及边界、确认返回后页面/模式/标签未变；不打开 VM。它和已同步的中文状态断言须由同版 Windows 构建实跑，本轮未在本机编译或执行。
