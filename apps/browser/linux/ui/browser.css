@@ -1,0 +1,66 @@
+/* GTK3 browser controls only. No CSS or fonts are injected into web pages. */
+.ynx-window { background: #fff; color: #16253d; }
+.ynx-window button { font-size: 14px; text-shadow: none; }
+.ynx-window button:focus { outline-color: #5374cd; outline-width: 2px; }
+.tabs-row { background: #e9eef7; padding: 6px 10px 0; border-bottom: 0; }
+.tab-pill { border-radius: 10px 10px 0 0; margin-right: 3px; background: transparent; }
+.tab-pill:hover { background: #f4f7fc; }
+.tab-pill.selected { background: #fff; }
+.tab-title, .tab-title:checked { border: 0; background: transparent; box-shadow: none; padding: 7px 6px 8px 12px; min-height: 21px; color: #566277; }
+.tab-title:checked { color: #14243f; font-weight: 600; }
+.tab-close, .icon-button, .engine-button, .mode-combo button, .route-action, .route-badge, .jump-button, .home-submit, .chip-button {
+  padding: 0; border: 0; box-shadow: none; background: transparent; border-radius: 8px; color: #31415f;
+}
+.tab-close { padding: 3px; min-width: 17px; min-height: 17px; margin: 0 7px 0 2px; }
+.tab-close:hover, .icon-button:hover, .engine-button:hover, .chip-button:hover { background: #e6ecf6; }
+.tab-close:active, .icon-button:active { background: #d7e1f1; }
+.toolbar { background: #fff; padding: 7px 12px 8px; border-bottom: 1px solid #e3e9f2; }
+.icon-button { min-width: 33px; min-height: 33px; }
+.icon-button:disabled image { opacity: 0.40; }
+.address-shell { border-radius: 20px; background: #f1f4f9; border: 1px solid #eef1f7; padding: 1px 4px 1px 12px; }
+.address-shell.editing { background: #fff; border-color: #6685d6; box-shadow: 0 0 0 2px #e4ebff; }
+.address, .address:focus, .home-search, .home-search:focus { background: transparent; color: #19273e; border: 0; box-shadow: none; }
+.address { padding: 1px 5px; min-height: 32px; font-size: 14px; }
+.engine-button { padding: 3px 9px; border-radius: 15px; min-height: 22px; }
+.engine-button label { font-size: 13px; color: #3f526e; }
+.address-shell .engine-button { background: #fff; }
+.address-shell .engine-button:hover { background: #e2eafa; }
+.mode-combo button { padding: 3px 9px; border-radius: 17px; background: #edf2ff; color: #002fa7; min-height: 27px; font-weight: 600; }
+.mode-combo button:hover { background: #e0e9fc; }
+.route-action { min-height: 26px; padding: 3px 9px; color: #002fa7; }
+.route-action:hover, .route-badge:hover { background: #dce6f7; }
+.route-badge { padding: 3px 9px; margin: 0 0 4px; color: #41516e; }
+.route-badge label { font-size: 12px; font-weight: 500; }
+.route-badge.blocked { color: #824200; background: #fff2de; }
+.route-badge.connecting { color: #002fa7; background: #f5f8ff; }
+.connection-line { padding: 6px 18px; background: #f3f6fe; color: #344766; font-size: 13px; border-bottom: 1px solid #e2e8f3; }
+.muted { color: #5a6982; }
+.new-tab { background: #f9fbff; }
+.brand { color: #002fa7; font-family: "DejaVu Sans", sans-serif; font-size: 57px; font-weight: 700; letter-spacing: -3px; }
+.home-box { padding: 7px 7px 7px 20px; background: #fff; border: 1px solid #d7dfed; border-radius: 30px; box-shadow: 0 4px 14px rgba(24,46,92,0.07); }
+.home-box.editing { border-color: #5a7ac9; box-shadow: 0 0 0 3px #e6edff; }
+.home-search { min-height: 42px; padding: 0 6px; font-size: 17px; }
+.home-submit { min-width: 42px; min-height: 42px; border-radius: 22px; background: #002fa7; color: #fff; }
+.home-submit:hover { background: #103eb9; }
+.home-submit:active { background: #062472; }
+.jump-button { padding: 10px 8px; border-radius: 14px; min-width: 79px; }
+.jump-button:hover { background: #edf2fc; }
+.jump-button:active { background: #e0e8fb; }
+.jump-icon { min-width: 43px; min-height: 43px; border-radius: 16px; background: #eaf0ff; }
+.jump-icon.slate { background: #eaf0f5; }
+.jump-icon.teal { background: #e3f4f2; }
+.jump-icon.violet { background: #f0ebff; }
+.jump-caption { font-size: 13px; font-weight: 500; color: #354760; }
+.private-note { color: #5e6c82; font-size: 13px; }
+.chip-button { padding: 6px 10px; }
+.chip-button label { font-size: 12px; color: #566883; }
+.render-hint { padding: 10px; background: rgba(250,252,255,0.97); border: 1px solid #dae2ef; border-radius: 10px; }
+.status-line { padding: 3px 12px; font-size: 12px; color: #566783; border-top: 1px solid #edf0f6; background: #fff; }
+.download-panel { background: #f6f8fd; padding: 9px 13px; border-top: 1px solid #dce4f1; }
+.download-panel button { padding: 4px 10px; border-radius: 8px; background: #fff; color: #002fa7; box-shadow: none; border: 1px solid #dce4f1; }
+.download-panel button:hover { background: #edf2fb; }
+.download-panel label { font-size: 13px; color: #384d70; }
+.error-title { font-size: 21px; font-weight: 600; color: #14243f; }
+.error-detail { font-size: 15px; color: #526481; }
+.retry { padding: 8px 28px; border: 0; border-radius: 18px; background: #002fa7; color: white; box-shadow: none; }
+.retry:hover { background: #153fae; }

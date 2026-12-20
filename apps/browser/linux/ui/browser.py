@@ -6,6 +6,7 @@ launches a system URI handler, changes a route's proxy, or grants admission.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import base64
 import fcntl
 from html import escape
 import json
@@ -508,6 +509,7 @@ class Tab:
     committed_response_url: str = ''
     message: str = ''
     home_field: object = None
+    home_engine: object = None
     toggle: object = None
     select_signal: int = 0
     header: object = None
@@ -631,45 +633,60 @@ class Browser:
         button.connect('clicked', callback)
         return button
 
+    def _pixbuf(self, name, size=18, color='ink'):
+        """Resolve only the small, local icon atlas. Never fetch a favicon on a new tab."""
+        from gi.repository import GdkPixbuf
+        key = f'{name}/{size}/{color}'
+        if key not in self._icons:
+            source = base64.b64decode(self._icon_data[key], validate=True)
+            stream = GdkPixbuf.PixbufLoader.new_with_type('png')
+            stream.write(source)
+            stream.close()
+            bitmap = stream.get_pixbuf()
+            if not bitmap or bitmap.get_width() != size or bitmap.get_height() != size:
+                raise ValueError('图标资源内容异常')
+            self._icons[key] = bitmap
+        return self._icons[key]
+
+    def _chrome_image(self, name, size=18, color='ink'):
+        return self.Gtk.Image.new_from_pixbuf(self._pixbuf(name, size, color))
+
+    def _navigation_image(self, name):
+        icons = {'window-close-symbolic': 'x', 'list-add-symbolic': 'plus',
+                 'go-previous-symbolic': 'arrow-left', 'go-next-symbolic': 'arrow-right',
+                 'go-home-symbolic': 'house', 'view-refresh-symbolic': 'rotate-cw',
+                 'process-stop-symbolic': 'circle-stop', 'starred-symbolic': 'star',
+                 'folder-download-symbolic': 'download', 'open-menu-symbolic': 'menu'}
+        if name in icons and hasattr(self, '_icon_data'):
+            return self._chrome_image(icons[name], 15 if name == 'window-close-symbolic' else 18)
+        return self.Gtk.Image.new_from_icon_name(name, self.Gtk.IconSize.MENU)
+
     def _icon_button(self, name, callback, tooltip, small=False):
         button = self.Gtk.Button()
         button.set_relief(self.Gtk.ReliefStyle.NONE)
-        button.add(self.Gtk.Image.new_from_icon_name(name, self.Gtk.IconSize.MENU))
+        button.set_image(self._navigation_image(name))
+        button.set_always_show_image(True)
         button.get_style_context().add_class('tab-close' if small else 'icon-button')
         button.set_tooltip_text(tooltip)
         button.get_accessible().set_name(tooltip)
         button.connect('clicked', callback)
         return button
 
+    @staticmethod
+    def _focus_ring(entry, box):
+        def update(field, _):
+            style = box.get_style_context()
+            (style.add_class if field.has_focus() else style.remove_class)('editing')
+        entry.connect('notify::has-focus', update)
+
     def _layout(self):
         G = self.Gtk
+        self.window.get_style_context().add_class('ynx-window')
+        resources = Path(__file__).resolve().parent
+        self._icons = {}
+        self._icon_data = json.loads((resources / 'chrome-icons.json').read_bytes())
         css = G.CssProvider()
-        css.load_from_data(b"""
-            window {background:#fff;color:#1b263e;}
-            .chrome {background:#f6f8fc;}
-            .tabs-row {background:#edf1f8;padding:5px 8px 0;}
-            .toolbar {background:#f6f8fc;padding:6px 9px;border-bottom:1px solid #e3e8f1;}
-            .icon-button {padding:6px;min-width:22px;min-height:22px;border:0;box-shadow:none;background:transparent;}
-            .icon-button:hover {background:#e5ebf6;}
-            .tab-pill {border-radius:9px 9px 0 0;background:transparent;margin-right:3px;}
-            .tab-pill.selected {background:#fff;}
-            .tab-title {border:0;background:transparent;box-shadow:none;padding:7px 5px 7px 10px;min-height:20px;}
-            .tab-title:checked {color:#002FA7;}
-            .tab-close {padding:3px;min-width:16px;min-height:16px;border:0;box-shadow:none;background:transparent;margin-right:5px;}
-            .tab-close:hover {background:#e5ebf6;border-radius:6px;}
-            .address {border-radius:18px;background:#fff;border:1px solid #dce3ef;min-height:29px;padding:1px 11px;box-shadow:none;}
-            .address:focus {border-color:#002FA7;}
-            .engine-button {border:0;box-shadow:none;background:transparent;padding:5px;color:#334466;}
-            .mode-combo button {border:0;box-shadow:none;background:transparent;padding:4px;}
-            .muted {color:#748096;}
-            .render-hint {padding:10px;background:rgba(250,252,255,0.97);border:1px solid #dae2ef;border-radius:10px;}
-            .connection-line {padding:3px 11px;background:#f8faff;color:#334a70;font-size:11px;border-bottom:1px solid #edf0f6;}
-            .home-search {min-height:44px;border-radius:24px;border:1px solid #d8e0ee;padding:1px 16px;background:#fff;font-size:16px;}
-            .home-search:focus {border-color:#002FA7;}
-            .home-submit {background:#002FA7;color:white;border:0;box-shadow:none;border-radius:22px;padding:10px 17px;}
-            .status-line {padding:2px 9px;font-size:11px;color:#66738a;border-top:1px solid #edf0f6;}
-            .download-panel {background:#f7f9fc;padding:7px;border-top:1px solid #e3e8f1;}
-        """)
+        css.load_from_data((resources / 'browser.css').read_bytes())
         G.StyleContext.add_provider_for_screen(self.Gdk.Screen.get_default(), css, G.STYLE_PROVIDER_PRIORITY_APPLICATION)
         root = G.Box(orientation=G.Orientation.VERTICAL, spacing=0)
         self.window.add(root)
@@ -686,8 +703,13 @@ class Browser:
         top.pack_start(self.tab_scroll, False, False, 0)
         top.pack_start(self._icon_button('list-add-symbolic', lambda *_: self.new_tab(), '新建标签 Ctrl+T'), False, False, 2)
         top.pack_start(G.Box(), True, True, 0)
+        self.route_badge = self._button('连接详情', self._show_connection, '连接详情 Ctrl+Shift+I')
+        self.route_badge.get_style_context().add_class('route-badge')
+        self.route_badge.set_image(self._chrome_image('globe', 15, 'blue'))
+        self.route_badge.set_always_show_image(True)
+        top.pack_end(self.route_badge, False, False, 2)
         root.pack_start(top, False, False, 0)
-        self.window.connect('size-allocate', lambda _, allocation: self.tab_scroll.set_max_content_width(max(200, allocation.width - 75)))
+        self.window.connect('size-allocate', lambda _, allocation: self.tab_scroll.set_max_content_width(max(170, allocation.width - 244)))
         toolbar = G.Box(spacing=3)
         toolbar.get_style_context().add_class('toolbar')
         root.pack_start(toolbar, False, False, 0)
@@ -703,13 +725,25 @@ class Browser:
         self.address.set_tooltip_text('地址栏 Ctrl+L')
         self.address.connect('activate', self._submit)
         self.address.connect('changed', self._draft_changed)
-        toolbar.pack_start(self.address, True, True, 6)
+        address_shell = G.Box(spacing=5)
+        address_shell.get_style_context().add_class('address-shell')
+        address_shell.pack_start(self._chrome_image('search', 16, 'muted'), False, False, 0)
+        address_shell.pack_start(self.address, True, True, 0)
+        self.address.set_width_chars(8)
+        self.address.get_accessible().set_name('地址栏')
+        self._focus_ring(self.address, address_shell)
+        toolbar.pack_start(address_shell, True, True, 5)
         self.engine = self._button('搜索', self._engine_menu, '本次搜索引擎 / 默认搜索引擎')
         self.engine.set_relief(G.ReliefStyle.NONE)
         self.engine.get_style_context().add_class('engine-button')
-        toolbar.pack_start(self.engine, False, False, 0)
+        self.engine.set_image(self._chrome_image('chevron-down', 13, 'muted'))
+        self.engine.set_image_position(G.PositionType.RIGHT)
+        self.engine.set_always_show_image(True)
+        self.engine.get_child().set_tooltip_text('选择搜索引擎，不会切换浏览模式')
+        address_shell.pack_end(self.engine, False, False, 0)
         self.mode = G.ComboBoxText()
         self.mode.get_style_context().add_class('mode-combo')
+        self.mode.get_accessible().set_name('浏览模式')
         for key, name in self.route_options.items():
             self.mode.append(key, name)
         self.mode.set_active_id(self.route)
@@ -732,12 +766,18 @@ class Browser:
         # Only a live private route exposes this action. A later show_all()
         # must not bring it back while disconnected or in Standard.
         self.disconnect_button.set_no_show_all(True)
+        for action in (self.cancel_button, self.reconnect_button, self.disconnect_button):
+            action.get_style_context().add_class('route-action')
         toolbar.pack_start(self.cancel_button, False, False, 0)
         toolbar.pack_start(self.reconnect_button, False, False, 0)
         toolbar.pack_start(self.disconnect_button, False, False, 0)
-        toolbar.pack_start(self._icon_button('starred-symbolic', self._bookmark, '添加 / 移除书签'), False, False, 0)
+        self.star_button = None
+        if not self.private:
+            self.star_button = self._icon_button('starred-symbolic', self._bookmark, '添加 / 移除书签 Ctrl+D')
+            toolbar.pack_start(self.star_button, False, False, 0)
         toolbar.pack_start(self._icon_button('folder-download-symbolic', self._toggle_downloads, '下载  Ctrl+J'), False, False, 0)
         toolbar.pack_start(self._icon_button('open-menu-symbolic', self._menu, '浏览器菜单'), False, False, 0)
+        self.route_label.set_no_show_all(True)
         root.pack_start(self.route_label, False, False, 0)
         self.notebook = G.Notebook()
         self.notebook.set_show_tabs(False)
@@ -901,6 +941,94 @@ class Browser:
         view.show()
         return view
 
+    def _home_page(self, tab):
+        """A local new tab. No remote suggestions, favicons or cross-profile reads."""
+        G = self.Gtk
+        outer = G.Box(orientation=G.Orientation.VERTICAL)
+        outer.get_style_context().add_class('new-tab')
+        content = G.Box(orientation=G.Orientation.VERTICAL)
+        content.set_valign(G.Align.CENTER)
+        content.set_halign(G.Align.CENTER)
+        content.set_margin_bottom(56)
+        outer.pack_start(content, True, True, 0)
+        brand = G.Label(label='YNX')
+        brand.get_style_context().add_class('brand')
+        content.pack_start(brand, False, False, 0)
+
+        row = G.Box(spacing=6)
+        row.get_style_context().add_class('home-box')
+        row.set_size_request(590, -1)
+        row.set_margin_top(26)
+        row.set_margin_bottom(23)
+        row.pack_start(self._chrome_image('search', 19, 'muted'), False, False, 0)
+        field = G.Entry()
+        field.set_width_chars(15)
+        field.set_placeholder_text('搜索或输入网址')
+        field.get_accessible().set_name('在新标签页搜索或输入网址')
+        field.get_style_context().add_class('home-search')
+        field.connect('activate', lambda entry: self.submit(entry.get_text(), tab))
+        self._focus_ring(field, row)
+        tab.home_field = field
+        row.pack_start(field, True, True, 0)
+        engine = self._button('搜索', self._engine_menu, '选择搜索引擎')
+        engine.get_style_context().add_class('engine-button')
+        engine.set_image(self._chrome_image('chevron-down', 13, 'muted'))
+        engine.set_image_position(G.PositionType.RIGHT)
+        engine.set_always_show_image(True)
+        tab.home_engine = engine
+        row.pack_start(engine, False, False, 0)
+        submit = G.Button()
+        submit.set_relief(G.ReliefStyle.NONE)
+        submit.set_valign(G.Align.CENTER)
+        submit.set_tooltip_text('打开网址或搜索')
+        submit.get_accessible().set_name('打开网址或搜索')
+        submit.add(self._chrome_image('arrow-right', 20, 'white'))
+        submit.get_style_context().add_class('home-submit')
+        submit.connect('clicked', lambda *_: self.submit(field.get_text(), tab))
+        row.pack_start(submit, False, False, 0)
+        content.pack_start(row, False, False, 0)
+
+        if self.private:
+            actions = [('连接详情', 'network', 'blue', self._show_connection),
+                       ('搜索引擎', 'search', 'violet', self._engine_menu),
+                       ('下载', 'download', 'teal', self._toggle_downloads),
+                       ('快捷键', 'keyboard', 'slate', self._show_shortcuts)]
+        else:
+            actions = [('书签', 'bookmark', 'blue', lambda *_: self._show_library('bookmarks')),
+                       ('历史记录', 'history', 'violet', lambda *_: self._show_library('history')),
+                       ('下载', 'download', 'teal', self._toggle_downloads),
+                       ('浏览设置', 'sliders-horizontal', 'slate', self._menu)]
+        shortcuts = G.Box(spacing=18)
+        shortcuts.set_halign(G.Align.CENTER)
+        for name, icon, tone, callback in actions:
+            button = G.Button()
+            button.set_relief(G.ReliefStyle.NONE)
+            button.get_style_context().add_class('jump-button')
+            body = G.Box(orientation=G.Orientation.VERTICAL, spacing=8)
+            tile = G.Box()
+            tile.set_halign(G.Align.CENTER)
+            tile.get_style_context().add_class('jump-icon')
+            tile.get_style_context().add_class(tone)
+            image = self._chrome_image(icon, 21, tone)
+            image.set_halign(G.Align.CENTER)
+            tile.pack_start(image, True, True, 0)
+            text = G.Label(label=name)
+            text.get_style_context().add_class('jump-caption')
+            body.pack_start(tile, False, False, 0)
+            body.pack_start(text, False, False, 0)
+            button.add(body)
+            button.get_accessible().set_name(name)
+            button.connect('clicked', callback)
+            shortcuts.pack_start(button, False, False, 0)
+        content.pack_start(shortcuts, False, False, 0)
+        if self.private:
+            note = G.Label(label='此窗口不会写入普通浏览历史。已下载的文件会保留。')
+            note.get_style_context().add_class('private-note')
+            note.set_margin_top(22)
+            content.pack_start(note, False, False, 0)
+        return outer
+
+
     def new_tab(self, related=None):
         if len(self.tabs) >= MAX_TABS:
             self._notice('标签数量已达上限，请先关闭部分标签')
@@ -914,39 +1042,7 @@ class Browser:
         page = G.Overlay()
         page.add(stack)
         tab = Tab(page, stack, label, request_methods={})
-        home = G.Box(orientation=G.Orientation.VERTICAL, spacing=14)
-        home.set_border_width(28)
-        home.set_halign(G.Align.CENTER)
-        home.set_valign(G.Align.CENTER)
-        logo = G.Label()
-        logo.set_markup('<span size="34000" weight="bold" foreground="#002FA7">YNX</span>')
-        home.pack_start(logo, False, False, 0)
-        subtitle = G.Label(label='从这里开始，探索网络')
-        subtitle.get_style_context().add_class('muted')
-        home.pack_start(subtitle, False, False, 1)
-        field = G.Entry()
-        field.set_width_chars(42)
-        field.get_style_context().add_class('home-search')
-        field.set_placeholder_text('搜索，或输入网址')
-        field.set_icon_from_icon_name(G.EntryIconPosition.PRIMARY, 'system-search-symbolic')
-        tab.home_field = field
-        field.connect('activate', lambda entry: self.submit(entry.get_text(), tab))
-        searchrow = G.Box(spacing=8)
-        searchrow.set_margin_top(14)
-        searchrow.set_margin_bottom(8)
-        searchrow.pack_start(field, True, True, 0)
-        submit = self._button('搜索', lambda *_: self.submit(field.get_text(), tab), '打开网址或搜索')
-        submit.get_style_context().add_class('home-submit')
-        searchrow.pack_start(submit, False, False, 0)
-        home.pack_start(searchrow, False, False, 0)
-        privacy = '临时私密浏览 · ' + route_name(self.route) if self.private else '普通浏览 · 独立保存书签与历史'
-        privacy_label = G.Label(label=privacy)
-        privacy_label.get_style_context().add_class('muted')
-        home.pack_start(privacy_label, False, False, 0)
-        guide = G.Label(label='Ctrl+L 快速输入　·　Ctrl+T 新标签')
-        guide.get_style_context().add_class('muted')
-        home.pack_start(guide, False, False, 0)
-        stack.add_named(home, 'home')
+        stack.add_named(self._home_page(tab), 'home')
         loading = G.Box(orientation=G.Orientation.VERTICAL, spacing=13)
         loading.set_halign(G.Align.CENTER)
         loading.set_valign(G.Align.CENTER)
@@ -961,9 +1057,15 @@ class Browser:
         errorbox.set_border_width(30)
         errorbox.set_halign(G.Align.CENTER)
         errorbox.set_valign(G.Align.CENTER)
-        tab.error_label = G.Label(wrap=True, max_width_chars=70)
+        headline = G.Label(label='暂时无法打开此页面')
+        headline.get_style_context().add_class('error-title')
+        errorbox.pack_start(headline, False, False, 0)
+        tab.error_label = G.Label(wrap=True, max_width_chars=63)
+        tab.error_label.get_style_context().add_class('error-detail')
         errorbox.pack_start(tab.error_label, False, False, 0)
         tab.retry_button = self._button('重试', lambda *_: self.retry(tab))
+        tab.retry_button.get_style_context().add_class('retry')
+        tab.retry_button.set_halign(G.Align.CENTER)
         errorbox.pack_start(tab.retry_button, False, False, 0)
         errorbox.pack_start(self._button('返回上一页', lambda *_: self.go_back()), False, False, 0)
         stack.add_named(errorbox, 'error')
@@ -972,7 +1074,11 @@ class Browser:
         toggle = G.ToggleButton()
         toggle.set_relief(G.ReliefStyle.NONE)
         toggle.get_style_context().add_class('tab-title')
-        toggle.add(label)
+        caption = G.Box(spacing=9)
+        caption.pack_start(self._chrome_image('globe', 15, 'blue'), False, False, 0)
+        label.set_xalign(0)
+        caption.pack_start(label, True, True, 0)
+        toggle.add(caption)
         tab.select_signal = toggle.connect('clicked', lambda *_: self._select_tab(tab))
         header.pack_start(toggle, True, True, 0)
         header.pack_start(self._icon_button('window-close-symbolic', lambda *_: self.close_tab(tab), '关闭标签 Ctrl+W', small=True), False, False, 0)
@@ -1144,19 +1250,32 @@ class Browser:
         loading = bool(view and (tab.opening or view.is_loading()) and not tab.home)
         icon = 'process-stop-symbolic' if loading else 'view-refresh-symbolic'
         if getattr(self, 'reload_icon', None) != icon:
-            self.reload.set_image(self.Gtk.Image.new_from_icon_name(icon, self.Gtk.IconSize.MENU))
+            self.reload.set_image(self._navigation_image(icon))
             self.reload_icon = icon
             self.reload.set_tooltip_text('停止加载 Esc' if loading else '刷新 Ctrl+R')
         # Editing a draft is local. The submission path checks _available()
         # before even resolving the input and never queues text for reconnection.
         editable = not (self.destroying or self.revoking)
         self.address.set_sensitive(editable)
-        engine = self.search.engines().get(self.temporary_engine or self.search.default(), '搜索') + ' ▾'
+        engine = self.search.engines().get(self.temporary_engine or self.search.default(), '搜索')
         if getattr(self, 'engine_label', None) != engine:
             self.engine.set_label(engine)
             self.engine_label = engine
         if tab.home_field is not None:
             tab.home_field.set_sensitive(editable)
+            if getattr(tab, 'home_engine', None) is not None:
+                tab.home_engine.set_label(engine)
+                tab.home_field.set_placeholder_text('搜索或输入网址')
+        if getattr(self, 'star_button', None) is not None:
+            self.star_button.set_sensitive(tab.committed and not tab.home and not tab.failed and web_address(tab.url))
+            saved = tab.committed and not tab.home and any(
+                isinstance(row, dict) and row.get('url') == tab.url for row in self.store.data['bookmarks'])
+            if getattr(self, '_starred', None) != saved:
+                self._starred = saved
+                self.star_button.set_image(self._chrome_image('star', 16, 'blue') if saved else self._navigation_image('starred-symbolic'))
+                hint = '移除书签 Ctrl+D' if saved else '添加书签 Ctrl+D'
+                self.star_button.get_accessible().set_name(hint)
+                self.star_button.set_tooltip_text(hint)
         for item in self.tabs:
             if item.toggle is not None:
                 # GtkToggleButton.set_active() emits 'clicked' too. A
@@ -2185,6 +2304,8 @@ class Browser:
             self._notice('书签未保存：本地记录无法写入，请稍后重试。')
             return
         self._notice('已移除书签' if exists else '已添加书签')
+        if getattr(self, 'star_button', None) is not None:
+            self._sync()
 
     def _show_library(self, key):
         if not self.store:
@@ -2354,15 +2475,17 @@ class Browser:
 
     def _engine_menu(self, button):
         rows = []
+        tab = self.current()
+        field = tab.home_field if tab and tab.home and button is tab.home_engine else None
         for key, name in self.search.engines().items():
-            rows.append(('本次使用：' + name, lambda _, k=key: self._temporary(k)))
+            rows.append(('本次使用：' + name, lambda _, k=key: self._temporary(k, field)))
             rows.append(('设为默认：' + name, lambda _, k=key: self._default_engine(k)))
         self._popup_menu(button, rows)
 
-    def _temporary(self, key):
+    def _temporary(self, key, field=None):
         self.temporary_engine = key
         self._sync()
-        self.address.grab_focus()
+        (field if field is not None else self.address).grab_focus()
 
     def _default_engine(self, key):
         try:
@@ -2547,6 +2670,22 @@ class Browser:
                                     retryable and not connecting and offered, text)
         self.route_label.set_text(summary)
         self.route_label.set_tooltip_text(summary)
+        badge = getattr(self, 'route_badge', None)
+        if badge is not None:
+            live = ready and offered and not paused
+            waiting = connecting and not paused and offered and not live
+            short = '已连接' if live else ('正在连接' if waiting else '未连接')
+            caption = route_name(self.route) + ' · ' + short
+            if badge.get_label() != caption:
+                badge.set_label(caption)
+                state = badge.get_style_context()
+                state.remove_class('blocked')
+                state.remove_class('connecting')
+                if not live:
+                    state.add_class('connecting' if waiting else 'blocked')
+            badge.set_tooltip_text(summary + '\n点击查看连接详情')
+            # Keep every failure and actionable warning readable below the toolbar.
+            self.route_label.set_visible(not live or summary != caption)
         self.mode.set_tooltip_text(summary + '\n新模式在独立环境打开')
         self.cancel_button.set_visible(not ready and connecting and not getattr(self, 'user_disconnected', False))
         self.reconnect_button.set_visible(not ready and not connecting and retryable)

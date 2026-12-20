@@ -10,6 +10,7 @@ FILES = (
     "guest/broker.py", "guest/proxy.py", "guest/route.py", "guest/install-console.sh",
     "guest/provision-users.sh", "guest/desktop/kiosk.sh", "guest/desktop/sway.conf", "guest/desktop/seat.py",
     "guest/units/seat-autologin.conf", "guest/host_link.py", "guest/chain.py", "tor_session.py", "ui/browser.py",
+    "ui/browser.css", "ui/chrome-icons.json", "ui/LICENSE.lucide",
     "search/engines.py", "search/portable-doc-search.js", "search/python-docs.json",
 )
 UNITS = ("ynx-open@.service", "ynx-open@.socket", "ynx-net@.service", "ynx-net@.socket",
