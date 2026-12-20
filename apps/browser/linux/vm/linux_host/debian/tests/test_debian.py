@@ -79,16 +79,22 @@ class LinuxMenu(unittest.TestCase):
         self.profile.chmod(0o600)
 
     def test_upgrade_8120_offers_explicit_switch_preserving_old_system_and_profile(self):
-        self.older("81.20.1.1")
+        self.check_preserved_upgrade("81.20.1.1")
+
+    def test_upgrade_8121_offers_explicit_switch_preserving_old_system_and_profile(self):
+        self.check_preserved_upgrade("81.21.1.1")
+
+    def check_preserved_upgrade(self, version):
+        self.older(version)
         plan = menu.plan(launcher, self.root)
         self.assertEqual(plan.action, "upgrade")
         before = self.profile.stat()
-        old = self.root / "releases/81.20.1.1/Browser.qcow2"
+        old = self.root / "releases" / version / "Browser.qcow2"
         self.assertEqual(self.install().current, r.VERSION)
         self.assertTrue(os.path.samestat(before, self.profile.stat()))
         self.assertEqual(self.profile.read_bytes(), b"existing profile")
-        self.assertEqual(old.read_bytes(), b"test disk 81.20.1.1")
-        self.assertEqual(common.read_json(self.selection)["previous"], "81.20.1.1")
+        self.assertEqual(old.read_bytes(), ("test disk " + version).encode())
+        self.assertEqual(common.read_json(self.selection)["previous"], version)
 
     def test_first_install_then_select_and_resume_after_interruption(self):
         self.assertEqual(menu.plan(launcher, self.root).action, "install")
