@@ -19,6 +19,45 @@ def contrast(foreground, background):
     return (b + 0.05) / (a + 0.05)
 
 
+def guide_constants(source):
+    """Accept only string literals, prior constants, and the explicit OS architecture mapping."""
+    start = source.find('    const string VmGuideTitle = ')
+    end = source.find('    void ShowVmGuide(', start)
+    if start < 0 or end < 0:
+        return {}, False
+    region = source[start:end]
+    token = re.compile(r'\s*("(?:\\.|[^"\\])*"|Vm[A-Za-z0-9]+)\s*([+;])')
+    values = {}
+    while head := re.match(r'\s*const string (Vm\w+) = ', region):
+        name = head[1]
+        if name in values:
+            return {}, False
+        region = region[head.end():]
+        parts = []
+        while True:
+            match = token.match(region)
+            if not match:
+                return {}, False
+            text = match[1]
+            if text.startswith('"'):
+                parts.append(json.loads(text))
+            elif text in values:
+                parts.append(values[text])
+            else:
+                return {}, False
+            region = region[match.end():]
+            if match[2] == ';':
+                break
+        values[name] = ''.join(parts)
+    switch = ('staticstringVmGuideFor(Architecturearchitecture)=>architectureswitch{'
+              'Architecture.X64=>VmX64First+VmReadOnly+VmGuide,'
+              'Architecture.Arm64=>VmArm64First+VmReadOnly+VmGuide,'
+              '_=>VmUnsupported+VmReadOnly};')
+    expected = {'VmGuideTitle', 'VmX64Archive', 'VmArm64Archive', 'VmX64First', 'VmArm64First',
+                'VmUnsupported', 'VmReadOnly', 'VmGuide'}
+    return values, set(values) == expected and re.sub(r'\s+', '', region) == switch
+
+
 def evaluate(root):
     product = root / 'YNXBrowser.Windows'
     paths = [product / 'MainWindow.xaml.cs', product / 'MainWindow.xaml']
@@ -29,24 +68,37 @@ def evaluate(root):
              if n.get('AutomationProperties.AutomationId')}
     by_name = {n.get(xname): n for n in tree.iter() if n.get(xname)}
     body = re.search(r'void ShowVmGuide\(object sender, RoutedEventArgs e\)\s*\{(.*?)\n    \}', source, re.S)
-    literal = re.search(r'const string VmGuide = (.*?)\n\n    void ShowVmGuide', source, re.S)
-    guide = ''.join(json.loads(s) for s in re.findall(r'"(?:\\.|[^"\\])*"', literal[1])) if literal else ''
+    values, fixed = guide_constants(source)
+    guide = values.get('VmReadOnly', '') + values.get('VmGuide', '')
+    unsupported = values.get('VmUnsupported', '') + values.get('VmReadOnly', '')
+    x64 = 'YNX-Browser-VM-0.4.3-windows-vm-qa7-win-x64.zip'
+    arm64 = 'YNX-Browser-VM-0.4.3-windows-vm-qa7-win-arm64.zip'
     tests = {}
     def check(name, ok, **details):
         tests[name] = {'status': 'PASS' if ok else 'FAIL', **details}
-    check('guide_only_displays_fixed_text', body is not None and re.sub(r'\s+', '', body[1]) ==
-          'if(closedWindow)return;MessageBox.Show(VmGuide,VmGuideTitle);')
-    check('exact_vm_version_and_both_architectures', all(s in guide for s in (
-        'YNX-Browser-VM-0.4.3-windows-vm-qa6-win-x64.zip',
-        'YNX-Browser-VM-0.4.3-windows-vm-qa6-win-arm64.zip',
-        'YNXBrowser.VM.exe · 0.4.3-windows-vm-qa6', '81.21.1.1', '81.20.1.1')))
+    check('guide_only_displays_fixed_text', fixed and values.get('VmGuideTitle') == 'Tor / Nym 独立虚拟机说明'
+          and body is not None and re.sub(r'\s+', '', body[1]) ==
+          'if(closedWindow)return;MessageBox.Show(VmGuideFor(RuntimeInformation.OSArchitecture),VmGuideTitle);')
+    check('exact_vm_version_and_both_architectures',
+          values.get('VmX64Archive') == x64 and values.get('VmArm64Archive') == arm64 and
+          all(s in guide for s in ('YNXBrowser.VM.exe · 0.4.3-windows-vm-qa7',
+                                   'YNX-Browser-Linux-Offline-81.23.1.1.tar', '81.21.1.1', '81.20.1.1')))
+    check('system_archive_first_and_no_mixing', fixed and
+          values.get('VmX64First') == f'本机 Windows x64，请选择\n{x64}\n以下仅供 ARM64 系统使用，不能混用\n{arm64}' and
+          values.get('VmArm64First') == f'本机 Windows ARM64，请选择\n{arm64}\n以下仅供 x64 系统使用，不能混用\n{x64}')
+    check('unsupported_architecture_stops', fixed and
+          all(s in unsupported for s in ('不受 VM-QA7 支持', '请停止操作', '不会启动虚拟机', '不会传送网址、搜索词或个人资料')) and
+          not any(s in unsupported.lower() for s in ('.exe', '.zip', '.tar', '双击')))
+    check('separate_verified_emulator_and_consent',
+          '另备并核验 QEMU' in guide and 'TCG 软件模拟较慢，明确同意后再启动' in guide)
     check('identity_privacy_and_refusal_boundaries', all(s in guide for s in (
         '不会启动虚拟机', '不会传送网址、搜索词或个人资料', '不能单独证明发布者身份',
-        '不要运行其他目录的同名程序', '等待来宾实际验证', '遇到系统拒绝', 'Ctrl+Alt+0')))
+        '不要运行其他目录的同名程序', '等待来宾实际验证', '遇到系统拒绝时停止', 'Ctrl+Alt+0 正常关机',
+        'SHA-256', 'PACKAGE.json', 'Ctrl+Alt+2 选择 Tor', 'Ctrl+Alt+3 选择 Nym', '原生无痕仍使用普通网络')))
     menu = by_id.get('VmGuide')
     check('accessible_native_menu', menu is not None and menu.get('Click') == 'ShowVmGuide' and
           menu.get('InputGestureText') == 'Ctrl+Shift+P' and
-          '只读说明' in menu.get('AutomationProperties.HelpText', ''))
+          all(s in menu.get('AutomationProperties.HelpText', '') for s in ('只读说明', 'VM-QA7', 'QEMU')))
     check('dedicated_keyboard_entry', re.search(
         r'ModifierKeys\.Control\s*\|\s*ModifierKeys\.Shift\)\s*&& e\.Key == Key\.P\) ShowVmGuide\(s, new\(\)\);', source) is not None)
     check('private_keyboard_contract_preserved',
@@ -74,7 +126,8 @@ def evaluate(root):
     ):
         ratio = contrast(node.get('Foreground'), background)
         check(name, ratio >= 4.5, ratio=round(ratio, 3), required=4.5)
-    check('existing_guest_not_implicitly_upgraded', '81.20.1.1' in guide and '明确选择复用' in guide and '不必重导入或自动升级' in guide)
+    check('existing_guest_not_implicitly_upgraded', '新系统明确选择 81.23.1.1' in guide and
+          '已有 81.21.1.1 或 81.20.1.1' in guide and '明确选择复用，不必重导入或自动升级' in guide)
     return {'status': 'PASS' if all(c['status'] == 'PASS' for c in tests.values()) else 'FAIL',
             'boundary': 'STATIC_SOURCE_AND_CONTRAST_ONLY_NOT_CSHARP_OR_WINDOWS_RUNTIME',
             'checks': tests, 'sources': {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},

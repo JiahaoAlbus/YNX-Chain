@@ -172,6 +172,13 @@ public partial class MainWindow {
  public bool TestVmGuideKey()=>false;
 }
 """
+# Keep archived sources compilable without inventing an architecture recommendation.
+vm_arch_call = ('VmGuideFor(architecture)' if 'static string VmGuideFor(Architecture architecture)' in source
+                else 'throw new System.NotSupportedException("VM system architecture guide unavailable")')
+vm_accessors += """public partial class MainWindow {
+ public static string TestVmGuideFor(System.Runtime.InteropServices.Architecture architecture) => """ + vm_arch_call + """;
+}
+"""
 (project / 'VmGuideAccessors.cs').write_text(vm_accessors)
 
 inline_tabs = 'async Task CloseTabById(Guid? id)' in source

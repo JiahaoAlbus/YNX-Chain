@@ -85,14 +85,17 @@ static partial class Checks
             Guest.ValidateInfo(doc.RootElement, true);
         }
         CheckInfo(info);
-        var latest = GuestRelease.Named("81.21.1.1");
-        using var sealedInfo = JsonDocument.Parse(info);
-        string reconstructed = JsonSerializer.Serialize(new {
-            imageSHA256 = latest.Image, debSHA256 = latest.Deb, info = sealedInfo.RootElement
-        });
-        Assert(Guest.ValidateReceipt(Bytes(reconstructed)) == latest, "well-formed seal identifies candidate");
-        Refuse<InvalidDataException>(() => Guest.AuthenticateRecord(Bytes(reconstructed)),
-                                     "copied hashes without the exact receipt do not authenticate a new seal");
+        foreach (var revision in new[] { "81.21.1.1", "81.23.1.1" })
+        {
+            var latest = GuestRelease.Named(revision);
+            using var sealedInfo = JsonDocument.Parse(info);
+            string reconstructed = JsonSerializer.Serialize(new {
+                imageSHA256 = latest.Image, debSHA256 = latest.Deb, info = sealedInfo.RootElement
+            });
+            Assert(Guest.ValidateReceipt(Bytes(reconstructed)) == latest, "well-formed seal identifies candidate");
+            Refuse<InvalidDataException>(() => Guest.AuthenticateRecord(Bytes(reconstructed)),
+                                         "copied hashes without the exact receipt do not authenticate a new seal");
+        }
         Refuse<InvalidDataException>(() => CheckInfo(info.Replace("false", "true")), "dirty disk");
         foreach (string key in new[] { "backing-filename", "data-file" })
             Refuse<InvalidDataException>(() => CheckInfo("{\"" + key + "\":\"ref\"," + info[1..]), "external reference");

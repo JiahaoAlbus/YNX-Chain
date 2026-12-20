@@ -52,6 +52,16 @@ def main():
     require(kit.resolve_release(releases, "81.21") == kit.resolve_release(releases, "81.21.1.1") == "81.21.1.1",
             "81.21 must resolve only its exact reviewed original release.")
     rejected(lambda: kit.resolve_release(releases, "81.21.1.2"))
+    require(kit.resolve_release(releases, "81.23") == kit.resolve_release(releases, "81.23.1.1") == "81.23.1.1",
+            "81.23 must resolve only its exact reviewed original release.")
+    rejected(lambda: kit.resolve_release(releases, "81.23.1.2"))
+    missing_newest = deepcopy(dist)
+    del missing_newest["releases"]["81.23.1.1"]
+    missing_newest["guest"] = "81.21"
+    rejected(lambda: kit.reviewed_guests(missing_newest))
+    mixed_newest = deepcopy(dist)
+    mixed_newest["releases"]["81.23.1.1"]["imageSHA256"] = releases["81.21.1.1"]["imageSHA256"]
+    rejected(lambda: kit.reviewed_guests(mixed_newest))
     absent = deepcopy(dist)
     del absent["releases"]["81.21.1.1"]
     absent["guest"] = "81.20"

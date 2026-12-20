@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -100,6 +101,30 @@ static class Checks
     {
         root = Path.GetFullPath(Environment.GetCommandLineArgs()[1]);
         Directory.CreateDirectory(root);
+        await Case("qa10-vm-guide-uses-the-system-architecture-and-rejects-unsupported-hosts", file =>
+        {
+            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa7-win-x64.zip";
+            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa7-win-arm64.zip";
+            string x64 = MainWindow.TestVmGuideFor(Architecture.X64);
+            string arm64 = MainWindow.TestVmGuideFor(Architecture.Arm64);
+            Assert(x64.StartsWith("本机 Windows x64，请选择\n" + x64Zip + "\n以下仅供 ARM64 系统使用，不能混用\n" + arm64Zip + "\n", StringComparison.Ordinal)
+                && arm64.StartsWith("本机 Windows ARM64，请选择\n" + arm64Zip + "\n以下仅供 x64 系统使用，不能混用\n" + x64Zip + "\n", StringComparison.Ordinal),
+                "guide recommends an incompatible archive or omits the cross-architecture warning");
+            foreach (string guide in new[] { x64, arm64 })
+                Assert(guide.Contains("YNX-Browser-Linux-Offline-81.23.1.1.tar") &&
+                    guide.Contains("已有 81.21.1.1 或 81.20.1.1") && guide.Contains("明确选择复用，不必重导入或自动升级") &&
+                    guide.Contains("另备并核验 QEMU") && guide.Contains("TCG 软件模拟较慢，明确同意后再启动") &&
+                    guide.Contains("等待来宾实际验证") && guide.Contains("遇到系统拒绝时停止"), "guide omits a VM prerequisite");
+            foreach (var architecture in new[] { Architecture.X86, Architecture.Arm, (Architecture)999 })
+            {
+                string unavailable = MainWindow.TestVmGuideFor(architecture);
+                Assert(unavailable.Contains("不受 VM-QA7 支持") && unavailable.Contains("请停止操作") &&
+                    unavailable.Contains("不会启动虚拟机") && !unavailable.Contains(".zip") &&
+                    !unavailable.Contains(".exe") && !unavailable.Contains(".tar"),
+                    "unsupported host offers an executable or fallback");
+            }
+            return Task.CompletedTask;
+        });
         await Case("qa9-vm-guide-never-sends-the-active-query-or-launches-a-page", async file =>
         {
             var w = new MainWindow(file);
@@ -110,10 +135,11 @@ static class Checks
             int controllers = TestHost.ControllerCalls, navigations = TestHost.NavigatedUrls.Count;
             w.TestVmGuide();
             string text = System.Windows.MessageBox.LastText;
-            Assert(text.Contains("0.4.3-windows-vm-qa6-win-x64.zip") &&
-                text.Contains("0.4.3-windows-vm-qa6-win-arm64.zip") &&
-                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa6") &&
-                text.Contains("81.21.1.1") && text.Contains("81.20.1.1") && text.Contains("不会启动虚拟机") &&
+            Assert(text == MainWindow.TestVmGuideFor(RuntimeInformation.OSArchitecture) &&
+                text.Contains("0.4.3-windows-vm-qa7-win-x64.zip") &&
+                text.Contains("0.4.3-windows-vm-qa7-win-arm64.zip") &&
+                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa7") &&
+                text.Contains("81.23.1.1") && text.Contains("81.21.1.1") && text.Contains("81.20.1.1") && text.Contains("不会启动虚拟机") &&
                 text.Contains("不能单独证明发布者身份") && !text.Contains(w.TestHomeText),
                 "guide misrepresents identity/launch authority or includes the active query");
             Assert(TestHost.ControllerCalls == controllers && TestHost.NavigatedUrls.Count == navigations &&
@@ -127,7 +153,8 @@ static class Checks
             await w.TestOpen(AddressPolicy.Blank, true);
             Assert(w.TestHasVmGuide, "VM entry guidance is absent");
             w.TestHomeDraft("无痕资料 不可传送");
-            Assert(w.TestVmGuideKey() && System.Windows.MessageBox.LastTitle == "Tor / Nym 独立虚拟机说明",
+            Assert(w.TestVmGuideKey() && System.Windows.MessageBox.LastTitle == "Tor / Nym 独立虚拟机说明" &&
+                System.Windows.MessageBox.LastText == MainWindow.TestVmGuideFor(RuntimeInformation.OSArchitecture),
                 "Ctrl+Shift+P did not open the same read-only guide");
             Assert(w.TestCore(0).Profile.IsInPrivateModeEnabled && w.TestHomeText == "无痕资料 不可传送" &&
                 w.TestPrivateCount == 1 && TestHost.NavigatedUrls.Count == 0 && !File.Exists(file) &&

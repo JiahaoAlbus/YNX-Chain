@@ -74,10 +74,12 @@ Actual x64 and ARM64 run 50566805746 stopped at `MissingControl_TabCount`: WPF's
 Close buttons are real item-content Buttons, not ComboBox chrome. The probe now scopes each close lookup to its actual ListItem and requires exactly one matching identity, correct accessible label, Invoke pattern, enabled visible bounds inside that item, and unchanged selection/draft after invocation. Missing or ambiguous peers have distinct selected/background error codes with numeric peer counts; no website labels or page contents are added to logs. These native peer/geometry checks still require the actual Windows run; XML and cross-compilation cannot pass them on macOS. The failed original run remains a failure.
 
 
-## QA9 独立 VM 只读入口与中文状态
+## QA10 独立 VM 只读入口与中文状态
 
-新增菜单 `VmGuide` 和 Ctrl+Shift+P 仅显示固定的 VM-QA6 文件名、同版校验边界及81.21.1.1 与已有 81.20.1.1 使用步骤，不查找或执行程序，不接收页面/查询参数。原 Mode、Address、Identity、Security 等 AutomationId 保留；普通/无痕身份及常见状态以实际中文文本断言。Ctrl+Shift+N、引擎和原数据合同保留。
+菜单 `VmGuide` 和 Ctrl+Shift+P 按 Windows 的 `RuntimeInformation.OSArchitecture` 首先显示对应 VM-QA7 文件，并明确禁止混用。其他架构只提示停止操作。说明保留核验身份、另备 QEMU、慢速 TCG 需同意、首次导入 81.23.1.1 及选择复用 81.21.1.1 或 81.20.1.1 的提示。原 Mode、Address、Identity、Security 等 AutomationId、中文状态、Ctrl+Shift+N、引擎和原数据合同保留。
 
-`test-vm-guide-contract.py --output <new-dir>` 是纯 Python 的源合同/对比度检查，不编译、不联网、不开 GUI。它检查只读方法、菜单/键盘接线、精确架构包名、VM 版本、保护说明和常用文字对比度。它不能证明 C# 编译或实际 WPF/键盘/系统提示。
+`python3 tests/test-vm-guide-contract.py --output <new-dir>` 在 Windows 源目录执行纯 Python 源合同和对比度检查。它限制说明的输入、固定文字和架构映射，检查菜单与快捷键接线、两个文件名、旧版复用及安全提示。不编译、不联网、不开 GUI。
 
-原 lifecycle 入口增加三项实际处理器回归（显式 WPF/WebView2 替身）：普通草稿不进入说明、不新建控制器或导航，私密快捷键不改变资料，以及关窗后不再弹出说明。原 Windows UIA 添加 `nativeVmEntryGuide`，从本进程 MoreMenu 打开原生说明，核完整文件名及边界、确认返回后页面/模式/标签未变；不打开 VM。它和已同步的中文状态断言须由同版 Windows 构建实跑，本轮未在本机编译或执行。
+`test-session-lifecycle.py` 通过现有 WPF/WebView2 替身保留三项处理器回归，分别检查普通草稿与导航、无痕快捷键、关窗后的行为。QA10 另用实际产品函数覆盖 x64、ARM64、x86、Arm 和未知架构。旧程序源码缺少该函数时不得冒报通过。
+
+一次性 Windows 试验机的 UIA 探针版本为 `qa10-vm-guide-1`。`nativeVmEntryGuide` 从本进程的 MoreMenu 打开说明，核对本机首选和另一架构警示、来宾版本、身份与同意要求，确认返回后页面、模式及标签未变。仅输出 `nativeVmGuideRecommendedRid`、`nativeVmGuideGuest`、`nativeVmGuideQemuSeparate` 和原 `nativeVmGuideReadOnly`，不记录当前网址或草稿。此步骤不启动 VM，快捷键走上述处理器回归。C# 编译、Windows 安装与界面验证须以实机结果为准。

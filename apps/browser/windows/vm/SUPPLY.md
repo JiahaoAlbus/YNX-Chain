@@ -25,7 +25,7 @@ MSYS2 核对 11.2.0-1 的两份搬运包摘要。主包提供模拟器与固件�
 
 ## 三套原始 tar 的成品验收
 
-使用已审核的原始 tar 即可，无需另装 Linux 或手工解包。离线安装和启动参见 [Windows 首次使用](README.md)。下表保留原三份本地 QA 材料。新增的 81.21.1.1 见下一节。已有旧包的安装不会自动切换。
+使用已审核的原始 tar 即可，无需另装 Linux 或手工解包。离线安装和启动参见 [Windows 首次使用](README.md)。下表保留原三份本地 QA 材料。81.21.1.1 及新增的 81.23.1.1 见下节。已有旧包的安装不会自动切换。
 
 | 核对内容 | 81.19.1.1 | 81.19.1.3 | 81.20.1.1 |
 | --- | --- | --- | --- |
@@ -39,24 +39,24 @@ MSYS2 核对 11.2.0-1 的两份搬运包摘要。主包提供模拟器与固件�
 在原发行方本地工作目录可使用下列可选检查。它对同一份原始 tar 顺序只读一次，同时核对整包、两份磁盘和两个 JSON 文件，输出摘要，不复制镜像。仅用于可信原件。Windows 安装入口会自行复核，无需用户执行这一步。
 
 ```powershell
-python -I -B tests/check_offline.py --guest 81.21.1.1 'D:\YNX\YNX-Browser-Linux-Offline-81.21.1.1.tar'
+python -I -B tests/check_offline.py --guest 81.23.1.1 'D:\YNX\YNX-Browser-Linux-Offline-81.23.1.1.tar'
 ```
 
 在没有 Python 的普通用户电脑上，可直接从已批准并解开的启动器运行一次断网验收。下方目录要求全新，导入只发生在本次检查目录。保留源文件和原资料盘。启动器确认存在唯一配套 EDK2 时可省略固件路径，其他情况使用下文完整参数。
 
 ```powershell
-$bundle = 'D:\YNX\YNX-Browser-Linux-Offline-81.21.1.1.tar'
-.\YNXBrowser.VM.exe desktop --bundle $bundle --expect-release 81.21.1.1 --qemu-dir 'C:\Program Files\qemu' --allow-tcg --output 'D:\QA\desktop-8121'
+$bundle = 'D:\YNX\YNX-Browser-Linux-Offline-81.23.1.1.tar'
+.\YNXBrowser.VM.exe desktop --bundle $bundle --expect-release 81.23.1.1 --qemu-dir 'C:\Program Files\qemu' --allow-tcg --output 'D:\QA\desktop-8123'
 if ($LASTEXITCODE -ne 0) { throw '来宾桌面未验收，请保留检查目录' }
 ```
 
 已有 `tools.json` 与 `desktop.json` 时按文末判据核实。诊断目录可能含磁盘、来宾图像及本机日志，不要作为公开构建产物上传。将 `desktop` 改为 `probe` 并使用不同的新目录，可只测试固件和挂盘。
 
-## QA6 与 Linux 81.21.1.1
+## 历史 QA6 与 Linux 81.21.1.1
 
-本次使用 Debian 直接封装的 `YNX-Browser-Linux-Offline-81.21.1.1.tar`。完整 tar 保持原样，大小为 795299840 字节。新记录与原三条记录共存，安装时必须显式选择版本。
+QA7 原样保留此审核行及其独立安装目录，不会因新增版本自动替换已安装的 81.21。81.21 原 tar 为 795299840 字节。
 
-| 文件 | SHA-256 |
+| 文件 | 81.21.1.1 SHA-256 |
 | --- | --- |
 | 原始 tar | `1dcba3d1eaf39c0c7b4d1ea7b49dfcb603303b9822e1df8515b6706b180e143f` |
 | tools/release.json | `dc43bdf3f82e12e9148398c4b5e148524a377a707153d27955ed0f4fe9709e5d` |
@@ -64,19 +64,34 @@ if ($LASTEXITCODE -ne 0) { throw '来宾桌面未验收，请保留检查目录'
 | image.json | `605b6a7616dbeac10eb2ad7e3030493c95b1049059e72df6552776c40ffbe9f3` |
 | 系统盘 | `182c259a9b9e4fcef267a2635ea267d72c8ce45eb935c80cc31a32c5bbaed512` |
 | 来宾 Debian 包 | `1c9e624df1331f07f4782312a3269bde071497b8222134042684b7f3d7977c5e` |
-| supply.json | `6c84d612f98318e86d57afefa7345f7e1a63e290d9d988a265083fe0c005412b` |
+| QA6 supply.json（历史） | `6c84d612f98318e86d57afefa7345f7e1a63e290d9d988a265083fe0c005412b` |
 
-sourceBuildRecordSHA256 绑定封存的 image.json 全文。分离盘校验仍核对原始记录、系统盘和空白模板。完整发行号只来自审核过的 Linux 发行清单。81.19 原有兼容逻辑仅适用于 81.19。保留 LF 行尾并同步核对 GuestRelease.cs 的 CatalogDigest 与 prepare.py 的 SUPPLY_SHA。
+## QA7 与 Linux 81.23.1.1
 
-独立 Windows VM 版本为 0.4.3-windows-vm-qa6，普通 Windows QA9 保持独立。原 .NET SDK 8.0.428、8.0.34 运行包、x64/ARM64 两套本地 feed、签名验证与包的 191 文件边界不变。真正生成最终件前执行：
+本版新增审核实体 `YNX-Browser-Linux-Offline-81.23.1.1.tar`，794644480 字节。它承载新的 Debian 系统盘和应用包，不能作为 81.21 的同盘重封装处理。系统盘为 789839872 字节；81.21 为 790495232 字节。空白资料模板仍为 4653056 字节、资料格式 v1；已有 Profiles-v1 不重置，不恢复为空盘。
+
+| 文件 | 81.23.1.1 SHA-256 |
+| --- | --- |
+| 原始 tar | `97f8e640a652f3a279af57e13ab6aa9bcc73b35561c962e1f67d004e67ddf945` |
+| tools/release.json | `7db217c9beeeff95e40ac6389e49125041220049b9e83dcb33ffaac64892b1b7` |
+| OFFLINE.json | `b1a0bf74eaedd42379f96ff976073eb3002a5f0a322df9582ede5c5d28e40833` |
+| image.json | `8f1891a7865aec5772dd34c360cd64d19f7eafa19505893a39d497cfc880fcc6` |
+| 系统盘 | `3d09dd72151a088bb3f6867637330e27bd24107bde29d4a00a20c7d187087728` |
+| 来宾 Debian 包 | `ad14c93a592e5e957e533d3dc861a85452b74a49492ba351c306238691d365cb` |
+| 空白资料模板 | `8fef20aeef87467e67b710fcbc3476300db4dbca6a7f742962e46b78497b1c9b` |
+| QA7 supply.json | `446a760e9fc438251410373a959a0e2d1fa45cd58965d302a4a911b146631434` |
+
+sourceBuildRecordSHA256 绑定封存的 image.json 全文，Linux release.json 的 sourceRecordType 为 `ynx-sealed-image-v1`。分离盘仍须匹配各版原始记录、系统盘和空模板；复制字段或重新序列化 JSON 不能替代新记录全文。81.19 的旧格式例外不扩展到新版本。两端 CatalogDigest/SUPPLY_SHA 保持一致，LF 行尾摘要不变。
+
+独立 VM 版本为 `0.4.3-windows-vm-qa7`，不改变普通 Windows 浏览器。沿用 .NET SDK 8.0.428、运行时 8.0.34、原 x64/ARM64 feed、QEMU/固件和 191 文件成品边界。生成最终件前执行：
 
 ```powershell
 python -I -B tests/check_catalog.py
 ```
 
-默认入口严格校验当前真实嵌入清单和两端固定摘要，并拒绝缺 81.21 的旧三项清单。只做源码/名字控制时可显式加 --source-only；这不会验证新实物、编译 C# 或生成验收结果，不能替代默认 CI/发布校验。随后仍须执行原 tests/check_prepare.py、本版 C# Checks、两架构 prepare.py package 及成品校验。
+默认校验当前真实五行嵌入清单及两端摘要，缺一版、混盘、错模板或篡改均拒绝。`--source-only` 仅省略最终固定清单入口，不等于验证磁盘正文、编译 C# 或运行 Windows。实际发行仍须原 tests/check_prepare.py、C# Checks、两架构 prepare.py package 和成品校验。可选 check_offline.py 对可信 tar 完整只读核验，不复制镜像。
 
-本版图形取消检查按原生选择页的同一排序依次选择全部四个完整发行号，然后取消原包对话框；不再硬编码第三个 radio。升级仍通过新的 media-81.21.1.1 目录发布，拒绝覆盖旧介质，共用原 Profiles-v1 及互斥，不创建或复制新用户身份。81.21 沿用 81.20 compact 判据；实际受控空白 PPM、Windows 图形对话框、TCG 启动和正常关机需由原负责人另行完成。
+GUI 的 radio 索引随同一有序五行清单生成；没有默认选项，不预选新版本。安装只写新的 `media-81.23.1.1`，旧四版可明确选择，共用原 Profiles-v1 和互斥。81.23 的审核 compact 页面判据有明确版本分支，未放宽白屏/缺控件判据。QA7 本轮仅离线源码检查；Windows x64/ARM64 编译、真实对话框、首屏、TCG 启动及正常关机仍须同版验收，不能继承其他主机的已通过状态。
 
 ## 准备命令
 

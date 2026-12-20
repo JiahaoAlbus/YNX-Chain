@@ -119,16 +119,17 @@ static partial class Checks
             });
             Refuse<InvalidDataException>(() => Guest.ValidateReceipt(Bytes(mix)), "no cross-version deb mixing");
         }
-        var newest = GuestRelease.Named("81.21.1.1");
-        Assert(GuestRelease.Default == newest && GuestRelease.Named("81.21") == newest &&
-               newest.Version == "81.21" && newest.Template == baseRelease.Template &&
-               newest.TemplateBytes == baseRelease.TemplateBytes && newest.FolderName == "media-81.21.1.1",
+        var fourth = GuestRelease.Named("81.21.1.1");
+        var newest = GuestRelease.Named("81.23.1.1");
+        Assert(GuestRelease.Default == newest && GuestRelease.Named("81.23") == newest &&
+               newest.Version == "81.23" && newest.Template == baseRelease.Template &&
+               newest.TemplateBytes == baseRelease.TemplateBytes && newest.FolderName == "media-81.23.1.1",
                "new exact release retains the same profile seed with separate system media");
-        foreach (var old in new[] { baseRelease, repack, second })
+        foreach (var old in new[] { baseRelease, repack, second, fourth })
         {
             Assert(GuestRelease.SelectInstalled(old.Release, _ => true) == old &&
                    GuestRelease.SelectInstalled(null, selected => selected == old) == old,
-                   "all three old releases remain independently selectable without automatic replacement");
+                   "all four old releases remain independently selectable without automatic replacement");
             Refuse<InvalidDataException>(() => GuestRelease.SelectInstalled(newest.Release, selected => selected == old),
                                          "missing new media cannot fall back to an old installed system");
             Refuse<InvalidDataException>(() => GuestRelease.FromImage(old.Image, newest.Release), "old disk cannot be relabeled new");
@@ -163,7 +164,7 @@ static partial class Checks
                        "explicit expected archive selection " + release.Release);
         Assert(Options.Parse(["desktop", ..bundle, ..tools, "--expect-release", "81.20.1.1", "--output", "out"])
                .ExpectedRelease == "81.20.1.1", "check exact guest before any diagnostic boot");
-        foreach (var name in new[] { "81.20", "81.19", "81.21", "81.21.1.2", "" })
+        foreach (var name in new[] { "81.20", "81.19", "81.21", "81.21.1.2", "81.23", "81.23.1.2", "" })
             Refuse<InvalidDataException>(() => GuestRelease.Exact(name), "no ambiguous or unreviewed import");
         Assert(Options.Parse(["open", ..tools]).Run && Options.Parse(["open", ..tools, ..code]).Run,
                "open needs emulation consent and selected local tools");

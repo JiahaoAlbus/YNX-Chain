@@ -4,8 +4,8 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>YNXBrowser.VM</AssemblyName>
     <RootNamespace>YNXBrowser.VM</RootNamespace>
-    <Version>0.4.3-windows-vm-qa6</Version>
-    <Product>YNX Browser VM · Windows QA6 · Debian ARM64</Product>
+    <Version>0.4.3-windows-vm-qa7</Version>
+    <Product>YNX Browser VM · Windows QA7 · Debian ARM64</Product>
     <ApplicationManifest>vm.manifest</ApplicationManifest>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <ImplicitUsings>enable</ImplicitUsings>

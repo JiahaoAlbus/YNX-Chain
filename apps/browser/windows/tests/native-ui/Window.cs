@@ -182,17 +182,45 @@ sealed partial class Probe
         var root = A.FromHandle(dialog);
         Require(root.Current.ProcessId == process.Id && Name(root) == title, "VmGuideDialogOwnerMismatch");
         string text = string.Join("\n", Descendants(root, ControlType.Text)
-            .Where(x => x.Current.ProcessId == process.Id).Select(Name));
+            .Where(x => x.Current.ProcessId == process.Id).Select(Name)
+            .Where(label => label != title && !string.IsNullOrWhiteSpace(label)))
+            .Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
+        const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa7-win-x64.zip";
+        const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa7-win-arm64.zip";
+        // Preflight resolves rid from the system, even if a process runs under emulation.
+        var (local, recommended, other, alternate) = rid switch
+        {
+            "win-x64" => ("x64", x64Zip, "ARM64", arm64Zip),
+            "win-arm64" => ("ARM64", arm64Zip, "x64", x64Zip),
+            _ => throw new Rejected("UnsupportedArchitecture")
+        };
+        Require(text.StartsWith($"本机 Windows {local}，请选择\n{recommended}\n以下仅供 {other} 系统使用，不能混用\n{alternate}\n",
+            StringComparison.Ordinal), "VmGuideWrongSystemArchive");
+        Require(text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa7", StringComparison.Ordinal) &&
+            text.Contains("YNX-Browser-Linux-Offline-81.23.1.1.tar", StringComparison.Ordinal) &&
+            text.Contains("已有 81.21.1.1 或 81.20.1.1", StringComparison.Ordinal) &&
+            text.Contains("明确选择复用，不必重导入或自动升级", StringComparison.Ordinal) &&
+            text.Contains("另备并核验 QEMU", StringComparison.Ordinal) &&
+            text.Contains("TCG 软件模拟较慢，明确同意后再启动", StringComparison.Ordinal),
+            "VmGuideGuestOrPrerequisitesMissing");
         Require(text.Contains("不会启动虚拟机", StringComparison.Ordinal) &&
-            text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa6", StringComparison.Ordinal) &&
-            text.Contains("0.4.3-windows-vm-qa6-win-x64.zip", StringComparison.Ordinal) &&
-            text.Contains("0.4.3-windows-vm-qa6-win-arm64.zip", StringComparison.Ordinal) &&
-            text.Contains("不能单独证明发布者身份", StringComparison.Ordinal), "VmGuideIdentityOrBoundaryMissing");
+            text.Contains("不会传送网址、搜索词或个人资料", StringComparison.Ordinal) &&
+            text.Contains("SHA-256", StringComparison.Ordinal) &&
+            text.Contains("不能单独证明发布者身份", StringComparison.Ordinal) &&
+            text.Contains("不要运行其他目录的同名程序", StringComparison.Ordinal) &&
+            text.Contains("遇到系统拒绝时停止", StringComparison.Ordinal) &&
+            text.Contains("Ctrl+Alt+2 选择 Tor、Ctrl+Alt+3 选择 Nym", StringComparison.Ordinal) &&
+            text.Contains("等待来宾实际验证", StringComparison.Ordinal) &&
+            text.Contains("原生无痕仍使用普通网络", StringComparison.Ordinal) &&
+            text.Contains("Ctrl+Alt+0 正常关机", StringComparison.Ordinal), "VmGuideIdentityOrBoundaryMissing");
         var buttons = Descendants(root, ControlType.Button).Where(x => x.Current.ProcessId == process.Id &&
             x.Current.IsEnabled && !x.Current.IsOffscreen && (Name(x).Replace("&", "").Trim().ToUpperInvariant() is "OK" or "确定")).ToArray();
         Require(buttons.Length == 1 && Owns(dialog, process.Id, title), "VmGuideAcknowledgementMissingOrAmbiguous");
         Pattern<InvokePattern>(buttons[0], InvokePattern.Pattern).Invoke();
         Wait(() => !Owns(dialog, process.Id, title), "VmGuideDidNotReturnToBrowser", 4000);
+        Metric("nativeVmGuideRecommendedRid", rid);
+        Metric("nativeVmGuideGuest", "81.23.1.1");
+        Metric("nativeVmGuideQemuSeparate", true);
     }
 
     void Install()
