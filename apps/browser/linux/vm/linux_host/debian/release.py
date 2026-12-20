@@ -3,27 +3,28 @@ import hashlib
 import json
 from pathlib import Path
 
-VERSION = "81.20.1.1"
-GUEST = "81.20"
+VERSION = "81.21.1.1"
+GUEST = "81.21"
 PACKAGE = "ynx-browser-vm-qa"
 DEB_VERSION = VERSION + "-1"
 ARCHIVE_ROOT = "YNX-Browser-Linux-Offline-" + VERSION
-ARCHIVE_BYTES = 794767360
-ARCHIVE_SHA256 = "c2827e96ef3b34fe09d9d106418f31fe3c597c58aa3ca7163436ae9a3eb2af0f"
-MANIFEST_SHA256 = "e019183207408762b11b0ce51d62719c6966e3c2d3fc792631bb5c3441de4ba7"
-RELEASE_SHA256 = "364f8b6e1e26668f5276bcd42e7e63a5701113354d7503118a844ec0dbe5f048"
-BUILD_SHA256 = "cb582412ccab6b88417f0afdc7844bebf6edd58e4c81ea5c188fa99e40ae181e"
-DEB_SHA256 = "3bdbadf0bb7e797d2d9ec1d31c6570bb25903a5ed5f4917bfa8a4d46e6d92614"
-IMAGE_SHA256 = "40ac3456aeeb57f7df9f5bb59ef185f8646b24df9629f348e93edb2d27b5e255"
+ARCHIVE_BYTES = 795299840
+ARCHIVE_SHA256 = "1dcba3d1eaf39c0c7b4d1ea7b49dfcb603303b9822e1df8515b6706b180e143f"
+MANIFEST_SHA256 = "f67b32397cb9dba0b1c9d7cc94ea286acfd5e445c87e89e5c71f00f5638a9987"
+RELEASE_SHA256 = "dc43bdf3f82e12e9148398c4b5e148524a377a707153d27955ed0f4fe9709e5d"
+BUILD_SHA256 = "605b6a7616dbeac10eb2ad7e3030493c95b1049059e72df6552776c40ffbe9f3"
+DEB_SHA256 = "1c9e624df1331f07f4782312a3269bde071497b8222134042684b7f3d7977c5e"
+IMAGE_SHA256 = "182c259a9b9e4fcef267a2635ea267d72c8ce45eb935c80cc31a32c5bbaed512"
 TEMPLATE_SHA256 = "8fef20aeef87467e67b710fcbc3476300db4dbca6a7f742962e46b78497b1c9b"
 # Older packages identify legitimate upgrade sources only. Their launchers
 # are never imported into the menu process.
 APPROVED = {
     "81.19.1.1": "94bd61fdd97a7ff5038d531c947b5fccafd62a7baa6d74d38f3c63d86cf8058a",
     "81.19.1.3": "84bcfe60841d81a146277264f0e5937cd153386934406511b36888c685314904",
+    "81.20.1.1": "364f8b6e1e26668f5276bcd42e7e63a5701113354d7503118a844ec0dbe5f048",
     VERSION: RELEASE_SHA256,
 }
-DISKS = {"payload/Browser.qcow2": (789970944, IMAGE_SHA256),
+DISKS = {"payload/Browser.qcow2": (790495232, IMAGE_SHA256),
          "payload/EmptyProfiles.qcow2": (4653056, TEMPLATE_SHA256)}
 TOOLS = ("launcher.py", "host_pulse.py", "common.py", "README.md")
 SUPPORT = ("tests/test_linux_host.py", "tests/fixtures/host_link.py", "package.py")

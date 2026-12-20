@@ -71,12 +71,24 @@ class LinuxMenu(unittest.TestCase):
         self.assertIs(original, launcher.gate)
         return result
 
-    def older(self):
-        self.create_release("81.19.1.3")
+    def older(self, version="81.19.1.3"):
+        self.create_release(version)
         launcher.install(self.package, self.image, self.template, self.root, "unused")
         self.create_release(r.VERSION)
         self.profile.write_bytes(b"existing profile")
         self.profile.chmod(0o600)
+
+    def test_upgrade_8120_offers_explicit_switch_preserving_old_system_and_profile(self):
+        self.older("81.20.1.1")
+        plan = menu.plan(launcher, self.root)
+        self.assertEqual(plan.action, "upgrade")
+        before = self.profile.stat()
+        old = self.root / "releases/81.20.1.1/Browser.qcow2"
+        self.assertEqual(self.install().current, r.VERSION)
+        self.assertTrue(os.path.samestat(before, self.profile.stat()))
+        self.assertEqual(self.profile.read_bytes(), b"existing profile")
+        self.assertEqual(old.read_bytes(), b"test disk 81.20.1.1")
+        self.assertEqual(common.read_json(self.selection)["previous"], "81.20.1.1")
 
     def test_first_install_then_select_and_resume_after_interruption(self):
         self.assertEqual(menu.plan(launcher, self.root).action, "install")
