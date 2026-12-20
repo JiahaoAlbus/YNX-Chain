@@ -5,7 +5,7 @@ static partial class Checks
 {
     sealed class SetupDialogs : ISetupDialogs
     {
-        internal string? Release = "81.23.1.1", Archive = @"D:\资料, 原包\81.23.1.1.tar", Qemu = @"C:\Program Files\QEMU, 本机";
+        internal string? Release = "81.24.1.1", Archive = @"D:\资料, 原包\81.24.1.1.tar", Qemu = @"C:\Program Files\QEMU, 本机";
         internal bool ImportAccepted = true, StartAccepted = true;
         internal int Archives, Imports, Folders, Consents;
         internal IReadOnlyList<SetupChoice>? Choices;
@@ -24,7 +24,7 @@ static partial class Checks
                Marshal.OffsetOf<NativeTaskConfig>(nameof(NativeTaskConfig.Callback)).ToInt32() == 140 &&
                Marshal.OffsetOf<NativeTaskButton>(nameof(NativeTaskButton.Text)).ToInt32() == 4,
                "official 64-bit TaskDialog packed ABI, no native call");
-        var latest = GuestRelease.Exact("81.23.1.1")!;
+        var latest = GuestRelease.Exact("81.24.1.1")!;
         var installed = new HashSet<string>();
         var ui = new SetupDialogs();
         int imports = 0;
@@ -65,14 +65,17 @@ static partial class Checks
             Assert(result == null, "explicit cancel at " + stage + " never yields a launch request");
             Assert(writes == (stage is "folder" or "tcg" ? 1 : 0), "cancel preserves already authorized import only at " + stage);
         }
-        foreach (string unknown in new[] { "", "81.19", "latest", "81.20.1.2", "81.21", "81.21.1.2", "../81.21.1.1", "81.23", "81.23.1.2", "../81.23.1.1" })
+        foreach (string unknown in new[] {
+            "", "81.19", "latest", "81.20.1.2", "81.21", "81.21.1.2", "../81.21.1.1",
+            "81.23", "81.23.1.2", "../81.23.1.1", "81.24", "81.24.1.2", "../81.24.1.1"
+        })
         {
             var bad = new SetupDialogs { Release = unknown };
             Refuse<InvalidDataException>(() => SetupFlow.Prepare(bad, _ => false, (_, _) =>
                 throw new InvalidOperationException("unexpected write")), "GUI cannot add/shorten a release authority");
             Assert(bad.Archives == 0 && bad.Folders == 0 && bad.Consents == 0, "unknown release stops before file selection or launch consent");
         }
-        foreach (string release in new[] { "81.19.1.1", "81.19.1.3", "81.20.1.1", "81.21.1.1" })
+        foreach (string release in new[] { "81.19.1.1", "81.19.1.3", "81.20.1.1", "81.21.1.1", "81.23.1.1" })
         {
             var old = new SetupDialogs { Release = release };
             var chosen = SetupFlow.Prepare(old, _ => true, (_, _) => throw new Exception("no reimport"))!;

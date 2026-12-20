@@ -85,7 +85,7 @@ static partial class Checks
             Guest.ValidateInfo(doc.RootElement, true);
         }
         CheckInfo(info);
-        foreach (var revision in new[] { "81.21.1.1", "81.23.1.1" })
+        foreach (var revision in new[] { "81.21.1.1", "81.23.1.1", "81.24.1.1" })
         {
             var latest = GuestRelease.Named(revision);
             using var sealedInfo = JsonDocument.Parse(info);
@@ -159,6 +159,34 @@ static partial class Checks
         failed.Finish(1, () => { });
         Assert(File.Exists(Path.Combine(failed.Scratch, "failed.json")) &&
                File.Exists(Path.Combine(failed.Scratch, "exit.json")), "known failure preserved");
+        foreach (var prior in GuestRelease.All.Where(pin => pin != GuestRelease.Default))
+        {
+            var shared = Directory.CreateDirectory(Path.Combine(output, "shared-" + prior.Release));
+            var previous = new Session(shared.FullName, shared.CreateSubdirectory("previous").FullName, prior, prior.Release);
+            var next = new Session(shared.FullName, shared.CreateSubdirectory("next").FullName,
+                                   GuestRelease.Default, GuestRelease.Default.Release);
+            previous.Begin();
+            Refuse<IOException>(next.Begin, "new release cannot bypass another release's Active.json");
+            previous.Finish(0, () => { });
+            next.Begin();
+            next.Finish(0, () => { });
+            Assert(File.Exists(Path.Combine(previous.Scratch, "finished.json")) &&
+                   File.Exists(Path.Combine(next.Scratch, "finished.json")) &&
+                   !File.Exists(Path.Combine(shared.FullName, "Active.json")),
+                   "explicit version transition only after observed close and profile verification");
+        }
+        var retained = Directory.CreateDirectory(Path.Combine(output, "shared-unknown"));
+        var unconfirmed = new Session(retained.FullName, retained.CreateSubdirectory("unconfirmed").FullName,
+                                      GuestRelease.Default, GuestRelease.Default.Release);
+        unconfirmed.Begin();
+        string marker = Path.Combine(retained.FullName, "Active.json");
+        string original = File.ReadAllText(marker);
+        Refuse<InvalidDataException>(() => unconfirmed.Finish(0, () => throw new InvalidDataException()),
+                                      "profile verification failure remains unresolved across versions");
+        var oldVersion = new Session(retained.FullName, retained.CreateSubdirectory("old").FullName,
+                                     GuestRelease.All[0], GuestRelease.All[0].Release);
+        Refuse<IOException>(oldVersion.Begin, "switching to an older version cannot bypass unresolved new session");
+        Assert(File.ReadAllText(marker) == original, "cross-version refusal preserves the original marker");
     }
 
     static void Pulses(string output)
