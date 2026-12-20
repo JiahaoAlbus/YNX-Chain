@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/python3 -I -B /usr/lib/ynx-browser-vm-qa/menu.py "$@"

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=YNX Browser VM (QA)
+Name[zh_CN]=YNX 浏览器虚拟机 (QA)
+Comment=Open the Debian browser in a separate virtual machine
+Comment[zh_CN]=在独立虚拟机中打开 Debian 浏览器
+TryExec=/usr/bin/ynx-browser-vm-qa
+Exec=/usr/bin/ynx-browser-vm-qa
+Icon=web-browser
+Terminal=false
+StartupNotify=false
+Categories=Network;WebBrowser;

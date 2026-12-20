@@ -1,0 +1,354 @@
+"""Offline staging and original launcher lifecycle checks. No VM, GUI or disk image."""
+import configparser
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(HERE), str(HERE.parent)]
+import build
+import common
+import launcher
+import menu
+import release as r
+
+
+class LinuxMenu(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.work = Path(self.temp.name).resolve()
+        self.root = self.work / "state"
+        self.base = self.work / "package"
+        self.package = self.base / "tools"
+        self.package.mkdir(parents=True)
+        (self.base / "payload").mkdir()
+        self.template = self.base / "payload/EmptyProfiles.qcow2"
+        self.image = self.base / "payload/Browser.qcow2"
+        self.template.write_bytes(b"test seed, no guest or profile")
+        self.profile = self.root / menu.PROFILE
+        self.selection = self.root / "selection.json"
+        self.approved = {}
+        self.patch(r, "BASE", self.base)
+        self.patch(r, "APPROVED", self.approved)
+        self.patch(r, "TEMPLATE_SHA256", common.digest(self.template))
+        # Exercise the actual trusted installer and lock with tiny files.
+        # Raw qcow inspection and execution are not part of these tests.
+        self.patch(launcher, "check_qcow", lambda *_: None)
+        self.patch(launcher.shutil, "disk_usage", lambda _: mock.Mock(free=5 * menu.GIB))
+        self.patch(launcher.subprocess, "Popen", mock.Mock(side_effect=AssertionError("unexpected process")))
+        self.create_release(r.VERSION)
+
+    def patch(self, module, prop, value):
+        patch = mock.patch.object(module, prop, value)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def create_release(self, version):
+        self.image.write_bytes(("test disk " + version).encode())
+        files = {}
+        for name in common.FILES:
+            entry = self.package / name
+            entry.write_bytes((HERE.parent / name).read_bytes())
+            files[name] = common.digest(entry)
+        common.atomic_json(self.package / "release.json", {
+            "version": version, "files": files, "schema": "ynx-linux-host-v1",
+            "imageSHA256": common.digest(self.image), "templateSHA256": common.digest(self.template),
+            "guestArchitecture": "aarch64", "profileSchema": 1,
+        })
+        self.approved[version] = common.digest(self.package / "release.json")
+
+    def install(self):
+        original = launcher.gate
+        result = menu.install(launcher, self.root, menu.plan(launcher, self.root), "unused")
+        self.assertIs(original, launcher.gate)
+        return result
+
+    def older(self):
+        self.create_release("81.19.1.3")
+        launcher.install(self.package, self.image, self.template, self.root, "unused")
+        self.create_release(r.VERSION)
+        self.profile.write_bytes(b"existing profile")
+        self.profile.chmod(0o600)
+
+    def test_first_install_then_select_and_resume_after_interruption(self):
+        self.assertEqual(menu.plan(launcher, self.root).action, "install")
+        self.assertFalse(self.root.exists())
+        self.assertEqual(self.install().current, r.VERSION)
+        self.assertFalse(self.profile.exists())
+        self.selection.rename(self.work / "interrupted")
+        self.assertEqual(menu.plan(launcher, self.root).action, "resume")
+        self.assertEqual(self.install().action, "start")
+        self.assertFalse(self.profile.exists())
+        with self.assertRaises(ValueError):
+            self.install()
+
+    def test_upgrade_retain_profile_and_previous(self):
+        self.older()
+        old = self.root / "releases/81.19.1.3/Browser.qcow2"
+        self.assertEqual(menu.plan(launcher, self.root).action, "upgrade")
+        before = self.profile.stat()
+        self.install()
+        self.assertTrue(os.path.samestat(before, self.profile.stat()))
+        self.assertEqual(self.profile.read_bytes(), b"existing profile")
+        self.assertEqual(old.read_bytes(), b"test disk 81.19.1.3")
+        self.assertEqual(common.read_json(self.selection), {
+            "current": r.VERSION, "previous": "81.19.1.3", "profileSchema": 1})
+
+    def test_change_between_consent_and_install_rejected_in_original_gate(self):
+        self.older()
+        earlier = menu.plan(launcher, self.root)
+        self.profile.write_bytes(b"changed after confirmation")
+        with self.assertRaisesRegex(ValueError, "确认"):
+            menu.install(launcher, self.root, earlier, "unused")
+        self.assertEqual(common.read_json(self.selection)["current"], "81.19.1.3")
+        self.assertFalse((self.root / "releases" / r.VERSION).exists())
+        self.assertIs(launcher.gate, common.gate)
+
+    def test_held_gate_and_unknown_active_preserved(self):
+        self.older()
+        with common.gate(self.root):
+            with self.assertRaises(RuntimeError):
+                self.install()
+        active = self.root / "active.json"
+        active.write_bytes(b"unknown")
+        with self.assertRaisesRegex(ValueError, "关机"):
+            menu.plan(launcher, self.root)
+        self.assertEqual(active.read_bytes(), b"unknown")
+        self.assertIs(launcher.gate, common.gate)
+
+    def test_no_downgrade_relabel_or_unknown_selection(self):
+        self.install()
+        for key in ("99.1.1.1", "../81.20.1.1", "81.20.01.1", "latest", "81.19.1.2"):
+            common.atomic_json(self.selection, {"current": key, "previous": None, "profileSchema": 1})
+            with self.assertRaises(ValueError):
+                menu.plan(launcher, self.root)
+        self.selection.write_text('{"current": "99", "current": "81.20.1.1", "previous": null, "profileSchema": 1}')
+        with self.assertRaises(ValueError):
+            menu.plan(launcher, self.root)
+
+    def test_selector_cannot_pass_old_code_as_new(self):
+        self.older()
+        old = self.root / "releases/81.19.1.3"
+        old.rename(old.parent / r.VERSION)
+        common.atomic_json(self.selection, {"current": r.VERSION, "previous": None, "profileSchema": 1})
+        with self.assertRaisesRegex(ValueError, "发行记录"):
+            menu.plan(launcher, self.root)
+
+    def test_never_replace_missing_profile_after_use(self):
+        self.install()
+        (self.root / "sessions").mkdir()
+        with self.assertRaisesRegex(ValueError, "资料盘"):
+            menu.plan(launcher, self.root)
+        self.assertFalse(self.profile.exists())
+
+    def test_foreign_and_linked_profiles_fail_closed(self):
+        self.install()
+        self.profile.symlink_to(self.template)
+        with self.assertRaises(ValueError):
+            menu.plan(launcher, self.root)
+        self.assertTrue(self.profile.is_symlink())
+
+    def test_no_selection_with_old_data(self):
+        self.older()
+        self.selection.rename(self.work / "selection.json")
+        with self.assertRaises(ValueError):
+            menu.plan(launcher, self.root)
+
+    def test_refuse_unverified_install_on_disk(self):
+        self.install()
+        tool = self.root / "releases" / r.VERSION / "launcher.py"
+        tool.chmod(0o600)
+        tool.write_text("raise AssertionError('user code must never execute')")
+        with self.assertRaises(ValueError):
+            menu.plan(launcher, self.root)
+
+    def test_cancel_before_any_state(self):
+        with mock.patch.object(menu, "confirm", return_value=False):
+            self.assertEqual(menu.run(launcher, self.root, (), True, None, None), 0)
+        self.assertFalse(self.root.exists())
+
+    def test_start_guard_is_inside_real_lease_and_restores_gate(self):
+        selected = self.install()
+
+        def local_check(root, *args):
+            self.assertTrue(args[-1])
+            with launcher.gate(root) as fd:
+                self.assertTrue(stat.S_ISREG(os.fstat(fd).st_mode))
+                with self.assertRaises(RuntimeError):
+                    with common.gate(root):
+                        self.fail("duplicate lease")
+                return {"exitCode": 0}
+        with mock.patch.object(launcher, "launch", side_effect=local_check):
+            self.assertEqual(menu.start(launcher, self.root, selected, (), True), {"exitCode": 0})
+            (self.root / "active.json").write_text("{}")
+            with self.assertRaises(ValueError):
+                menu.start(launcher, self.root, selected, (), True)
+        self.assertIs(launcher.gate, common.gate)
+
+    def test_preflight_never_authorizes_emulation(self):
+        api = mock.Mock()
+        self.assertTrue(menu.needs_tcg(api, "x86_64"))
+        with self.assertRaises(ValueError):
+            menu.needs_tcg(api, "riscv64")
+        api.acceleration.assert_not_called()
+        api.acceleration.return_value = ("kvm", "host")
+        self.assertFalse(menu.needs_tcg(api, "aarch64"))
+        api.acceleration.assert_called_once_with("aarch64", False)
+        api.acceleration.side_effect = RuntimeError("KVM unavailable")
+        self.assertTrue(menu.needs_tcg(api, "arm64"))
+        api.acceleration.assert_called_with("arm64", False)
+
+    def test_unselected_profile_of_another_schema_is_not_a_fresh_install(self):
+        self.root.mkdir(mode=0o700)
+        alternate = self.root / "Profiles-v2.qcow2"
+        alternate.write_bytes(b"retain")
+        with self.assertRaisesRegex(ValueError, "资料盘"):
+            menu.plan(launcher, self.root)
+        self.assertEqual(alternate.read_bytes(), b"retain")
+        self.assertFalse(self.profile.exists())
+
+    def test_tcg_requires_separate_affirmative_action(self):
+        selected = menu.Plan("start", r.VERSION, "", (1,))
+        gtk = mock.Mock()
+        gtk.ResponseType.OK = 1
+        gtk.ResponseType.CANCEL = 2
+        dialog = gtk.MessageDialog.return_value
+        dialog.run.return_value = gtk.ResponseType.CANCEL
+        self.assertFalse(menu.confirm(gtk, selected, True))
+        self.assertIn("TCG", dialog.format_secondary_text.call_args.args[0])
+        dialog.set_default_response.assert_called_with(gtk.ResponseType.CANCEL)
+        dialog.run.return_value = gtk.ResponseType.OK
+        self.assertTrue(menu.confirm(gtk, selected, True))
+        self.assertEqual(dialog.run.call_count, 2)
+        self.assertTrue(menu.confirm(gtk, selected, False))
+        self.assertEqual(dialog.run.call_count, 2)
+
+
+class DebianLayout(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.work = Path(self.temp.name).resolve()
+
+    def test_no_publish_without_approval(self):
+        archive = self.work / "unexpected"
+        archive.write_bytes(b"incorrect")
+        with self.assertRaises(ValueError):
+            build.scan(archive)
+        alias = self.work / "link"
+        alias.symlink_to(archive)
+        with self.assertRaises(ValueError):
+            build.scan(alias)
+
+    def test_tiny_archive_streams_only_approved_files_and_requires_both_digests(self):
+        # Exercise byte accounting, disk copying and allowlisting with synthetic
+        # headers, never with an actual VM disk. No dpkg or subprocess here.
+        fake = {name: name.encode() for name in r.SMALL}
+        for leaf in r.DISKS:
+            header = bytearray(104)
+            header[:4] = b"QFI\xfb"
+            header[7] = 3
+            header[26] = 1
+            fake[leaf] = bytes(header) + leaf.encode()
+        disks = {name: (len(fake[name]), r.sha(fake[name])) for name in r.DISKS}
+        archive = self.work / "tiny.tar"
+        with tarfile.open(archive, "x:", format=tarfile.USTAR_FORMAT) as out:
+            for name in sorted(build.DIRS | fake.keys()):
+                entry = tarfile.TarInfo(r.ARCHIVE_ROOT + ("/" + name if name else ""))
+                if name in build.DIRS:
+                    entry.type = tarfile.DIRTYPE
+                    out.addfile(entry)
+                else:
+                    entry.type = tarfile.REGTYPE
+                    entry.size = len(fake[name])
+                    out.addfile(entry, io.BytesIO(fake[name]))
+        data = archive.read_bytes()
+        with (mock.patch.object(r, "ARCHIVE_BYTES", len(data)),
+              mock.patch.object(r, "ARCHIVE_SHA256", r.sha(data)),
+              mock.patch.object(r, "DISKS", disks),
+              mock.patch.object(r, "records", return_value={"version": "test", "guest": "test"}) as records):
+            dry = build.scan(archive)
+            self.assertIsNone(dry["archiveSHA256"])
+            self.assertLess(dry["sourceBytesRead"], len(data))
+            stage = self.work / "stage"
+            real = build.scan(archive, stage)
+            self.assertEqual(real["sourceBytesRead"], len(data))
+            self.assertEqual(real["archiveSHA256"], r.sha(data))
+            self.assertEqual(real["members"], 19)
+            self.assertEqual(set(records.call_args.args[0]), r.PACKAGED - disks.keys())
+            start = stage / build.PREFIX
+            saved = {str(p.relative_to(start)): p.read_bytes() for p in start.rglob("*") if p.is_file()}
+            self.assertEqual(saved, {name: fake[name] for name in r.PACKAGED})
+            with mock.patch.object(r, "ARCHIVE_SHA256", r.sha(b"different tar")):
+                with self.assertRaisesRegex(ValueError, "tar digest"):
+                    build.scan(archive, self.work / "bad-tar")
+            key = "payload/Browser.qcow2"
+            disks[key] = (len(fake[key]), r.sha(b"different image"))
+            with self.assertRaisesRegex(ValueError, "disk digest"):
+                build.scan(archive, self.work / "bad-disk")
+
+    def test_reproducible_packaging_layout_and_no_privileged_hooks(self):
+        def layout(label):
+            folder = self.work / label
+            for f in r.PACKAGED:
+                build.write(folder / build.PREFIX / f, f.encode(), 0o444)
+            build.package_layout(folder)
+            return {str(p.relative_to(folder)): (r.sha(p.read_bytes()), stat.S_IMODE(p.stat().st_mode),
+                                               int(p.stat().st_mtime)) for p in folder.rglob("*") if p.is_file()}
+        files = layout("a")
+        self.assertEqual(files, layout("b"))
+        self.assertEqual([p for p in files if p.startswith("DEBIAN/")], ["DEBIAN/control"])
+        self.assertEqual(files["usr/bin/ynx-browser-vm-qa"][1], 0o755)
+        self.assertTrue(all(mode in (0o444, 0o644, 0o755) and mtime == build.EPOCH
+                            for _, mode, mtime in files.values()))
+        self.assertFalse(any(p.endswith(("offline.py", "/ynx-browser", "service")) for p in files))
+        control = (self.work / "a/DEBIAN/control").read_text()
+        self.assertIn("Architecture: all", control)
+        for pkg in build.DEPS:
+            self.assertIn(pkg, control)
+
+    def test_desktop_only_own_launcher_no_mime_registration(self):
+        doc = configparser.ConfigParser(interpolation=None)
+        doc.read(HERE / build.DESKTOP, encoding="utf-8")
+        entry = doc["Desktop Entry"]
+        self.assertNotEqual(launcher.MENU_NAME, build.DESKTOP)
+        self.assertEqual(entry["Exec"], "/usr/bin/ynx-browser-vm-qa")
+        self.assertEqual(entry["TryExec"], entry["Exec"])
+        self.assertFalse(any(k in entry for k in ("MimeType", "Actions", "DBusActivatable")))
+        self.assertNotIn("%", entry["Exec"])
+
+    def test_only_pinned_standalone_disk_headers(self):
+        header = bytearray(104)
+        header[0:4] = b"QFI\xfb"
+        header[7] = 3
+        header[26] = 1
+        build.qcow_header(header)
+        header[19] = 1
+        with self.assertRaises(ValueError):
+            build.qcow_header(header)
+
+    def test_no_unknown_release_or_unsafe_member_names(self):
+        with self.assertRaises(ValueError):
+            r.records({name: b"unknown" for name in r.SMALL})
+        for name, kind in (("tools/common.py", tarfile.SYMTYPE), ("../outside", tarfile.REGTYPE)):
+            archive = self.work / ("bad" + kind.decode())
+            entry = tarfile.TarInfo(r.ARCHIVE_ROOT + "/" + name)
+            entry.type = kind
+            entry.size = 1
+            archive.write_bytes(entry.tobuf() + bytes(1024))
+            with mock.patch.object(r, "ARCHIVE_BYTES", archive.stat().st_size):
+                with self.assertRaises(ValueError):
+                    build.scan(archive)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    unittest.main()
