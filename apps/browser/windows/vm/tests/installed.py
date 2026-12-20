@@ -243,9 +243,16 @@ def installed_picker(exe, work):
                     "Lost the installed launcher dialog.")
 
     # No global keystrokes, screenshot, shell, synthetic approval or storage import.
+    # Known-folder APIs expand USERPROFILE. Merely setting LOCALAPPDATA
+    # cannot stand in for an existing AppData\Local on a fresh machine.
+    profile = work / "Profile"
+    local, roaming = (profile / "AppData" / x for x in ("Local", "Roaming"))
+    for folder in (local, roaming, profile / "Desktop", profile / "Documents"):
+        folder.mkdir(parents=True)
+    env = dict(clean_env(work), USERPROFILE=str(profile), APPDATA=str(roaming), LOCALAPPDATA=str(local))
     for args in ([], ["gui"]):
         child = subprocess.Popen([str(exe), *args], cwd=work, stdin=subprocess.DEVNULL,
-                                 env=clean_env(work), creationflags=subprocess.CREATE_NO_WINDOW)
+                                 env=env, creationflags=subprocess.CREATE_NO_WINDOW)
         try:
             picker = visible("YNX Browser VM · Windows QA5", "version")
             if args:
@@ -260,6 +267,7 @@ def installed_picker(exe, work):
             if child.poll() is None:
                 child.terminate()
                 child.wait(timeout=5)
+    kit.require(not (local / "YNXBrowserVM").exists(), "Cancellation wrote user data.")
     print("PASS installed Windows QA5 version selection and archive picker cancellation. No guest started.")
 
 

@@ -6,7 +6,18 @@ namespace YNXBrowser.VM;
 [SupportedOSPlatform("windows10.0.19041")]
 internal static class Setup
 {
-    static string LocalData => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    internal static string LocalData
+    {
+        get
+        {
+            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            // Do not combine an empty known folder with a relative media name:
+            // that would consult the process working directory on first run.
+            Guest.Require(Path.IsPathFullyQualified(local),
+                          "Windows 无法定位当前用户的本地应用数据目录。请先检查当前账户是否正常登录。");
+            return Storage.Local(local, true);
+        }
+    }
 
     internal static string DiagnosticOutput(string destination)
     {

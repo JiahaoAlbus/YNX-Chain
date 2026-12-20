@@ -101,6 +101,8 @@ internal static class Program
             string message;
             try
             {
+                phase = "local application data";
+                _ = Setup.LocalData;
                 phase = "graphical version selection";
                 var selected = SetupFlow.Prepare(dialogs, Setup.Present, (path, expected) =>
                 {
@@ -240,7 +242,7 @@ internal static class Program
             throw new InvalidDataException("Real guest inputs required.");
 
         phase = "private session storage";
-        var root = Storage.Folder(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YNXBrowserVM");
+        var root = Storage.Folder(Setup.LocalData, "YNXBrowserVM");
         using var gate = Storage.Lock(root);
         string profiles = Path.Combine(root, "Profiles-v1.qcow2");
         bool first = ProfileContract.BeforeOpen(root, profiles);
