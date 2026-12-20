@@ -86,14 +86,22 @@ jobs:
           python -I -B "$vm/prepare.py" package --feed "$root/feed" --rid $env:TARGET_RID --output "$stage/launcher"
           if ($LASTEXITCODE -ne 0) { throw 'Windows VM launcher-only package failed' }
           $kit = Join-Path $stage 'launcher/kit'
-          $digest = (Get-Content "$kit/PACKAGE.json" -Raw | ConvertFrom-Json).sha256
+          $manifestFile = Join-Path $kit 'PACKAGE.json'
+          $manifestHash = (Get-FileHash -LiteralPath $manifestFile -Algorithm SHA256).Hash
+          $manifest = Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json
+          $digest = $manifest.sha256
+          if ($env:TARGET_RID -cnotin @('win-x64', 'win-arm64') -or $manifest.rid -cne $env:TARGET_RID -or
+              $manifest.launcher -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+-windows-vm-qa[1-9][0-9]*\z' -or
+              $manifest.filename -cne "YNX-Browser-VM-$($manifest.launcher)-$($env:TARGET_RID).zip" -or
+              $digest -cnotmatch '\A[a-f0-9]{64}\z') { throw 'Invalid VM ZIP identity' }
           python -I -B "$vm/tests/installed.py" --dialogs --kit $kit --sha256 $digest --rid $env:TARGET_RID --output "$stage/installed"
           if ($LASTEXITCODE -ne 0) { throw 'Installed VM ZIP, native observation or media refusal failed' }
           # Only validated, redistributable launcher files belong in this QA artifact.
           # Do not export guest storage, telemetry, snapshots, host firmware or logs.
           $output = Join-Path $root 'vm-launcher'
           New-Item -ItemType Directory -Path $output | Out-Null
-          $archive = Get-Item -LiteralPath (Join-Path $kit "YNX-Browser-VM-0.4.3-windows-vm-qa7-$($env:TARGET_RID).zip")
+          if ((Get-FileHash -LiteralPath $manifestFile -Algorithm SHA256).Hash -cne $manifestHash) { throw 'VM manifest changed after verification' }
+          $archive = Get-Item -LiteralPath (Join-Path $kit $manifest.filename)
           if ((Get-FileHash $archive.FullName -Algorithm SHA256).Hash -ne $digest) { throw 'VM package changed after verification' }
           Copy-Item -LiteralPath $archive.FullName -Destination $output
           Copy-Item -LiteralPath "$kit/PACKAGE.json" -Destination $output
