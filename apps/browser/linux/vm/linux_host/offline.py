@@ -106,9 +106,10 @@ def launcher_arguments(args, root):
     if args.action in ('install', 'upgrade'):
         return values + ['install', '--package', str(root / 'tools'),
                          '--image', str(root / PAYLOAD[0]), '--template', str(root / PAYLOAD[1])]
-    if args.action == 'start':
+    if args.action in ('start', 'menu'):
         code, variables = firmware(args.firmware_code, args.firmware_vars)
-        values += ['run', '--qemu', args.qemu, '--firmware-code', code, '--firmware-vars', variables]
+        values += ['menu' if args.action == 'menu' else 'run',
+                   '--qemu', args.qemu, '--firmware-code', code, '--firmware-vars', variables]
         if args.allow_tcg:
             values.append('--allow-tcg')
         return values
@@ -129,11 +130,14 @@ def main():
     sub = parser.add_subparsers(dest='action', required=True)
     sub.add_parser('install', help='安装本包；保留旧版本和资料')
     sub.add_parser('upgrade', help='关机后升级本包；同版本拒绝覆盖')
-    start = sub.add_parser('start', help='冷启动，不自动降级为软件模拟')
-    start.add_argument('--qemu', default='qemu-system-aarch64')
-    start.add_argument('--firmware-code')
-    start.add_argument('--firmware-vars')
-    start.add_argument('--allow-tcg', action='store_true', help='明确允许慢速 ARM64 软件模拟')
+    for action, help_text in [('start', '冷启动，不自动降级为软件模拟'),
+                              ('menu', '将已安装版本添加到当前用户的应用菜单')]:
+        start = sub.add_parser(action, help=help_text)
+        start.add_argument('--qemu', default='qemu-system-aarch64')
+        start.add_argument('--firmware-code')
+        start.add_argument('--firmware-vars')
+        start.add_argument('--allow-tcg', action='store_true', help='明确允许慢速 ARM64 软件模拟')
+    sub.add_parser('remove-menu', help='仅移除本安装创建且未经修改的应用菜单项')
     sub.add_parser('status', help='显示原启动器状态')
     sub.add_parser('stop', help='请求当前资料盘正常关机，不强杀')
     sub.add_parser('rollback', help='关机后回上一系统版本，不回退资料')

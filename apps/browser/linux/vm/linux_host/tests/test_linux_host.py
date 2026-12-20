@@ -61,6 +61,49 @@ class FilesystemTests(unittest.TestCase):
     def install(self):
         return launcher.install(self.package, self.image, self.template, self.state, Path('/unused/qemu-img'))
 
+    def test_menu_is_independent_of_archive_and_does_not_register_link_handler(self):
+        self.install()
+        self.state.rename(self.root / '权限 个人')
+        self.state = self.root / '权限 个人'
+        args = ['run', '--allow-tcg']
+        with mock.patch.dict(os.environ, {'XDG_DATA_HOME': str(self.root)}), \
+                mock.patch.object(launcher, 'executable', return_value=Path('/usr/bin/python3')):
+            first = launcher.menu(self.state, args)
+            target = Path(first['menu'])
+            text = target.read_text()
+            self.assertIn('"/usr/bin/python3" "-I" "-B"', text)
+            self.assertIn('权限 个人/releases/81.10.1.1/launcher.py"', text)
+            self.assertNotIn(str(self.package), text)
+            self.assertNotIn('MimeType', text)
+            self.assertNotIn('%', text)
+            self.assertEqual(launcher.menu(self.state, args), first)
+            with self.assertRaises(ValueError):
+                launcher.menu(self.state, ['run'])
+            self.assertTrue(launcher.menu(self.state)['removed'])
+            self.assertFalse(target.exists())
+            self.assertFalse(launcher.menu(self.state)['removed'])
+            self.assertTrue((self.state / 'selection.json').exists())
+
+    def test_menu_does_not_replace_foreign_or_edited_shortcut(self):
+        self.install()
+        with mock.patch.dict(os.environ, {'XDG_DATA_HOME': str(self.root)}), \
+                mock.patch.object(launcher, 'executable', return_value=Path('/usr/bin/python3')):
+            path = launcher.menu_path()
+            path.symlink_to(self.template)
+            with self.assertRaises(ValueError):
+                launcher.menu(self.state, ['run'])
+            self.assertTrue(path.is_symlink())
+            path.unlink()
+            launcher.menu(self.state, ['run'])
+            path.write_text('existing user entry')
+            for args in (['run'], None):
+                with self.assertRaises(ValueError):
+                    launcher.menu(self.state, args)
+                self.assertEqual(path.read_text(), 'existing user entry')
+        for unsafe in ('x%u', '"', '$PATH', 'line\nbreak', '\\', chr(96)):
+            with self.assertRaises(ValueError):
+                launcher.desktop_entry([unsafe])
+
     def test_install_and_upgrade_preserve_profile_and_old_image(self):
         self.install()
         profile = self.state / 'Profiles-v1.qcow2'
@@ -477,6 +520,7 @@ class HostPulseTests(unittest.TestCase):
 
     def test_netlink_error_is_offline_not_cached_success(self):
         pulse = host_pulse.HostPulse.__new__(host_pulse.HostPulse)
+        pulse.leases = {}
         pulse.netlink = mock.Mock()
         original = pulse.netlink
         original.recvmsg.return_value = (struct.pack('IHHII', 16, 2, 0, 0, 0), [], 0, (0, 0))
@@ -490,6 +534,88 @@ class HostPulseTests(unittest.TestCase):
         pulse.netlink = None
         with mock.patch.object(pulse, '_subscribe'):
             self.assertEqual(pulse._changed(), (True, False))
+
+
+class RenewalTests(unittest.TestCase):
+    @staticmethod
+    def addr(number=1, family=10, prefix=64, index=2, scope=200, iflags=0x300,
+             preferred=14400, valid=86400, created=600, updated=6400):
+        body = struct.pack('=BBBBI', family, prefix, iflags & 255, scope, index)
+        body += struct.pack('=HH16s', 20, 1, bytes.fromhex('20010db8') + number.to_bytes(12, 'big'))
+        body += struct.pack('=HH4I', 20, 6, preferred, valid, created, updated)
+        return body + struct.pack('=HHI', 8, 8, iflags)
+
+    @staticmethod
+    def msg(body, kind=20, mode=0, seq=0, pid=0):
+        return struct.pack('=IHHII', len(body)+16, kind, mode, seq, pid) + body
+
+    def baseline(self, **kwargs):
+        with mock.patch.object(host_pulse.time, 'monotonic', return_value=10.0):
+            return dict([host_pulse._slaac(self.addr(updated=1000, **kwargs))])
+
+    def process(self, data, *, age=54.0, records=None, sender=(0, 256), flags=0):
+        pulse = host_pulse.HostPulse.__new__(host_pulse.HostPulse)
+        pulse.leases = self.baseline() if records is None else records
+        sock = pulse.netlink = mock.Mock()
+        sock.recvmsg.return_value = (data, [], flags, sender)
+        with mock.patch.object(host_pulse.select, 'select', side_effect=[([sock], [], []), ([], [], [])]), \
+                mock.patch.object(host_pulse.time, 'monotonic', return_value=10.0+age), \
+                mock.patch.object(host_pulse, '_snapshot', side_effect=AssertionError('late revocation')):
+            result = pulse._changed()
+        if result[0]:
+            self.assertIsNone(pulse.leases)
+        return result
+
+    def test_only_a_positive_renewal_can_preserve_live_connections(self):
+        records = self.baseline(preferred=14310, valid=86310)
+        event = self.msg(self.addr())
+        self.assertEqual(self.process(event, records=records), (False, True))
+        self.assertEqual(self.process(event, records=records, age=70), (True, True))
+        self.assertEqual(self.process(event, records={}), (True, True))
+        for age in (-1, 0.5, 14399, 14401):
+            self.assertEqual(self.process(event, age=age), (True, True))
+        for bad in (dict(number=2), dict(family=2), dict(index=3), dict(created=601),
+                    dict(scope=0), dict(prefix=56), dict(updated=1000), dict(updated=900),
+                    dict(iflags=0x340), dict(iflags=0x380), dict(iflags=0x320),
+                    dict(preferred=14399), dict(valid=86399), dict(preferred=0),
+                    dict(valid=0xffffffff)):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.process(self.msg(self.addr(**bad))), (True, True))
+
+    def test_link_route_rules_delete_recreate_and_mixed_messages_always_revoke(self):
+        event = self.msg(self.addr())
+        for kind in (16, 17, 21, 24, 25, 32, 33, 199):
+            change = self.msg(self.addr(), kind=kind)
+            for data in (change, change+event, event+change):
+                self.assertEqual(self.process(data), (True, True))
+        for kwargs in (dict(mode=2), dict(seq=3), dict(pid=1234)):
+            self.assertEqual(self.process(self.msg(self.addr(), **kwargs)), (True, True))
+        for tail in (bytes(4), self.addr()[8:28], struct.pack('=HHI', 8, 11, 1)):
+            self.assertEqual(self.process(self.msg(self.addr()+tail)), (True, True))
+        self.assertEqual(self.process(event, sender=(0, 1)), (True, True))
+        self.assertEqual(self.process(event, sender=(12, 256)), (True, False))
+        self.assertEqual(self.process(event, flags=socket.MSG_TRUNC), (True, False))
+        for data in (event[:-2], b'', event+b'x', self.msg(b'', kind=4)):
+            self.assertEqual(self.process(data), (True, False))
+
+    def test_dump_must_be_complete_and_match_socket_and_sequence(self):
+        row = self.msg(self.addr(), mode=2, seq=1, pid=55)
+        done = self.msg(bytes(4), kind=3, mode=2, seq=1, pid=55)
+        def dump(*packets):
+            sock = mock.MagicMock()
+            sock.__enter__.return_value = sock
+            sock.getsockname.return_value = (55, 0)
+            sock.recvmsg.side_effect = [(data, [], 0, (0, 0)) for data in packets] + [TimeoutError()]
+            with mock.patch.object(host_pulse.socket, 'socket', return_value=sock), \
+                    mock.patch.object(host_pulse.socket, 'AF_NETLINK', 16, create=True):
+                return host_pulse._snapshot()
+        self.assertEqual(len(dump(row, done)), 1)
+        for packet in (row, row + done + row, row+row+done, row + done[:-2],
+                       self.msg(self.addr(), mode=18, seq=1, pid=55) + done,
+                       self.msg(self.addr(), mode=2, seq=0, pid=55) + done,
+                       self.msg(self.addr(), mode=2, seq=1, pid=99) + done,
+                       row + self.msg(bytes([1,0,0,0]), kind=3, mode=2, seq=1, pid=55)):
+            self.assertEqual(dump(packet), {})
 
 
 class CommandTests(unittest.TestCase):

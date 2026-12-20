@@ -2,6 +2,7 @@
 """User-owned Linux launcher for the existing sealed Debian arm64 appliance."""
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,11 +18,16 @@ import tempfile
 import time
 import uuid
 
+if __name__ == '__main__' and sys.flags.isolated:
+    # A menu invocation has no unpacked bundle or working directory in sys.path.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from common import (FILES, VERSION, atomic_json, check_qcow, copy_verified, digest,
                     fsync_dir, gate, private_dir, read_json, regular, validate_release)
 from host_pulse import HostPulse
 
 DEFAULT_ROOT = Path.home() / '.local/share/ynx-browser-vm'
+MENU_NAME = 'com.ynxweb4.BrowserVM.desktop'
 
 
 def native_host():
@@ -83,6 +89,79 @@ def release_at(root, key='current'):
     if record['version'] != version:
         raise ValueError('版本与选择记录不一致。')
     return release, record
+
+
+def menu_path():
+    location = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share')
+    if not location.is_absolute() or '..' in location.parts:
+        raise ValueError('应用菜单需要绝对的 XDG_DATA_HOME 路径。')
+    folder = location / 'applications'
+    if folder.resolve() != folder:
+        raise ValueError('应用菜单不支持符号链接目录。')
+    folder.mkdir(mode=0o700, exist_ok=True, parents=True)
+    for directory in (location, folder):
+        state = directory.lstat()
+        if (not stat.S_ISDIR(state.st_mode) or state.st_uid != os.getuid()
+                or state.st_mode & 0o022):
+            raise ValueError('应用菜单目录必须属于当前用户且禁止他人写入。')
+    return folder / MENU_NAME
+
+
+def desktop_entry(argv):
+    # freedesktop Exec takes arguments, not shell syntax. Never register a
+    # handler or accept %u/%f input. Reject ambiguous escapes and field codes.
+    def quote(value):
+        text = str(value)
+        if not text or not text.isprintable() or any(c in text for c in '%"\\$`'):
+            raise ValueError('菜单路径含特殊字符。请使用不含转义符的目录或从终端启动。')
+        return '"' + text + '"'
+    command = ' '.join(quote(item) for item in argv)
+    return ('[Desktop Entry]\nType=Application\nName=YNX Browser\n'
+            'Name[zh_CN]=YNX 浏览器\nIcon=web-browser\n'
+            'Terminal=false\nStartupNotify=false\nCategories=Network;WebBrowser;\n'
+            'Exec=' + command + '\n').encode('utf-8')
+
+
+def menu(root, argv=None):
+    """Opt-in, current user only. Install a shortcut without handling URLs."""
+    with gate(root):
+        target = menu_path()
+        receipt = root / 'desktop-menu.json'
+        current = None
+        if os.path.lexists(receipt):
+            regular(receipt, private=True)
+            current = read_json(receipt)
+            if current.get('file') != str(target):
+                raise ValueError('应用菜单路径已经变化，保留原设置。')
+        if os.path.lexists(target):
+            regular(target, private=True)
+            if not current or current.get('sha256') != digest(target):
+                raise ValueError('已有其他菜单项或用户修改，已保留。')
+        if argv is None:
+            if current:
+                target.unlink(missing_ok=True)
+                fsync_dir(target.parent)
+                receipt.unlink()
+                fsync_dir(root)
+            return {'removed': bool(current), 'profilesRemoved': False}
+        release, record = release_at(root)
+        if digest(release / 'launcher.py') != digest(Path(__file__).resolve()):
+            raise ValueError('请先安装当前解压包，再使用同版本创建菜单。')
+        content = desktop_entry([executable(sys.executable), '-I', '-B', release / 'launcher.py',
+                                 '--root', root, *argv])
+        pin = hashlib.sha256(content).hexdigest()
+        if target.exists() and (not current or current['sha256'] != pin):
+            raise ValueError('如需更换菜单的启动参数，请先执行 remove-menu。')
+        if not target.exists():
+            # Publish exclusively. An interrupted creation is safe to retry.
+            atomic_json(receipt, {'file': str(target), 'sha256': pin})
+            with tempfile.NamedTemporaryFile(dir=target.parent) as temporary:
+                temporary.write(content)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+                os.link(temporary.name, target)
+            fsync_dir(target.parent)
+        return {'version': record['version'], 'menu': str(target), 'allowTCG': '--allow-tcg' in argv}
 
 
 def install(package, image, template, root, qemu_img):
@@ -391,7 +470,28 @@ def report(action, result):
     elif b'gtk initialization failed' in sample.lower() or b'cannot open display' in sample.lower():
         cause = '当前会话无法打开图形界面，请在已登录的 Linux 桌面启动'
     print(f'YNX Browser：{cause}。资料盘已保留。详细日志 {ascii(str(path))}', file=sys.stderr)
+    show_menu_failure(cause)
     raise SystemExit(code if 1 <= code <= 125 else 1)
+
+
+def show_menu_failure(message):
+    # Optional local error feedback for desktops which hide standard error.
+    # Never start a helper, open a URL, send a diagnostic or retry on failure.
+    if Path(os.environ.get('GIO_LAUNCHED_DESKTOP_FILE', '')).name != MENU_NAME:
+        return
+    try:
+        import gi
+        gi.require_version('Gtk', '3.0')
+        from gi.repository import Gtk
+        if not Gtk.init_check()[0]:
+            return
+        dialog = Gtk.MessageDialog(message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.CLOSE,
+                                   text='无法启动 YNX 浏览器')
+        dialog.format_secondary_text(str(message)[:480])
+        dialog.run()
+        dialog.destroy()
+    except (ImportError, RuntimeError, ValueError, TypeError, OSError):
+        return
 
 
 def main():
@@ -403,11 +503,13 @@ def main():
     add.add_argument('--package', type=Path, required=True)
     add.add_argument('--image', type=Path, required=True)
     add.add_argument('--template', type=Path, required=True)
-    run = sub.add_parser('run', help='冷启动当前版本')
-    run.add_argument('--qemu', default='qemu-system-aarch64')
-    run.add_argument('--firmware-code', type=Path, required=True)
-    run.add_argument('--firmware-vars', type=Path, required=True)
-    run.add_argument('--allow-tcg', action='store_true')
+    for action in ('run', 'menu'):
+        run = sub.add_parser(action, help='冷启动当前版本' if action == 'run' else '添加应用菜单')
+        run.add_argument('--qemu', default='qemu-system-aarch64')
+        run.add_argument('--firmware-code', type=Path, required=True)
+        run.add_argument('--firmware-vars', type=Path, required=True)
+        run.add_argument('--allow-tcg', action='store_true')
+    sub.add_parser('remove-menu', help='移除应用菜单')
     sub.add_parser('stop', help='仅请求本资料盘的正常关机')
     sub.add_parser('rollback', help='关机后切回上一系统版本，不回退资料')
     sub.add_parser('status', help='显示版本和最后退出记录，不联网')
@@ -420,13 +522,30 @@ def main():
     if args.action == 'install':
         result = install(args.package.absolute(), args.image.absolute(), args.template.absolute(),
                          root, executable(args.qemu_img))
+    elif args.action == 'menu':
+        acceleration(platform.machine().lower(), args.allow_tcg)
+        command_line = ['--qemu-img', executable(args.qemu_img), 'run',
+                        '--qemu', executable(args.qemu), '--firmware-code', firmware_path(args.firmware_code),
+                        '--firmware-vars', firmware_path(args.firmware_vars)]
+        if args.allow_tcg:
+            command_line.append('--allow-tcg')
+        result = menu(root, command_line)
+    elif args.action == 'remove-menu':
+        result = menu(root)
     elif args.action == 'run':
         code, variables = firmware_path(args.firmware_code), firmware_path(args.firmware_vars)
         selected, _ = release_at(root)
         selected_launcher = selected / 'launcher.py'
         if Path(__file__).resolve() != selected_launcher.resolve():
             # Even a retained old tool package dispatches to the newly selected, hash-verified launcher.
-            os.execv(sys.executable, [sys.executable, str(selected_launcher), *sys.argv[1:]])
+            bootstrap = ("import runpy,sys\n"
+                         "sys.path.insert(0,sys.argv[1])\n"
+                         "sys.argv=sys.argv[2:]\n"
+                         "runpy.run_path(sys.argv[0],run_name='__main__')")
+            clean = {key: value for key, value in os.environ.items()
+                     if not key.startswith(('PYTHON', 'LD_', 'DYLD_'))}
+            os.execve(sys.executable, [sys.executable, '-I', '-B', '-c', bootstrap,
+                      str(selected), str(selected_launcher), *sys.argv[1:]], clean)
         result = launch(root, executable(args.qemu), executable(args.qemu_img), code, variables, args.allow_tcg)
     elif args.action == 'stop':
         result = stop(root)
@@ -448,4 +567,5 @@ if __name__ == '__main__':
         main()
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print('YNX Browser：' + str(error), file=sys.stderr)
+        show_menu_failure(error)
         sys.exit(1)

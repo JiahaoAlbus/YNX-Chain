@@ -3,7 +3,7 @@
 本工具运行现有 Debian 13 arm64 Browser 虚拟机，不在宿主机安装浏览器内核、代理或系统扩展。
 Linux 版与同版本 Mac 启动器共用相同的 Debian 系统镜像与空资料模板。版本号和各文件摘要见随包 release.json。
 
-**已完成的是可执行启动/安装/升级工具及离线回归。Linux ARM64/KVM 和 x86_64/TCG 冷启动、显示、睡眠与网络切换均须在真实 Linux 主机验收，尚未实测。**
+**请以同版本的实测记录为准。Debian 虚拟主机下的软件模拟、实体 ARM64/KVM 和 x86_64/TCG 是三种不同环境。**
 原 Mac 成功运行记录不能代替 Linux 验收；心跳仅证明本机网络路径状态，不证明 Tor/Nym 连接成功。
 
 ## 准备
@@ -87,6 +87,9 @@ python3 ./YNX-Browser-Linux-Host-81.12.1.1/launcher.py rollback
 独立 Linux HostPulse 每 400ms 经仅宿主→来宾 FIFO/virtio-serial 发送原格式
 `YNX1 seq generation boot_ms online`，端口仍为 `org.ynx.browser.link`。
 只订阅本机 rtnetlink 链路、地址、路由/规则变化并读取本地路由，不主动探测网站、DNS 或代理。
+在订阅完成后用有界的 RTM_GETADDR 快照识别一种无需断开会话的事件，即内核再次通告原有 IPv6 自动配置地址的有效期延长。
+只有网卡、地址、前缀、作用域、标志、创建时间均一致，两段有效期仍未过期、均延长且更新时间递增时才识别。地址只在进程内存中使用，不写日志或发给来宾。
+同批任何其他变化仍触发撤销。快照失败、地址删除后重建、未知属性、过期或有效期缩短均不能按续期处理。
 路径变化、观测溢出/失败、时钟间隙或睡眠恢复均撤销 generation；未知状态发 offline，不沿用上次 online。
 使用包含睡眠的 CLOCK_BOOTTIME 对比 monotonic，主机挂起时脉冲自然停止。
 来宾原 host_link 合同要求两份间隔活样本，超过 2 秒未收到或 generation 变化立即撤销当前连接；旧私密会话不能随新路径自动复活。

@@ -311,6 +311,18 @@ class EntryArgumentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             offline.firmware('/code', None)
 
+    def test_menu_retains_explicit_execution_options(self):
+        args = self.args()
+        args.action = 'menu'
+        with mock.patch.object(offline, 'firmware', return_value=('/code', '/vars')):
+            command = offline.launcher_arguments(args, Path('/bundle'))
+            self.assertEqual(command[2], 'menu')
+            self.assertNotIn('--allow-tcg', command)
+            args.allow_tcg = True
+            self.assertEqual(offline.launcher_arguments(args, Path('/bundle')), command + ['--allow-tcg'])
+        args.action = 'remove-menu'
+        self.assertEqual(offline.launcher_arguments(args, Path('/bundle')), ['--qemu-img', 'qemu-img', 'remove-menu'])
+
     def test_exec_environment_drops_injection_not_display_configuration(self):
         with mock.patch.dict(os.environ, {'PYTHONPATH': '/untrusted', 'LD_PRELOAD': '/untrusted', 'DISPLAY': ':9'}):
             env = offline.clean_environment()
