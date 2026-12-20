@@ -71,6 +71,8 @@ def acceleration(machine, allow_tcg, kvm='/dev/kvm'):
 
 
 def release_at(root, key='current'):
+    if not os.path.lexists(root / 'selection.json'):
+        raise ValueError('尚未安装 YNX Browser。请先在解压目录执行 ./ynx-browser install。')
     selection = read_json(root / 'selection.json')
     version = selection.get(key)
     if not VERSION.fullmatch(str(version)):
@@ -229,7 +231,10 @@ def command(qemu, accel, cpu, code, nvram, overlay, profile, pulse, qmp):
             '-m', '2460', '-smp', '3', '-no-reboot',
             '-drive', 'if=pflash,format=raw,readonly=on,file=' + drive(code),
             '-drive', 'if=pflash,format=raw,file=' + drive(nvram),
-            '-drive', 'if=virtio,format=qcow2,file=' + drive(overlay),
+            '-drive', 'if=none,id=system,format=qcow2,file=' + drive(overlay),
+            # Preserve the old automatic disk's slot. Leaving it unassigned
+            # shifts the GPU onto the NIC's fixed slot 04 before boot.
+            '-device', 'virtio-blk-pci,drive=system,addr=0x07,bootindex=1',
             '-drive', 'if=none,id=profiles,format=qcow2,file=' + drive(profile),
             '-device', 'virtio-blk-pci,drive=profiles,serial=YNXPROFILES1',
             '-device', 'virtio-rng-pci', '-device', 'virtio-gpu-pci,xres=1440,yres=900',

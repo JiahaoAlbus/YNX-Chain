@@ -422,7 +422,26 @@ class HostPulseTests(unittest.TestCase):
         self.assertRegex(data, rb'^YNX1 [0-9]+ [0-9]+ [0-9]+ [01]\n$')
         self.assertLessEqual(len(data), 96)
 
-    def test_route_online_is_local_only_and_rejects_unknown(self):
+    def test_interface_flags_reads_linux_ifreq_direction_only(self):
+        request = struct.pack('=16s24x', b'eth-test')
+        reply = struct.pack('=16sH22x', b'eth-test', 0x1043)
+        with mock.patch.object(host_pulse.socket, 'socket') as socket_factory, \
+                mock.patch.object(host_pulse.fcntl, 'ioctl', return_value=reply) as call:
+            sock = socket_factory.return_value.__enter__.return_value
+            sock.fileno.return_value = 7
+            self.assertEqual(host_pulse._interface_flags('eth-test'), 0x1043)
+            call.assert_called_once_with(7, 0x8913, request)
+            self.assertEqual(sock.method_calls, [mock.call.fileno()])
+            for bad in ('', 'a' * 16, 'eth:0', 'eth\0', 'a/b'):
+                with self.assertRaises(ValueError):
+                    host_pulse._interface_flags(bad)
+            for bad in (reply[:16], b'x' + reply[1:]):
+                call.return_value = bad
+                with self.assertRaises(ValueError):
+                    host_pulse._interface_flags('eth-test')
+
+    @mock.patch.object(host_pulse, '_interface_flags', return_value=0x1043)
+    def test_route_online_is_local_only_and_rejects_unknown(self, lookup):
         with tempfile.TemporaryDirectory(dir=TEST_ROOT) as temporary:
             root = Path(temporary)
             proc = root / 'proc'
@@ -432,8 +451,23 @@ class HostPulseTests(unittest.TestCase):
             (proc / 'route').write_text('Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n'
                                       'eth-test 00000000 01020304 0003 0 0 100 00000000 0 0 0\n')
             (proc / 'ipv6_route').write_text('')
-            (network / 'eth-test/flags').write_text('0x10043')
+            (network / 'eth-test/flags').write_text('0x1003')
             (network / 'eth-test/operstate').write_text('up')
+            self.assertTrue(host_pulse.route_online(proc, network))
+            lookup.assert_called_once_with('eth-test')
+            for down in (0, 0x1003, 0x1042):
+                lookup.return_value = down
+                self.assertFalse(host_pulse.route_online(proc, network))
+            lookup.return_value = 0x1043
+            lookup.side_effect = OSError('Device removed')
+            with self.assertRaises(OSError):
+                host_pulse.route_online(proc, network)
+            lookup.side_effect = None
+            table = (proc / 'route').read_text()
+            (proc / 'route').write_text(table.replace('100 00000000', '100 00000080'))
+            self.assertFalse(host_pulse.route_online(proc, network))
+            (proc / 'ipv6_route').write_text('0'*32 + ' 00 ' + '0'*32 + ' 00 ' + '0'*32
+                                             + ' 00000003 00000000 00000000 00000001 eth-test\n')
             self.assertTrue(host_pulse.route_online(proc, network))
             (network / 'eth-test/operstate').write_text('down')
             self.assertFalse(host_pulse.route_online(proc, network))
@@ -459,6 +493,11 @@ class HostPulseTests(unittest.TestCase):
 
 
 class CommandTests(unittest.TestCase):
+    def test_missing_selection_has_an_install_action(self):
+        with tempfile.TemporaryDirectory(dir=TEST_ROOT) as directory:
+            with self.assertRaisesRegex(ValueError, 'ynx-browser install'):
+                launcher.release_at(Path(directory))
+
     def test_overlong_real_runtime_path_is_rejected(self):
         with self.assertRaises(ValueError):
             launcher.control_path(Path('/' + 'a' * 120))
@@ -495,6 +534,8 @@ class CommandTests(unittest.TestCase):
         argv = launcher.command('/usr/bin/qemu-system-aarch64', 'kvm', 'host',
                                 '/code', '/vars', '/overlay', '/profile', '/pulse', '/control')
         text = ' '.join(argv)
+        self.assertIn('virtio-blk-pci,drive=system,addr=0x07,bootindex=1', argv)
+        self.assertEqual(text.count('bootindex='), 1)
         self.assertIn('serial=YNXPROFILES1', text)
         self.assertIn('org.ynx.browser.link', text)
         self.assertIn('netdev=usernet,addr=0x04', text)

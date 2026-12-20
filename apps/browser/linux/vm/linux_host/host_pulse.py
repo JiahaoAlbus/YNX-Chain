@@ -1,5 +1,6 @@
 """Linux -> guest YNX1 only. No guest RPC or host address/interface disclosure."""
 import errno
+import fcntl
 import os
 from pathlib import Path
 import select
@@ -34,6 +35,21 @@ class PulseState:
         return f'YNX1 {self.serial} {self.generation} {max(1, int(boot * 1000))} {int(online)}\n'.encode('ascii')
 
 
+def _interface_flags(name):
+    # sysfs flags exposes dev->flags, not the synthesized IFF_RUNNING bit.
+    # Linux SIOCGIFFLAGS returns the latter without binding, sending or
+    # resolving anything. Both supported 64-bit hosts use a 40-byte ifreq.
+    raw = os.fsencode(name)
+    if not 0 < len(raw) < 16 or any(c in raw for c in (b'/', b':', b'\0')):
+        raise ValueError('Invalid interface name')
+    request = struct.pack('=16s24x', raw)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        reply = fcntl.ioctl(sock.fileno(), 0x8913, request)  # SIOCGIFFLAGS
+    if len(reply) != len(request) or reply[:16] != request[:16]:
+        raise ValueError('Interface changed during flag lookup')
+    return struct.unpack_from('=H', reply, 16)[0]
+
+
 def route_online(proc=Path('/proc/net'), sysnet=Path('/sys/class/net')):
     """A usable local default route, not proof that any Internet site works."""
     devices = set()
@@ -45,7 +61,7 @@ def route_online(proc=Path('/proc/net'), sysnet=Path('/sys/class/net')):
         if len(row) < 11:
             raise ValueError('Malformed route table')
         flags = int(row[3], 16)
-        if row[1] == '00000000' and flags & 1 and not flags & 0x200:
+        if row[1] == row[7] == '00000000' and flags & 1 and not flags & 0x200:
             devices.add(row[0])
     for line in (proc / 'ipv6_route').read_text().splitlines():
         row = line.split()
@@ -58,8 +74,8 @@ def route_online(proc=Path('/proc/net'), sysnet=Path('/sys/class/net')):
         if name == 'lo' or '/' in name or name in ('.', '..'):
             continue
         interface = sysnet / name
-        flags = int((interface / 'flags').read_text().strip(), 16)
         state = (interface / 'operstate').read_text().strip()
+        flags = _interface_flags(name)
         # IFF_UP + IFF_RUNNING; virtual/tunnel interfaces may report 'unknown'.
         if flags & 1 and flags & 0x40 and state in ('up', 'unknown'):
             return True
