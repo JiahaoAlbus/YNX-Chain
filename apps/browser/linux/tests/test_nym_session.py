@@ -1948,5 +1948,152 @@ class RuntimeLeaseControls(unittest.TestCase):
         self.assertTrue(all(a[3] == 'gateway_policy_expired' for a, k in messages))
         self.assertTrue(all('lease' not in k for a, k in messages))
 
+
+class RuntimeSummaryControls(unittest.TestCase):
+    """Offline anonymous record/cleanup checks; no backend or IP socket."""
+    temporary = ControllerControls.temporary
+
+    def child(self, enabled=True):
+        child = nym.Child.__new__(nym.Child)
+        child.lock = threading.Lock()
+        child.failure = None
+        child.data = bytearray()
+        child.diagnostics = nym.Diagnostics()
+        child.diagnostic_budget = 0  # Original per-line output already exhausted.
+        child.startup = mock.Mock()
+        child.process = SimpleNamespace(returncode=0)
+        child.eof = [True, True]
+        child.threads = []
+        child.runtime_summary = nym.RuntimeSummary() if enabled else None
+        return child
+
+    def test_late_valid_samples_survive_per_line_budget_without_raw_log(self):
+        with mock.patch.object(nym.time, 'monotonic', return_value=100):
+            child = self.child()
+        with mock.patch.object(nym.os, 'write') as write:
+            for now, count, amount in [(101, 3, 512), (120, 4, 128)]:
+                with mock.patch.object(nym.time, 'monotonic', return_value=now):
+                    child.line(1, f'YNX_RUNTIME_EVENT stage=provider_network_data count={count} amount={amount} peer=na'.encode(), True)
+            write.assert_not_called()
+        record = json.loads(child.runtime_summary.encoded())
+        self.assertEqual(record, dict(event='nym_runtime_summary', samples=2,
+            columns=['stage', 'count', 'amount', 'first_ms', 'last_ms', 'peer'],
+            rows=[['provider_network_data', 4, 128, 1000, 20000, 'na']]))
+        self.assertEqual(child.diagnostic_budget, 0)
+        self.assertIsNone(child.failure)
+        child.line(1, b'YNX_RUNTIME_EVENT stage=observation_limit count=1 amount=0 peer=na', True)
+        capped = json.loads(child.runtime_summary.encoded())
+        self.assertIn('observation_limit', [row[0] for row in capped['rows']])
+
+    def test_off_wrong_stream_partial_unknown_and_private_data_never_exported(self):
+        line = b'YNX_RUNTIME_EVENT stage=local_write count=1 amount=99 peer=na'
+        off = self.child(False)
+        off.line(1, line, True)
+        self.assertIsNone(off.runtime_summary)
+        child = self.child()
+        for index, raw, terminated in [(0, line, True), (1, line, False),
+                (1, line + b' extra', True),
+                (1, line.replace(b'local_write', b'unknown_stage'), True)]:
+            child.line(index, raw, terminated)
+        self.assertEqual(child.runtime_summary.samples, 0)
+        child.line(1, b'PRIVATE KEY must never be exported', True)
+        self.assertEqual(child.failure, 'backend_output_invalid')
+        self.assertNotIn(b'PRIVATE', child.runtime_summary.encoded())
+
+    def test_fixed_table_worst_case_remains_under_one_atomic_pipe_frame(self):
+        with mock.patch.object(nym.time, 'monotonic', return_value=0):
+            summary = nym.RuntimeSummary()
+        with mock.patch.object(nym.time, 'monotonic', return_value=1e20):
+            for stage in nym.RUNTIME_SUMMARY_STAGES:
+                summary.observe(dict(stage=stage, count=9999999999999999999,
+                    amount=9999999999999999999, peer='unset'))
+        frame = summary.encoded()
+        self.assertLessEqual(len(frame), 4096)
+        self.assertEqual(len(json.loads(frame)['rows']), len(nym.RUNTIME_SUMMARY_STAGES))
+        self.assertNotIn(b'boottime', frame)
+        self.assertNotIn(b'pid', frame)
+
+    def test_only_reaped_dual_eof_joined_child_can_report_once(self):
+        child = self.child()
+        child.line(1, b'YNX_RUNTIME_EVENT stage=lane_closed count=1 amount=0 peer=na', True)
+        with mock.patch.object(nym, 'write_runtime_summary', return_value=True) as write:
+            child.process.returncode = None
+            self.assertFalse(child.emit_runtime_summary())
+            child.process.returncode = 0
+            child.eof[1] = False
+            self.assertFalse(child.emit_runtime_summary())
+            child.eof[1] = True
+            worker = mock.Mock()
+            worker.is_alive.return_value = True
+            child.threads = [worker]
+            self.assertFalse(child.emit_runtime_summary())
+            worker.is_alive.return_value = False
+            self.assertTrue(child.emit_runtime_summary())
+            self.assertFalse(child.emit_runtime_summary())
+            write.assert_called_once()
+
+    def test_existing_journal_socket_is_nonblocking_without_changing_owner_flags(self):
+        import socket
+        left, right = socket.socketpair()
+        try:
+            for blocking in (True, False):
+                left.setblocking(blocking)
+                flags = nym.fcntl.fcntl(left.fileno(), nym.fcntl.F_GETFL)
+                self.assertTrue(nym.write_runtime_summary(b'{}\n', left.fileno()))
+                self.assertEqual(right.recv(32), b'{}\n')
+                self.assertEqual(nym.fcntl.fcntl(left.fileno(), nym.fcntl.F_GETFL), flags)
+        finally:
+            left.close()
+            right.close()
+
+    def test_full_journal_socket_never_waits_and_cannot_change_cleanup(self):
+        import socket
+        self.assertTrue(callable(getattr(nym, 'write_runtime_summary', None)))
+        left, right = socket.socketpair()
+        try:
+            left.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+            right.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            left.setblocking(False)
+            for _ in range(256):
+                try:
+                    left.send(b'x' * 4096)
+                except BlockingIOError:
+                    break
+            else:
+                self.fail('bounded local socket did not reach backpressure')
+            left.setblocking(True)
+            started = time.monotonic()
+            self.assertFalse(nym.write_runtime_summary(b'{}\n', left.fileno()))
+            self.assertLess(time.monotonic() - started, .2)
+            self.assertTrue(left.getblocking())
+        finally:
+            left.close()
+            right.close()
+
+    def test_summary_follows_actual_cleanup_and_never_masks_original_failure(self):
+        for clean in [True, False]:
+            session = nym.Session(self.temporary(), 180)
+            events = []
+            session.child = SimpleNamespace(process=SimpleNamespace(pid=123),
+                stop=lambda: events.append('stop') or clean,
+                emit_runtime_summary=lambda: events.append('summary'))
+            session.supply = SimpleNamespace(close=lambda: events.append('supply-close'))
+            self.assertIs(session.cleanup(), clean)
+            self.assertEqual(events, ['stop', 'supply-close', 'summary'] if clean else ['stop', 'supply-close'])
+        session = nym.Session(self.temporary(), 180)
+        session.child = SimpleNamespace(process=SimpleNamespace(pid=123), stop=lambda: True,
+                                       emit_runtime_summary=mock.Mock(side_effect=OSError('ignored')))
+        session.run = mock.Mock(side_effect=nym.Blocked('gateway_policy_expired'))
+        notices = []
+        with mock.patch.object(nym, 'emit', side_effect=lambda *args, **kwargs: notices.append(args)):
+            self.assertEqual(session.supervise(), 1)
+        self.assertTrue(all(item[3] == 'gateway_policy_expired' for item in notices))
+
+    def test_closed_unsupported_and_oversized_log_destinations_are_best_effort_only(self):
+        self.assertFalse(nym.write_runtime_summary(b'{}\n', -1))
+        self.assertFalse(nym.write_runtime_summary(b'x' * 4097, -1))
+        with mock.patch.object(nym.os, 'fstat', return_value=SimpleNamespace(st_mode=nym.stat.S_IFREG)):
+            self.assertFalse(nym.write_runtime_summary(b'{}\n', -1))
+
 if __name__ == '__main__':
     unittest.main()

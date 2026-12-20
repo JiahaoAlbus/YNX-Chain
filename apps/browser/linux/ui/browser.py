@@ -222,12 +222,14 @@ class PrivateNavigation:
 
 @dataclass(eq=False)
 class PrivateNavigationWait:
-    opening: PrivateNavigation
+    opening: PrivateNavigation | None
     view: object
     started: float
     response_at: float | None = None
     warned: bool = False
     last_notice: tuple[int, bool] | None = None
+    target: str = ''
+    source_uri: str = ''
 
 
 @dataclass(eq=False)
@@ -494,6 +496,8 @@ class Tab:
     view: object = None
     opening: PrivateNavigation | None = None
     private_wait: PrivateNavigationWait | None = None
+    navigation_ticket: object = None
+    started_ticket: object = None
     prior: PreviousPage | None = None
     lost_route: bool = False
     url: str = ''
@@ -1166,7 +1170,7 @@ class Browser:
         if tab.opening and tab.opening.presentation and tab.opening.presentation.committed:
             return ('正在等待新页面显示；上一页不可操作。' if tab.opening.previous is not None else '正在等待页面内容显示。') + '可停止或手动显示新页。'
         wait = tab.private_wait
-        if wait and wait.warned and tab.opening is wait.opening and tab.view is wait.view:
+        if wait and (wait.warned or wait.opening is None) and tab.opening is wait.opening and tab.view is wait.view:
             return self._private_wait_message(wait)
         view = tab.view
         if view and (tab.opening or view.is_loading()):
@@ -1266,9 +1270,9 @@ class Browser:
             self.address.set_text(value)
         self.syncing = False
         view = tab.view
-        self.back.set_sensitive(bool(view and (tab.home or tab.failed or view.can_go_back())))
+        self.back.set_sensitive(bool(view and (tab.home or tab.failed or tab.private_wait is not None or view.can_go_back())))
         self.forward.set_sensitive(bool(view and not tab.home and view.can_go_forward()))
-        loading = bool(view and (tab.opening or view.is_loading()) and not tab.home)
+        loading = bool(view and (tab.opening or tab.private_wait is not None or view.is_loading()) and not tab.home)
         icon = 'process-stop-symbolic' if loading else 'view-refresh-symbolic'
         if getattr(self, 'reload_icon', None) != icon:
             self.reload.set_image(self._navigation_image(icon))
@@ -1374,11 +1378,48 @@ class Browser:
         if wait is None or wait.opening is not opening or wait.view is not view:
             tab.private_wait = PrivateNavigationWait(opening, view, time.monotonic())
 
-    def _mark_private_response(self, tab, view, uri):
+    def _start_inplace_wait(self, tab, view):
+        # WebView load-changed describes the main document. An action alone
+        # can be an iframe, so it must never arm this watchdog.
+        if not self.private or tab not in self.tabs or tab.view is not view or tab.opening is not None:
+            return
+        uri = view.get_uri() or ''
+        if (not web_address(tab.url) and not web_address(uri) and
+                not any(web_address(target) and self.search.allows(target) for target in tab.request_methods)):
+            return  # Local static documents do not become network waits.
+        wait = PrivateNavigationWait(None, view, time.monotonic(), source_uri=tab.url)
+        tab.private_wait = wait
+        tab.pending_url = tab.pending_method = ''
+        self._update_inplace_target(tab, view)
+
+    def _update_inplace_target(self, tab, view):
+        wait = tab.private_wait
+        if wait is None or wait.opening is not None or wait.view is not view or tab.view is not view:
+            return
+        uri = view.get_uri() or ''
+        if not web_address(uri) or not self.search.allows(uri):
+            return
+        # STARTED can still expose the old document. Do not relabel it as
+        # the new target or roll a known redirected target back to it.
+        if uri == wait.source_uri and (not wait.target or uri != wait.target):
+            return
+        wait.target = tab.pending_url = uri
+
+    def _mark_private_response(self, tab, view, uri, method=None):
         wait = tab.private_wait
         if wait is None or wait.opening is not tab.opening or wait.view is not view or tab.view is not view:
             return
-        # An iframe, prior redirect response, or an old view cannot advance the budget.
+        if wait.opening is None:
+            if not web_address(uri) or not self.search.allows(uri):
+                return
+            self._update_inplace_target(tab, view)
+            if wait.target and not same_private_target(uri, wait.target):
+                return
+            # This is called only for the real main-resource response, not
+            # the mixed frame action table. No-response POST/unknown requests
+            # therefore never acquire authority to replay as GET.
+            wait.target = tab.pending_url = uri
+            tab.pending_method = method or ''
         if not web_address(tab.pending_url) or not web_address(uri):
             return
         expected = urlsplit(tab.pending_url)._replace(fragment='').geturl()
@@ -1391,17 +1432,25 @@ class Browser:
         seconds = wait.last_notice[0] if getattr(wait, 'last_notice', None) else 0
         elapsed = f' · {seconds} 秒' if seconds else ''
         phase = '仍在等待网站响应' if wait.response_at is None else '已收到响应，正在显示页面'
+        if wait.opening is None:
+            host = urlsplit(wait.target).hostname if web_address(wait.target) else None
+            phase = '新页面' + (' · ' + host if host else '') + ' · ' + phase
         return phase + elapsed + ' · 按 Esc 停止'
 
     def _check_private_wait(self, tab, expected, now):
         if tab not in self.tabs or tab.private_wait is not expected:
             return
         if (not self.private or tab.opening is not expected.opening or tab.view is not expected.view
-                or not expected.opening.admitted):
+                or expected.opening is not None and not expected.opening.admitted):
             self._drop_private_wait(tab, opening=expected.opening, view=expected.view)
             return
         if not self._ready():
             self._revoke()
+            return
+        if expected.opening is None and not expected.view.is_loading():
+            # FINISHED can precede this poll; an idle/committed page and its
+            # scripts/resources are never killed by an obsolete document wait.
+            self._drop_private_wait(tab, view=expected.view)
             return
         first_limit = PRIVATE_RESPONSE_SECONDS.get(self.route, 105)
         first_deadline = expected.started + first_limit
@@ -1418,12 +1467,23 @@ class Browser:
                 self.response_timeouts = min(2, getattr(self, 'response_timeouts', 0) + 1)
             phase = '等待网站首响应' if expected.response_at is None else '等待页面显示'
             message = '私密导航' + phase + '超时，已停止本次加载（Timeout）。未自动重试。'
-            if expected.opening.previous is not None and (tab.committed or tab.internal):
+            if expected.opening is None:
+                # Withdraw timer and callback authority before asynchronous
+                # cancellation. Keep this view/DOM; terminating its shared
+                # web process could also destroy other tabs or downloads.
+                ticket = tab.navigation_ticket
+                expected.view.stop_loading()
+                if (tab not in self.tabs or tab.view is not expected.view or tab.opening is not None
+                        or tab.private_wait is not None or not tab.stopped or tab.navigation_ticket is not ticket):
+                    return
+                if tab.committed or tab.internal:
+                    message += '原网页仍保留，可按后退返回后再次操作。'
+            elif expected.opening.previous is not None and (tab.committed or tab.internal):
                 message += '上一页已保留，可按后退返回。'
-            message += '连接正常时可手动重试。'
+            message += '连接正常时可手动重试已确认的 GET；表单或未知请求请返回来源页操作。'
             self._error(tab, message, retry=tab.pending_method == 'GET')
             return
-        if now - expected.started >= PRIVATE_WAIT_NOTICE_SECONDS:
+        if expected.opening is None or now - expected.started >= PRIVATE_WAIT_NOTICE_SECONDS:
             notice = (int(now - expected.started), expected.response_at is not None)
             if getattr(expected, 'last_notice', None) == notice:
                 return
@@ -1433,7 +1493,7 @@ class Browser:
                 tab.loading_label.set_text(self._private_wait_message(expected))
             # After mounting, 'loading' is hidden. Update the visible overlay
             # too, without touching the old page, the deadline or the route.
-            presentation = expected.opening.presentation
+            presentation = expected.opening.presentation if expected.opening is not None else None
             if presentation is not None and not presentation.committed:
                 self._presentation_hint(tab, expected.opening, presentation)
 
@@ -1696,6 +1756,7 @@ class Browser:
             self._notice('当前模式不允许打开此地址', tab)
             return
         tab.restore_target = ''
+        self._drop_private_wait(tab)
         self._release_prior(tab)
         tab.lost_route = False
         self._discard_opening(tab)
@@ -1750,15 +1811,20 @@ class Browser:
             if not (self.search.allows(uri) or tab.internal and uri == 'about:blank'):
                 decision.ignore()
                 return True
+            if self.private and tab.stopped and decision.is_main_frame_main_resource():
+                # Stop is asynchronous. A late response must not install a
+                # document behind the retained source/error presentation.
+                decision.ignore()
+                return True
             status = response.get_status_code()
             if (self.private and view is tab.view and decision.is_main_frame_main_resource()
                     and web_address(uri) and not tab.stopped):
                 # A main response (even an HTTP refusal) distinguishes a live
                 # transport from a silent one. It says nothing about results.
-                if opening is None:
+                if opening is None and tab.private_wait is None:
                     self.response_timeouts = 0
                 else:
-                    self._mark_private_response(tab, view, uri)
+                    self._mark_private_response(tab, view, uri, decision.get_request().get_http_method())
             headers = response.get_http_headers()
             disposition = headers.get_one('Content-Disposition') if headers else ''
             attachment = (disposition or '').split(';', 1)[0].strip().lower() == 'attachment'
@@ -1850,6 +1916,8 @@ class Browser:
             if answer != self.Gtk.ResponseType.OK or tab not in self.tabs or not self._available():
                 decision.ignore()
                 return True
+        if self.private and kind == W.PolicyDecisionType.NAVIGATION_ACTION and not action.is_redirect():
+            tab.navigation_ticket = object()
         tab.request_methods[uri] = request.get_http_method() or ''
         if len(tab.request_methods) > 80:
             tab.request_methods = {uri: tab.request_methods[uri]}
@@ -2136,20 +2204,31 @@ class Browser:
         if tab.opening:
             self._private_load_changed(view, event, tab, tab.opening)
             return
+        if tab.stopped:
+            if (event != W.LoadEvent.STARTED or not view.is_loading() or
+                    self.private and tab.navigation_ticket is tab.started_ticket):
+                return
         if event == W.LoadEvent.STARTED:
+            tab.started_ticket = tab.navigation_ticket
             tab.stopped = False
             tab.failed = False
             self._begin_prior(tab, view)
+            self._start_inplace_wait(tab, view)
             tab.response_method = ''
             tab.response_url = ''
             tab.response_status = 0
             if not tab.committed:
                 tab.stack.set_visible_child_name('loading')
                 tab.spinner.start()
+        elif event == getattr(W.LoadEvent, 'REDIRECTED', None):
+            self._update_inplace_target(tab, view)
         elif event == W.LoadEvent.COMMITTED:
+            self._drop_private_wait(tab, view=view)
             self._commit_prior(tab, view)
             self._commit_document(view, tab)
         elif event == W.LoadEvent.FINISHED and not tab.failed and not tab.stopped:
+            if not view.is_loading():
+                self._drop_private_wait(tab, view=view)
             if tab.prior:
                 if tab.prior.committed:
                     tab.prior.finished_at = time.monotonic()
@@ -2165,6 +2244,11 @@ class Browser:
             self._sync()
 
     def _uri(self, tab):
+        if tab.private_wait is not None and tab.private_wait.opening is None:
+            self._update_inplace_target(tab, tab.view)
+            if self.current() is tab:
+                self._sync()
+            return
         if tab.opening:
             uri = tab.view.get_uri() if tab.view is not None else ''
             if web_address(uri) and self.search.allows(uri):
@@ -2192,6 +2276,7 @@ class Browser:
     def _error(self, tab, message, retry=True):
         if tab not in self.tabs:
             return
+        self._drop_private_wait(tab)
         self._release_prior(tab)
         self._discard_opening(tab)
         tab.failed, tab.home = True, False
@@ -2221,7 +2306,11 @@ class Browser:
         if tab.pending_url and uri != tab.pending_url and view.get_uri() != uri:
             return True
         tab.pending_url = uri or tab.pending_url
-        tab.pending_method = tab.request_methods.get(uri, '')
+        # An in-place request's method comes only from its matched main
+        # response. A later iframe action with the same URI is not authority.
+        wait = tab.private_wait
+        if wait is None or wait.opening is not None:
+            tab.pending_method = tab.request_methods.get(uri, '')
         self._error(tab, '网页加载失败：' + error.message,
                     retry=tab.pending_method == 'GET')
         return True
@@ -2246,7 +2335,7 @@ class Browser:
             tab.restore_target = ''
             tab.lost_route = False
             self._release_prior(tab)
-            if tab.opening:
+            if tab.opening or tab.private_wait is not None:
                 self.reload_stop()
             tab.home = True
             tab.stack.set_visible_child_name('home')
@@ -2256,7 +2345,7 @@ class Browser:
         tab = self.current()
         if not tab or not tab.view or not self._available():
             return
-        if tab.opening:
+        if tab.opening or tab.private_wait is not None:
             self.reload_stop()
             return
         if (tab.home or tab.failed) and (tab.committed or tab.internal):
@@ -2269,7 +2358,7 @@ class Browser:
 
     def go_forward(self):
         tab = self.current()
-        if tab and tab.opening:
+        if tab and (tab.opening or tab.private_wait is not None):
             self.reload_stop()
             return
         if tab and tab.view and self._available() and tab.view.can_go_forward():
@@ -2283,7 +2372,8 @@ class Browser:
         if not tab or not tab.view or tab.home or not self._available():
             return
         self._release_prior(tab)
-        if tab.opening or tab.view.is_loading():
+        if tab.opening or tab.private_wait is not None or tab.view.is_loading():
+            self._drop_private_wait(tab)
             tab.stopped = True
             if tab.opening:
                 self._discard_opening(tab)
@@ -2809,6 +2899,7 @@ class Browser:
     def close_tab(self, tab):
         if tab not in self.tabs:
             return
+        self._drop_private_wait(tab)
         self._release_prior(tab)
         self._discard_opening(tab)
         index = self.tabs.index(tab)

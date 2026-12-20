@@ -48,7 +48,7 @@ jobs:
           for test in test_guest_events test_live_route_feedback test_tor_checkpoint_watchdog; do
             /usr/bin/python3 -IB -m unittest discover -s tests -p "$test.py" -v
           done
-          /usr/bin/python3 -IB -m unittest discover -s tests -p test_nym_session.py -k RuntimeLeaseControls -v
+          /usr/bin/python3 -IB -m unittest discover -s tests -p test_nym_session.py -k RuntimeLeaseControls -k RuntimeSummaryControls -v
       - name: Exercise the offline controls without launching a renderer
         working-directory: apps/browser/linux
         env:

@@ -824,6 +824,73 @@ class Diagnostics:
         result, self.pending = self.pending, []
         return result
 
+
+RUNTIME_SUMMARY_STAGES = frozenset("""
+    socks_accepted connect_queued local_data_queued local_close_queued
+    anonymous_prepared surb_requested surb_prepared provider_message
+    provider_network_data client_channel_queued local_write lane_closed
+    send_backpressure gateway_write_started gateway_write_completed
+    gateway_write_stalled gateway_write_failed gateway_write_abandoned
+    real_queue_accepted real_packet_dequeued ack_real_received ack_pending_removed
+    ack_timer_started ack_timer_expired ack_timer_already_active ack_untracked
+    ack_cover_received ack_invalid observation_limit
+""".split())
+
+
+class RuntimeSummary:
+    """Latest existing anonymous samples, not totals inferred from their amount."""
+    def __init__(self):
+        self.started = time.monotonic()
+        self.rows = {}
+        self.samples = 0
+        self.reported = False
+
+    def observe(self, item):
+        stage = item['stage']
+        if stage not in RUNTIME_SUMMARY_STAGES:
+            return
+        relative = min(2**31 - 1, max(0, int(1000 * (time.monotonic() - self.started))))
+        first = self.rows[stage][2] if stage in self.rows else relative
+        self.rows[stage] = [item['count'], item['amount'], first, relative, item['peer']]
+        self.samples = min(2**31 - 1, self.samples + 1)
+
+    def encoded(self):
+        return encoded(dict(event='nym_runtime_summary', samples=self.samples,
+            columns=['stage', 'count', 'amount', 'first_ms', 'last_ms', 'peer'],
+            rows=[[stage, *self.rows[stage]] for stage in sorted(self.rows)])) + b'\n'
+
+
+def write_runtime_summary(raw, fd=2):
+    """Best effort to an existing journal socket/pipe; never block shutdown.
+
+    No log destination is opened or created. Socket DONTWAIT is per-call; pipe
+    reopening gives this write its own flags without changing the owner's fd.
+    """
+    if not 0 < len(raw) <= 4096:
+        return False
+    owned = None
+    try:
+        info = os.fstat(fd)
+        if stat.S_ISSOCK(info.st_mode):
+            if not select.select([], [fd], [], 0)[1]:
+                return False
+            owned = os.dup(fd)
+            with socket.socket(fileno=owned) as stream:
+                owned = None
+                return stream.send(raw, socket.MSG_DONTWAIT | socket.MSG_NOSIGNAL) == len(raw)
+        if stat.S_ISFIFO(info.st_mode):
+            owned = os.open('/proc/self/fd/' + str(fd), os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            actual = os.fstat(owned)
+            if (actual.st_dev, actual.st_ino) != (info.st_dev, info.st_ino):
+                return False
+            return os.write(owned, raw) == len(raw)
+        return False
+    except (OSError, ValueError):
+        return False
+    finally:
+        if owned is not None:
+            os.close(owned)
+
 class Child:
     """One original Popen, independent bounded streams, no exported SDK log."""
     def __init__(self, owner, argv, limit, startup=None):
@@ -832,6 +899,7 @@ class Child:
         self.startup = startup
         self.diagnostics = Diagnostics()
         self.diagnostic_budget = (512 if owner.environment.get('YNX_RUNTIME_DIAGNOSTICS') == '1' else 0)
+        self.runtime_summary = RuntimeSummary() if self.diagnostic_budget and startup is not None else None
         self.data = bytearray()
         self.failure = None
         self.eof = [False, False]
@@ -958,15 +1026,19 @@ class Child:
                                 pass
                     return
                 if index == 1 and line.startswith(b'YNX_RUNTIME_EVENT '):
-                    if getattr(self, 'diagnostic_budget', 0):
-                        self.diagnostic_budget -= 1
+                    summary = getattr(self, 'runtime_summary', None)
+                    if summary is not None or getattr(self, 'diagnostic_budget', 0):
                         item = runtime_record(line)
-                        if item:
-                            item['boottime'] = round(time.clock_gettime(time.CLOCK_BOOTTIME), 3)
-                            try:
-                                os.write(2, encoded(item) + b'\n')
-                            except OSError:
-                                pass
+                        if item and summary is not None:
+                            summary.observe(item)
+                        if getattr(self, 'diagnostic_budget', 0):
+                            self.diagnostic_budget -= 1
+                            if item:
+                                item['boottime'] = round(time.clock_gettime(time.CLOCK_BOOTTIME), 3)
+                                try:
+                                    os.write(2, encoded(item) + b'\n')
+                                except OSError:
+                                    pass
                     return
                 # Upstream main logs stderr AND prints its terminal error to stdout.
                 # Parse each complete stream line independently, never concatenate.
@@ -1019,6 +1091,15 @@ class Child:
             result = bytes(self.data)
             self.data.clear()
             return result
+    def emit_runtime_summary(self):
+        # Session calls only after stop confirmed both drain threads finished.
+        summary = getattr(self, 'runtime_summary', None)
+        if (summary is None or summary.reported or not summary.samples
+                or self.process.returncode is None or not all(self.eof)
+                or any(worker.is_alive() for worker in self.threads)):
+            return False
+        summary.reported = True
+        return write_runtime_summary(summary.encoded())
     def stop(self):
         forced = False
         for number, seconds in [(signal.SIGINT, 2), (signal.SIGTERM, 1), (signal.SIGKILL, 1)]:
@@ -1927,6 +2008,14 @@ class Session:
             if self.lock is not None:
                 os.close(self.lock)
                 self.lock = None
+        # The optional diagnostic cannot delay or change confirmed cleanup.
+        if clean and self.child is not None:
+            try:
+                report = getattr(self.child, 'emit_runtime_summary', None)
+                if report is not None:
+                    report()
+            except (OSError, ValueError, TypeError, OverflowError):
+                pass
         # Keep profile, policies and immutable UNKNOWN/effect records for explicit
         # reconnect and failure reconciliation. Never delete an identity on stop.
         return clean
