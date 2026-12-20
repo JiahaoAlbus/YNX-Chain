@@ -562,6 +562,68 @@ sealed partial class Probe
             Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == "", "NativeHomeOrTabStripUnavailable");
     }
 
+    static int DecodeTabCount(string name, string help)
+    {
+        const string prefix = "全部标签页 · ";
+        Require(name.StartsWith(prefix, StringComparison.Ordinal), "AllTabsCountNameMissing");
+        Require(int.TryParse(name[prefix.Length..], System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture, out int count) && count is > 0 and <= 10000,
+            "AllTabsCountNameInvalid");
+        string digits = count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        Require(name == prefix + digits, "AllTabsCountNameNoncanonical");
+        Require(help == "当前窗口共 " + digits + " 个标签页。展开后可用方向键选择。", "AllTabsCountHelpMismatch");
+        return count;
+    }
+
+    int NativeTabCount()
+    {
+        var combo = Field("Tabs");
+        var bounds = combo.Current.BoundingRectangle;
+        Require(combo.Current.ControlType == ControlType.ComboBox && combo.Current.IsEnabled &&
+            !combo.Current.IsOffscreen && bounds.Width > 0 && bounds.Height > 0,
+            "AllTabsPickerNotVisible");
+        return DecodeTabCount(Name(combo), combo.Current.HelpText ?? "");
+    }
+
+    bool TabCountMatches(int expected)
+    {
+        try
+        {
+            int count = NativeTabCount();
+            Metric("tabCountPeerObserved", count);
+            return count == expected;
+        }
+        catch (Rejected error) when (error.Message is "AllTabsCountNameMissing" or "AllTabsCountNameInvalid" or
+            "AllTabsCountNameNoncanonical" or "AllTabsCountHelpMismatch")
+        {
+            // Name and HelpText bindings can update on separate dispatcher turns.
+            // The caller's finite Wait still requires both to agree, never a fallback count.
+            Metric("tabCountPeerPending", error.Message);
+            return false;
+        }
+    }
+
+    A TabClose(A item, bool selected)
+    {
+        string itemId = item.Current.AutomationId;
+        Require(itemId.StartsWith("Tab_", StringComparison.Ordinal), "TabCloseOwnerIdentityMissing");
+        string expected = selected ? "CloseTab" : "CloseTab_" + itemId[4..];
+        var buttons = Descendants(item, ControlType.Button).Where(x => x.Current.ProcessId == app!.Id).ToArray();
+        Metric(selected ? "selectedTabButtonPeers" : "backgroundTabButtonPeers", buttons.Length);
+        var matches = buttons.Where(x => x.Current.AutomationId == expected).ToArray();
+        Require(matches.Length == 1, selected ? "SelectedTabClosePeerMissingOrAmbiguous" : "BackgroundTabClosePeerMissingOrAmbiguous");
+        var close = matches[0];
+        Require(Name(close) == "关闭标签页 · " + Name(item), "TabCloseAccessibleNameMismatch");
+        var tabBounds = item.Current.BoundingRectangle;
+        var closeBounds = close.Current.BoundingRectangle;
+        Require(close.Current.IsEnabled && !close.Current.IsOffscreen && closeBounds.Width > 0 && closeBounds.Height > 0 &&
+            closeBounds.Left >= tabBounds.Left && closeBounds.Right <= tabBounds.Right &&
+            closeBounds.Top >= tabBounds.Top && closeBounds.Bottom <= tabBounds.Bottom,
+            selected ? "CloseNotInsideSelectedTab" : "CloseNotInsideBackgroundTab");
+        _ = Pattern<InvokePattern>(close, InvokePattern.Pattern);
+        return close;
+    }
+
     void VerifyTabStripControls()
     {
         var strip = Field("TabStrip");
@@ -571,24 +633,13 @@ sealed partial class Probe
         string selectedId = selected.Current.AutomationId;
         Require(selectedId.StartsWith("Tab_", StringComparison.Ordinal), "TabIdentityMissing");
         var entries = Descendants(strip, ControlType.ListItem).Where(x => x.Current.ProcessId == app!.Id).ToArray();
-        Require(entries.Length >= 2 && entries.All(x => Name(x) == "新标签页") &&
-            int.TryParse(Label("TabCount"), out int count) && count == entries.Length,
-            "LocalPreviewTabCountMismatch");
+        Require(entries.Length >= 2 && entries.All(x => Name(x) == "新标签页"), "LocalPreviewTabEntriesMismatch");
+        Wait(() => TabCountMatches(entries.Length), "LocalPreviewTabCountMismatch", 4000);
         var picker = Pattern<ExpandCollapsePattern>(Field("Tabs"), ExpandCollapsePattern.Pattern);
-        Require(picker.Current.ExpandCollapseState == ExpandCollapseState.Collapsed && !Field("TabCount").Current.IsOffscreen,
-            "AllTabsSummaryUnavailable");
-        var close = Field("CloseTab");
-        var tabBounds = selected.Current.BoundingRectangle;
-        var closeBounds = close.Current.BoundingRectangle;
-        Require(!close.Current.IsOffscreen && closeBounds.Width > 0 &&
-            closeBounds.Left >= tabBounds.Left && closeBounds.Right <= tabBounds.Right &&
-            closeBounds.Top >= tabBounds.Top && closeBounds.Bottom <= tabBounds.Bottom,
-            "CloseNotInsideSelectedTab");
+        Require(picker.Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "AllTabsPickerNotCollapsed");
+        _ = TabClose(selected, true);
         var background = entries.First(x => x.Current.AutomationId != selectedId);
-        var backgroundClose = Descendants(background, ControlType.Button).SingleOrDefault(x =>
-            x.Current.ProcessId == app!.Id && x.Current.AutomationId.StartsWith("CloseTab_", StringComparison.Ordinal));
-        Require(backgroundClose != null && !backgroundClose.Current.IsOffscreen && backgroundClose.Current.IsEnabled,
-            "BackgroundTabCloseUnavailable");
+        var backgroundClose = TabClose(background, false);
         const string localDraft = "QA8 本地标签草稿";
         var address = Pattern<ValuePattern>(Field("Address"), ValuePattern.Pattern);
         address.SetValue(localDraft);
@@ -596,8 +647,8 @@ sealed partial class Probe
             Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == localDraft,
             "LocalTabDraftNotAccepted", 4000);
         Root();
-        Pattern<InvokePattern>(backgroundClose!, InvokePattern.Pattern).Invoke();
-        Wait(() => Label("TabCount") == (entries.Length - 1).ToString() &&
+        Pattern<InvokePattern>(backgroundClose, InvokePattern.Pattern).Invoke();
+        Wait(() => TabCountMatches(entries.Length - 1) &&
             Pattern<SelectionPattern>(Field("TabStrip"), SelectionPattern.Pattern).Current.GetSelection()
                 .Single().Current.AutomationId == selectedId && Address() == localDraft &&
             Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == localDraft,
@@ -607,6 +658,7 @@ sealed partial class Probe
         Wait(() => Address() == "" && Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == "",
             "LocalPreviewDraftDidNotClear", 4000);
         Metric("nativeTabCountBeforeBackgroundClose", entries.Length);
+        Metric("tabCountOwnerPeerVerified", true);
         Metric("selectedCloseWithinTab", true);
         Metric("backgroundClosePreservedLocalDraft", true);
     }

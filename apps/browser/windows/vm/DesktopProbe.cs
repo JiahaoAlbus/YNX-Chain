@@ -12,7 +12,7 @@ internal enum GuestScreen { Other, Standard, Seat }
 // clipboard, guest agent, monitor port, or framebuffer server is involved.
 internal static class ScreenSignature
 {
-    internal static GuestScreen Read(Stream source)
+    internal static GuestScreen Read(Stream source, GuestRelease release)
     {
         string Line()
         {
@@ -36,9 +36,17 @@ internal static class ScreenSignature
                       source.Length - source.Position == 3L * width * height, "Invalid guest display dimensions.");
         if (width < 640 || height < 480) return GuestScreen.Other;
 
-        // The sealed 81.19 GTK styles specify these solid RGB values.
-        // Require separate regions for the wordmark, action and chrome.
+        // 81.19 uses inline GTK styling. 81.20 ships ui/browser.css.
+        // Do not accept the other version's screen on a mismatched disk.
+        bool compact = release.Version switch
+        {
+            "81.19" => false, "81.20" => true,
+            _ => throw new InvalidDataException("No reviewed layout for this guest.")
+        };
         int tabs = 0, tools = 0, logo = 0, search = 0, standard = 0, paper = 0, panel = 0;
+        int boundary = 0, field = 0, routeBanner = 0;
+        Span<int> shortcuts = stackalloc int[4];
+        shortcuts.Clear();
         var row = new byte[width * 3];
         for (int y = 0; y < height; ++y)
         {
@@ -48,9 +56,25 @@ internal static class ScreenSignature
                 int rgb = row[pos] << 16 | row[pos + 1] << 8 | row[pos + 2];
                 switch (rgb)
                 {
-                    case 0xedf1f8 when y < height / 5: tabs++; break;
-                    case 0xf6f8fc when y < height / 4: tools++; break;
-                    case 0xffffff: paper++; break;
+                    case 0xedf1f8 when !compact && y < height / 5: tabs++; break;
+                    case 0xf6f8fc when !compact && y < height / 4: tools++; break;
+                    case 0xe9eef7 when compact && y < height / 5: tabs++; break;
+                    case 0xe3e9f2 when compact && y < height / 4: boundary++; break;
+                    case 0xf3f6fe when compact && y < height / 3: routeBanner++; break;
+                    case 0xf9fbff when compact: paper++; break;
+                    case 0xffffff:
+                        if (!compact) paper++;
+                        else if (y < height / 4) tools++;
+                        else if (y * 10 > height * 4 && y * 10 < height * 7 &&
+                                 x * 5 > width && x * 5 < width * 4) field++;
+                        break;
+                    // The four native shortcuts are below the central search
+                    // field in a single row. Require both sides of the logo.
+                    case 0xeaf0ff or 0xf0ebff or 0xe3f4f2 or 0xeaf0f5
+                        when compact && y * 2 > height && y * 10 < height * 9:
+                        int tile = rgb switch { 0xeaf0ff => 0, 0xf0ebff => 1, 0xe3f4f2 => 2, _ => 3 };
+                        if ((tile < 2) == (x * 2 < width)) shortcuts[tile]++;
+                        break;
                     case 0xf5f7fb: panel++; break;
                     case 0x002fa7:
                         if (x * 10 > width * 4 && x * 10 < width * 6 && y * 5 > height && y * 2 < height) logo++;
@@ -60,7 +84,9 @@ internal static class ScreenSignature
                 }
             }
         }
-        if (tabs >= width * 4 && tools >= width * 3 && paper > width * height / 2 &&
+        bool complete = !compact || (boundary >= width / 2 && field > 3000 && routeBanner < width &&
+            shortcuts[0] > 300 && shortcuts[1] > 300 && shortcuts[2] > 300 && shortcuts[3] > 300);
+        if (complete && tabs >= width * 4 && tools >= width * 3 && paper > width * height / 2 &&
             logo > 120 && search >= 600) return GuestScreen.Standard;
         if (panel > width * height / 2 && logo > 120 && standard >= 300 &&
             tabs < width && tools < width) return GuestScreen.Seat;
@@ -71,11 +97,12 @@ internal static class ScreenSignature
 internal sealed class DesktopProbe
 {
     readonly string scratch;
+    readonly GuestRelease guest;
     readonly Stopwatch elapsed = Stopwatch.StartNew();
     bool shutdown, requested;
     string phase = "sealed-prelaunch";
     readonly Dictionary<string, object> observations = new();
-    DesktopProbe(string output) => scratch = output;
+    DesktopProbe(string output, GuestRelease release) => (scratch, guest) = (output, release);
 
     internal static bool GuestShutdown(string line)
     {
@@ -118,7 +145,7 @@ internal sealed class DesktopProbe
                     continue;
                 }
                 using var input = Storage.Input(file, privateFile: true);
-                if (ScreenSignature.Read(input) == expected)
+                if (ScreenSignature.Read(input, guest) == expected)
                 {
                     if (consecutive++ == 0) first = elapsed.ElapsedMilliseconds;
                     if (consecutive == 2)
@@ -136,7 +163,7 @@ internal sealed class DesktopProbe
                 File.Delete(file);
                 await Task.Delay(consecutive == 0 ? 2500 : 600, token);
             }
-            throw new TimeoutException("Expected 81.19 guest screen not observed during " + name + ".");
+            throw new TimeoutException("Expected guest screen not observed during " + name + ".");
         }
 
         async Task Shortcut(string number)
@@ -167,14 +194,14 @@ internal sealed class DesktopProbe
     }
 
     [SupportedOSPlatform("windows10.0.19041")]
-    internal static async Task<object> Run(string vm, string[] args, SortedDictionary<string, string> env, string scratch)
+    internal static async Task<object> Run(string vm, string[] args, SortedDictionary<string, string> env, string scratch, GuestRelease release, string? revision)
     {
         Guest.Require(args.Contains("-S") && args.Contains("null,id=hoststate") &&
                       args.Count(s => s == "-drive") == 4 && args.Count(s => s == "stdio") == 1 &&
                       args.All(s => !s.Contains("netdev") && !s.Contains("virtio-net") && !s.Contains("usernet")) &&
                       args[Array.IndexOf(args, "-nic") + 1] == "none" &&
                       args[Array.IndexOf(args, "-display") + 1] == "none", "Expected a disconnected guest.");
-        var test = new DesktopProbe(scratch);
+        var test = new DesktopProbe(scratch, release);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(810));
         using var child = HeadlessProbe.Start(vm, args, env);
         var errors = child.StandardError.BaseStream.CopyToAsync(Stream.Null);
@@ -187,8 +214,8 @@ internal sealed class DesktopProbe
             await errors.WaitAsync(deadline.Token);
             Guest.Require(test.shutdown && child.ExitCode == 0, "Guest did not shut down cleanly.");
             return new {
-                schema = "ynx-vm-guest-desktop-v1", guest = Guest.Version, imageSHA256 = Guest.Image,
-                templateSHA256 = Guest.Template, architecture = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString(),
+                schema = "ynx-vm-guest-desktop-v1", guest = release.Version, guestRelease = revision, imageSHA256 = release.Image, systemBootIndex = 1, systemPciSlot = 7,
+                templateSHA256 = release.Template, architecture = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString(),
                 frames = test.observations, shutdownObserved = true, exitCode = 0, durationMs = test.elapsed.ElapsedMilliseconds,
                 hostDisplay = false, guestNetwork = false, productionProfile = false, torTested = false, nymTested = false
             };
@@ -227,7 +254,7 @@ internal sealed class DesktopProbe
             }
             Session.Receipt(Path.Combine(scratch, "desktop-failed.json"), new
             {
-                phase = test.phase, frames = test.observations, guestShutdown = test.shutdown,
+                guest = release.Version, guestRelease = revision, imageSHA256 = release.Image, phase = test.phase, frames = test.observations, guestShutdown = test.shutdown,
                 emergencyStop = forced, exitObserved = child.HasExited, accepted = false
             });
             throw;

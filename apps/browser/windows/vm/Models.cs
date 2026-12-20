@@ -8,7 +8,7 @@ internal enum Operation { Verify, Run, Probe, Desktop, Install, Open }
 
 internal sealed record Options(Operation Mode, string? Record, string? Image, string? Template,
                                string? QemuRoot, string? Code, string? Variables, string? Output,
-                               string? Bundle = null)
+                               string? Bundle = null, string? GuestVersion = null, string? ExpectedRelease = null)
 {
     internal bool Run => Mode is Operation.Run or Operation.Open;
 
@@ -30,7 +30,8 @@ internal sealed record Options(Operation Mode, string? Record, string? Image, st
             if (key == "--allow-tcg" && runtime && !emulate) { emulate = true; continue; }
             bool valid = key switch
             {
-                "--bundle" => mode is Operation.Verify or Operation.Install || diagnostic,
+                "--guest" => mode == Operation.Open,
+                "--bundle" or "--expect-release" => mode is Operation.Verify or Operation.Install || diagnostic,
                 "--record" or "--image" or "--template" => mode is not (Operation.Open or Operation.Install),
                 "--qemu-dir" or "--firmware-code" or "--firmware-vars" => runtime,
                 "--output" => diagnostic,
@@ -41,6 +42,8 @@ internal sealed record Options(Operation Mode, string? Record, string? Image, st
                 throw new ArgumentException("Missing, unknown or duplicate option.");
         }
         bool bundle = paths.ContainsKey("--bundle");
+        if (paths.ContainsKey("--expect-release") && !bundle)
+            throw new ArgumentException("An expected release requires the original archive.");
         int images = new[] { "--record", "--image", "--template" }.Count(paths.ContainsKey);
         if ((images != 0 && (images != 3 || bundle)) ||
             (images == 0 && !bundle && mode is not (Operation.Probe or Operation.Open)))
@@ -54,17 +57,14 @@ internal sealed record Options(Operation Mode, string? Record, string? Image, st
         return new(mode, paths.GetValueOrDefault("--record"), paths.GetValueOrDefault("--image"),
                    paths.GetValueOrDefault("--template"), paths.GetValueOrDefault("--qemu-dir"),
                    paths.GetValueOrDefault("--firmware-code"), paths.GetValueOrDefault("--firmware-vars"),
-                   paths.GetValueOrDefault("--output"), paths.GetValueOrDefault("--bundle"));
+                   paths.GetValueOrDefault("--output"), paths.GetValueOrDefault("--bundle"),
+                   paths.GetValueOrDefault("--guest"), paths.GetValueOrDefault("--expect-release"));
     }
 }
 
 internal static class Guest
 {
-    // Sealed guest 81.19 + clean profile template. These are release
-    // inputs. Never replace them with hashes inferred from an installed disk.
-    internal const string Version = "81.19";
-    internal const string Image = "36334c2e03f6a62e43ce8fd774b0591e1fd90dfa61b25b50c4d9ec2d3d6e3702";
-    internal const string Deb = "e6e8746a1141091129b0c687056519536008ca8d31df818bd732fb0055e5cc4b";
+    // Shared profile schema v1. Guest versions may not substitute another template.
     internal const string Template = "8fef20aeef87467e67b710fcbc3476300db4dbca6a7f742962e46b78497b1c9b";
     internal const long SystemSize = 12L << 30;
     internal const string Link = "org.ynx.browser.link";
@@ -103,32 +103,55 @@ internal static class Guest
         }
     }
 
-    internal static void ValidateReceipt(Stream receipt)
+    internal static GuestRelease ValidateReceipt(Stream receipt)
     {
         using var doc = Object(receipt);
         var root = doc.RootElement;
-        Require(root.GetProperty("imageSHA256").GetString() == Image, "Unexpected guest image digest.");
+        var release = GuestRelease.FromImage(root.GetProperty("imageSHA256").GetString(),
+            root.TryGetProperty("schema", out _) && root.TryGetProperty("version", out var revision)
+                ? revision.GetString() : null);
         if (root.TryGetProperty("debSHA256", out var deb))
         {
             // The publisher's sealed image.json. Paths from it are never used.
             Require(!root.TryGetProperty("applicationDebSHA256", out _) &&
-                    !root.TryGetProperty("schema", out _) && deb.GetString() == Deb,
+                    !root.TryGetProperty("schema", out _) && deb.GetString() == release.Deb,
                     "Unknown sealed image record.");
             ValidateInfo(root.GetProperty("info"), system: true);
-            return;
+            return release;
         }
         // The same guest is also available as Mac Build.json or the Linux
         // host release.json. Do not import, unpack or execute their tools.
-        Require(root.GetProperty("guest").GetString() == Version &&
-                root.GetProperty("applicationDebSHA256").GetString() == Deb &&
-                root.GetProperty("templateSHA256").GetString() == Template, "Guest provenance mismatch.");
+        Require(root.GetProperty("guest").GetString() == release.Version &&
+                root.GetProperty("applicationDebSHA256").GetString() == release.Deb &&
+                root.GetProperty("templateSHA256").GetString() == release.Template, "Guest provenance mismatch.");
         if (root.TryGetProperty("schema", out var schema))
             Require(schema.GetString() == "ynx-linux-host-v1" &&
+                    (!root.TryGetProperty("version", out var version) || version.GetString() == release.Release) &&
                     root.GetProperty("profileSchema").GetInt32() == 1 &&
                     root.GetProperty("guestArchitecture").GetString() == "aarch64", "Unknown Linux guest format.");
         else
-            Require(root.GetProperty("launcher").GetString()?.StartsWith(Version + ".", StringComparison.Ordinal) == true,
+            Require(root.GetProperty("launcher").GetString()?.StartsWith(release.Version + ".", StringComparison.Ordinal) == true,
                     "Unknown Build.json version.");
+        return release;
+    }
+
+    // Verify the actual publisher records even for the detached-disk CLI.
+    // The original 81.19 image.json predates the host release manifest and
+    // follows its legacy disk-info contract. New versions need the reviewed
+    // Linux or Mac record, never a hand-written combination of hashes.
+    internal static GuestRelease AuthenticateRecord(Stream receipt)
+    {
+        var release = ValidateReceipt(receipt);
+        using var doc = Object(receipt);
+        var metadata = doc.RootElement;
+        if (metadata.TryGetProperty("debSHA256", out _))
+            Require(release.Version == "81.19" && !metadata.TryGetProperty("guest", out _) &&
+                    !metadata.TryGetProperty("launcher", out _) && !metadata.TryGetProperty("version", out _),
+                    "Use the original approved host release or build record.");
+        else
+            Require(Hash(receipt) == (metadata.TryGetProperty("schema", out _) ? release.ReleaseHash : release.BuildHash),
+                    "The supplied record is not the original reviewed release.");
+        return release;
     }
 
     internal static ulong ValidateHeader(Stream disk, bool system)
@@ -171,12 +194,16 @@ internal static class Guest
                 "External, encrypted or corrupt qcow2 payload.");
     }
 
-    internal static void Verify(Stream receipt, Stream image, Stream template)
+    internal static GuestRelease Verify(Stream receipt, Stream image, Stream template, GuestRelease? selected = null)
     {
-        ValidateReceipt(receipt);
-        Require(Hash(image) == Image, "The system disk does not match the sealed 81.19 guest.");
-        Require(Hash(template) == Template, "The supplied template is not the clean YNX profile disk.");
+        var release = AuthenticateRecord(receipt);
+        Require(selected == null || selected == release, "Selected guest and installed record disagree.");
+        Require(image.Length == release.ImageBytes && Hash(image) == release.Image,
+                "The system disk does not match the reviewed guest.");
+        Require(template.Length == release.TemplateBytes && Hash(template) == release.Template,
+                "The supplied template is not the clean YNX profile disk.");
         ValidateHeader(image, true);
         ValidateHeader(template, false);
+        return release;
     }
 }

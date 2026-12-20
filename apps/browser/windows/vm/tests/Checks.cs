@@ -24,7 +24,7 @@ static partial class Checks
 
     static MemoryStream Bytes(string value) => new(Encoding.UTF8.GetBytes(value));
 
-    static void Inputs(string? receipt)
+    static GuestRelease Inputs(string? receipt)
     {
         string[] verify = ["verify", "--record", "r", "--image", "i", "--template", "t"];
         Assert(!Options.Parse(verify).Run, "verify does not run");
@@ -34,23 +34,31 @@ static partial class Checks
         Refuse<ArgumentException>(() => Options.Parse([..verify, "--record", "other"]), "no duplicate flags");
         Refuse<ArgumentException>(() => Options.Parse([..verify, "--qemu-dir", "x"]), "verify gets no tool");
         Refuse<ArgumentException>(() => Options.Parse([..run, "--allow-tcg", "--extra-args", "x"]), "no arbitrary QEMU args");
+        var pin = GuestRelease.Named("81.19.1.1");
         if (receipt != null)
         {
             using var record = File.OpenRead(receipt);
-            Guest.ValidateReceipt(record);
-            Assert(Guest.Hash(record) == "105bf8d11857d6351e1118540a8c6604866a502c06b7cd3ad11820ae8707a756",
-                   "original sealed Mac 81.19 Build.json only");
+            pin = Guest.AuthenticateRecord(record);
+            Assert(Guest.Hash(record) == pin.BuildHash, "matching original sealed Mac Build.json only");
         }
         string release = JsonSerializer.Serialize(new {
-            schema = "ynx-linux-host-v1", guest = Guest.Version, guestArchitecture = "aarch64", profileSchema = 1,
-            applicationDebSHA256 = Guest.Deb, imageSHA256 = Guest.Image, templateSHA256 = Guest.Template
+            schema = "ynx-linux-host-v1", guest = pin.Version, guestArchitecture = "aarch64", profileSchema = 1,
+            applicationDebSHA256 = pin.Deb, imageSHA256 = pin.Image, templateSHA256 = pin.Template
         });
         Guest.ValidateReceipt(Bytes(release));
+        Refuse<InvalidDataException>(() => Guest.AuthenticateRecord(Bytes(release)),
+                                     "partial metadata cannot authorize an image");
+        if (receipt != null)
+        {
+            using var original = File.OpenRead(receipt);
+            Refuse<InvalidDataException>(() => Guest.Verify(original, Bytes("invalid"), Bytes("invalid")),
+                                         "invalid media with an original approved receipt");
+        }
         Guest.ValidateReceipt(Bytes(JsonSerializer.Serialize(new {
-            launcher = "81.19.1", guest = Guest.Version,
-            applicationDebSHA256 = Guest.Deb, imageSHA256 = Guest.Image, templateSHA256 = Guest.Template
+            launcher = pin.Version + ".1", guest = pin.Version,
+            applicationDebSHA256 = pin.Deb, imageSHA256 = pin.Image, templateSHA256 = pin.Template
         })));
-        foreach (string hash in new[] { Guest.Deb, Guest.Image, Guest.Template })
+        foreach (string hash in new[] { pin.Deb, pin.Image, pin.Template })
             Refuse<InvalidDataException>(() => Guest.ValidateReceipt(Bytes(release.Replace(hash, "changed"))), "pin");
         Refuse<InvalidDataException>(() => Guest.ValidateReceipt(Bytes(release.Replace("aarch64", "other"))), "guest ABI");
         Refuse<InvalidDataException>(() => Guest.ValidateReceipt(Bytes("{\"x\":0,\"x\":1}")), "duplicate key");
@@ -80,6 +88,7 @@ static partial class Checks
         Refuse<InvalidDataException>(() => CheckInfo(info.Replace("false", "true")), "dirty disk");
         foreach (string key in new[] { "backing-filename", "data-file" })
             Refuse<InvalidDataException>(() => CheckInfo("{\"" + key + "\":\"ref\"," + info[1..]), "external reference");
+        return pin;
     }
 
     static void StorageAndArguments(string output)
@@ -89,13 +98,13 @@ static partial class Checks
         string digest = Guest.Hash(input);
         Copies.New(input, target, digest);
         Refuse<IOException>(() => Copies.New(input, target, digest), "no existing profile overwrite");
-        Refuse<InvalidDataException>(() => Copies.New(input, target + "-bad", Guest.Image), "wrong staging digest");
+        Refuse<InvalidDataException>(() => Copies.New(input, target + "-bad", GuestRelease.Default.Image), "wrong staging digest");
         Assert(!File.Exists(target + "-bad") && File.ReadAllText(target) == "profile copy check", "original preserved");
-        string[] args = Qemu.Arguments(@"C:\program files\fd", "nvram", "overlay", @"C:\资料,x\profile");
+        string[] args = Qemu.Arguments(@"C:\program files\fd", "nvram", "overlay", @"C:\资料,x\profile", GuestRelease.Default);
         Assert(args.Contains("virtio-blk-pci,drive=profiles,serial=YNXPROFILES1"), "private profile serial");
         Assert(args.Contains("virtserialport,bus=ynxbus.0,chardev=hoststate,name=org.ynx.browser.link"), "HostPulse port");
         Assert(args.Contains("stdio,id=hoststate,signal=off"), "anonymous pipe");
-        Assert(args.Contains("if=virtio,format=qcow2,file=overlay") &&
+        Assert(args.Contains("if=none,id=ynxsystem,format=qcow2,file=overlay") &&
                args.Contains(@"if=none,id=profiles,format=qcow2,file=C:\资料,,x\profile"), "disk order and commas");
         Assert(args.Contains("user,id=usernet,ipv4=on,ipv6=on") && args.Count(x => x == "-netdev") == 1, "single NAT");
         Assert(!args.Any(x => x.Contains("hostfwd") || x.Contains("qmp") || x.Contains("vnc") ||
@@ -117,7 +126,7 @@ static partial class Checks
         Session Case(string name)
         {
             var root = Directory.CreateDirectory(Path.Combine(output, name));
-            return new(root.FullName, root.CreateSubdirectory("run").FullName);
+            return new(root.FullName, root.CreateSubdirectory("run").FullName, GuestRelease.Default);
         }
         var ok = Case("clean");
         ok.Begin();
@@ -145,12 +154,21 @@ static partial class Checks
     {
         Assert(Marshal.SizeOf<ForwardRow>() == 104 && Marshal.OffsetOf<ForwardTable>("First") == 8,
                "Windows route table ABI");
-        HashSet<(ushort, uint)> up = [(2, 3), (23, 4)];
-        var row = new ForwardRow { Family = 2, Index = 3, ValidLifetime = 100 };
-        Assert(row.Eligible(up) && (row with { Family = 23, Index = 4 }).Eligible(up), "v4/v6");
-        Assert(!(row with { Family = 23 }).Eligible(up) && !(row with { Index = 0 }).Eligible(up), "adapter mismatch");
+        Assert(Marshal.SizeOf<InterfaceRow>() == 1352 && Marshal.OffsetOf<InterfaceRow>("OperStatus") == 1156,
+               "Windows interface table ABI");
+        var up = new InterfaceRow { Luid = 52, Index = 3, Type = 6, OperStatus = 1, AdminStatus = 1, MediaConnectState = 1 };
+        var row = new ForwardRow { Family = 2, Index = 3, Luid = 52, ValidLifetime = 100 };
+        Assert(row.Eligible(up) && (row with { Family = 23 }).Eligible(up), "v4/v6");
+        Assert(!(row with { Family = 25 }).Eligible(up) && !(row with { Index = 0 }).Eligible(up) &&
+               !(row with { Index = 4 }).Eligible(up) && !(row with { Luid = 53 }).Eligible(up), "adapter mismatch");
         Assert(!(row with { Loopback = 1 }).Eligible(up) && !(row with { PrefixLength = 8 }).Eligible(up) &&
                !(row with { ValidLifetime = 0 }).Eligible(up), "loopback, non-default and expired");
+        Assert((row with { Immortal = 1, ValidLifetime = 0 }).Eligible(up), "permanent default");
+        Assert(!row.Eligible(up with { Type = 24 }) && !row.Eligible(up with { OperStatus = 2 }) &&
+               !row.Eligible(up with { AdminStatus = 2 }) && !row.Eligible(up with { MediaConnectState = 2 }),
+               "ignore loopback and unusable interfaces");
+        Assert(row.Eligible(up with { Type = 131, MediaConnectState = 0 }),
+               "an operational tunnel can have unknown media state");
         var pulse = new HostPulse();
         var frames = new List<object>();
         void Frame(int ms, int revision, bool connected, int generation, bool flag, bool live, int sleep = 0)
@@ -208,9 +226,11 @@ static partial class Checks
             ? [typeof(Checks).Assembly.Location, "--pipe-sink"] : ["--pipe-sink"];
         using var gate = new FileStream(Path.Combine(output, "check.lock"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
         using var route = new WindowsPath();
+        _ = route.Read();
+        Assert(route.LastState != "unavailable", "native route observer returned an explicit local state");
         Environment.SetEnvironmentVariable("YNX_PIPE_TEST_PARENT", "parent-only", EnvironmentVariableTarget.Process);
         var env = Qemu.EnvironmentFor(Path.GetDirectoryName(executable)!, Path.GetDirectoryName(Environment.SystemDirectory)!, output);
-        var session = new Session(output, output);
+        var session = new Session(output, output, GuestRelease.Default);
         uint exit = GuestProcess.Run(executable, args, env, session, gate, route);
         session.Finish(exit, () => { });
         Assert(exit == 0, "Windows child pipe and path observation");
@@ -219,13 +239,15 @@ static partial class Checks
     static int Main(string[] args)
     {
         if (args is ["--pipe-sink"]) return Receive();
+        if (args is ["--inspect-ppm", var release]) return InspectFrame(release);
         bool windows = args.Contains("--windows-pipe");
         string[] files = args.Where(v => v != "--windows-pipe").ToArray();
         if (files.Length is < 1 or > 3 || !Path.IsPathFullyQualified(files[0]) || Path.Exists(files[0]))
-            throw new ArgumentException("Supply a new absolute test directory and optionally the original 81.19 Build.json and matching tar for layout checks.");
+            throw new ArgumentException("Supply a new absolute test directory and optionally the original approved Build.json and matching tar for layout checks.");
         string output = Directory.CreateDirectory(files[0]).FullName;
-        Inputs(files.Length >= 2 ? files[1] : null);
-        OfflineChecks(files.Length == 3 ? files[2] : null);
+        var pin = Inputs(files.Length >= 2 ? files[1] : null);
+        ReleaseChecks();
+        OfflineChecks(files.Length == 3 ? files[2] : null, pin);
         StorageAndArguments(output);
         ProbeChecks();
         DesktopChecks();

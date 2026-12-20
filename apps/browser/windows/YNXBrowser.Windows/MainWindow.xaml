@@ -148,7 +148,9 @@
                 AutomationProperties.Name="新建标签页" ToolTip="新建标签页 · Ctrl+T"><Path Style="{StaticResource Glyph}" Data="{StaticResource PlusIcon}"/></Button>
         <ComboBox Grid.Column="2" x:Name="Tabs" AutomationProperties.AutomationId="Tabs" Width="72" Height="32" Margin="2,2,0,0"
                   DropDownOpened="PickerOpened" DropDownClosed="PickerClosed" SelectionChanged="TabChanged"
-                  AutomationProperties.Name="全部标签页" ToolTip="全部标签页 · 可用方向键选择">
+                  AutomationProperties.Name="{Binding Tag, RelativeSource={RelativeSource Self}, StringFormat='全部标签页 · {0}'}"
+                  AutomationProperties.HelpText="{Binding Tag, RelativeSource={RelativeSource Self}, StringFormat='当前窗口共 {0} 个标签页。展开后可用方向键选择。'}"
+                  ToolTip="{Binding RelativeSource={RelativeSource Self}, Path=(AutomationProperties.HelpText)}">
           <ComboBox.Template><ControlTemplate TargetType="ComboBox">
             <Grid>
               <ToggleButton Focusable="False" IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">

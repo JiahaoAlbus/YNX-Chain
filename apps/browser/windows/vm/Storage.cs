@@ -144,7 +144,7 @@ internal static class Storage
 
     internal static string Existing(string path)
     {
-        Guest.Require(Present(path, true), "No installed 81.19 media. Choose install with the original archive.");
+        Guest.Require(Present(path, true), "No installed guest media. Choose install with the original archive.");
         var local = Local(path, true);
         CheckAcl(new DirectoryInfo(local));
         return local;
@@ -159,7 +159,7 @@ internal static class Storage
         {
             CheckFile(gate.SafeFileHandle);
             CheckAcl(new FileInfo(path));
-            Guest.Require(!Path.Exists(Path.Combine(root, "Active.json")),
+            Guest.Require(!Present(Path.Combine(root, "Active.json")),
                 "An unfinished VM session exists. Preserve the profile and confirm the previous shutdown before recovery.");
             return gate;
         }
@@ -167,14 +167,79 @@ internal static class Storage
     }
 }
 
-internal sealed record Session(string Root, string Scratch)
+// A version switch must never substitute a blank disk for an existing
+// identity. Keep a small, non-secret schema marker and recognize older
+// sessions written before the marker existed. Always hold Session.lock.
+internal static class ProfileContract
+{
+    const string Marker = "Profile-v1.json";
+    static readonly byte[] schema = JsonSerializer.SerializeToUtf8Bytes(new {
+        profileSchema = 1, serial = Guest.ProfileSerial, templateSHA256 = Guest.Template
+    });
+
+    internal static bool FirstUse(bool hasDisk, bool hasMarker, bool hasPriorInputs)
+    {
+        Guest.Require(hasDisk || !(hasMarker || hasPriorInputs),
+                      "An existing profile disk is missing. No empty replacement was created.");
+        return !hasDisk;
+    }
+
+    internal static void Validate(Stream file)
+    {
+        Guest.Require(file.Length == schema.Length && Guest.Hash(file) == Guest.Hash(new MemoryStream(schema)),
+                      "The profile contract is incomplete or incompatible. Existing files have been preserved.");
+    }
+
+    [SupportedOSPlatform("windows10.0.19041")]
+    internal static bool BeforeOpen(string root, string profile)
+    {
+        string path = Path.Combine(root, Marker);
+        bool bound = Storage.Present(path);
+        if (bound)
+        {
+            using var record = Storage.Input(path, true);
+            Validate(record);
+        }
+        bool hasDisk = Storage.Present(profile);
+        bool previous = false;
+        if (!hasDisk && !bound)
+        {
+            var sessions = Path.Combine(root, "sessions");
+            if (Storage.Present(sessions, true))
+            {
+                foreach (string dir in Directory.EnumerateDirectories(Storage.Existing(sessions), "run-*"))
+                {
+                    if (!Storage.Present(Path.Combine(Storage.Existing(dir), "inputs.json"))) continue;
+                    previous = true;
+                    break;
+                }
+            }
+        }
+        return FirstUse(hasDisk, bound, previous);
+    }
+
+    [SupportedOSPlatform("windows10.0.19041")]
+    internal static void Remember(string root)
+    {
+        string path = Path.Combine(root, Marker);
+        if (!Storage.Present(path))
+        {
+            using var input = new MemoryStream(schema);
+            Copies.New(input, path, Guest.Hash(input));
+        }
+        using var record = Storage.Input(path, true);
+        Validate(record);
+    }
+}
+
+internal sealed record Session(string Root, string Scratch, GuestRelease Release, string? Revision = null)
 {
     string Marker => Path.Combine(Root, "Active.json");
 
     // Write immediately before CreateProcessW. An interrupted or unobserved
     // launch keeps the marker, even if the file lock later becomes available.
     internal void Begin() => Receipt(Marker, new {
-        session = Path.GetFileName(Scratch), guest = Guest.Version, started = DateTimeOffset.UtcNow
+        session = Path.GetFileName(Scratch), guest = Release.Version, guestRelease = Revision, started = DateTimeOffset.UtcNow
     });
 
     internal void NotStarted(int error)

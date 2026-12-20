@@ -220,6 +220,10 @@ if xaml_path.is_file():
         'count_only_collapsed_picker': template is not None and
             template.find('.//p:ContentPresenter', ns) is None and
             template.find(".//p:TextBlock[@AutomationProperties.AutomationId='TabCount']", ns) is not None,
+        'picker_count_exposed_on_owner': tabs.get('AutomationProperties.Name') ==
+            "{Binding Tag, RelativeSource={RelativeSource Self}, StringFormat='全部标签页 · {0}'}" and
+            tabs.get('AutomationProperties.HelpText') ==
+            "{Binding Tag, RelativeSource={RelativeSource Self}, StringFormat='当前窗口共 {0} 个标签页。展开后可用方向键选择。'}",
         'picker_preserves_full_items_and_handlers': tabs.get('DropDownOpened') == 'PickerOpened' and
             tabs.get('DropDownClosed') == 'PickerClosed' and tabs.get('SelectionChanged') == 'TabChanged' and
             template is not None and template.find('.//p:ItemsPresenter', ns) is not None,

@@ -9,11 +9,11 @@ internal static class HeadlessProbe
 {
     // No guest OS disks are attached during the executable TCG probe. When
     // sealed media are inspected, -S remains in effect until QMP quit.
-    internal static string[] Arguments(string code, string vars, string? overlay, string? profiles)
+    internal static string[] Arguments(string code, string vars, string? overlay, string? profiles, GuestRelease? release = null)
     {
         Guest.Require((overlay == null) == (profiles == null), "Incomplete probe disk set.");
         bool media = overlay != null;
-        string[] original = Qemu.Arguments(code, vars, overlay ?? "unused", profiles ?? "unused");
+        string[] original = Qemu.Arguments(code, vars, overlay ?? "unused", profiles ?? "unused", release ?? GuestRelease.Default);
         List<string> result = ["-S", "-qmp", "stdio", "-nic", "none"];
         for (int i = 0; i < original.Length; i++)
         {
@@ -72,7 +72,7 @@ internal static class HeadlessProbe
             Guest.Require(!inserted.GetProperty("ro").GetBoolean(), "Expected a private writable layer.");
             if (drive.GetProperty("device").GetString() == "profiles")
                 profile = !image.TryGetProperty("backing-image", out _);
-            else
+            else if (drive.GetProperty("device").GetString() == "ynxsystem")
                 system = image.TryGetProperty("virtual-size", out var capacity) && capacity.GetInt64() == Guest.SystemSize &&
                          image.TryGetProperty("backing-image", out var backing) &&
                          backing.GetProperty("format").GetString() == "qcow2" &&
@@ -204,7 +204,7 @@ internal static class HeadlessProbe
     [SupportedOSPlatform("windows10.0.19041")]
     internal static void Execute(string vm, string img, string output, SortedDictionary<string, string> env,
                                  string code, FileStream variables, string varsHash, DiskLease diskLease,
-                                 FileStream? image, FileStream? template, bool desktop)
+                                 FileStream? image, FileStream? template, GuestRelease? release, string? revision, bool desktop)
     {
         string Name(string file) => DiskNames.Argument(output, file);
         if (!desktop)
@@ -226,8 +226,9 @@ internal static class HeadlessProbe
             return;
         }
 
-        var system = diskLease.Resolve(image, Guest.Image, ".qcow2");
-        var blank = diskLease.Resolve(template, Guest.Template, ".qcow2");
+        if (release == null) throw new InvalidDataException("Missing approved guest identity.");
+        var system = diskLease.Resolve(image, release.Image, ".qcow2");
+        var blank = diskLease.Resolve(template, release.Template, ".qcow2");
         Storage.Resources(output, checked(variables.Length + template.Length));
         Qemu.VerifyDisk(img, system, true, env);
         Qemu.VerifyDisk(img, blank, false, env);
@@ -235,13 +236,13 @@ internal static class HeadlessProbe
         string overlay = Path.Combine(output, "TestSystem.qcow2");
         string profile = Path.Combine(output, "TestEmpty.qcow2");
         Copies.New(variables, second, varsHash);
-        Copies.New(template, profile, Guest.Template);
+        Copies.New(template, profile, release.Template);
         Qemu.CreateOverlay(img, system, overlay, env);
         Storage.Resources(output, 0);
-        var args = Arguments(Name(code), Name(second), Name(overlay), Name(profile));
+        var args = Arguments(Name(code), Name(second), Name(overlay), Name(profile), release);
         if (desktop)
         {
-            var result = DesktopProbe.Run(vm, args, env, output).GetAwaiter().GetResult();
+            var result = DesktopProbe.Run(vm, args, env, output, release, revision).GetAwaiter().GetResult();
             using var file = Storage.Input(profile, privateFile: true);
             Guest.Require(Guest.ValidateHeader(file, false) == Guest.ValidateHeader(template, false),
                           "Unexpected diagnostic disk geometry after guest shutdown.");
@@ -252,13 +253,13 @@ internal static class HeadlessProbe
         }
         Inspect(vm, args, env, true).GetAwaiter().GetResult();
         using var check = Storage.Input(profile, privateFile: true);
-        Guest.Require(Guest.Hash(check) == Guest.Template, "Unexpected change to the empty test copy.");
+        Guest.Require(Guest.Hash(check) == release.Template, "Unexpected change to the empty test copy.");
         Session.Receipt(Path.Combine(output, "sealed.json"), new
         {
-            guest = Guest.Version, imageSHA256 = Guest.Image, templateSHA256 = Guest.Template,
-            applicationDebSHA256 = Guest.Deb, diskBindings = true, osBooted = false, network = false,
+            guest = release.Version, guestRelease = revision, imageSHA256 = release.Image, templateSHA256 = release.Template,
+            applicationDebSHA256 = release.Deb, systemBootIndex = 1, systemPciSlot = 7, diskBindings = true, osBooted = false, network = false,
             realUserProfile = false, torTested = false, nymTested = false
         });
-        Console.WriteLine("81.19 已核盘与设备绑定。来宾 CPU 始终暂停，尚未验收浏览器和隐私连接。");
+        Console.WriteLine($"{release.Version} 已核盘与设备绑定。来宾 CPU 始终暂停，尚未验收浏览器和隐私连接。");
     }
 }

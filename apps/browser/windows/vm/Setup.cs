@@ -20,31 +20,36 @@ internal static class Setup
 
     // No user profile or active-session marker is accessed by an import.
     // A diagnostic import uses only its own new, private output tree.
-    internal static string Install(string path, string? diagnostic = null)
+    internal static (GuestRelease Pin, string Folder) Install(string path, string? diagnostic = null, GuestRelease? expected = null)
     {
         using var archive = Storage.Input(path);
         string? stage = null, target = null;
-        OfflineMedia.Install(archive, () =>
+        var release = OfflineMedia.Install(archive, selected =>
         {
             var root = diagnostic ?? Storage.Folder(LocalData, "YNXBrowserVM");
-            target = Path.Combine(root, OfflineMedia.FolderName);
+            target = Path.Combine(root, selected.FolderName);
             Guest.Require(!Path.Exists(target), "This media already exists. Use open to verify and start it. Nothing was replaced.");
-            Storage.Resources(root, OfflineMedia.Bytes);
+            Storage.Resources(root, selected.Bytes);
             stage = Storage.Folder(root, "import-" + Guid.NewGuid().ToString("N"), fresh: true);
             return stage;
-        });
+        }, expected);
         // Only a fully checked directory becomes visible. Do not delete a
         // partial import or replace a target published by another process.
         Directory.Move(stage!, target!);
-        return Storage.Existing(target!);
+        return (release, Storage.Existing(target!));
     }
 
-    internal static Options Installed(Options options, string? diagnosticMedia = null)
+    static bool Present(GuestRelease pin) =>
+        Storage.Present(Path.Combine(LocalData, "YNXBrowserVM", pin.FolderName), true);
+
+    internal static Options Installed(Options options, (GuestRelease Pin, string Folder)? isolated = null)
     {
-        string media = diagnosticMedia ?? Storage.Existing(Path.Combine(
-            Storage.Existing(Path.Combine(LocalData, "YNXBrowserVM")), OfflineMedia.FolderName));
+        var selected = isolated?.Pin ?? GuestRelease.SelectInstalled(options.GuestVersion, Present);
+        string media = isolated?.Folder ?? Storage.Existing(Path.Combine(
+            Storage.Existing(Path.Combine(LocalData, "YNXBrowserVM")), selected.FolderName));
         return options with
         {
+            GuestVersion = selected.Release,
             Record = Path.Combine(media, "release.json"),
             Image = Path.Combine(media, "Browser.qcow2"),
             Template = Path.Combine(media, "EmptyProfiles.qcow2")
@@ -74,22 +79,32 @@ internal static class Setup
     internal static Options? Interactive()
     {
         RuntimeInputs.NativeArchitecture();
-        Console.WriteLine("YNX Browser VM · Windows QA3 · Debian ARM64 81.19");
+        Console.WriteLine("YNX Browser VM · Windows QA4 · Debian ARM64");
         if (RuntimeInformation.OSArchitecture == Architecture.Arm64)
             Console.WriteLine("Windows 11 ARM64 为实验性支持，需要原生 ARM64 工具。");
         Console.WriteLine("本窗口可安装本地离线包或启动虚拟机。输入 0 退出。");
-        var existing = Path.Combine(LocalData, "YNXBrowserVM", OfflineMedia.FolderName);
-        if (!Storage.Present(existing, true))
+        var selected = GuestRelease.Default;
+        if (GuestRelease.All.Count > 1)
         {
-            Console.WriteLine("首次使用将校验并安装 81.19 来宾系统和空白模板，保留已有资料。");
-            var nearby = Path.Combine(AppContext.BaseDirectory, OfflineMedia.Name);
-            string? input = ReadPath("请粘贴 " + OfflineMedia.Name + " 的完整路径，不用解压。",
+            foreach (var item in GuestRelease.All)
+                Console.WriteLine($"  {item.Release}  {(Present(item) ? "已安装，启动前重新核对" : "待导入")}");
+            Console.WriteLine("输入要打开或安装的完整发行号。版本共用当前用户的同一资料盘。");
+            string? choice = Console.ReadLine()?.Trim();
+            if (string.IsNullOrEmpty(choice) || choice == "0") return null;
+            selected = GuestRelease.Named(choice);
+        }
+        if (!Present(selected))
+        {
+            Console.WriteLine($"首次使用将校验并安装 {selected.Version} 来宾系统和空白模板，保留已有资料。");
+            var nearby = Path.Combine(AppContext.BaseDirectory, selected.Name);
+            string? input = ReadPath("请粘贴 " + selected.Name + " 的完整路径，不用解压。",
                                      Storage.Present(nearby) ? nearby : null);
             if (input == null) return null;
-            Console.WriteLine("正在校验离线包和磁盘，首次导入需要约 760 MiB……");
-            Install(input);
+            Console.WriteLine($"正在校验离线包和磁盘，首次导入约需 {1 + selected.Bytes / 1048576} MiB……");
+            Install(input, expected: selected);
             Console.WriteLine("来宾已安装。以后直接打开本程序即可。");
         }
+        Console.WriteLine("选中的发行号为 " + selected.Release);
         string candidate = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "qemu");
         bool present = Path.IsPathFullyQualified(candidate) &&
                        Storage.Present(Path.Combine(candidate, "qemu-system-aarch64.exe")) &&
@@ -107,6 +122,6 @@ internal static class Setup
         Console.WriteLine(Storage.Local(bin, true));
         Console.WriteLine("按 1 使用 TCG 软件模拟并启动，其他输入退出。首次启动可能较慢。");
         if (Console.ReadLine()?.Trim() != "1") return null;
-        return Options.Parse(["open", "--qemu-dir", bin, "--allow-tcg"]);
+        return Options.Parse(["open", "--guest", selected.Release, "--qemu-dir", bin, "--allow-tcg"]);
     }
 }

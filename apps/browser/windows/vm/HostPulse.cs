@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
@@ -54,9 +53,28 @@ internal struct ForwardRow
     [FieldOffset(92)] public byte Loopback;
     [FieldOffset(95)] public byte Immortal;
 
-    internal readonly bool Eligible(ISet<(ushort, uint)> up) =>
-        Index != 0 && Family is 2 or 23 && PrefixLength == 0 && Loopback == 0 &&
-        (Immortal != 0 || ValidLifetime > 0) && up.Contains((Family, Index));
+    internal readonly bool Candidate =>
+        Index != 0 && Luid != 0 && Family is 2 or 23 && PrefixLength == 0 && Loopback == 0 &&
+        (Immortal != 0 || ValidLifetime > 0);
+
+    internal readonly bool Eligible(in InterfaceRow adapter) =>
+        Candidate && adapter.Index == Index && adapter.Luid == Luid &&
+        adapter.Type is not (0 or 24) && adapter.OperStatus == 1 && adapter.AdminStatus == 1 &&
+        adapter.MediaConnectState != 2;
+}
+
+// Windows SDK MIB_IF_ROW2. GetIfEntry2Ex fills the full 64-bit structure.
+// Read only availability fields for the route's interface. No names,
+// addresses, GUIDs or counters are copied into observations or receipts.
+[StructLayout(LayoutKind.Explicit, Size = 1352)]
+internal struct InterfaceRow
+{
+    [FieldOffset(0)] public ulong Luid;
+    [FieldOffset(8)] public uint Index;
+    [FieldOffset(1128)] public uint Type;
+    [FieldOffset(1156)] public uint OperStatus;
+    [FieldOffset(1160)] public uint AdminStatus;
+    [FieldOffset(1164)] public uint MediaConnectState;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -80,6 +98,7 @@ internal sealed class WindowsPath : IDisposable
     [DllImport("iphlpapi.dll")] static extern uint NotifyIpInterfaceChange(ushort family, Changed callback, nint context, byte initial, out nint handle);
     [DllImport("iphlpapi.dll")] static extern uint NotifyUnicastIpAddressChange(ushort family, Changed callback, nint context, byte initial, out nint handle);
     [DllImport("iphlpapi.dll")] static extern uint CancelMibChangeNotify2(nint handle);
+    [DllImport("iphlpapi.dll")] static extern uint GetIfEntry2Ex(int level, ref InterfaceRow adapter);
     [DllImport("iphlpapi.dll")] static extern uint GetIpForwardTable2(ushort family, out nint table);
     [DllImport("iphlpapi.dll")] static extern void FreeMibTable(nint table);
     [DllImport("powrprof.dll")] static extern uint PowerRegisterSuspendResumeNotification(uint flags, ref PowerSubscription value, out nint handle);
@@ -102,10 +121,11 @@ internal sealed class WindowsPath : IDisposable
 
     nint routes, adapters, addresses, power;
     internal static long Revision => Interlocked.Read(ref revision);
+    internal string LastState { get; private set; } = "unavailable";
 
     internal WindowsPath()
     {
-        Guest.Require(IntPtr.Size == 8 && Marshal.SizeOf<ForwardRow>() == 104 &&
+        Guest.Require(IntPtr.Size == 8 && Marshal.SizeOf<ForwardRow>() == 104 && Marshal.SizeOf<InterfaceRow>() == 1352 &&
                       Marshal.OffsetOf<ForwardTable>(nameof(ForwardTable.First)) == 8, "Unsupported Windows route ABI.");
         try
         {
@@ -125,25 +145,23 @@ internal sealed class WindowsPath : IDisposable
 
     static bool LocalDefaultRoute()
     {
-        var up = new HashSet<(ushort, uint)>();
-        foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
-        {
-            if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType == NetworkInterfaceType.Loopback)
-                continue;
-            var props = nic.GetIPProperties();
-            if (nic.Supports(NetworkInterfaceComponent.IPv4) && props.GetIPv4Properties()?.Index is > 0 and var ipv4)
-                up.Add((2, (uint)ipv4));
-            if (nic.Supports(NetworkInterfaceComponent.IPv6) && props.GetIPv6Properties()?.Index is > 0 and var ipv6)
-                up.Add((23, (uint)ipv6));
-        }
+        const int withoutStatistics = 2; // MibIfEntryNormalWithoutStatistics
+        // Checking all adapters also queried DHCP state on unrelated
+        // interfaces. A single stale adapter could invalidate every route.
         Check(GetIpForwardTable2(0, out var table));
-        if (table == 0) return false;
+        if (table == 0) throw new InvalidOperationException("No route table returned.");
         try
         {
             int count = Marshal.ReadInt32(table);
-            if (count < 1 || count > 1_000_000) return false;
+            if (count < 0 || count > 1_000_000) throw new InvalidOperationException("Invalid route table.");
             for (int i = 0; i < count; i++)
-                if (Marshal.PtrToStructure<ForwardRow>(table + 8 + 104 * i).Eligible(up)) return true;
+            {
+                var candidate = Marshal.PtrToStructure<ForwardRow>(table + 8 + 104 * i);
+                if (!candidate.Candidate) continue;
+                var adapter = new InterfaceRow { Luid = candidate.Luid, Index = candidate.Index };
+                Check(GetIfEntry2Ex(withoutStatistics, ref adapter));
+                if (candidate.Eligible(adapter)) return true;
+            }
             return false;
         }
         finally { FreeMibTable(table); }
@@ -152,16 +170,16 @@ internal sealed class WindowsPath : IDisposable
     internal PathSample Read()
     {
         long prior = Revision;
-        bool online = false;
-        try { online = Volatile.Read(ref sleeping) == 0 && LocalDefaultRoute(); }
+        string result;
+        try { result = Volatile.Read(ref sleeping) != 0 ? "suspended" : LocalDefaultRoute() ? "up" : "no-route"; }
         catch (Exception e) when (e is Win32Exception or InvalidOperationException or NotSupportedException)
-        { /* An unavailable observation is offline. */ }
+        { result = "unavailable"; }
         long boot = checked((long)GetTickCount64());
         if (!QueryUnbiasedInterruptTime(out ulong awake))
             throw new InvalidDataException("The host awake clock is unavailable.");
         long current = Revision;
-        return new(boot, checked((long)(awake / 10_000)), current,
-                   online && prior == current && Volatile.Read(ref sleeping) == 0);
+        LastState = Volatile.Read(ref sleeping) != 0 ? "suspended" : prior != current ? "changed" : result;
+        return new(boot, checked((long)(awake / 10_000)), current, LastState == "up");
     }
 
     public void Dispose()

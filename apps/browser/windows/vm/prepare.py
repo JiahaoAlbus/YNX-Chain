@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -23,13 +24,13 @@ import zipfile
 from xml.etree import ElementTree
 
 HERE = Path(__file__).resolve().parent
-SUPPLY_SHA = "4f7f350c0dc7ccf5dc7cf08ded878e4c5305e560c38c5e185b8d74caf0157ea9"
+SUPPLY_SHA = "3f0f8847ff7e9d1d6089db152aa8a7c7f1d1176cfdb3bd925fbee6beb643f8b0"
 NUGET_SHA = "b7cffc8d4d34db26dd1e3c81bf8ed211122df892b26542306e8506b9ea66df89"
 SDK = "8.0.428"
-VERSION = "0.4.3-windows-vm-qa3"
+VERSION = "0.4.3-windows-vm-qa4"
 MACHINE = {"win-x64": 0x8664, "win-arm64": 0xAA64}
 PROGRAM = ("YNXBrowser.VM.csproj", "vm.manifest", "GuestProcess.cs", "HeadlessProbe.cs", "HostPulse.cs",
-           "DiskNames.cs", "DesktopProbe.cs", "OfflineMedia.cs", "Setup.cs",
+           "DiskNames.cs", "DesktopProbe.cs", "OfflineMedia.cs", "Setup.cs", "GuestRelease.cs",
            "Models.cs", "Program.cs", "Qemu.cs", "QemuSupply.cs", "RuntimeInputs.cs", "Storage.cs")
 EXTRAS = ("README.md", "SUPPLY.md", "supply.json")
 FLASH = 64 << 20
@@ -86,9 +87,50 @@ def manifest(path, pin):
     return json.loads(raw)
 
 
+def reviewed_guests(supply):
+    """Validate the pinned, compiled catalog. No caller-provided catalog is loaded."""
+    releases = supply["releases"]
+    supported = {"81.19.1.1": "81.19", "81.19.1.3": "81.19", "81.20.1.1": "81.20"}
+    require(supply["schema"] == "ynx-windows-vm-public-inputs-v3" and
+            releases.keys() == supported.keys() and
+            supply["guest"] == releases[max(releases)]["guestVersion"], "Unsupported guest set.")
+    require(releases["81.19.1.1"]["archiveSHA256"] ==
+            "e5c675caa032d602ab5c30058dccd22a0fbc7f71954fbb1b53d46284cbf07f73",
+            "Existing 81.19 archive identity changed.")
+    guest_identities = {}
+    for release, item in releases.items():
+        guest = supported[release]
+        require(item["version"] == release and item["guestVersion"] == guest and
+                item["archive"] == "YNX-Browser-Linux-Offline-" + item["version"] + ".tar" and
+                item["guestArchitecture"] == "aarch64" and item["profileSchema"] == 1 and
+                item["templateSHA256"] == "8fef20aeef87467e67b710fcbc3476300db4dbca6a7f742962e46b78497b1c9b" and
+                item["templateBytes"] == 4653056, "Guest would change the existing profile contract.")
+        for key in ("applicationDebSHA256", "imageSHA256", "templateSHA256", "offlineManifestSHA256",
+                    "sourceBuildRecordSHA256", "toolReleaseSHA256", "archiveSHA256"):
+            require(re.fullmatch(r"[0-9a-f]{64}", item[key]) and len(set(item[key])) > 1, "Incomplete guest pin.")
+        require(104 <= item["imageBytes"] < item["bytes"] <= (16 << 30) and item["bytes"] % 512 == 0 and
+                0 < item["releaseBytes"] <= (1 << 20) and 0 < item["offlineManifestBytes"] <= (1 << 20) and
+                item["imageBytes"] + item["templateBytes"] + item["releaseBytes"] + item["offlineManifestBytes"] <
+                item["bytes"], "Unexpected offline media geometry.")
+        identity = tuple(item[k] for k in ("imageSHA256", "imageBytes", "applicationDebSHA256", "sourceBuildRecordSHA256"))
+        require(guest_identities.setdefault(guest, identity) == identity, "Inconsistent guest identity.")
+    require(len({identity[0] for identity in guest_identities.values()}) == len(guest_identities),
+            "Different guests cannot share an image.")
+    for key in ("archiveSHA256", "toolReleaseSHA256"):
+        require(len({media[key] for media in releases.values()}) == len(releases), "Ambiguous guest identity.")
+    return releases
+
+
+def resolve_release(releases, requested):
+    """A short guest version only identifies its media when unambiguous."""
+    choices = [key for key, item in releases.items() if requested in (None, key, item["guestVersion"])]
+    require(len(choices) == 1, "Choose one reviewed full release number.")
+    return choices[0]
+
+
 def archives(provider, rid, folder):
     data = manifest(HERE / "supply.json", SUPPLY_SHA)
-    require(data["schema"] == "ynx-windows-vm-public-inputs-v1", "Invalid archive list.")
+    require(data["schema"] == "ynx-windows-vm-public-inputs-v3", "Invalid archive list.")
     origin = data[provider]
     selected = [origin["package"]] if provider == "debian" else origin["packages"][rid]
     hashes = {}
@@ -225,6 +267,7 @@ def bundle(published, dest, rid, runtime):
 
 def package(feed, rid, output):
     supply = manifest(HERE / "supply.json", SUPPLY_SHA)
+    releases = reviewed_guests(supply)
     pins = manifest(HERE.parent / "installer/nuget-versions.json", NUGET_SHA)
     plain(feed, True)
     source = fresh(output)
@@ -270,7 +313,8 @@ def package(feed, rid, output):
     for name in EXTRAS:
         shutil.copyfile(plain((src if name == "supply.json" else HERE) / name), pub / name)
     receipt = bundle(pub, dest, rid, packages / f"Microsoft.NETCore.App.Runtime.{rid}.8.0.34.nupkg")
-    receipt.update(guest=supply["guest"], requiredOfflineMedia=supply["offline"],
+    receipt.update(guest=supply["guest"], requiredOfflineMedia=releases[max(releases)],
+                   supportedGuestMedia=releases,
                    toolSource=supply["winget"]["packages"][rid][0],
                    hostStatus="experimental" if rid == "win-arm64" else "primary QA target",
                    sdk=SDK, nupkg=hashes, inputs={name: sha((src if name in PROGRAM else pub) / name)

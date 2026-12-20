@@ -3,11 +3,11 @@
 This optional release check is independent of the Windows install path. Use a
 known local build, never a user profile. No Python or Linux tools run from it.
 """
+import argparse
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
-import sys
 import tarfile
 
 spec = importlib.util.spec_from_file_location("ynx_vm_prepare", Path(__file__).resolve().parents[1] / "prepare.py")
@@ -28,9 +28,11 @@ class Measured:
         return data
 
 
-def check(path):
+def check(path, guest=None):
     catalog = kit.manifest(kit.HERE / "supply.json", kit.SUPPLY_SHA)
-    pins = catalog["offline"]
+    releases = kit.reviewed_guests(catalog)
+    expected = kit.resolve_release(releases, guest)
+    pins = releases[expected]
     root = pins["archive"].removesuffix(".tar")
     selected = {
         "tools/release.json": "toolReleaseSHA256",
@@ -38,6 +40,8 @@ def check(path):
         "payload/Browser.qcow2": "imageSHA256",
         "payload/EmptyProfiles.qcow2": "templateSHA256",
     }
+    sizes = {"tools/release.json": pins["releaseBytes"], "OFFLINE.json": pins["offlineManifestBytes"],
+             "payload/Browser.qcow2": pins["imageBytes"], "payload/EmptyProfiles.qcow2": pins["templateBytes"]}
     kit.require(kit.plain(path).stat().st_size == pins["bytes"], "Unexpected package size.")
     seen, digests, records = set(), {}, {}
     with path.open("rb") as source:
@@ -50,11 +54,11 @@ def check(path):
                 leaf = item.name.removeprefix(root + "/")
                 if leaf not in selected:
                     continue
-                kit.require(item.isfile() and 0 < item.size <= pins["bytes"], "Invalid guest item.")
+                kit.require(item.isfile() and item.size == sizes[leaf], "Invalid guest item.")
                 digest = hashlib.sha256()
                 with tar.extractfile(item) as stream:
                     if leaf.endswith(".json"):
-                        kit.require(item.size <= 65536, "Unexpected manifest size.")
+                        kit.require(item.size <= 1048576, "Unexpected manifest size.")
                         records[leaf] = stream.read()
                         digest.update(records[leaf])
                     else:
@@ -68,17 +72,20 @@ def check(path):
     kit.require(digests == {key: pins[key] for key in selected.values()}, "Missing or changed guest inputs.")
     release = json.loads(records["tools/release.json"])
     summary = json.loads(records["OFFLINE.json"])
-    kit.require(release["guest"] == catalog["guest"] and release["version"] == summary["version"] and
+    kit.require(release["guest"] == pins["guestVersion"] and release["version"] == summary["version"] == pins["version"] and
+                release["sourceBuildRecordSHA256"] == pins["sourceBuildRecordSHA256"] and
                 release["applicationDebSHA256"] == pins["applicationDebSHA256"] and
                 release["imageSHA256"] == pins["imageSHA256"] and release["templateSHA256"] == pins["templateSHA256"] and
                 release["profileSchema"] == 1 and release["guestArchitecture"] == "aarch64" and
                 summary["releaseSHA256"] == pins["toolReleaseSHA256"] and summary["personalProfilesIncluded"] is False,
                 "Guest release contract mismatch.")
     return dict(archiveSHA256=raw.sha.hexdigest(), bytes=raw.bytes, guest=release["guest"],
-                memberCount=len(seen), **digests, installed=False, guestStarted=False)
+                guestRelease=expected, memberCount=len(seen), **digests, installed=False, guestStarted=False)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("Supply one absolute path to the original local offline tar.")
-    print(json.dumps(check(Path(sys.argv[1])), sort_keys=True))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--guest")
+    parser.add_argument("bundle", type=Path)
+    args = parser.parse_args()
+    print(json.dumps(check(args.bundle, args.guest), sort_keys=True))

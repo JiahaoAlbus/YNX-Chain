@@ -1,15 +1,153 @@
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using YNXBrowser.VM;
 
 static partial class Checks
 {
-    static void OfflineChecks(string? source)
+    // Simulate only the QEMU virt PCI allocation rule relevant here. The
+    // root host bridge owns function 0 and unnamed devices take the lowest
+    // available slot in declaration order. No VMs or addresses are probed.
+    static void CheckPciLayout(string[] args, bool online, bool sealedDisks)
+    {
+        var taken = new Dictionary<int, string> { [0] = "bridge" };
+        for (int i = 0; i < args.Length - 1; i++)
+        {
+            if (args[i] != "-device") continue;
+            var value = args[++i].Split(',');
+            if (!(value[0].EndsWith("-pci") || value[0] == "qemu-xhci")) continue;
+            var address = value.SingleOrDefault(s => s.StartsWith("addr=", StringComparison.Ordinal));
+            int slot = address == null ? Enumerable.Range(1, 31).First(s => !taken.ContainsKey(s)) :
+                Convert.ToInt32(address[5..], 16);
+            if (!taken.TryAdd(slot, value[0])) throw new InvalidDataException("PCI slot conflict at " + slot);
+        }
+        Assert(taken.GetValueOrDefault(6) == "qemu-xhci", "unchanged USB controller address");
+        Assert((taken.GetValueOrDefault(4) == "virtio-net-pci") == online, "NIC keeps 0x04 only when requested");
+        Assert((taken.GetValueOrDefault(7) == "virtio-blk-pci") == sealedDisks, "system disk at 0x07");
+        if (sealedDisks)
+            Assert(taken[1] == "virtio-blk-pci" && taken[2] == "virtio-rng-pci" &&
+                   taken[3] == "virtio-gpu-pci", "stable profile, RNG and GPU slots");
+    }
+
+    static void ReleaseChecks()
+    {
+        var baseRelease = GuestRelease.Named("81.19.1.1");
+        Assert(baseRelease.FolderName == "media-81.19.1.1" && baseRelease.Image ==
+               "36334c2e03f6a62e43ce8fd774b0591e1fd90dfa61b25b50c4d9ec2d3d6e3702", "original installed base");
+        string[] open = ["open", "--qemu-dir", "approved", "--allow-tcg"];
+        Assert(Options.Parse([..open, "--guest", baseRelease.Version]).GuestVersion == baseRelease.Version,
+               "open specific installed guest");
+        Refuse<ArgumentException>(() => Options.Parse([..open, "--guest", "81.19", "--guest", "81.19"]),
+                                  "no duplicate selection");
+        Refuse<ArgumentException>(() => Options.Parse(["install", "--guest", "81.19", "--bundle", "x"]),
+                                  "no user-supplied archive identity");
+        foreach (var rejected in new[] { "", "../81.19", "81.19.1.2", "81.19 ", "latest", "unreviewed" })
+            Refuse<InvalidDataException>(() => GuestRelease.SelectInstalled(rejected, _ => true),
+                                          "strict release selection");
+        Refuse<InvalidDataException>(() => GuestRelease.SelectInstalled(null, _ => false), "no silent unapproved installation");
+        foreach (var pin in GuestRelease.All)
+        {
+            Assert(GuestRelease.Exact(pin.Release) == pin &&
+                   GuestRelease.IdentifyArchive(pin.Bytes, pin.ArchiveHash, pin) == pin &&
+                   GuestRelease.IdentifyArchive(pin.Bytes, pin.ArchiveHash, null) == pin,
+                   "exact approved archive metadata");
+            Assert(GuestRelease.FromImage(pin.Image, pin.Release) == pin && pin.Template == Guest.Template,
+                   "reviewed image tied to the stable profile schema");
+            Assert(GuestRelease.SelectInstalled(null, selected => pin == selected) == pin, "one installed release");
+            Assert(GuestRelease.SelectInstalled(pin.Version, selected => selected == pin) == pin, "unique installed shorthand");
+            Assert(GuestRelease.SelectInstalled(pin.Release, _ => true) == pin, "explicit release selected");
+            Assert(pin.RevisionFor(pin.BuildHash) == null && pin.RevisionFor(pin.ReleaseHash) == pin.Release,
+                   "detached records never imply a Linux packaging revision");
+            Refuse<InvalidDataException>(() => GuestRelease.SelectInstalled(pin.Release, selected => selected != pin),
+                                         "no different release substituted");
+            var command = Qemu.Arguments("code", "vars", "overlay", "profile", pin);
+            var offline = HeadlessProbe.Arguments("code", "vars", "overlay", "profile", pin);
+            var oldOrder = command.Select(value => value.Replace(",addr=0x07", "")).ToArray();
+            Refuse<InvalidDataException>(() => CheckPciLayout(oldOrder, true, true), "GPU must not occupy NIC slot");
+            CheckPciLayout(command, true, true);
+            CheckPciLayout(offline, false, true);
+            CheckPciLayout(HeadlessProbe.Arguments("code", "vars", null, null), false, false);
+            foreach (var arguments in new[] { command, offline })
+            {
+                Assert(arguments.Contains("YNX Browser VM " + pin.Version), "selected guest window title");
+                Assert(arguments.Contains("if=none,id=ynxsystem,format=qcow2,file=overlay") &&
+                       arguments.Contains("virtio-blk-pci,drive=ynxsystem,addr=0x07,bootindex=1") &&
+                       arguments.Count(value => value.Contains("bootindex=")) == 1 &&
+                       !arguments.Contains("-boot") && !arguments.Any(value => value.StartsWith("if=virtio,")),
+                       "one explicit local boot priority, no legacy device order");
+                Assert(arguments.Contains("virtio-blk-pci,drive=profiles,serial=YNXPROFILES1"),
+                       "profile serial does not change when switching");
+            }
+            var wrong = JsonSerializer.Serialize(new {
+                guest = pin.Version, schema = "ynx-linux-host-v1", profileSchema = 1, guestArchitecture = "aarch64",
+                version = "mismatch", applicationDebSHA256 = pin.Deb, imageSHA256 = pin.Image,
+                templateSHA256 = pin.Template
+            });
+            Refuse<InvalidDataException>(() => Guest.ValidateReceipt(Bytes(wrong)), "wrong release label");
+        }
+        Refuse<InvalidDataException>(() => GuestRelease.SelectInstalled(null, _ => true),
+                                     "coexisting releases require a decision");
+        Refuse<InvalidDataException>(() => GuestRelease.SelectInstalled("81.19", _ => true),
+                                     "ambiguous installed guest requires a full release number");
+        Refuse<InvalidDataException>(() => GuestRelease.Named("81.19"), "ambiguous short name");
+        var repack = GuestRelease.Named("81.19.1.3");
+        Assert(repack.Image == baseRelease.Image && repack.BuildHash == baseRelease.BuildHash &&
+               repack.ReleaseHash != baseRelease.ReleaseHash && repack.FolderName != baseRelease.FolderName &&
+               repack.RevisionFor(baseRelease.ReleaseHash) == null, "same guest, independent records and folders");
+        var second = GuestRelease.Named("81.20.1.1");
+        Assert(GuestRelease.Default == second && GuestRelease.Named("81.20") == second &&
+               second.Image == "40ac3456aeeb57f7df9f5bb59ef185f8646b24df9629f348e93edb2d27b5e255" &&
+               second.Deb == "3bdbadf0bb7e797d2d9ec1d31c6570bb25903a5ed5f4917bfa8a4d46e6d92614" &&
+               second.Bytes == 794767360 && second.Template == baseRelease.Template,
+               "81.20 sealed system changed with the same profile seed");
+        Assert(GuestRelease.SelectInstalled("81.20", _ => true) == second &&
+               GuestRelease.SelectInstalled(null, selected => selected == baseRelease) == baseRelease,
+               "new default never silently upgrades an older installation");
+        Refuse<InvalidDataException>(() => GuestRelease.SelectInstalled("81.20", selected => selected == baseRelease),
+                                     "do not fall back to an installed older guest");
+        Refuse<InvalidDataException>(() => GuestRelease.Named("81.20.1.2"), "unreviewed release");
+        foreach (var old in new[] { baseRelease, repack })
+        {
+            Refuse<InvalidDataException>(() => GuestRelease.FromImage(old.Image, second.Release), "no relabeling");
+            Refuse<InvalidDataException>(() => GuestRelease.IdentifyArchive(old.Bytes, old.ArchiveHash, second),
+                                         "approved old release cannot replace requested upgrade");
+            Refuse<InvalidDataException>(() => GuestRelease.IdentifyArchive(second.Bytes, old.ArchiveHash, null),
+                                         "archive size and hash belong to one release");
+            var mix = JsonSerializer.Serialize(new {
+                guest = second.Version, schema = "ynx-linux-host-v1", profileSchema = 1, guestArchitecture = "aarch64",
+                version = second.Release, applicationDebSHA256 = old.Deb, imageSHA256 = second.Image,
+                templateSHA256 = second.Template
+            });
+            Refuse<InvalidDataException>(() => Guest.ValidateReceipt(Bytes(mix)), "no cross-version deb mixing");
+        }
+        Assert(ProfileContract.FirstUse(false, false, false), "fresh installation may initialize once");
+        foreach (bool marked in new[] { true, false })
+            foreach (bool previous in new[] { true, false })
+            {
+                Assert(!ProfileContract.FirstUse(true, marked, previous), "existing disk never re-seeded");
+                if (marked || previous)
+                    Refuse<InvalidDataException>(() => ProfileContract.FirstUse(false, marked, previous),
+                                                 "missing disk after previous use remains unresolved");
+            }
+        ProfileContract.Validate(Bytes(JsonSerializer.Serialize(new {
+            profileSchema = 1, serial = "YNXPROFILES1", templateSHA256 = Guest.Template
+        })));
+        Refuse<InvalidDataException>(() => ProfileContract.Validate(Bytes("{}")), "invalid binding preserved");
+    }
+
+    static void OfflineChecks(string? source, GuestRelease pin)
     {
         string[] bundle = ["--bundle", "81.19.tar"];
         string[] tools = ["--allow-tcg", "--qemu-dir", "approved"];
         string[] code = ["--firmware-code", "code", "--firmware-vars", "vars"];
         Assert(Options.Parse(["verify", ..bundle]).Mode == Operation.Verify, "read-only archive verification");
         Assert(Options.Parse(["install", ..bundle]).Mode == Operation.Install, "current-user install");
+        foreach (var mode in new[] { "install", "verify" })
+            Assert(Options.Parse([mode, ..bundle, "--expect-release", "81.20.1.1"]).ExpectedRelease == "81.20.1.1",
+                   "explicit expected archive selection");
+        Assert(Options.Parse(["desktop", ..bundle, ..tools, "--expect-release", "81.20.1.1", "--output", "out"])
+               .ExpectedRelease == "81.20.1.1", "check exact guest before any diagnostic boot");
+        foreach (var name in new[] { "81.20", "81.19", "81.21.1.1", "" })
+            Refuse<InvalidDataException>(() => GuestRelease.Exact(name), "no ambiguous or unreviewed import");
         Assert(Options.Parse(["open", ..tools]).Run && Options.Parse(["open", ..tools, ..code]).Run,
                "open needs emulation consent and selected local tools");
         Assert(Options.Parse(["desktop", ..bundle, ..tools, "--output", "out"]).Mode == Operation.Desktop,
@@ -17,6 +155,9 @@ static partial class Checks
         Assert(Options.Parse(["probe", ..bundle, ..tools, "--output", "out"]).Bundle == bundle[1],
                "no ambiguous media in paused probe");
         foreach (string[] bad in new string[][] {
+            ["verify", "--record", "r", "--image", "i", "--template", "t", "--expect-release", "81.20.1.1"],
+            ["open", ..tools, "--expect-release", "81.20.1.1"],
+            ["install", ..bundle, "--expect-release", "81.20.1.1", "--expect-release", "81.19.1.3"],
             [], ["install"], ["open"], ["open", "--qemu-dir", "qemu"], ["open", "--allow-tcg"],
             ["open", ..tools, ..bundle], ["install", ..tools, ..bundle], ["verify", ..bundle, ..bundle],
             ["verify", ..bundle, "--record", "r", "--image", "i", "--template", "t"],
@@ -26,7 +167,7 @@ static partial class Checks
             Refuse<ArgumentException>(() => Options.Parse(bad), "reject mixed, missing or unsafe startup arguments");
 
         bool acted = false;
-        Refuse<InvalidDataException>(() => OfflineMedia.Install(Bytes("invalid"), () => {
+        Refuse<InvalidDataException>(() => OfflineMedia.Install(Bytes("invalid"), _ => {
             acted = true; throw new InvalidOperationException();
         }), "bad tar rejected before any private state is touched");
         Assert(!acted, "no output on invalid media");
@@ -63,11 +204,14 @@ static partial class Checks
         }
         Refuse<PlatformNotSupportedException>(() => QemuSupply.Reviewed(Architecture.X86), "no 32-bit download");
         if (source == null) return;
+        // Name only chooses the expected metadata in this optional header test.
+        // Production identifies the bundle by its complete size and SHA-256.
+        pin = GuestRelease.All.Single(item => item.BuildHash == pin.BuildHash && item.Name == Path.GetFileName(source));
         using var stream = File.OpenRead(source);
         bool visited = false;
-        OfflineMedia.ReadLayout(stream, (record, image, template) =>
+        OfflineMedia.ReadLayout(stream, pin, (record, image, template) =>
         {
-            Assert(Guest.Hash(record) == OfflineMedia.ReleaseHash, "actual publisher release.json");
+            Assert(Guest.Hash(record) == pin.ReleaseHash, "actual publisher release.json");
             Assert(Guest.ValidateHeader(image, true) == Guest.SystemSize &&
                    Guest.ValidateHeader(template, false) > 0, "actual two qcow2 headers");
             visited = true;

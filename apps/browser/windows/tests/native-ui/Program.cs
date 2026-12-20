@@ -19,7 +19,7 @@ sealed class Rejected(string code) : Exception(code) { }
 sealed partial class Probe
 {
     const string Version = "0.4.3-windows-qa8";
-    const string ProbeRevision = "qa8-inline-tabs-1";
+    const string ProbeRevision = "qa8-owner-count-1";
     const string MainTitle = "YNX Browser · Windows QA 8 · WebView2";
     const string SetupTitle = "YNX Browser · Windows QA 8";
     internal const string Iana = "https://www.iana.org/domains/reserved";

@@ -29,7 +29,7 @@ static partial class Checks
                                      x.Contains("hostfwd") || x.Contains("netdev")), "no network device");
             Assert(command.Contains("tcg,thread=multi") && command.Contains("null,id=hoststate"), "TCG and no online signal");
         }
-        Assert(noDisks.Count(x => x == "-drive") == 2 && !noDisks.Any(x => x.Contains("qcow2")), "firmware only");
+        Assert(noDisks.Count(x => x == "-drive") == 2 && !noDisks.Any(x => x.Contains("qcow2") || x.Contains("bootindex=") || x.Contains("ynxsystem")), "firmware only");
         Assert(attached.Count(x => x == "-drive") == 4 && attached.Contains("virtio-blk-pci,drive=profiles,serial=YNXPROFILES1"),
                "unchanged profile device");
 
@@ -64,7 +64,7 @@ static partial class Checks
     {
         const string status = """{"running":false,"status":"prelaunch"}""";
         const string disks = """
-          [{"device":"virtio0","inserted":{"drv":"qcow2","ro":false,"image":{"virtual-size":12884901888,"backing-image":{"format":"qcow2","virtual-size":12884901888}}}},{"device":"profiles","inserted":{"drv":"qcow2","ro":false,"image":{"format":"qcow2"}}}]
+          [{"device":"ynxsystem","inserted":{"drv":"qcow2","ro":false,"image":{"virtual-size":12884901888,"backing-image":{"format":"qcow2","virtual-size":12884901888}}}},{"device":"profiles","inserted":{"drv":"qcow2","ro":false,"image":{"format":"qcow2"}}}]
           """;
         string Messages(bool media, bool quitAck)
         {
@@ -92,6 +92,7 @@ static partial class Checks
         Assert(frozen[^1] == "quit" && frozen.Contains("query-block") && !frozen.Contains("cont"),
                "sealed never resumes even if quit reply absent");
         Refuse<InvalidDataException>(() => Commands(sealedOnly.Replace("aarch64", "x86_64"), true), "wrong TCG target");
+        Refuse<InvalidDataException>(() => Commands(sealedOnly.Replace("ynxsystem", "virtio0"), true), "legacy or unknown system disk binding");
         Refuse<InvalidDataException>(() => Commands(sealedOnly.Replace("profiles", "other"), true), "missing profile binding");
         Refuse<InvalidDataException>(() => Commands(sealedOnly.Replace("prelaunch", "running"), true), "unexpected resume");
         Refuse<InvalidDataException>(() => Commands(sealedOnly.Replace("12884901888", "1024"), true), "wrong system geometry");

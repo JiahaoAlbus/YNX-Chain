@@ -7,16 +7,20 @@ namespace YNXBrowser.VM;
 
 internal static class Qemu
 {
-    internal static string[] Arguments(string code, string variables, string overlay, string profiles)
+    internal static string[] Arguments(string code, string variables, string overlay, string profiles, GuestRelease release)
     {
         static string Drive(string file) => file.Replace(",", ",,", StringComparison.Ordinal);
         return [
-            "-name", "YNX Browser VM 81.19", "-no-user-config", "-nodefaults",
+            "-name", "YNX Browser VM " + release.Version, "-no-user-config", "-nodefaults",
             "-machine", "virt,highmem=on", "-accel", "tcg,thread=multi", "-cpu", "max",
             "-m", "2460", "-smp", "3", "-no-reboot",
             "-drive", "if=pflash,format=raw,readonly=on,file=" + Drive(code),
             "-drive", "if=pflash,format=raw,file=" + Drive(variables),
-            "-drive", "if=virtio,format=qcow2,file=" + Drive(overlay),
+            // Name the local overlay explicitly. Device enumeration order is
+            // not a boot order. Keep the OS in its existing 0x07 slot.
+            // An automatically placed OS would push the GPU onto NIC 0x04.
+            "-drive", "if=none,id=ynxsystem,format=qcow2,file=" + Drive(overlay),
+            "-device", "virtio-blk-pci,drive=ynxsystem,addr=0x07,bootindex=1",
             "-drive", "if=none,id=profiles,format=qcow2,file=" + Drive(profiles),
             "-device", "virtio-blk-pci,drive=profiles,serial=" + Guest.ProfileSerial,
             "-device", "virtio-rng-pci", "-device", "virtio-gpu-pci,xres=1440,yres=900",

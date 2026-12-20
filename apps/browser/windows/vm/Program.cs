@@ -9,15 +9,15 @@ namespace YNXBrowser.VM;
 internal static class Program
 {
     const string Help = """
-        YNX Browser VM · Windows QA3 · Debian ARM64 81.19
+        YNX Browser VM · Windows QA4 · Debian ARM64
         Double-click for interactive install and launch. No automatic downloads.
         self-check
         qemu-source
         verify-qemu --installer LOCAL_FILE
-        verify --bundle ORIGINAL_TAR
-        install --bundle ORIGINAL_TAR
-        open --qemu-dir DIR --allow-tcg [--firmware-code FILE --firmware-vars FILE]
-        desktop|probe --bundle ORIGINAL_TAR --output NEW_DIR --qemu-dir DIR --allow-tcg
+        verify --bundle ORIGINAL_TAR [--expect-release FULL_VERSION]
+        install --bundle ORIGINAL_TAR [--expect-release FULL_VERSION]
+        open [--guest VERSION] --qemu-dir DIR --allow-tcg [--firmware-code FILE --firmware-vars FILE]
+        desktop|probe --bundle ORIGINAL_TAR [--expect-release FULL_VERSION] --output NEW_DIR --qemu-dir DIR --allow-tcg
             [--firmware-code FILE --firmware-vars FILE]
         verify --record FILE --image QCOW2 --template QCOW2
         probe --output NEW_DIR --allow-tcg --qemu-dir DIR --firmware-code FILE --firmware-vars FILE
@@ -106,7 +106,10 @@ internal static class Program
         Guest.Require(frame is { Length: > 0 and <= 96 } && frame[^1] == 10, "No native host pulse.");
         Console.WriteLine(JsonSerializer.Serialize(new
         {
-            schema = "ynx-windows-vm-self-v1", guest = Guest.Version,
+            schema = "ynx-windows-vm-self-v1", guest = GuestRelease.Default.Version,
+            supportedGuests = GuestRelease.All.Select(pin => pin.Version).Distinct().ToArray(),
+            supportedReleases = GuestRelease.All.Select(pin => pin.Release).ToArray(),
+            localRouteState = observer.LastState,
             architecture = RuntimeInformation.OSArchitecture.ToString(), launcherSHA256 = Guest.Hash(own),
             nativePathObservation = true, launchedQemu = false, networkRequested = false
         }));
@@ -121,23 +124,24 @@ internal static class Program
         if (options.Bundle != null)
         {
             phase = "offline archive verification";
+            var expected = GuestRelease.Exact(options.ExpectedRelease);
             if (options.Mode == Operation.Verify)
             {
                 using var archive = Storage.Input(options.Bundle);
-                OfflineMedia.Verify(archive);
-                Console.WriteLine("离线包、系统盘和空资料盘已通过核对，未写入磁盘或运行 QEMU。");
+                var verified = OfflineMedia.Verify(archive, expected);
+                Console.WriteLine($"{verified.Release} 离线包、系统盘和空资料盘已通过核对，未写入磁盘或运行 QEMU。");
                 return 0;
             }
             RuntimeInputs.NativeArchitecture();
             if (options.Mode == Operation.Install)
             {
-                Setup.Install(options.Bundle);
-                Console.WriteLine("81.19 来宾系统已安装，保留原有资料。双击本程序或使用 open 启动。");
+                var imported = Setup.Install(options.Bundle, expected: expected);
+                Console.WriteLine($"{imported.Pin.Release} 来宾系统已安装，保留原有资料。双击本程序或使用 open 启动。");
                 return 0;
             }
             Guest.Require(options.Mode is Operation.Desktop or Operation.Probe, "Invalid diagnostic mode.");
             diagnostic = Setup.DiagnosticOutput(options.Output!);
-            options = Setup.Installed(options, Setup.Install(options.Bundle, diagnostic));
+            options = Setup.Installed(options, Setup.Install(options.Bundle, diagnostic, expected));
         }
         else if (options.Mode == Operation.Open)
         {
@@ -148,12 +152,16 @@ internal static class Program
         using var receipt = options.Record == null ? null : Storage.Input(options.Record, installed);
         using var image = options.Image == null ? null : Storage.Input(options.Image, installed);
         using var template = options.Template == null ? null : Storage.Input(options.Template, installed);
-        if (installed)
-            Guest.Require(receipt != null && Guest.Hash(receipt) == OfflineMedia.ReleaseHash, "Installed record changed.");
+        var selected = installed ? GuestRelease.Named(options.GuestVersion!) : null;
+        if (selected != null)
+            Guest.Require(receipt != null && Guest.Hash(receipt) == selected.ReleaseHash, "Installed record changed.");
+        GuestRelease? release = null;
+        string? revision = null;
         if (receipt != null && image != null && template != null)
         {
-            Guest.Verify(receipt, image, template);
-            Console.WriteLine("Debian ARM64 81.19 系统盘和新资料盘模板的 SHA-256 校验通过。");
+            release = Guest.Verify(receipt, image, template, selected);
+            revision = release.RevisionFor(Guest.Hash(receipt));
+            Console.WriteLine($"Debian ARM64 {release.Version} 系统盘和新资料盘模板的 SHA-256 校验通过。");
         }
         else Guest.Require(options.Mode == Operation.Probe, "All sealed inputs are required.");
         if (options.Mode == Operation.Verify) return 0;
@@ -188,17 +196,17 @@ internal static class Program
             Session.Receipt(Path.Combine(test, "tools.json"), tools);
             using var checkedInputs = new DiskLease(test, test);
             HeadlessProbe.Execute(vm.Name, img.Name, test, minimal, checkedInputs.Resolve(code, codeHash, ".fd"),
-                                  variables, varsHash, checkedInputs, image, template, options.Mode == Operation.Desktop);
+                                  variables, varsHash, checkedInputs, image, template, release, revision, options.Mode == Operation.Desktop);
             return 0;
         }
-        if (image == null || template == null || receipt == null)
+        if (image == null || template == null || receipt == null || release == null)
             throw new InvalidDataException("Real guest inputs required.");
 
         phase = "private session storage";
         var root = Storage.Folder(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "YNXBrowserVM");
         using var gate = Storage.Lock(root);
         string profiles = Path.Combine(root, "Profiles-v1.qcow2");
-        bool first = !Path.Exists(profiles);
+        bool first = ProfileContract.BeforeOpen(root, profiles);
         Storage.Resources(root, variables.Length + (first ? template.Length : 0));
         string run = "run-" + Guid.NewGuid().ToString("N");
         string scratch = Storage.Folder(Storage.Folder(root, "sessions"), run, fresh: true);
@@ -211,13 +219,13 @@ internal static class Program
         Console.WriteLine($"QEMU {version} · ARM64 TCG 软件模拟，首次启动可能较慢。");
         phase = "read-only disk checks";
         using var diskLease = new DiskLease(root, scratch);
-        var system = diskLease.Resolve(image, Guest.Image, ".qcow2");
-        var blank = diskLease.Resolve(template, Guest.Template, ".qcow2");
+        var system = diskLease.Resolve(image, release.Image, ".qcow2");
+        var blank = diskLease.Resolve(template, release.Template, ".qcow2");
         var uefi = diskLease.Resolve(code, codeHash, ".fd");
         Storage.Resources(root, variables.Length + (first ? template.Length : 0));
         Qemu.VerifyDisk(img.Name, system, true, env);
         Qemu.VerifyDisk(img.Name, blank, false, env);
-        if (first) Copies.New(template, profiles, Guest.Template);
+        if (first) Copies.New(template, profiles, release.Template);
         void CheckProfiles()
         {
             using var file = Storage.Input(profiles, privateFile: true);
@@ -226,11 +234,12 @@ internal static class Program
             Qemu.VerifyDisk(img.Name, file.Name, false, env);
         }
         CheckProfiles();
+        ProfileContract.Remember(root);
         phase = "private system overlay";
         Copies.New(variables, nvram, varsHash);
         Qemu.CreateOverlay(img.Name, system, overlay, env);
         string Name(string path) => DiskNames.Argument(scratch, path);
-        var args = Qemu.Arguments(Name(uefi), Name(nvram), Name(overlay), Name(profiles));
+        var args = Qemu.Arguments(Name(uefi), Name(nvram), Name(overlay), Name(profiles), release);
         Qemu.Line(vm.Name, args);
 
         phase = "HostPulse startup";
@@ -238,14 +247,14 @@ internal static class Program
         _ = path.Read();
         Session.Receipt(Path.Combine(scratch, "inputs.json"), new
         {
-            guest = Guest.Version, imageSHA256 = Guest.Image, applicationDebSHA256 = Guest.Deb,
-            templateSHA256 = Guest.Template, profileSchema = 1, recordSHA256 = Guest.Hash(receipt),
+            guest = release.Version, guestRelease = revision, imageSHA256 = release.Image, applicationDebSHA256 = release.Deb,
+            templateSHA256 = release.Template, profileSchema = 1, systemBootIndex = 1, systemPciSlot = 7, recordSHA256 = Guest.Hash(receipt),
             qemuVersion = version.ToString(), qemuSHA256 = Guest.Hash(vm), imageToolSHA256 = Guest.Hash(img),
             firmware, firmwareCodeSHA256 = codeHash, firmwareVarsSHA256 = varsHash, acceleration = "tcg",
             networkProof = "local route observation only"
         });
         Storage.Resources(root, 0);
-        var session = new Session(root, scratch);
+        var session = new Session(root, scratch, release, revision);
         phase = "virtual machine session";
         Console.WriteLine("请保留本窗口。进入虚拟机后按 Ctrl+Alt+2 打开 Tor，Ctrl+Alt+3 打开 Nym。");
         Console.WriteLine("连接状态以虚拟机内的实际检查为准。结束时按 Ctrl+Alt+0，选择关闭虚拟机。");

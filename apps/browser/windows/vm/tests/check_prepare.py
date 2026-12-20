@@ -1,4 +1,5 @@
 """Read QA6's existing runtime package and run negative offline preparation checks."""
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 import importlib.util
@@ -34,24 +35,48 @@ def main():
     require(rid in kit.MACHINE, "Unsupported architecture")
     pins = kit.manifest(source.parent / "installer/nuget-versions.json", kit.NUGET_SHA)
     dist = kit.manifest(source / "supply.json", kit.SUPPLY_SHA)
-    require(dist.get("guest") == "81.19" and
-            f'const string Version = "{dist["guest"]}";' in (source / "Models.cs").read_text(encoding="utf-8"),
-            "The launcher and its reviewed guest metadata disagree.")
-    require(kit.SUPPLY_SHA in (source / "QemuSupply.cs").read_text(encoding="utf-8"),
-            "Native and packaging supply checks disagree.")
-    media = dist["offline"]
-    code = (source / "OfflineMedia.cs").read_text(encoding="utf-8")
-    guest = (source / "Models.cs").read_text(encoding="utf-8")
+    release_code = (source / "GuestRelease.cs").read_text(encoding="utf-8")
+    require(kit.SUPPLY_SHA in release_code, "Native and packaging supply checks disagree.")
+    releases = kit.reviewed_guests(dist)
+    require(releases["81.19.1.1"]["archive"] == "YNX-Browser-Linux-Offline-81.19.1.1.tar" and
+            releases["81.19.1.1"]["archiveSHA256"] in release_code and
+            releases["81.19.1.1"]["templateSHA256"] in (source / "Models.cs").read_text(encoding="utf-8"),
+            "Original release and profile contract changed.")
+    require(kit.resolve_release(releases, "81.19.1.3") == "81.19.1.3", "Exact media selection failed.")
+    for request in (None, "81.19", "81.19.1.2", "latest", "../81.19"):
+        rejected(lambda: kit.resolve_release(releases, request))
+    require(kit.resolve_release(releases, "81.20") == kit.resolve_release(releases, "81.20.1.1") == "81.20.1.1",
+            "New archive must have an unambiguous release.")
+    require(releases["81.20.1.1"]["archiveSHA256"] ==
+            "c2827e96ef3b34fe09d9d106418f31fe3c597c58aa3ca7163436ae9a3eb2af0f", "New package identity changed.")
+    rejected(lambda: kit.resolve_release(releases, "81.20.1.2"))
+    wrong = deepcopy(dist)
+    del wrong["releases"]["81.20.1.1"]
+    wrong["guest"] = "81.19"
+    rejected(lambda: kit.reviewed_guests(wrong))
+    wrong = deepcopy(dist)
+    wrong["releases"]["81.20.1.1"]["imageSHA256"] = releases["81.19.1.1"]["imageSHA256"]
+    rejected(lambda: kit.reviewed_guests(wrong))
+    for key in ("imageSHA256", "applicationDebSHA256", "sourceBuildRecordSHA256"):
+        wrong = deepcopy(dist)
+        wrong["releases"]["81.19.1.3"][key] = releases["81.19.1.1"]["templateSHA256"]
+        rejected(lambda: kit.reviewed_guests(wrong))
+    for key in ("archiveSHA256", "toolReleaseSHA256"):
+        wrong = deepcopy(dist)
+        wrong["releases"]["81.19.1.3"][key] = releases["81.19.1.1"][key]
+        rejected(lambda: kit.reviewed_guests(wrong))
+    for name, value in (("profileSchema", 2), ("imageSHA256", "untrusted"), ("guestArchitecture", "x64"),
+                        ("templateSHA256", releases["81.19.1.1"]["imageSHA256"]), ("bytes", -1)):
+        wrong = deepcopy(dist)
+        wrong["releases"]["81.19.1.1"][name] = value
+        rejected(lambda: kit.reviewed_guests(wrong))
+    wrong = deepcopy(dist)
+    wrong["guest"] = "unreviewed"
+    rejected(lambda: kit.reviewed_guests(wrong))
     require(set(kit.PROGRAM) == {p.name for p in source.glob("*.cs")} | {"YNXBrowser.VM.csproj", "vm.manifest"},
             "The publication list must contain the entire reviewed VM program.")
     require(kit.VERSION in (source / "YNXBrowser.VM.csproj").read_text(encoding="utf-8"),
             "VM package and application versions differ.")
-    require(media["archive"] == "YNX-Browser-Linux-Offline-81.19.1.1.tar" and
-            'const string Release = "81.19.1.1"' in code and
-            f'const long Bytes = {media["bytes"]};' in code and
-            all(media[k] in code for k in ("archiveSHA256", "toolReleaseSHA256", "offlineManifestSHA256")) and
-            all(media[k] in guest for k in ("imageSHA256", "templateSHA256", "applicationDebSHA256")),
-            "VM and publisher's original offline media disagree.")
     for key in ("winget", "msys2"):
         provider = dist[key]
         require(set(provider["packages"]) == set(kit.MACHINE), "Incomplete architecture coverage")

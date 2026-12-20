@@ -1,6 +1,5 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using System.Text;
 
 namespace YNXBrowser.VM;
 
@@ -16,13 +15,7 @@ internal sealed record QemuSupply(string Name, string Url, string Hash256, strin
             Architecture.Arm64 => "win-arm64",
             _ => throw new PlatformNotSupportedException()
         };
-        using var embedded = typeof(QemuSupply).Assembly.GetManifestResourceStream("YNX.VM.Supply")
-            ?? throw new InvalidDataException("Missing embedded tool catalog.");
-        using var reader = new StreamReader(embedded, Encoding.UTF8);
-        using var raw = new MemoryStream(Encoding.UTF8.GetBytes(reader.ReadToEnd().Replace("\r\n", "\n")));
-        Guest.Require(Guest.Hash(raw) == "4f7f350c0dc7ccf5dc7cf08ded878e4c5305e560c38c5e185b8d74caf0157ea9",
-                      "Unexpected embedded tool catalog.");
-        using var manifest = Guest.Object(raw);
+        using var manifest = GuestRelease.Catalog();
         var installer = manifest.RootElement.GetProperty("winget").GetProperty("packages").GetProperty(rid)[0];
         return new(installer.GetProperty("name").GetString()!, installer.GetProperty("url").GetString()!,
                    installer.GetProperty("sha256").GetString()!, installer.GetProperty("sha512").GetString()!);

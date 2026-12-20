@@ -1,7 +1,7 @@
 """Check the actual installed ZIP payload in a fresh local directory.
 
 Default checks use only the launcher itself. The optional desktop run needs
-all explicit, verified runtime and 81.19 inputs and never captures the host.
+all explicit, verified runtime and reviewed guest inputs and never captures the host.
 """
 import argparse
 import ctypes
@@ -33,7 +33,9 @@ def metadata(folder, rid, approved):
                 info["sha256"] == approved and info["qemuIncluded"] is False and info["sealedGuestIncluded"] is False,
                 "Unexpected release metadata.")
     catalog = kit.manifest(kit.HERE / "supply.json", kit.SUPPLY_SHA)
-    kit.require(info["guest"] == catalog["guest"] and info["requiredOfflineMedia"] == catalog["offline"] and
+    releases = kit.reviewed_guests(catalog)
+    kit.require(info["guest"] == catalog["guest"] and info["requiredOfflineMedia"] == releases[max(releases)] and
+                info["supportedGuestMedia"] == releases and
                 info["toolSource"] == catalog["winget"]["packages"][rid][0] and
                 info["privacyRoutesVerified"] is False and info["windowsGuestBootVerified"] is False,
                 "Guest, host tools or acceptance status do not match this QA kit.")
@@ -117,7 +119,13 @@ def invoke(exe, work, args, expected=0, timeout=45):
 def self_check(exe, work, rid, approved, expected):
     result = json.loads(invoke(exe, work, ["self-check"]).stdout)
     arch = "Arm64" if rid == "win-arm64" else "X64"
-    kit.require(result == dict(schema="ynx-windows-vm-self-v1", guest="81.19", architecture=arch,
+    catalog = kit.manifest(kit.HERE / "supply.json", kit.SUPPLY_SHA)
+    releases = kit.reviewed_guests(catalog)
+    route = result.get("localRouteState")
+    kit.require(route in ("up", "no-route", "changed", "suspended"), "Native route observation failed.")
+    kit.require(result == dict(schema="ynx-windows-vm-self-v1", guest=catalog["guest"], architecture=arch,
+                               supportedGuests=sorted({item["guestVersion"] for item in releases.values()}),
+                               supportedReleases=sorted(releases), localRouteState=route,
                                launcherSHA256=expected["YNXBrowser.VM.exe"], nativePathObservation=True,
                                launchedQemu=False, networkRequested=False), "Invalid self-check receipt.")
     bad = work / "wrong media, 资料.json"
@@ -130,7 +138,6 @@ def self_check(exe, work, rid, approved, expected):
         failure = invoke(exe, work, [name, "--bundle", bad], expected=1)
         kit.require(b"offline archive verification" in failure.stderr and
                     b"No disk was installed" in failure.stderr, "Bad archive reached an unexpected stage.")
-    catalog = kit.manifest(Path(kit.HERE) / "supply.json", kit.SUPPLY_SHA)
     approved_installer = catalog["winget"]["packages"][rid][0]
     source = invoke(exe, work, ["qemu-source"]).stdout
     kit.require(all(approved_installer[key].encode("ascii") in source for key in ("url", "sha256", "sha512")),
@@ -143,23 +150,41 @@ def self_check(exe, work, rid, approved, expected):
     kit.write(work / "installed.json", dict(packageSHA256=approved, rid=rid, installedFiles=len(expected),
                                            nativeCheck=result, invalidReceiptRejected=True, invalidArchiveRejected=True,
                                            missingConsentRejected=True, invalidInstallerRejected=True, desktopTested=False))
-    print("PASS installed ZIP native launcher, path observer and invalid media refusal", rid, flush=True)
+    print("PASS installed ZIP native launcher, path observer and invalid media refusal", rid, route, flush=True)
 
 
 def desktop(exe, work, options):
     output = work / "offline-guest"
+    releases = kit.reviewed_guests(kit.manifest(kit.HERE / "supply.json", kit.SUPPLY_SHA))
+    expected = kit.resolve_release(releases, options.expect_guest)
+    revision = expected
+    if options.record is not None:
+        record = kit.plain(options.record)
+        kit.require(record.stat().st_size <= 1 << 20, "Unexpected detached record size.")
+        pin = releases[expected]
+        record_hash = kit.sha(record)
+        if record_hash != pin["toolReleaseSHA256"]:
+            if record_hash != pin["sourceBuildRecordSHA256"]:
+                legacy = json.loads(record.read_bytes())
+                kit.require(pin["guestVersion"] == "81.19" and legacy.get("imageSHA256") == pin["imageSHA256"] and
+                            legacy.get("debSHA256") == pin["applicationDebSHA256"], "Unexpected detached guest record.")
+            revision = None  # Build.json or image.json proves guest identity, not packaging.
     # The owned diagnostic has internal deadlines and a guest shutdown path.
     # Do not terminate its supervisor at an arbitrary outer timeout.
     args = ["desktop", "--output", output, "--allow-tcg", "--qemu-dir", options.qemu_dir]
     if options.firmware_code is not None:
         args += ["--firmware-code", options.firmware_code, "--firmware-vars", options.firmware_vars]
     if options.bundle is not None:
-        args += ["--bundle", options.bundle]
+        args += ["--bundle", options.bundle, "--expect-release", expected]
     else:
         args += ["--record", options.record, "--image", options.image, "--template", options.template]
     invoke(exe, work, args, timeout=None)
     receipt = json.loads(kit.plain(output / "desktop.json").read_bytes())
-    kit.require(receipt["schema"] == "ynx-vm-guest-desktop-v1" and receipt["guest"] == "81.19" and
+    kit.require(receipt["schema"] == "ynx-vm-guest-desktop-v1" and receipt["guest"] == releases[expected]["guestVersion"] and
+                receipt["guestRelease"] == revision and receipt["systemPciSlot"] == 7 and
+                receipt["imageSHA256"] == releases[expected]["imageSHA256"] and
+                receipt["templateSHA256"] == releases[expected]["templateSHA256"] and
+                receipt["systemBootIndex"] == 1 and
                 receipt["exitCode"] == 0 and receipt["shutdownObserved"] is True and
                 all(receipt[name] is False for name in ("hostDisplay", "guestNetwork", "productionProfile",
                                                         "torTested", "nymTested")), "Invalid guest result.")
@@ -190,13 +215,14 @@ def main():
     parser.add_argument("--rid", required=True, choices=kit.MACHINE)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--desktop", action="store_true")
+    parser.add_argument("--expect-guest")
     parser.add_argument("--allow-tcg", action="store_true")
     for name in ("bundle", "record", "image", "template", "qemu-dir", "firmware-code", "firmware-vars"):
         parser.add_argument("--" + name, type=Path)
     args = parser.parse_args()
     if sys.platform != "win32":
         parser.error("Use the native Windows host.")
-    if not valid_inputs(args):
+    if not valid_inputs(args) or (args.expect_guest is not None and not args.desktop):
         parser.error("Desktop verification requires --allow-tcg, --qemu-dir and one complete sealed input set.")
     package, files = metadata(args.kit, args.rid, args.sha256)
     work = kit.fresh(args.output)
