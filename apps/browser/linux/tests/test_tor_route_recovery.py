@@ -99,7 +99,7 @@ class ChainControlTests(unittest.TestCase):
     def test_rejected_enable_drift_and_timeout_do_not_retry_or_downgrade(self):
         for replies, reason in (((b"552 rejected\r\n",), "bridge_rejected"),
                                 ((OK, ON.replace(b"UseBridges=1", b"UseBridges=0")), "chain_config"),
-                                ((OK, TimeoutError()), "control_timeout")):
+                                ((OK, TimeoutError()), "control_enable_timeout")):
             wire = cases.MemoryControl(*OWNER, OFF, *replies)
             with self.assertRaisesRegex(tor.Blocked, f"^{reason}$"):
                 tor.Control(wire).authorize(cases.PID, cases.COOKIE, time.monotonic()+3,

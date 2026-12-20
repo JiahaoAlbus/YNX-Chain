@@ -32,14 +32,17 @@ def check(folder):
     sys.excepthook = failure
     ctx = GLib.MainContext.default()
 
-    def wait(test, timeout=5):
+    def wait(test, timeout=45):
         until = GLib.get_monotonic_time() + timeout * 1_000_000
         while not test():
             if failures:
                 raise failures[0]
             assert GLib.get_monotonic_time() < until, 'GTK event timeout'
-            GLib.timeout_add(40, lambda: False)
-            ctx.iteration(True)
+            timeout_id = GLib.timeout_add(80, lambda: True)
+            try:
+                ctx.iteration(True)
+            finally:
+                GLib.source_remove(timeout_id)
 
     def paint():
         drawn = []
@@ -51,17 +54,49 @@ def check(folder):
         wait(lambda: len(drawn) > 0)
         clock.disconnect(watch)
 
-    def capture(output):
-        paint()
+    def snapshot():
         top = window.get_window()
         frame = Gdk.pixbuf_get_from_window(top, 0, 0, top.get_width(), top.get_height())
         assert frame and 760 <= frame.get_width() <= 1500 and 480 <= frame.get_height() <= 900
+        return frame
+
+    def capture(output, *, results=False):
+        paint()
+        frame = snapshot()
+        if results:
+            # A committed title can precede the first composited WebKit frame.
+            # Require ink in the document and a distinct row of blue links well
+            # below its heading. Save exactly the frame that met the checks.
+            def painted_results():
+                nonlocal frame
+                frame = snapshot()
+                data, stride = frame.get_pixels(), frame.get_rowstride()
+                channels = frame.get_n_channels()
+                blue_rows = ink_rows = 0
+                for y in range(158, frame.get_height() - 50, 3):
+                    row = stride * y
+                    ink = blue = 0
+                    for x in range(110, frame.get_width() - 110, 3):
+                        i = row + channels * x
+                        r, g, b = data[i:i+3]
+                        ink += r < 140 and g < 160 and b < 175
+                        blue += b > r + 90 and b > g + 45
+                    blue_rows += y > 295 and blue >= 3
+                    ink_rows += ink >= 5
+                    if blue_rows >= 2 and ink_rows >= 6:
+                        return True
+                return False
+            wait(painted_results, 30)
         assert not output.exists()
         frame.savev(str(output), 'png', [], [])
 
     control = ControllerFixture()
     control.is_ready = True
     control.status = lambda: '普通网络'
+    only_controls = os.getenv('YNX_OFFLINE_CONTROLS') == '1'
+    if only_controls:
+        control.is_ready = False
+        control.status = lambda: '当前处于离线状态'
     ui = Browser('standard', control, Gtk, Gdk, GLib, WebKit2, Search)
     window = ui.window
     try:
@@ -69,7 +104,24 @@ def check(folder):
         wait(lambda: window.get_mapped() and first.home_field.get_mapped())
         assert first.home and ui.search.default() == 'bing'
         assert first.home_engine.get_label() == ui.engine.get_label() == 'Bing'
-        assert not ui.route_label.get_visible() and ui.route_badge.get_visible()
+        assert ui.route_label.get_visible() == only_controls and ui.route_badge.get_visible()
+        if only_controls:
+            first.home_field.set_text('中文 + & / ?')
+            first.home_field.emit('activate')
+            assert first.home and first.view is None and ui.context is None
+            first.home_field.set_text('')
+            assert '未连接' in ui.route_badge.get_label()
+            capture(folder / 'offline-controls.png')
+            ui.new_tab()
+            window.resize(810, 540)
+            wait(lambda: window.get_size()[0] <= 830)
+            paint()
+            assert len(ui.tabs) == 2 and ui.address.get_allocated_width() >= 115
+            assert all(t.view is None for t in ui.tabs) and ui.context is None
+            if failures:
+                raise failures[0]
+            print('Offline GTK controls only. WebKit sandbox, engine and networking NOT TESTED.')
+            return
         assert not ui.star_button.get_sensitive()
         capture(folder / 'new-tab.png')
         wait(lambda: ui.context is not None and first.view is not None)
@@ -81,11 +133,11 @@ def check(folder):
         first.home_field.set_text('sqlite3')
         first.home_field.emit('activate')
         wait(lambda: first.internal and not first.view.is_loading()
-             and first.view.get_title() == 'YNX Search · 本机文档', 15)
+             and first.view.get_title() == 'YNX Search · 本机文档', 60)
         assert not ui.star_button.get_sensitive()
         assert ui.temporary_engine is None and ui.search.default() == 'bing'
         assert 'library/sqlite3.html' in ui.search.resolve('sqlite3', 'local')[1]
-        capture(folder / 'local-results.png')
+        capture(folder / 'local-results.png', results=True)
         second = ui.new_tab()
         assert second and ui.current() is second
         window.resize(810, 540)

@@ -1,5 +1,6 @@
 """Same-boot public cache file/lifecycle contracts. No Tor, services or network."""
 from contextlib import ExitStack
+import hashlib
 import importlib.util
 import io
 import os
@@ -112,8 +113,13 @@ class CacheFileTests(unittest.TestCase):
             self.save()
             self.assertEqual(self.bound().load(), self.docs)
             raw = self.file.read_bytes()
+            # The binding, binary digest and lengths may themselves contain '@'.
+            # Authenticate the entire frame and scan its document section.
+            documents = b''.join(self.docs)
+            payload = tor.PUBLIC_SIZES.pack(*map(len, self.docs)) + documents
+            self.assertEqual(raw, tor.PUBLIC_BOOT_MAGIC + BINDING + hashlib.sha256(payload).digest() + payload)
             for private in (b'private-', b'Guard', b'@', b'unconfirmed'):
-                self.assertNotIn(private, raw)
+                self.assertNotIn(private, documents)
             self.assertEqual(stat.S_IMODE(self.file.stat().st_mode), 0o600)
             self.assertEqual(self.file.stat().st_nlink, 1)
             self.assertTrue(self.bound().load())

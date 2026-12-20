@@ -1,5 +1,6 @@
 """Healthy public-directory checkpoint only; no Tor process, network or user data."""
 from contextlib import ExitStack
+import hashlib
 import importlib.util
 from pathlib import Path
 import time
@@ -52,8 +53,11 @@ class PublicCheckpointTests(unittest.TestCase):
         seed = session.root / tor.PUBLIC_NAME
         self.assertTrue(seed.is_file(), 'a previously authenticated healthy snapshot must survive later Tor loss')
         raw = seed.read_bytes()
+        documents = b''.join(docs)
+        payload = tor.PUBLIC_SIZES.pack(*map(len, docs)) + documents
+        self.assertEqual(raw, tor.PUBLIC_MAGIC + hashlib.sha256(payload).digest() + payload)
         for private in (b'NEVER-KEEP', b'@', b'GUARD', b'CIRCUIT', b'COOKIE'):
-            self.assertNotIn(private, raw)
+            self.assertNotIn(private, documents)
         self.assertFalse(session.directory.exists())
         self.assertEqual(untouched.read_text(), 'retain')
         self.assertEqual(events[-1], ('blocked', {'reason': 'tor_exited', 'exitCode': 1}))

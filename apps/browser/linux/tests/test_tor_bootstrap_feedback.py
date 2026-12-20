@@ -82,6 +82,52 @@ class BootstrapFeedback(unittest.TestCase):
 
 
 class SessionFeedback(unittest.TestCase):
+    def test_directory_query_does_not_resend_partial_responses(self):
+        session = tor.Session(Path('/run/ynx-tor'), 420)
+        session.bootstrap = tor.Bootstrap(cases.PID)
+        session.bootstrap.observe(cases.observation(50, "loading_descriptors", "0"), 321)
+        wire = cases.MemoryControl(b"250-process/pid=", TimeoutError(), b"123\r\n250 OK\r\n")
+        with patch.object(session, 'check') as check, patch.object(tor, 'kernel_listener', return_value=321):
+            fields = session.query_status(tor.Control(wire), time.monotonic()+30, time.monotonic()+2)
+            check.assert_called_once()
+        self.assertEqual(fields, {'process/pid': '123'})
+        self.assertEqual(wire.requests, [tor.QUERY + b'\r\n'])
+        self.assertFalse(session.bootstrap.ready)
+
+    def test_directory_poll_budget_stops_at_bootstrap_cutoff_and_never_renews_a_lease(self):
+        session = tor.Session(Path('/run/ynx-tor'), 420)
+        session.bootstrap = tor.Bootstrap(cases.PID)
+        control = Mock()
+        with patch.object(tor.time, 'monotonic', return_value=10):
+            session.query_status(control, 100, 12)
+            control.command.assert_called_with(tor.QUERY, 12)
+            session.bootstrap.observe(cases.observation(50, "loading_descriptors", "0"), 321)
+            session.query_status(control, 100, 12)
+            self.assertEqual(control.command.call_args.args[1], 18)
+            session.query_status(control, 13, 12)
+            self.assertEqual(control.command.call_args.args[1], 13)
+            session.via_nym = True
+            session.query_status(control, 100, 12)
+            control.command.assert_called_with(tor.QUERY, 12)
+            session.via_nym = False
+            session.bootstrap.observe(cases.observation(), 321)
+            self.assertTrue(session.bootstrap.ready)
+            session.bootstrap.phase = 'descriptors'
+            session.query_status(control, 100, 12)
+            control.command.assert_called_with(tor.QUERY, 12)
+
+    def test_directory_control_read_stops_on_cancel_or_listener_replacement(self):
+        for cancelled in (True, False):
+            session = tor.Session(Path('/run/ynx-tor'), 420)
+            session.bootstrap = tor.Bootstrap(cases.PID)
+            session.bootstrap.observe(cases.observation(50, "loading_descriptors", "0"), 321)
+            wire = cases.MemoryControl(TimeoutError(), b"250 OK\r\n")
+            with patch.object(tor, 'kernel_listener', return_value=322), \
+                    patch.object(session, 'check', side_effect=tor.Cancelled if cancelled else None), \
+                    self.assertRaises(tor.Cancelled if cancelled else tor.Blocked):
+                session.query_status(tor.Control(wire), time.monotonic()+30, time.monotonic()+2)
+            self.assertEqual(wire.requests, [tor.QUERY + b'\r\n'])
+
     def fixture(self, timeline):
         session, child, launch, listener, control, events, untouched = cases.LifecycleTests.fixture(self)
         clock = [0.0]
@@ -185,6 +231,18 @@ class BrokerFeedbackPath(unittest.IsolatedAsyncioTestCase):
 
 
 class FeedbackContract(unittest.TestCase):
+    def test_known_control_errors_keep_the_exact_stage_without_exposing_backend_text(self):
+        controller = route.Controller.__new__(route.Controller)
+        controller._connected = controller._requested_stop = False
+        for mode in ('tor', 'chain', 'nym'):
+            controller.mode = mode
+            for code in ('control_directory_timeout', 'control_auth_timeout', 'control_closed',
+                         'control_identity_timeout', 'control_enable_timeout', 'control_timeout'):
+                controller.message = {'state': 'blocked', 'reason': code}
+                self.assertEqual(controller._stage(), '连接控制已中断' if mode == 'nym' else route.REASON[code])
+            controller.message = {'state': 'blocked', 'reason': 'control_private-key-data'}
+            self.assertNotIn('private', controller._stage())
+
     def test_bounded_hint_and_user_text_never_confer_a_route(self):
         good = {"phase_seconds": 40, "severity": "warn", "problem": "timeout", "recommendation": "warn", "count": 10}
         self.assertEqual(route.tor_bootstrap_hint(good), good)

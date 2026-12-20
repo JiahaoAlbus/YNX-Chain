@@ -57,3 +57,14 @@ Gtk.main_quit when Gtk.main_level()>0.
 Save chooser defaults to the current user's owned, actually writable ~/Downloads
 (created0700). A user-selected different path is retained; existing files are not
 overwritten. The GTK smoke checks an explicitly owned temporary Downloads folder.
+
+New-tab and visual regressions
+On an isolated Debian guest with GTK 3 and WebKit2GTK 4.1, use a fresh output
+directory and a private display. Never run these in a user's desktop session.
+YNX_TEMPORARY_DISPLAY=1 xvfb-run -a -s "-screen 0 1320x906x24 -nolisten tcp" dbus-run-session -- /usr/bin/python3 -B ui/tests/gtk_layout.py /tmp/new-layout-output
+xvfb-run -a dbus-run-session -- /usr/bin/python3 -B ui/tests/gtk_smoke.py
+The first captures the normal controls and real bundled index with a temporary
+controller. The second checks window lifecycle and WebKit contexts separately.
+The Ubuntu hosted job has no permission for the WebKit sandbox's uid mapping
+(run 50561207624). It runs only the unavailable-route controls check and must
+never be counted as WebKit, Tor, Nym or installation evidence.

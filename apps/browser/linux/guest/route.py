@@ -66,6 +66,12 @@ REASON = {
     "control_identity_timeout": "未能及时确认本机 Tor 进程，已停止连接。请重试。",
     "control_enable_timeout": "未能确认 Tor 已启用网络，已停止连接。请重试。",
     "control_timeout": "本机 Tor 控制连接超时，浏览请求已停止。请重新连接。",
+    "control_directory_timeout": "Tor 处理目录时未及时回应，尚未开放浏览。请重新连接。",
+    "control_closed": "Tor 的本地控制连接已断开，请重新连接。",
+    "control_identity": "无法确认本机 Tor 进程身份，已停止连接。",
+    "control_protocol": "Tor 状态响应无效，已停止连接。",
+    "control_rejected": "Tor 拒绝了本地控制请求，已停止连接。",
+    "control_limit": "Tor 返回的状态数据超出限制，已停止连接。",
     "gateway": "无法连接到网关",
     "directory": "无法获取可用网关",
     "directory_transport": "与 Nym 节点目录的连接中断，请稍后重试",
@@ -530,7 +536,7 @@ class Controller:
             if type(boundary) in (float, int) and now < boundary <= now + 300:
                 return f"Nym 约 {max(1, math.ceil(boundary - now))} 秒后换期，目录更新后请重试"
         if isinstance(reason, str) and reason.startswith("control_") and reason != "control_lost":
-            return REASON["tor_control"] if self.mode in ("tor", "chain") else "连接控制已中断"
+            return REASON.get(reason, REASON["tor_control"]) if self.mode in ("tor", "chain") else "连接控制已中断"
         return REASON.get(reason, "连接中断，请重试")
 
     def launch(self, mode):

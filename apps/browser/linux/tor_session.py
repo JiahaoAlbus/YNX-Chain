@@ -58,10 +58,12 @@ POLL_SECONDS = 0.5
 BOOTSTRAP_REPORT_SECONDS = 5.0
 HEARTBEAT_SECONDS = 2.0
 CONTROL_SECONDS = 2.0
-# A cold tor can publish the control socket before serving requests (notably
-# while reading its directory cache). Only AUTH may wait for this, with the
-# network still disabled. Never relax a live control or watchdog deadline.
+# The socket can appear before Tor serves AUTH. The network is still disabled.
 COLD_AUTH_SECONDS = 8.0
+# While loading signed network data on an emulated CPU Tor may briefly stop
+# servicing GETINFO. This budget applies only before the first circuit, with
+# the browser blocked. It never extends a live lease or the bootstrap deadline.
+DIRECTORY_POLL_SECONDS = 8.0
 MAX_CONTROL_BYTES = 16384
 PUBLIC_CHECKPOINT_INTERVAL = 300.0
 PUBLIC_CHECKPOINT_BUDGET = 1.0
@@ -969,7 +971,7 @@ class Control:
     def __init__(self, sock: socket.socket):
         self.sock = sock
 
-    def command(self, request: bytes, deadline: float, *, wait_check=None) -> dict[str, str]:
+    def command(self, request: bytes, deadline: float, wait_check=None) -> dict[str, str]:
         if any(ch in request for ch in (b"\r", b"\n", b"\0")):
             raise Blocked("control_protocol")
 
@@ -1258,6 +1260,27 @@ class Session:
         end = time.monotonic() + CONTROL_SECONDS
         return end if self.bootstrap.ready else min(end, until)
 
+    def query_status(self, control: Control, until: float, deadline: float) -> dict[str, str]:
+        boot = self.bootstrap
+        if (self.via_nym or boot.ready or not boot.inode
+                or boot.phase not in ("consensus", "certificates", "descriptors")):
+            return control.command(QUERY, deadline)
+        # One request only. Cancellation and loss of the parent, Tor process
+        # or authorized listener must still terminate a slow read promptly.
+        def check_wait():
+            self.check(until)
+            if kernel_listener() != boot.inode:
+                raise Blocked("listener_changed")
+
+        bound = min(until, time.monotonic() + DIRECTORY_POLL_SECONDS)
+        try:
+            return control.command(QUERY, bound, check_wait)
+        except Blocked as exc:
+            if str(exc) != "control_timeout":
+                raise
+            self.check(until)
+            raise Blocked("control_directory_timeout") from None
+
     def connect(self, until: float) -> Control:
         path = self.directory / "control"
         while True:
@@ -1352,7 +1375,7 @@ class Session:
                 deadline = self.deadline(until)
                 if self.chain:
                     control.check_chain_config(deadline, active=True)
-                fields = control.command(QUERY, deadline)
+                fields = self.query_status(control, until, deadline)
                 self.check(until)
                 inode = kernel_listener()
                 self.check(until)

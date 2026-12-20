@@ -27,15 +27,18 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 gir1.2-javascriptcoregtk-4.1 fonts-noto-cjk fonts-dejavu-core dbus-x11 xvfb xauth
-      - name: Check the real controls with a temporary profile and the built-in index
+      - name: Exercise the offline controls without launching a renderer
         working-directory: apps/browser/linux
         env:
           YNX_TEMPORARY_DISPLAY: '1'
+          # The hosted runner denied bwrap's uid mapping. Keep that protection
+          # intact. Full WebKit tests run on the dedicated Debian guest.
+          YNX_OFFLINE_CONTROLS: '1'
           GDK_BACKEND: x11
         run: |
           /usr/bin/python3 -B -m unittest discover -s ui/tests -p 'test_*.py'
           xvfb-run -a -s "-screen 0 1320x906x24 -nolisten tcp" dbus-run-session -- /usr/bin/python3 -B ui/tests/gtk_layout.py "$RUNNER_TEMP/screens"
-          xvfb-run -a -s "-screen 0 1320x906x24 -nolisten tcp" dbus-run-session -- /usr/bin/python3 -B ui/tests/gtk_smoke.py
+          echo "WebKit NOT RUN on hosted Ubuntu. Check the Debian guest report." >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve only isolated GTK screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -44,6 +47,4 @@ jobs:
           retention-days: 2
           if-no-files-found: warn
           path: |
-            ${{ runner.temp }}/screens/new-tab.png
-            ${{ runner.temp }}/screens/local-results.png
-            ${{ runner.temp }}/screens/two-tabs.png
+            ${{ runner.temp }}/screens/offline-controls.png

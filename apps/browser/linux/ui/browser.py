@@ -609,7 +609,27 @@ class Browser:
             self._focus_address()
         if self.store and self.store.error:
             self._notice(self.store.error)
-        GLib.idle_add(self._start_web)
+        # An idle callback can run while GTK is waiting for its very first
+        # frame. On a cold disk, WebKit startup then hides even the address bar.
+        # A user submit can still create the Standard context immediately.
+        self._first_paint = None
+        clock = self.window.get_frame_clock()
+        if clock is None:
+            GLib.idle_add(self._start_web)
+        else:
+            self._first_paint = (clock, clock.connect('after-paint', self._after_first_paint))
+            self.window.queue_draw()
+
+    def _cancel_paint_wait(self):
+        pending, self._first_paint = getattr(self, '_first_paint', None), None
+        if pending is not None:
+            clock, signal = pending
+            clock.disconnect(signal)
+
+    def _after_first_paint(self, clock):
+        self._cancel_paint_wait()
+        if not self.destroying:
+            self.GLib.idle_add(self._start_web)
 
     def _start_web(self):
         if not self.destroying:
@@ -739,7 +759,7 @@ class Browser:
         self.engine.set_image(self._chrome_image('chevron-down', 13, 'muted'))
         self.engine.set_image_position(G.PositionType.RIGHT)
         self.engine.set_always_show_image(True)
-        self.engine.get_child().set_tooltip_text('选择搜索引擎，不会切换浏览模式')
+        self.engine.set_tooltip_text('选择搜索引擎，不会切换浏览模式')
         address_shell.pack_end(self.engine, False, False, 0)
         self.mode = G.ComboBoxText()
         self.mode.get_style_context().add_class('mode-combo')
@@ -1264,8 +1284,8 @@ class Browser:
         if tab.home_field is not None:
             tab.home_field.set_sensitive(editable)
             if getattr(tab, 'home_engine', None) is not None:
-                tab.home_engine.set_label(engine)
-                tab.home_field.set_placeholder_text('搜索或输入网址')
+                if tab.home_engine.get_label() != engine:
+                    tab.home_engine.set_label(engine)
         if getattr(self, 'star_button', None) is not None:
             self.star_button.set_sensitive(tab.committed and not tab.home and not tab.failed and web_address(tab.url))
             saved = tab.committed and not tab.home and any(
@@ -3080,6 +3100,7 @@ class Browser:
                 if answer != self.Gtk.ResponseType.ACCEPT:
                     return True
         self.destroying = True
+        self._cancel_paint_wait()
         if self.timer:
             self.GLib.source_remove(self.timer)
         for dialog in list(self.dialogs):
