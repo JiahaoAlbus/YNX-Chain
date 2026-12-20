@@ -41,30 +41,19 @@ PAINT_BOOLEAN_SCRIPT = """(function(){try{return JSON.stringify({
 # Some documents expose Paint Timing but delay or omit FCP. In our isolated
 # world, also allow a parsed, visible layout across two animation frames to
 # reveal the live WebView. This is not a paint, response, or readiness receipt.
-PRIOR_DISPLAY_SCRIPT = """(function(){
- const report=""" + PAINT_BOOLEAN_SCRIPT + """;
- try {
-   const info=JSON.parse(report);
-   if(info.painted || !info.available || typeof requestAnimationFrame!=='function')return report;
-   const doc=document, key='__ynxPreviewFramesV1';
-   const visible=()=>document===doc && !doc.hidden && doc.readyState!=='loading' &&
-     doc.body && doc.body.offsetWidth>0 && doc.body.offsetHeight>0;
-   if(!visible()){delete doc[key];return report;}
-   if(doc[key]===true)return 'layout-ready';
-   if(!doc[key]){
-     const pending={};
-     doc[key]=pending;
-     const advance=(last)=>{
-       if(doc[key]!==pending)return;
-       if(!visible())delete doc[key];
-       else if(last)doc[key]=true;
-       else requestAnimationFrame(()=>advance(true));
-     };
-     requestAnimationFrame(()=>advance(false));
-   }
- }catch(_){}
- return report;
-})()"""
+# WebKit may drop the isolated global across evaluate_javascript calls. Keep
+# both frames in a single Promise, with no state on the document or window.
+PRIOR_DISPLAY_SCRIPT = """const report=""" + PAINT_BOOLEAN_SCRIPT + """;
+ const info=JSON.parse(report);
+ if(info.painted || !info.available || typeof requestAnimationFrame!=='function')return report;
+ const doc=document;
+ const visible=()=>document===doc && !doc.hidden && doc.readyState!=='loading' &&
+   doc.body && doc.body.offsetWidth>0 && doc.body.offsetHeight>0;
+ if(!visible())return report;
+ return new Promise(resolve=>requestAnimationFrame(()=>{
+   if(!visible()){resolve(report);return;}
+   requestAnimationFrame(()=>resolve(visible()?'layout-ready':report));
+ }));"""
 SHORTCUTS = (
     ('Ctrl+L', '地址栏 / Address'), ('Ctrl+T', '新标签 / New tab'),
     ('Ctrl+W', '关闭标签 / Close tab'), ('Ctrl+Shift+T', '重开标签 / Reopen tab'),
@@ -2184,7 +2173,7 @@ class Browser:
         prior.polling = True
         def completed(sender, result, *_):
             try:
-                value = sender.evaluate_javascript_finish(result)
+                value = sender.call_async_javascript_function_finish(result)
                 if tab.prior is not prior or prior.revision != revision:
                     return
                 prior.polling = False
@@ -2202,8 +2191,8 @@ class Browser:
                 if prior.revision == revision:
                     self._release_prior(tab, prior)
         try:
-            prior.view.evaluate_javascript(PRIOR_DISPLAY_SCRIPT, -1, PAINT_WORLD,
-                                           'ynx-local-presentation', None, completed, None)
+            prior.view.call_async_javascript_function(
+                PRIOR_DISPLAY_SCRIPT, -1, None, PAINT_WORLD, 'ynx-local-presentation', None, completed, None)
         except Exception:
             self._release_prior(tab, prior)
 

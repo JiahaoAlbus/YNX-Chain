@@ -240,15 +240,15 @@ class ControlTests(unittest.TestCase):
         prior = ui.PreviousPage(view, 'example.org', surface=object(), cover=Mock(), banner=Mock(), committed=True)
         tab.prior = prior
         browser._read_prior_paint(tab, prior)
-        stale = view.evaluate_javascript.call_args.args[-2]
+        stale = view.call_async_javascript_function.call_args.args[-2]
         browser._begin_prior(tab, view)
         self.assertFalse(prior.committed)
-        view.evaluate_javascript_finish.return_value.to_string.return_value = '{"available":true,"painted":true}'
+        view.call_async_javascript_function_finish.return_value.to_string.return_value = '{"available":true,"painted":true}'
         stale(view, object())
         self.assertIs(tab.prior, prior)
         prior.committed = True
         browser._read_prior_paint(tab, prior)
-        current = view.evaluate_javascript.call_args.args[-2]
+        current = view.call_async_javascript_function.call_args.args[-2]
         current(view, object())
         self.assertIsNone(tab.prior)
         self.assertIsNone(prior.surface)
@@ -270,22 +270,25 @@ class ControlTests(unittest.TestCase):
               performance:{getEntriesByType:()=>entries},
               PerformanceObserver:{supportedEntryTypes:['paint']}
             });
-            const check = () => vm.runInContext(process.argv[1], world);
+            const run = () => vm.runInContext('(function(){'+process.argv[1]+'})()', world);
             const frame = () => frames.shift()();
-            const wait = () => assert.deepEqual(JSON.parse(check()), {available:true,painted:false});
-            world.document.readyState='loading';wait();
-            world.document.readyState='interactive';world.document.body.offsetHeight=0;wait();
-            assert.equal(frames.length,0);
-            world.document=doc();wait();wait();assert.equal(frames.length,1);
-            frame();wait();world.document.hidden=true;frame();wait();
-            assert.equal(frames.length,0);
-            world.document.hidden=false;wait();frame();
-            world.document=doc();frame();wait(); // old document cannot release this one
-            frame();wait();frame();
-            assert.equal(check(),'layout-ready');
-            world.document=doc();entries.push({name:'first-contentful-paint'});
-            assert.deepEqual(JSON.parse(check()),{available:true,painted:true});
-            assert.equal(frames.length,0);
+            const wait = async x => assert.deepEqual(JSON.parse(await x), {available:true,painted:false});
+            (async () => {
+                world.document.readyState='loading';await wait(run());
+                world.document.readyState='interactive';world.document.body.offsetHeight=0;await wait(run());
+                assert.equal(frames.length,0);
+                world.document=doc();
+                const a=run();assert.equal(frames.length,1);
+                frame();world.document.hidden=true;frame();await wait(a);
+                assert.equal(frames.length,0);
+                world.document.hidden=false;
+                const b=run();frame();world.document=doc();frame();await wait(b);
+                const c=run();frame();assert.equal(frames.length,1);frame();
+                assert.equal(await c,'layout-ready');
+                entries.push({name:'first-contentful-paint'});
+                assert.deepEqual(JSON.parse(run()),{available:true,painted:true});
+                assert.equal(frames.length,0);
+            })().catch(e=>{console.error(e);process.exitCode=1;});
         """, ui.PRIOR_DISPLAY_SCRIPT], timeout=8, check=True)
 
     def test_preview_layout_releases_cover_only_for_current_document(self):
@@ -299,16 +302,16 @@ class ControlTests(unittest.TestCase):
         prior = ui.PreviousPage(view, 'source.example', surface=object(), cover=Mock(), committed=True)
         tab.prior = prior
         browser._read_prior_paint(tab, prior)
-        self.assertEqual(view.evaluate_javascript.call_args.args[:3],
-                         (ui.PRIOR_DISPLAY_SCRIPT, -1, ui.PAINT_WORLD))
-        old = view.evaluate_javascript.call_args.args[-2]
+        self.assertEqual(view.call_async_javascript_function.call_args.args[:4],
+                         (ui.PRIOR_DISPLAY_SCRIPT, -1, None, ui.PAINT_WORLD))
+        old = view.call_async_javascript_function.call_args.args[-2]
         browser._begin_prior(tab, view)
-        view.evaluate_javascript_finish.return_value.to_string.return_value = 'layout-ready'
+        view.call_async_javascript_function_finish.return_value.to_string.return_value = 'layout-ready'
         old(view, object())
         self.assertIs(tab.prior, prior)
         prior.committed = True
         browser._read_prior_paint(tab, prior)
-        view.evaluate_javascript.call_args.args[-2](view, object())
+        view.call_async_javascript_function.call_args.args[-2](view, object())
         self.assertIsNone(tab.prior)
         view.set_sensitive.assert_called_once_with(True)
         self.assertEqual(tab.pending_url, 'https://example.org/slow')
@@ -332,7 +335,7 @@ class ControlTests(unittest.TestCase):
         cancel.cancel.assert_called_once()
         banner.destroy.assert_called_once()
         cover.destroy.assert_called_once()
-        view.evaluate_javascript.assert_not_called()
+        view.call_async_javascript_function.assert_not_called()
 
     def test_deferred_tab_scroll_ignores_closed_replaced_detached_or_retired_tab(self):
         browser = self.browser()
