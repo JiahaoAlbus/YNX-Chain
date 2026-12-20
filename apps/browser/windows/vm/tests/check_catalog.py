@@ -33,7 +33,7 @@ installed = load("qa6_installed_checks", HERE / "tests/installed.py")
 class CatalogSourceChecks(unittest.TestCase):
     def test_exact_four_version_bindings(self):
         self.assertEqual(kit.SUPPORTED_GUESTS, EXPECTED)
-        code = (HERE / "GuestRelease.cs").read_text()
+        code = (HERE / "GuestRelease.cs").read_text(encoding="utf-8")
         self.assertIn('(\"81.21\", \"81.21.1.1\")', code)
         self.assertIn('items.Count == 4', code)
         self.assertIn('items[3].Release == \"81.21.1.1\"', code)
@@ -68,12 +68,12 @@ class CatalogSourceChecks(unittest.TestCase):
     def test_native_and_python_still_require_same_real_catalog_pin(self):
         raw = (HERE / 'supply.json').read_bytes().replace(b'\r\n', b'\n')
         digest = re.search(r'const string CatalogDigest = "([0-9a-f]{64})";',
-                           (HERE / 'GuestRelease.cs').read_text()).group(1)
+                           (HERE / 'GuestRelease.cs').read_text(encoding="utf-8")).group(1)
         self.assertEqual(kit.SUPPLY_SHA, digest)
         self.assertEqual(hashlib.sha256(raw).hexdigest(), digest)
 
     def test_compact_rule_is_version_bound(self):
-        code = (HERE / 'DesktopProbe.cs').read_text()
+        code = (HERE / 'DesktopProbe.cs').read_text(encoding="utf-8")
         self.assertIn('"81.20" or "81.21" => true', code)
         self.assertIn('"81.19" => false', code)
         self.assertIn('No reviewed layout for this guest.', code)
@@ -91,7 +91,7 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertEqual(project.findtext('./PropertyGroup/Version'), kit.VERSION)
         self.assertEqual(kit.MACHINE, {'win-x64': 0x8664, 'win-arm64': 0xAA64})
         for path in [*HERE.glob('*.py'), *(HERE / 'tests').glob('*.py')]:
-            ast.parse(path.read_text(), filename=str(path))
+            ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
 
 def main():
