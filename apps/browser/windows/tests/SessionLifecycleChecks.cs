@@ -865,7 +865,8 @@ static class Checks
             Assert(w.TestCount == saved.Length && w.TestSelected == 0 && w.TestViewCount == 1 &&
                 TestHost.ControllerCalls == 1 && TestHost.NavigatedUrls.SequenceEqual(saved.Take(1)),
                 "launch allocated or loaded an unselected saved tab");
-            Assert(w.TestTitle(20) == "已保存 · " + saved[20], "unloaded title not distinguished");
+            Assert(w.TestTitle(20) == MainWindow.TestDeferredTitle(saved[20]),
+                "UIA deferred option does not match the real saved-tab title");
             await w.TestRestore();
             Assert(w.TestCount == saved.Length && TestHost.NavigatedUrls.Count == 1, "a repeated Loaded event reopened saved tabs");
             await w.TestSelect(20);

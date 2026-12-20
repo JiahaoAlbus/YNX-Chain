@@ -19,6 +19,7 @@ sealed class Rejected(string code) : Exception(code) { }
 sealed partial class Probe
 {
     const string Version = "0.4.3-windows-qa7";
+    const string ProbeRevision = "qa7-restored-picker-1";
     const string MainTitle = "YNX Browser · Windows QA 7 · WebView2";
     const string SetupTitle = "YNX Browser · Windows QA 7";
     internal const string Iana = "https://www.iana.org/domains/reserved";
@@ -119,7 +120,7 @@ sealed partial class Probe
 
     void Write(string state, string reason = "")
     {
-        var data = new { schema = 1, version = Version, architecture = rid, state, reason, active,
+        var data = new { schema = 1, version = Version, probeRevision = ProbeRevision, architecture = rid, state, reason, active,
             elapsedMs = watch.ElapsedMilliseconds, timeoutSeconds = limit, stages = results, metrics };
         string tmp = Path.Combine(output, "result.new");
         File.WriteAllText(tmp, JsonSerializer.Serialize(data, new JsonSerializerOptions { WriteIndented = true }));
@@ -162,6 +163,18 @@ sealed partial class Probe
             Write("RUNNING");
         }
         return status == "PASSED";
+    }
+
+    void NotTested(string name, string reason)
+    {
+        lock (gate)
+        {
+            if (expired) return;
+            failed = true; // an unmet prerequisite can never make the run pass
+            results[name] = new { status = "NOT_TESTED", reason, durationMs = 0L };
+            Console.WriteLine(name + " NOT_TESTED " + reason);
+            Write("RUNNING");
+        }
     }
 
     void Wait(Func<bool> probe, string failure, int milliseconds = 30000, int pollMs = 160)

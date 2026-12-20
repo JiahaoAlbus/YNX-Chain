@@ -699,6 +699,8 @@ sealed partial class Probe
         Require(origin.Healthy && origin.ExactRequests == 1, "UnexpectedInitialSecondaryRequests");
     }
 
+    static string DeferredTabTitle(string title) => "已保存 · " + title;
+
     void SelectSecondary(TimingOrigin origin, bool requireDownload)
     {
         Require(ExactIana(Address()) && Label("Identity") == "Standard · www.iana.org", "WrongForegroundAfterRestart");
@@ -712,7 +714,7 @@ sealed partial class Probe
         {
             A? item = null;
             Wait(() => (item = Descendants(combo, ControlType.ListItem)
-                .SingleOrDefault(x => x.Current.ProcessId == app!.Id && Name(x) == "Saved · " + origin.Title)) != null,
+                .SingleOrDefault(x => x.Current.ProcessId == app!.Id && Name(x) == DeferredTabTitle(origin.Title))) != null,
                  "DeferredTabOptionMissing", 4000);
             Root();
             var action = Pattern<SelectionItemPattern>(item!, SelectionItemPattern.Pattern);
@@ -773,12 +775,21 @@ sealed partial class Probe
             {
                 bool restored = Step("restoredIanaDocument", 38, () => WaitForIana("restored"));
                 bool records = Step("restoredRecords", 6, () => VerifyRecords(true, downloadOk, secondary));
+                bool secondaryRetired = secondary == null;
                 if (secondary != null && restored && records)
-                    Step("deferredTabActivation", 26, () => SelectSecondary(secondary, downloadOk));
+                    secondaryRetired = Step("deferredTabActivation", 26, () => SelectSecondary(secondary, downloadOk));
                 if (Env("YNX_WINDOWS_QA_EDGE_COMPARE") == "1" && restored && records)
                 {
-                    Step("edgePairedIana", 105, CompareEdge);
-                    Step("postComparisonRecords", 6, () => VerifyRecords(true, downloadOk));
+                    if (secondaryRetired)
+                    {
+                        Step("edgePairedIana", 105, CompareEdge);
+                        Step("postComparisonRecords", 6, () => VerifyRecords(true, downloadOk));
+                    }
+                    else
+                    {
+                        NotTested("edgePairedIana", "DeferredTabActivationDidNotComplete");
+                        NotTested("postComparisonRecords", "DeferredTabActivationDidNotComplete");
+                    }
                 }
                 Step("exitAfterRestart", 13, Close);
             }

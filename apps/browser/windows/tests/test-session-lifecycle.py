@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -18,6 +19,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', type=Path, required=True)
 parser.add_argument('--dotnet', default='dotnet')
 parser.add_argument('--source', type=Path, default=HERE.parent / 'YNXBrowser.Windows/MainWindow.xaml.cs')
+parser.add_argument('--ui-flow-source', type=Path, default=HERE / 'native-ui/Flows.cs')
 args = parser.parse_args()
 out = args.output.resolve()
 out.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -25,6 +27,19 @@ project = out / 'project'
 project.mkdir()
 raw = args.source.read_bytes()
 source = raw.decode()
+ui_flow_raw = args.ui_flow_source.read_bytes()
+ui_flow = ui_flow_raw.decode()
+# Compile the actual UIA option formatter alongside the production tab title.
+# The retained QA7 preimage has the same expression inline in SelectSecondary.
+formatter = re.search(r'static string DeferredTabTitle\(string title\)\s*=>\s*("(?:\\.|[^"\\])*")\s*\+\s*title;', ui_flow)
+if formatter:
+    deferred_literal = formatter[1]
+else:
+    matches = re.findall(r'Name\(x\)\s*==\s*("(?:\\.|[^"\\])*")\s*\+\s*origin\.Title', ui_flow)
+    if len(matches) != 1:
+        raise ValueError('Expected the exact deferred-tab UIA formatter')
+    deferred_literal = matches[0]
+(out / 'Flows.original.cs').write_bytes(ui_flow_raw)
 assert source.count('async void ClearData(') == 1
 adapted = source.replace('async void ClearData(', 'async Task ClearData(', 1)
 address_is_async = 'async void AddressKey(' in source
@@ -68,6 +83,7 @@ public partial class MainWindow {
  public Task TestSelect(int index){TestShow(index);return TestHost.Track(all[index].Startup);}
  public int TestViewCount=>all.FindAll(x=>x.CreatedView!=null).Count;
  public string TestTitle(int index)=>tabTitles[index];
+ public static string TestDeferredTitle(string title)=>DEFERRED_LITERAL + title;
  public Task TestCloseTab()=>TestHost.Track(CloseActive());
  public void TestStop()=>Stop(this,new RoutedEventArgs());
  public Task TestSubmit()=>TestHost.Track(SubmitAddress());
@@ -89,7 +105,7 @@ public partial class MainWindow {
   ADDRESS_CALL
  }
 }
-'''.replace('ADDRESS_CALL', address_call))
+'''.replace('ADDRESS_CALL', address_call).replace('DEFERRED_LITERAL', deferred_literal))
 ui_accessors = """namespace YNXBrowser.Windows;
 public partial class MainWindow {
  public bool TestHasHome => true;
@@ -159,6 +175,8 @@ if code == 0:
             observed = json.loads(line)
 result = {'status': 'PASS' if code == 0 and observed and observed['status'] == 'PASS' else 'FAIL',
           'sourceSHA256': hashlib.sha256(raw).hexdigest(), 'source': str(args.source),
+          'uiFlowSource': str(args.ui_flow_source), 'uiFlowSHA256': hashlib.sha256(ui_flow_raw).hexdigest(),
+          'uiFlowUnchanged': args.ui_flow_source.read_bytes() == ui_flow_raw,
           'sourceUnchanged': args.source.read_bytes() == raw, 'observations': observed, 'processes': processes,
           'engine': 'EXPLICIT_WEBVIEW2_AND_WPF_DOUBLES', 'fileIO': 'REAL_ISOLATED_BCL_FILES',
           'windowsRuntime': 'NOT_TESTED', 'eventSignatureAdaptations': ['ClearData async void to Task'] +
