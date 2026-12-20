@@ -2,6 +2,8 @@
 import importlib.util
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import types
@@ -251,6 +253,70 @@ class ControlTests(unittest.TestCase):
         self.assertIsNone(tab.prior)
         self.assertIsNone(prior.surface)
         view.set_sensitive.assert_called_once_with(True)
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node for the isolated presentation script')
+    def test_preview_needs_visible_layout_across_two_frames_without_fcp(self):
+        # Run exactly the UI script against a local frame queue. No page data,
+        # WebKit, network, or real route is involved in this test.
+        subprocess.run(['node', '-e', """
+            const assert = require('node:assert/strict');
+            const vm = require('node:vm');
+            const frames = [];
+            const entries = [];
+            const doc = () => ({hidden:false, readyState:'interactive',
+                                body:{offsetWidth:500, offsetHeight:100}});
+            const world = vm.createContext({
+              document:doc(), requestAnimationFrame:fn=>frames.push(fn),
+              performance:{getEntriesByType:()=>entries},
+              PerformanceObserver:{supportedEntryTypes:['paint']}
+            });
+            const check = () => vm.runInContext(process.argv[1], world);
+            const frame = () => frames.shift()();
+            const wait = () => assert.deepEqual(JSON.parse(check()), {available:true,painted:false});
+            world.document.readyState='loading';wait();
+            world.document.readyState='interactive';world.document.body.offsetHeight=0;wait();
+            assert.equal(frames.length,0);
+            world.document=doc();wait();wait();assert.equal(frames.length,1);
+            frame();wait();world.document.hidden=true;frame();wait();
+            assert.equal(frames.length,0);
+            world.document.hidden=false;wait();frame();
+            world.document=doc();frame();wait(); // old document cannot release this one
+            frame();wait();frame();
+            assert.equal(check(),'layout-ready');
+            world.document=doc();entries.push({name:'first-contentful-paint'});
+            assert.deepEqual(JSON.parse(check()),{available:true,painted:true});
+            assert.equal(frames.length,0);
+        """, ui.PRIOR_DISPLAY_SCRIPT], timeout=8, check=True)
+
+    def test_preview_layout_releases_cover_only_for_current_document(self):
+        from unittest.mock import Mock
+        browser = self.browser()
+        browser._ready = lambda: True
+        view = Mock()
+        tab = ui.Tab(None, Widget(), Widget(), view=view, committed=True, home=False,
+                     pending_url='https://example.org/slow')
+        browser.tabs = [tab]
+        prior = ui.PreviousPage(view, 'source.example', surface=object(), cover=Mock(), committed=True)
+        tab.prior = prior
+        browser._read_prior_paint(tab, prior)
+        self.assertEqual(view.evaluate_javascript.call_args.args[:3],
+                         (ui.PRIOR_DISPLAY_SCRIPT, -1, ui.PAINT_WORLD))
+        old = view.evaluate_javascript.call_args.args[-2]
+        browser._begin_prior(tab, view)
+        view.evaluate_javascript_finish.return_value.to_string.return_value = 'layout-ready'
+        old(view, object())
+        self.assertIs(tab.prior, prior)
+        prior.committed = True
+        browser._read_prior_paint(tab, prior)
+        view.evaluate_javascript.call_args.args[-2](view, object())
+        self.assertIsNone(tab.prior)
+        view.set_sensitive.assert_called_once_with(True)
+        self.assertEqual(tab.pending_url, 'https://example.org/slow')
+        self.assertEqual(tab.response_status, 0)
+        view.load_uri.assert_not_called()
+        view.stop_loading.assert_not_called()
+        with self.assertRaises(ValueError):
+            ui.paint_boolean_result('layout-ready')
 
     def test_previous_page_torn_down_on_loss_before_paint(self):
         from unittest.mock import Mock

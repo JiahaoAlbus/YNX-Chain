@@ -37,6 +37,34 @@ PAINT_BOOLEAN_SCRIPT = """(function(){try{return JSON.stringify({
    Array.prototype.indexOf.call(PerformanceObserver.supportedEntryTypes||[],'paint')>=0,
  painted:performance.getEntriesByType('paint').some(function(e){return e.name==='first-contentful-paint';})
 });}catch(_){return JSON.stringify({available:false,painted:false});}})()"""
+# Only for retiring a static screenshot after an in-place COMMITTED event.
+# Some documents expose Paint Timing but delay or omit FCP. In our isolated
+# world, also allow a parsed, visible layout across two animation frames to
+# reveal the live WebView. This is not a paint, response, or readiness receipt.
+PRIOR_DISPLAY_SCRIPT = """(function(){
+ const report=""" + PAINT_BOOLEAN_SCRIPT + """;
+ try {
+   const info=JSON.parse(report);
+   if(info.painted || !info.available || typeof requestAnimationFrame!=='function')return report;
+   const doc=document, key='__ynxPreviewFramesV1';
+   const visible=()=>document===doc && !doc.hidden && doc.readyState!=='loading' &&
+     doc.body && doc.body.offsetWidth>0 && doc.body.offsetHeight>0;
+   if(!visible()){delete doc[key];return report;}
+   if(doc[key]===true)return 'layout-ready';
+   if(!doc[key]){
+     const pending={};
+     doc[key]=pending;
+     const advance=(last)=>{
+       if(doc[key]!==pending)return;
+       if(!visible())delete doc[key];
+       else if(last)doc[key]=true;
+       else requestAnimationFrame(()=>advance(true));
+     };
+     requestAnimationFrame(()=>advance(false));
+   }
+ }catch(_){}
+ return report;
+})()"""
 SHORTCUTS = (
     ('Ctrl+L', '地址栏 / Address'), ('Ctrl+T', '新标签 / New tab'),
     ('Ctrl+W', '关闭标签 / Close tab'), ('Ctrl+Shift+T', '重开标签 / Reopen tab'),
@@ -2163,14 +2191,18 @@ class Browser:
                 if sender is not prior.view or not self._prior_current(tab, prior):
                     self._release_prior(tab, prior)
                     return
-                info = paint_boolean_result(value.to_string())
+                raw = value.to_string()
+                if raw == 'layout-ready':
+                    self._release_prior(tab, prior)
+                    return
+                info = paint_boolean_result(raw)
                 if info['painted'] or not info['available']:
                     self._release_prior(tab, prior)
             except Exception:
                 if prior.revision == revision:
                     self._release_prior(tab, prior)
         try:
-            prior.view.evaluate_javascript(PAINT_BOOLEAN_SCRIPT, -1, PAINT_WORLD,
+            prior.view.evaluate_javascript(PRIOR_DISPLAY_SCRIPT, -1, PAINT_WORLD,
                                            'ynx-local-presentation', None, completed, None)
         except Exception:
             self._release_prior(tab, prior)
