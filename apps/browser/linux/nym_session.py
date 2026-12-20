@@ -1105,7 +1105,24 @@ def lock_runtime(root):
         os.close(fd)
         raise
 
-def emit(state, pid, progress, reason='', phase='', directory=None, port=PORT, terminal=None, freshness=None):
+class RuntimeLease:
+    """Informational countdown for one existing policy; never a renewal token."""
+    def __init__(self, monotonic_deadline, wall_deadline, limiter):
+        self.monotonic_deadline = monotonic_deadline
+        self.wall_deadline = wall_deadline
+        self.limiter = limiter
+        self.remaining = MAX_SESSION_SECONDS
+
+    def notice(self):
+        # Match the original two expiry checks. A wall-clock rollback or repeated
+        # frame cannot make the already announced lifetime increase.
+        remaining = min(self.monotonic_deadline - time.monotonic(),
+                        self.wall_deadline - time.time(), self.remaining)
+        self.remaining = max(0, math.floor(remaining))
+        return dict(remainingSeconds=self.remaining, limiter=self.limiter, renewable=False)
+
+
+def emit(state, pid, progress, reason='', phase='', directory=None, port=PORT, terminal=None, freshness=None, lease=None):
     require_port(port)
     value = dict(state=state, pid=pid, progress=progress, reason=reason)
     if phase:
@@ -1116,6 +1133,16 @@ def emit(state, pid, progress, reason='', phase='', directory=None, port=PORT, t
         value['terminal'] = terminal
     if freshness is not None:
         value['freshness'] = freshness
+    if lease is not None:
+        if (state not in ('ready', 'heartbeat') or type(lease) is not dict
+                or set(lease) != {'remainingSeconds', 'limiter', 'renewable'}
+                or type(lease['remainingSeconds']) is not int
+                or not 0 <= lease['remainingSeconds'] <= MAX_SESSION_SECONDS
+                or type(lease['limiter']) is not str
+                or lease['limiter'] not in ('directory_epoch', 'session_duration')
+                or lease['renewable'] is not False):
+            raise Blocked('runtime_lease_metadata')
+        value['lease'] = lease
     if state in ['ready', 'heartbeat']:
         value.update(host=HOST, port=port, remoteDNS=True)
     raw = encoded(value) + b'\n'
@@ -1344,15 +1371,19 @@ class Session:
         self.ready = False
         self.refreshes = 0
         self.last_heartbeat = 0.0
+        self.runtime_lease = None
         self.last_resource = 0.0
         self.owner = select.poll()
         self.owner.register(1, select.POLLHUP | select.POLLERR | select.POLLNVAL)
         self.environment = None
     def notify(self, state, reason='', phase=''):
-        emit(state, self.child.process.pid if self.child else None, 100 if state == 'ready' else 0, reason, phase,
+        lease = (self.runtime_lease.notice() if self.ready and state in ('ready', 'heartbeat')
+                 and self.runtime_lease is not None else None)
+        emit(state, self.child.process.pid if self.child else None, 100 if state in ('ready', 'heartbeat') else 0, reason, phase,
              self.last_directory if state == 'blocked' else None, self.port,
              self.terminal_result if state == 'blocked' else None,
-             self.last_freshness if state == 'blocked' else None)
+             self.last_freshness if state == 'blocked' else None,
+             **({'lease': lease} if lease is not None else {}))
     def check(self, deadline, *, timeout_reason=None, directory_wall_end=None):
         if self.cancelled.is_set():
             raise Cancelled
@@ -1818,6 +1849,8 @@ class Session:
         self.prepare_runtime_view()
         self.check(until)
         prefix, policy_end, wall_end = self.policy()
+        self.runtime_lease = RuntimeLease(policy_end, wall_end,
+            'directory_epoch' if wall_end == self.selection.expires else 'session_duration')
         startup = Startup(self.selection, self.complete['addressSHA256'], self.port)
         args = ['run', '--ynx-runtime-contract', 'ynx-protected-numeric-v2', '--id', self.profile_id,
             '--provider', self.selection.requester, '--host', HOST, '--port', str(self.port),
@@ -1873,7 +1906,7 @@ class Session:
                     if child.process.poll() is not None or kernel_listener(child, self.port) != listener:
                         raise Blocked('listener_changed')
                     self.last_heartbeat = time.monotonic()
-                    emit('heartbeat', child.process.pid, 100, 'process_listener_live', port=self.port)
+                    self.notify('heartbeat', 'process_listener_live')
             self.cancelled.wait(.1)
     def cleanup(self):
         clean = False

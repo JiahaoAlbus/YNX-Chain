@@ -29,7 +29,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from typing import NamedTuple
 
@@ -68,6 +67,7 @@ MAX_CONTROL_BYTES = 16384
 PUBLIC_CHECKPOINT_INTERVAL = 300.0
 PUBLIC_CHECKPOINT_BUDGET = 1.0
 PUBLIC_CHECKPOINT_RETRY = 10.0
+PUBLIC_IO_BLOCK = 256 << 10
 
 
 class Blocked(Exception):
@@ -76,6 +76,28 @@ class Blocked(Exception):
 
 class Cancelled(Exception):
     pass
+
+
+class StopRequest:
+    """The supervisor is single-threaded, including its Python signal handlers.
+
+    Event.set() would acquire the same non-reentrant condition that Event.wait()
+    can already hold when SIGTERM arrives. A signal only latches this flag.
+    Ordinary sleeps are bounded by POLL_SECONDS, control reads check separately.
+    """
+
+    def __init__(self):
+        self.requested = False
+
+    def set(self):
+        self.requested = True
+
+    def is_set(self):
+        return self.requested
+
+    def wait(self, seconds):
+        if seconds > 0 and not self.requested:
+            time.sleep(seconds)
 
 
 class BridgeSelection(NamedTuple):
@@ -529,7 +551,11 @@ def open_boot_public(binding: bytes | None):
             os.close(fd)
 
 
-def read_public(parent: int, name: str, limit: int) -> tuple[bytes, os.stat_result]:
+def _unlimited():
+    pass
+
+
+def read_public(parent: int, name: str, limit: int, *, check=_unlimited) -> tuple[bytes, os.stat_result]:
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
     with os.fdopen(fd, "rb") as stream:
         meta = os.fstat(fd)
@@ -537,19 +563,80 @@ def read_public(parent: int, name: str, limit: int) -> tuple[bytes, os.stat_resu
                 or stat.S_IMODE(meta.st_mode) != 0o600 or meta.st_nlink != 1
                 or meta.st_size > limit):
             raise ValueError
-        raw = stream.read(meta.st_size + 1)
-        if len(raw) != meta.st_size or os.fstat(fd).st_ctime_ns != meta.st_ctime_ns:
+        blocks = []
+        left = meta.st_size
+        while left:
+            check()
+            data = stream.read(min(PUBLIC_IO_BLOCK, left))
+            if not data:
+                raise ValueError
+            blocks.append(data)
+            left -= len(data)
+        check()
+        if stream.read(1) or os.fstat(fd).st_ctime_ns != meta.st_ctime_ns:
             raise ValueError
-        return raw, meta
+        return b"".join(blocks), meta
 
 
-def public_documents(consensus: bytes, certs: bytes, *stores: bytes) -> tuple[bytes, bytes, bytes]:
+class _SnapshotExpired(Exception):
+    """An optional snapshot ran out of time. Never treat it as invalid data."""
+
+
+# A newline prefix lets the regex engine seek to line starts. Each expression
+# spans at most 128 bytes including lookahead, with no partial end-of-slice $
+# matches. The first line has already been checked separately in each format.
+_TIMES = re.compile(rb"\nvalid-after (.{19})\nfresh-until (.{19})\nvalid-until (.{19})(?=\n)")
+_SIGNER = re.compile(rb"\ndirectory-signature sha256 ([A-F0-9]{40}) [A-F0-9]{40}(?=\n)")
+_EXPECTED = re.compile(rb"\nm ([A-Za-z0-9+/]{43})(?=\n)")
+_MARKER = re.compile(rb"\n(?:onion-key(?=\n)|@)")
+
+
+def _matches(pattern, blob, check):
+    window = 65536
+    for start in range(0, len(blob), window):
+        check()
+        end = start + window
+        for index, match in enumerate(pattern.finditer(blob, start, end + 128)):
+            if match.start() >= end:
+                break
+            if index % 16 == 0:
+                check()
+            yield match
+
+
+def _bodies(blob, check):
+    start = 0 if blob.startswith(b"onion-key\n") else None
+    for match in _matches(_MARKER, blob, check):
+        boundary = match.start() + 1
+        if start is not None:
+            yield blob[start:boundary]
+        start = boundary if blob[boundary] != ord("@") else None
+    if start is not None:
+        yield blob[start:]
+
+
+def _public_hash(raw, check):
+    check()
+    if len(raw) <= PUBLIC_IO_BLOCK:
+        return hashlib.sha256(raw).digest()
+    hasher = hashlib.sha256()
+    view = memoryview(raw)
+    for offset in range(0, len(raw), PUBLIC_IO_BLOCK):
+        check()
+        hasher.update(view[offset:offset + PUBLIC_IO_BLOCK])
+    check()
+    return hasher.digest()
+
+
+def public_documents(consensus: bytes, certs: bytes, *stores: bytes,
+                     check=_unlimited) -> tuple[bytes, bytes, bytes]:
     """Select only public material. Tor remains the signature verifier."""
+    check()
     if (not consensus.startswith(b"network-status-version 3 microdesc\nvote-status consensus\n")
             or not consensus.endswith(b"-----END SIGNATURE-----\n")
             or b"\n@" in consensus or b"\0" in consensus or b"PRIVATE KEY" in consensus):
         raise ValueError
-    times = re.search(rb"(?m)^valid-after (.{19})\nfresh-until (.{19})\nvalid-until (.{19})$", consensus)
+    times = next(_matches(_TIMES, consensus, check), None)
     if not times:
         raise ValueError
     start, fresh, end = (datetime.strptime(t.decode("ascii"), "%Y-%m-%d %H:%M:%S")
@@ -560,12 +647,13 @@ def public_documents(consensus: bytes, certs: bytes, *stores: bytes) -> tuple[by
 
     # Include only public v3 key certificates of the authorities that signed
     # this consensus. Tor rechecks keys, validity, signatures and quorum.
-    signers = set(re.findall(rb"(?m)^directory-signature sha256 ([A-F0-9]{40}) [A-F0-9]{40}$", consensus))
+    signers = {match[1] for match in _matches(_SIGNER, consensus, check)}
     approved = set()
     tail = b"-----END SIGNATURE-----\n"
     if not certs.endswith(tail):
         raise ValueError
     for cert in certs.split(tail)[:-1]:
+        check()
         fingerprint = re.search(rb"(?m)^fingerprint ([A-F0-9]{40})$", cert)
         if (fingerprint and fingerprint[1] in signers
                 and cert.startswith(b"dir-key-certificate-version 3\n")
@@ -577,18 +665,15 @@ def public_documents(consensus: bytes, certs: bytes, *stores: bytes) -> tuple[by
     # Tor hashes the exact body starting at onion-key up to the next
     # annotation or descriptor. Drop all annotations, stale entries, partial
     # journal writes, duplicates and acquisition order.
-    expected = set(re.findall(rb"(?m)^m ([A-Za-z0-9+/]{43})$", consensus))
+    expected = {match[1] for match in _matches(_EXPECTED, consensus, check)}
     found = {}
     for blob in stores:
-        offset = None
-        for marker in re.finditer(rb"(?m)^onion-key\n|^@|\Z", blob):
-            if offset is not None:
-                body = blob[offset:marker.start()]
-                digest = base64.b64encode(hashlib.sha256(body).digest()).rstrip(b"=")
-                if (digest in expected and body.endswith(b"\n") and b"\0" not in body
-                        and b"PRIVATE KEY" not in body):
-                    found[digest] = body
-            offset = marker.start() if marker[0] == b"onion-key\n" else None
+        for body in _bodies(blob, check):
+            digest = base64.b64encode(_public_hash(body, check)).rstrip(b"=")
+            if (digest in expected and body.endswith(b"\n") and b"\0" not in body
+                    and b"PRIVATE KEY" not in body):
+                found[digest] = body
+    check()
     if not found or not approved:
         raise ValueError
     return consensus, b"".join(sorted(approved)), b"".join(found[key] for key in sorted(found))
@@ -616,17 +701,19 @@ class PublicDirectory:
         return (self.previous is not None and os.path.samestat(meta, self.previous)
                 and meta.st_ctime_ns == self.previous.st_ctime_ns)
 
-    def load(self) -> tuple[bytes, bytes, bytes] | None:
+    def load(self, *, check=_unlimited) -> tuple[bytes, bytes, bytes] | None:
+        check()
         if self.binding is not None and boot_public_binding() != self.binding:
             return None
         try:
             limit = PUBLIC_MAX + len(self.magic) - len(PUBLIC_MAGIC)
-            raw, meta = read_public(self.lock, PUBLIC_NAME, limit)
+            raw, meta = read_public(self.lock, PUBLIC_NAME, limit, check=check)
         except FileNotFoundError:
             self.writable = True
             return None
         except (OSError, ValueError):
             return None
+        check()
         if not raw.startswith(self.magic):
             return None  # Never remove an unrecognized object.
         self.previous = meta
@@ -635,7 +722,7 @@ class PublicDirectory:
             offset = len(self.magic) + 32
             payload = raw[offset:]
             if (len(payload) < PUBLIC_SIZES.size
-                    or raw[len(self.magic):offset] != hashlib.sha256(payload).digest()):
+                    or raw[len(self.magic):offset] != _public_hash(payload, check)):
                 raise ValueError
             sizes = PUBLIC_SIZES.unpack_from(payload)
             if (len(payload) != PUBLIC_SIZES.size + sum(sizes)
@@ -646,10 +733,11 @@ class PublicDirectory:
             for n in sizes:
                 docs.append(payload[pos:pos + n])
                 pos += n
-            if tuple(docs) != public_documents(*docs):
+            if tuple(docs) != public_documents(*docs, check=check):
                 raise ValueError
             return tuple(docs)
         except (ValueError, OverflowError, OSError):
+            check()
             try:
                 if self.unchanged():
                     os.unlink(PUBLIC_NAME, dir_fd=self.lock)
@@ -684,7 +772,7 @@ class PublicDirectory:
             # An empty private cache remains available for normal bootstrap.
             pass
 
-    def checkpoint(self, directory: Path, deadline: float) -> bool:
+    def checkpoint(self, directory: Path, deadline: float, *, cancelled=None) -> bool:
         """Refresh only public tmpfs seed; never reuse stale publication ownership.
 
         A fresh cursor revalidates any existing leaf before optional replacement.
@@ -694,13 +782,25 @@ class PublicDirectory:
         """
         if not self.writable or time.monotonic() >= deadline:
             return False
-        current = PublicDirectory(self.root, self.lock, binding=self.binding)
-        current.load()
-        if time.monotonic() >= deadline:
-            return False
-        return current.refresh(directory, deadline)
 
-    def refresh(self, directory: Path, deadline: float) -> bool:
+        def check():
+            if cancelled is not None and cancelled.is_set():
+                raise Cancelled
+            if time.monotonic() >= deadline:
+                raise _SnapshotExpired
+
+        # A marker at the beginning/end of a whole scan is insufficient on
+        # emulated CPUs. Apply one budget to the old seed and live data, and
+        # never unlink a good seed just because its validation was interrupted.
+        try:
+            current = PublicDirectory(self.root, self.lock, binding=self.binding)
+            current.load(check=check)
+            check()
+            return current.refresh(directory, deadline, check=check)
+        except _SnapshotExpired:
+            return False
+
+    def refresh(self, directory: Path, deadline: float, *, check=_unlimited) -> bool:
         if (not self.writable or time.monotonic() >= deadline
                 or (self.binding is not None and boot_public_binding() != self.binding)):
             return False
@@ -713,8 +813,9 @@ class PublicDirectory:
                 inputs = []
                 names = PUBLIC_FILES + (MICRODESCS + ".new",)
                 for name, limit in zip(names, PUBLIC_LIMITS + (PUBLIC_LIMITS[2],)):
+                    check()
                     try:
-                        raw, _ = read_public(parent, name, limit)
+                        raw, _ = read_public(parent, name, limit, check=check)
                     except FileNotFoundError:
                         raw = b""
                     inputs.append(raw)
@@ -722,7 +823,7 @@ class PublicDirectory:
                 os.close(parent)
             if len(inputs[2]) + len(inputs[3]) > PUBLIC_LIMITS[2] or time.monotonic() >= deadline:
                 return False
-            docs = public_documents(*inputs)
+            docs = public_documents(*inputs, check=check)
             if time.monotonic() >= deadline:
                 return False
             payload = PUBLIC_SIZES.pack(*map(len, docs)) + b"".join(docs)
@@ -732,10 +833,13 @@ class PublicDirectory:
                 name = Path(stage) / "seed"
                 with name.open("xb") as stream:
                     os.fchmod(stream.fileno(), 0o600)
-                    stream.write(self.magic + hashlib.sha256(payload).digest())
-                    stream.write(payload)
+                    stream.write(self.magic + _public_hash(payload, check))
+                    for offset in range(0, len(payload), PUBLIC_IO_BLOCK):
+                        check()
+                        stream.write(memoryview(payload)[offset:offset + PUBLIC_IO_BLOCK])
                 if (time.monotonic() < deadline
                         and (self.binding is None or boot_public_binding() == self.binding)):
+                    check()
                     if self.previous is None:
                         # Atomic create without replacing an unexpected leaf.
                         os.link(name, PUBLIC_NAME, dst_dir_fd=self.lock)
@@ -968,12 +1072,16 @@ def check_peer(sock: socket.socket, pid: int) -> None:
 class Control:
     """Strict request/response subset, with no event subscriptions or data blocks."""
 
-    def __init__(self, sock: socket.socket):
+    def __init__(self, sock: socket.socket, *, wait_check=None):
         self.sock = sock
+        self.wait_check = wait_check
 
     def command(self, request: bytes, deadline: float, wait_check=None) -> dict[str, str]:
         if any(ch in request for ch in (b"\r", b"\n", b"\0")):
             raise Blocked("control_protocol")
+
+        if wait_check is None:
+            wait_check = self.wait_check
 
         def remaining():
             left = deadline - time.monotonic()
@@ -992,7 +1100,7 @@ class Control:
                 except TimeoutError:
                     if wait_check is None:
                         raise
-                    # Poll the parent/session during cold startup. Keep the
+                    # Poll the parent/session even after startup. Keep the
                     # partially received frame. Never resend the command.
                     wait_check()
                     continue
@@ -1019,6 +1127,8 @@ class Control:
             if not line.startswith("250-") or not eq or not key or key in result:
                 raise Blocked("control_protocol")
             result[key] = value
+        # A successful final recv can return after a scheduling stall.
+        remaining()
         return result
 
     def check_chain_config(self, deadline: float, *, active: bool) -> None:
@@ -1026,22 +1136,30 @@ class Control:
         # Do not request the Bridge value. All compared settings are public.
         expected = (f"250-Socks5Proxy={CHAIN_UPSTREAM}\r\n250-UseBridges={int(active)}\r\n"
                     f"250 DisableNetwork={int(not active)}\r\n").encode("ascii")
-        def limit():
+        def limit(*, reading=False):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise Blocked("control_timeout")
-            self.sock.settimeout(remaining)
+            self.sock.settimeout(min(0.20, remaining) if reading and self.wait_check else remaining)
         try:
             limit()
             self.sock.sendall(b"GETCONF Socks5Proxy UseBridges DisableNetwork\r\n")
             while expected:
-                limit()
-                part = self.sock.recv(256)
+                limit(reading=True)
+                try:
+                    part = self.sock.recv(256)
+                except TimeoutError:
+                    if self.wait_check is None:
+                        raise
+                    self.wait_check()
+                    continue
                 if not part:
                     raise Blocked("control_closed")
                 if not expected.startswith(part):
                     raise Blocked("chain_config")
                 expected = expected[len(part):]
+            if time.monotonic() >= deadline:
+                raise Blocked("control_timeout")
         except TimeoutError:
             raise Blocked("control_timeout") from None
         except OSError:
@@ -1222,7 +1340,7 @@ class Session:
         self.chain = None
         self.reuse_public_directory = reuse_public_directory
         self.public = None
-        self.cancelled = threading.Event()
+        self.cancelled = StopRequest()
         self.parent_pid = os.getppid()
         self.child = None
         self.bootstrap = None
@@ -1305,7 +1423,7 @@ class Session:
         try:
             self.check(until)
             check_peer(sock, self.child.pid)
-            control = Control(sock)
+            control = Control(sock, wait_check=lambda: self.check(until))
             def before_enable():
                 if self.chain:
                     self.chain.check()
@@ -1412,7 +1530,8 @@ class Session:
                     self.check(until)
                     saved = False
                     if self.child.returncode is None and self.child.poll() is None:
-                        saved = self.public.checkpoint(self.directory, time.monotonic() + PUBLIC_CHECKPOINT_BUDGET)
+                        bound = min(next_heartbeat, time.monotonic() + PUBLIC_CHECKPOINT_BUDGET)
+                        saved = self.public.checkpoint(self.directory, bound, cancelled=self.cancelled)
                     self.check(until)
                     # Tor may not have finished writing its public cache at the
                     # first ready observation. Retry only this local snapshot,

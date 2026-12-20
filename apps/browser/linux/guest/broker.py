@@ -166,6 +166,21 @@ def rollover_boundary(remaining, now):
     return None
 
 
+def nym_lease_hint(msg, before=None):
+    """Only a UI hint. No input here establishes or extends a network lease."""
+    value = msg.get("lease")
+    if (not isinstance(value, dict) or set(value) != {"remainingSeconds", "limiter", "renewable"}
+            or value["renewable"] is not False
+            or value["limiter"] not in ("directory_epoch", "session_duration")):
+        return None
+    remaining = value["remainingSeconds"]
+    if type(remaining) is not int or not 0 <= remaining <= 3600:
+        return None
+    if before and (remaining > before[0] or value["limiter"] != before[1]):
+        return None
+    return remaining, value["limiter"]
+
+
 def watchdog_reason(boot_gap, monotonic_gap):
     # CLOCK_BOOTTIME includes guest suspend. MONOTONIC excludes it. A paused
     # host VM, a busy event loop and delayed scheduling can all stall both
@@ -224,6 +239,8 @@ class Broker:
         self.supervisor_reported = asyncio.Event()
         self.supervisor_stopping = False
         self.last_transport = 0.0
+        self.nym_lease = None
+        self.first_stop = None
         # A dead SDK process says nothing about the final SURB store flush.
         # Retain that store. In this attachment a new runtime can use another
         # one only after reaping, and only on a fresh, explicit user gesture.
@@ -275,6 +292,13 @@ class Broker:
             # Count only requests accepted by this window relay. The backend
             # HTTPS health check goes directly to its own socket and is excluded.
             packet["accepted"] = self.relay.total - self.session_base
+            if self.mode == "nym" and self.nym_lease:
+                remaining, limiter = self.nym_lease
+                if remaining <= 60:
+                    packet["expiring"] = limiter
+        if self.reason == "cleanup_unknown" and self.first_stop in (
+                "transport_unresponsive", "host_link_lost", "network_changed", "policy_expired"):
+            packet["first_stop"] = self.first_stop
         if self.mode == "nym":
             if self.state == "blocked" and self.reply_ticket is not None and not self.unsafe:
                 packet["new_reply"] = self.reply_ticket
@@ -309,6 +333,7 @@ class Broker:
         if not self.end.is_set():
             self.end.set()
             self.reason = reason
+            self.first_stop = reason
             self.state = "stopping"
             self.relay.stop()
             if self.coupling:
@@ -347,6 +372,8 @@ class Broker:
         self.tor_bootstrap = None
         self.directory_hint = self.rollover_at = None
         self.last_transport = 0.0
+        self.nym_lease = None
+        self.first_stop = None
         self.host_detail = None
         self.host_key = host_link.snapshot() if self.watch_host else None
         self.last_link = 0.0
@@ -384,6 +411,32 @@ class Broker:
             self.stop("control_lost")
             self.closing.set()
 
+    def failed_heartbeat(self, category, now):
+        # Revoke the relay synchronously, then record bounded diagnostic fields.
+        self.stop("transport_unresponsive")
+        log("heartbeat_gap", mode=self.mode, fault=category,
+            age_ms=max(0, round(1000 * (now - self.last_transport))))
+
+    def accept_heartbeat(self, msg):
+        if (self.state not in ("ready", "checking") or type(msg.get("pid")) is not int
+                or (self.transport == "tor" and
+                    (type(msg.get("progress")) is not int or msg["progress"] != 100))):
+            self.failed_heartbeat("format", uptime())
+            return False
+        if msg["pid"] != self.child or not self.identity():
+            self.failed_heartbeat("owner", uptime())
+            return False
+        now = uptime()
+        if not 0 <= now - self.last_transport < 8.0:
+            self.failed_heartbeat("late", now)
+            return False
+        self.last_transport = now
+        if self.mode == "nym":
+            hint = nym_lease_hint(msg, self.nym_lease)
+            if hint is not None:
+                self.nym_lease = hint
+        return True
+
     async def heartbeat(self):
         try:
             while not self.closing.is_set():
@@ -402,7 +455,7 @@ class Broker:
                           and self.coupling.confirmed.is_set() and not self.coupling.active()):
                         self.stop("uplink_lost")
                     elif self.state in ("checking", "ready") and now - self.last_transport >= 8.0:
-                        self.stop("transport_unresponsive")
+                        self.failed_heartbeat("missing", now)
                     elif self.state in ("checking", "ready") and not self.identity():
                         self.stop("listener_lost")
                     elif self.network is not None and self.network != uplink():
@@ -515,14 +568,8 @@ class Broker:
                             and msg["freshness"]["epoch_delta"] == 0):
                         self.rollover_at = rollover_boundary(remaining, uptime())
                 if state == "heartbeat":
-                    if (self.state not in ("ready", "checking") or type(msg.get("pid")) is not int
-                            or msg["pid"] != self.child or not self.identity()
-                            or (self.transport == "tor" and (type(msg.get("progress")) is not int
-                                                        or msg["progress"] != 100))
-                            or uptime() - self.last_transport >= 8.0):
-                        self.stop("transport_unresponsive")
+                    if not self.accept_heartbeat(msg):
                         return
-                    self.last_transport = uptime()
                     continue
                 if state in ("blocked", "stopped"):
                     if self.transport == "nym" and "terminal" in msg:
@@ -563,6 +610,11 @@ class Broker:
                     self.stop("identity")
                     return
                 self.last_transport = uptime()
+                if self.mode == "nym":
+                    self.nym_lease = nym_lease_hint(msg)
+                    if self.nym_lease:
+                        remaining, limiter = self.nym_lease
+                        log("session_limit", mode=self.mode, remaining=remaining, limiter=limiter)
                 self.mark("checking", progress=100, phase="")
                 self.proof = asyncio.create_task(self.check())
         except (OSError, ValueError, TypeError, OverflowError, KeyError, IndexError,

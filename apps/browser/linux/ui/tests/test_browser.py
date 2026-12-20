@@ -327,6 +327,22 @@ class ControlTests(unittest.TestCase):
             self.assertFalse(stage_dir.exists())
             self.assertFalse(browser.downloads)
 
+    def test_finish_without_publish_explains_failure_and_retires_cancel(self):
+        from unittest.mock import Mock
+
+        for available in (True, False):
+            browser = self.browser()
+            browser._available = lambda: available
+            browser._add_dismiss_download = Mock()
+            row, cancel, label, download = Mock(), Mock(), Mock(), Download()
+            browser.downloads[download] = dict(stage=None, target=None, row=row,
+                label=label, cancel=cancel, cancelled=False, failed=False)
+            browser._download_finished(download)
+            self.assertIn("没有可保存" if available else "连接已中断", label.set_text.call_args.args[0])
+            cancel.destroy.assert_called_once()
+            browser._add_dismiss_download.assert_called_once_with(row, None)
+            self.assertFalse(browser.downloads)
+
     def test_finish_never_replaces_existing_file(self):
         with tempfile.TemporaryDirectory() as directory:
             browser = self.browser()

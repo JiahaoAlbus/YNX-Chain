@@ -78,6 +78,35 @@ class GuestEvents(unittest.TestCase):
         self.assertIsNone(c._control_watch)
         self.assertEqual(c.message.get('reason'),'control_lost')
 
+    def test_expiry_warning_redraws_once_and_cannot_reactivate(self):
+        c = self.ctrl
+        self.send("ready")
+        c.state_changed.reset_mock()
+        for count in (12, 14):
+            self.sender.send(json.dumps(dict(stamp=route.uptime(), state="ready", mode="nym",
+                                             accepted=count, expiring="directory_epoch")).encode())
+            self.drain()
+        c.state_changed.assert_called_once()
+        self.assertIn("即将换期", c.status())
+        self.send("blocked")
+        self.assertFalse(c.ready())
+        self.assertNotIn("即将换期", c.status())
+
+    def test_final_denial_before_hup_preserves_first_stop(self):
+        c = self.ctrl
+        self.send("ready")
+        self.sender.send(json.dumps(dict(stamp=route.uptime(), state="blocked", mode="nym",
+                                         reason="cleanup_unknown", first_stop="transport_unresponsive")).encode())
+        self.sender.close()
+        self.drain()
+        self.assertIsNone(c.channel)
+        self.assertFalse(c.ready())
+        self.assertFalse(c.can_retry())
+        self.assertIn(route.REASON["transport_unresponsive"], c.status())
+        with self.assertRaises(RuntimeError):
+            c.reconnect()
+        self.assertIsNone(c.channel)
+
     def test_switches_without_periodic_timer(self):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.connect(self.path)

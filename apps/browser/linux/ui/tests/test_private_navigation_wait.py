@@ -124,6 +124,27 @@ class TimeoutUITests(unittest.TestCase):
         self.assertFalse(tab.failed)
         self.assertEqual(view.stops, 0)
 
+    def test_long_wait_updates_the_visible_hint_without_replaying_or_closing(self):
+        browser, tab, view, old = self.browser()
+        presentation = ui.PrivatePresentation(message=Widget(), reveal=Widget())
+        tab.opening.presentation = presentation
+        self.tick(browser, tab, 12.8)
+        self.assertIn("12 秒", presentation.message.text)
+        self.assertIn("等待网站响应", presentation.message.text)
+        self.assertFalse(presentation.reveal.visible)
+        # The response can arrive in the same elapsed second.
+        tab.private_wait.response_at = 12.9
+        self.tick(browser, tab, 12.95)
+        self.assertIn("已收到响应", presentation.message.text)
+        self.tick(browser, tab, 26)
+        self.assertIn("26 秒", presentation.message.text)
+        self.assertEqual(tab.private_wait.started, 0)
+        self.assertEqual((view.stops, old.destroyed), (0, 0))
+        presentation.committed = True
+        presentation.message.set_text('committed')
+        self.tick(browser, tab, 27)
+        self.assertEqual(presentation.message.text, 'committed')
+
     def test_consecutive_timeouts_offer_recovery_without_replay_or_disconnection(self):
         browser, tab, view, _ = self.browser()
         browser.response_timeouts = 1

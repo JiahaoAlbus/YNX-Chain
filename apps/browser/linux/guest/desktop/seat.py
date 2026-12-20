@@ -83,7 +83,9 @@ def run():
     row = Gtk.Box(spacing=12)
     row.set_halign(Gtk.Align.CENTER)
     wrap.add(row)
-    note = Gtk.Label(label="Ctrl + Alt + 0 返回此处   ·   " + ("1、2、3、4" if "chain" in MODES else "1、2、3") + " 切换窗口")
+    note = Gtk.Label(label="按住 Ctrl + Alt   ·   0 返回此处   ·   S 普通   ·   T Tor   ·   N Nym")
+    note.set_tooltip_text("也可用 Ctrl + Alt + 1、2、3 切换窗口" +
+                          ("，4 打开组合路线" if "chain" in MODES else ""))
     note.set_name("detail")
 
     def start(mode):

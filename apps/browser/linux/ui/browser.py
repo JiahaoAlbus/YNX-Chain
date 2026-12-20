@@ -227,6 +227,7 @@ class PrivateNavigationWait:
     started: float
     response_at: float | None = None
     warned: bool = False
+    last_notice: tuple[int, bool] | None = None
 
 
 @dataclass(eq=False)
@@ -1387,9 +1388,10 @@ class Browser:
             self.response_timeouts = 0
 
     def _private_wait_message(self, wait):
-        if wait.response_at is None:
-            return '仍在等待网站响应，可按 Esc 取消。Waiting for response.'
-        return '已收到网站响应，正在等待页面显示；可按 Esc 取消。Waiting for page.'
+        seconds = wait.last_notice[0] if getattr(wait, 'last_notice', None) else 0
+        elapsed = f' · {seconds} 秒' if seconds else ''
+        phase = '仍在等待网站响应' if wait.response_at is None else '已收到响应，正在显示页面'
+        return phase + elapsed + ' · 按 Esc 停止'
 
     def _check_private_wait(self, tab, expected, now):
         if tab not in self.tabs or tab.private_wait is not expected:
@@ -1422,9 +1424,18 @@ class Browser:
             self._error(tab, message, retry=tab.pending_method == 'GET')
             return
         if now - expected.started >= PRIVATE_WAIT_NOTICE_SECONDS:
+            notice = (int(now - expected.started), expected.response_at is not None)
+            if getattr(expected, 'last_notice', None) == notice:
+                return
+            expected.last_notice = notice
             expected.warned = True
             if tab.loading_label is not None:
                 tab.loading_label.set_text(self._private_wait_message(expected))
+            # After mounting, 'loading' is hidden. Update the visible overlay
+            # too, without touching the old page, the deadline or the route.
+            presentation = expected.opening.presentation
+            if presentation is not None and not presentation.committed:
+                self._presentation_hint(tab, expected.opening, presentation)
 
     @staticmethod
     def _unparent(widget):
@@ -1479,7 +1490,11 @@ class Browser:
         if presentation.retired:
             return
         host = urlsplit(tab.pending_url or opening.target).hostname or '目标网站'
-        if not presentation.committed:
+        wait = tab.private_wait
+        if (not presentation.committed and wait is not None and wait.warned
+                and wait.opening is opening and wait.view is tab.view):
+            text = self._private_wait_message(wait)
+        elif not presentation.committed:
             text = '正在打开 ' + host + '…'
         elif presentation.finished:
             text = '页面已结束加载，尚未报告内容显示。可手动显示新页。'
@@ -1488,7 +1503,7 @@ class Browser:
         else:
             text = '已收到 ' + host + ' 的页面，正在等待内容显示…'
         if opening.previous is not None:
-            text += '\n上一页暂时保留且不可操作；地址栏是即将抵达的地址。'
+            text += '\n上一页已暂停。地址栏显示新网址。'
         if presentation.message is not None:
             presentation.message.set_text(text)
         if presentation.reveal is not None:
@@ -3003,7 +3018,13 @@ class Browser:
         stage = state['stage']
         item = None
         try:
-            if not state['cancelled'] and not state['failed'] and self._available() and stage and stage.is_file():
+            if not state['cancelled'] and not state['failed']:
+                if not self._available():
+                    state['label'].set_text('连接已中断，未保存文件。请重新连接后再试。')
+                    return
+                if not stage or not stage.is_file() or not state.get('target'):
+                    state['label'].set_text('下载结束时没有可保存的文件，请重试。')
+                    return
                 response = download.get_response()
                 headers = response.get_http_headers() if response else None
                 encoding = (headers.get_one('Content-Encoding') or '') if headers else ''
@@ -3030,6 +3051,9 @@ class Browser:
             state['cancel'].set_sensitive(False)
             row = state.get('row')
             if row is not None:
+                # A later show_all() must not bring back Cancel for a
+                # completed item or keep its WebKit download alive.
+                state['cancel'].destroy()
                 self._add_dismiss_download(row, item)
 
     def _key(self, window, event):

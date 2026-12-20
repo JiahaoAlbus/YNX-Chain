@@ -1823,5 +1823,130 @@ class R26RetirementObservationControls(unittest.TestCase):
             self.assertFalse(write.called)
             self.assertIsNone(child.diagnostics.reason)
 
+
+class RuntimeLeaseControls(unittest.TestCase):
+    """Offline DATA clocks and publisher checks; no route or SDK is started."""
+    temporary = ControllerControls.temporary
+
+    def test_actual_policy_bounds_epoch_and_requested_duration_without_renewal(self):
+        session = nym.Session(self.temporary(), 180, 3600)
+        session.scratch = session.root
+        session.selection = SimpleNamespace(expires=1600, endpoints=[], epoch=1,
+                                            parts=['a' * 64] * 3, entry=ENTRY,
+                                            require_current=mock.Mock())
+        with (mock.patch.object(nym.time, 'time', return_value=1000),
+              mock.patch.object(nym.time, 'monotonic', return_value=100)):
+            _, end, wall = session.policy()
+            self.assertEqual((end, wall), (700, 1600))
+            lease = nym.RuntimeLease(end, wall, 'directory_epoch')
+            self.assertEqual(lease.notice(), dict(remainingSeconds=600, limiter='directory_epoch', renewable=False))
+        session.selection.expires = 9000
+        with (mock.patch.object(nym.time, 'time', return_value=1000),
+              mock.patch.object(nym.time, 'monotonic', return_value=100)):
+            _, end, wall = session.policy()
+            self.assertEqual((end, wall), (3700, 4600))
+            self.assertEqual(nym.RuntimeLease(end, wall, 'session_duration').notice()['remainingSeconds'], 3600)
+
+    def test_dual_clock_countdown_never_increases_or_revives(self):
+        lease = nym.RuntimeLease(700, 1600, 'directory_epoch')
+        with (mock.patch.object(nym.time, 'monotonic', return_value=100),
+              mock.patch.object(nym.time, 'time', return_value=1000)):
+            self.assertEqual(lease.notice()['remainingSeconds'], 600)
+        with (mock.patch.object(nym.time, 'monotonic', return_value=101),
+              mock.patch.object(nym.time, 'time', return_value=1500)):
+            self.assertEqual(lease.notice()['remainingSeconds'], 100)
+        with (mock.patch.object(nym.time, 'monotonic', return_value=102),
+              mock.patch.object(nym.time, 'time', return_value=1100)):
+            self.assertEqual(lease.notice()['remainingSeconds'], 100)
+        with (mock.patch.object(nym.time, 'monotonic', return_value=700),
+              mock.patch.object(nym.time, 'time', return_value=1100)):
+            self.assertEqual(lease.notice()['remainingSeconds'], 0)
+        with (mock.patch.object(nym.time, 'monotonic', return_value=701),
+              mock.patch.object(nym.time, 'time', return_value=1000)):
+            self.assertEqual(lease.notice()['remainingSeconds'], 0)
+
+    def test_ready_and_heartbeat_only_publish_current_lease_and_terminal_does_not(self):
+        session = nym.Session(self.temporary(), 180)
+        session.child = SimpleNamespace(process=SimpleNamespace(pid=12345))
+        session.runtime_lease = nym.RuntimeLease(700, 1600, 'directory_epoch')
+        session.ready = True
+        messages = []
+        def write(fd, raw):
+            messages.append(json.loads(raw))
+            return len(raw)
+        with (mock.patch.object(nym.os, 'write', side_effect=write),
+              mock.patch.object(nym.time, 'monotonic', return_value=640),
+              mock.patch.object(nym.time, 'time', return_value=1540)):
+            session.notify('ready', 'bootstrap_complete')
+            session.notify('heartbeat', 'process_listener_live')
+            session.notify('blocked', 'policy_expired')
+        for value in messages[:2]:
+            self.assertEqual(value['progress'], 100)
+            self.assertEqual(value['pid'], 12345)
+            self.assertEqual(value['lease'], dict(remainingSeconds=60, limiter='directory_epoch', renewable=False))
+            self.assertEqual(set(value), {'state', 'pid', 'progress', 'reason', 'host', 'port', 'remoteDNS', 'lease'})
+        self.assertNotIn('lease', messages[2])
+        session.ready = False
+        with mock.patch.object(nym, 'emit') as emit:
+            session.notify('bootstrapping', 'connecting', 'gateway')
+            self.assertNotIn('lease', emit.call_args.kwargs)
+        self.assertIsNone(nym.Session(self.temporary(), 180).runtime_lease)
+
+    def test_publisher_rejects_unknown_fields_types_and_non_ready_states(self):
+        good = dict(remainingSeconds=60, limiter='directory_epoch', renewable=False)
+        for bad in [dict(good, remainingSeconds=True), dict(good, remainingSeconds=-1),
+                    dict(good, remainingSeconds=3601), dict(good, limiter='renewed'),
+                    dict(good, renewable=True), dict(good, url='DATA'), {}]:
+            with self.subTest(value=bad), mock.patch.object(nym.os, 'write') as write:
+                with self.assertRaisesRegex(nym.Blocked, '^runtime_lease_metadata$'):
+                    nym.emit('heartbeat', 12345, 100, lease=bad)
+                write.assert_not_called()
+        with self.assertRaisesRegex(nym.Blocked, '^runtime_lease_metadata$'):
+            nym.emit('blocked', 12345, 0, lease=good)
+
+    def test_runtime_path_binds_new_lease_to_actual_policy_before_child(self):
+        for wall, limiter in [(1600, 'directory_epoch'), (1500, 'session_duration')]:
+            session = nym.Session(self.temporary(), 180, 3600)
+            session.selection = SimpleNamespace(expires=1600, requester=REQUESTER)
+            session.complete = dict(configSHA256='a' * 64, addressSHA256='b' * 64)
+            session.planned = mock.Mock(return_value=({'profileID': 'DATA-only-profile'}, b'DATA'))
+            for name in ['check', 'prepare_profile', 'ensure_gateway', 'refresh_if_needed', 'prepare_runtime_view', 'notify']:
+                setattr(session, name, mock.Mock())
+            with (mock.patch.object(nym, 'lock_runtime', return_value=None),
+                  mock.patch.object(nym, 'Supply'),
+                  mock.patch.object(nym, 'kernel_listener', return_value=None),
+                  mock.patch.object(nym, 'profile_config', return_value='a' * 64),
+                  mock.patch.object(session, 'policy', return_value=([], 700, wall)),
+                  mock.patch.object(nym, 'Startup'),
+                  mock.patch.object(nym, 'Child', side_effect=nym.Cancelled)):
+                with self.assertRaises(nym.Cancelled):
+                    session.run()
+            with (mock.patch.object(nym.time, 'monotonic', return_value=100),
+              mock.patch.object(nym.time, 'time', return_value=1000)):
+                self.assertEqual(session.runtime_lease.notice()['limiter'], limiter)
+            self.assertFalse(session.ready)
+
+    def test_warning_is_not_permission_and_original_expiry_cancel_first_cause_remain(self):
+        session = nym.Session(self.temporary(), 180)
+        session.ready = True
+        session.owner = SimpleNamespace(poll=lambda _: [])
+        session.runtime_lease = nym.RuntimeLease(700, 1600, 'directory_epoch')
+        with (mock.patch.object(nym.time, 'monotonic', return_value=700),
+              mock.patch.object(nym.time, 'time', return_value=1600)):
+            self.assertEqual(session.runtime_lease.notice()['remainingSeconds'], 0)
+            with self.assertRaisesRegex(nym.Blocked, '^policy_expired$'):
+                session.check(700)
+            session.cancelled.set()
+            with self.assertRaises(nym.Cancelled):
+                session.check(700)
+        session.cancelled.clear()
+        session.run = mock.Mock(side_effect=nym.Blocked('gateway_policy_expired'))
+        session.cleanup = mock.Mock(return_value=False)
+        messages = []
+        with mock.patch.object(nym, 'emit', side_effect=lambda *a, **k: messages.append((a, k))):
+            self.assertEqual(session.supervise(), 2)
+        self.assertTrue(all(a[3] == 'gateway_policy_expired' for a, k in messages))
+        self.assertTrue(all('lease' not in k for a, k in messages))
+
 if __name__ == '__main__':
     unittest.main()

@@ -309,7 +309,13 @@ class Controller:
         self.message = {"state": "blocked", "reason": cause}
 
     def _drop(self, cause):
-        self._block(cause)
+        # The broker may send its final denial immediately before closing
+        # the socket. HUP must not convert unknown cleanup into a retry.
+        if (cause == "control_lost" and self.message.get("state") == "blocked"
+                and self.message.get("reason") == "cleanup_unknown"):
+            self._connected = False
+        else:
+            self._block(cause)
         if self.channel is not None:
             self._unwatch('_control_watch')
             self.channel.close()
@@ -415,15 +421,26 @@ class Controller:
         if self.channel is not channel or self.window is None:
             return False
         gl = self._loop
-        before = (self.message.get('state'), self.message.get('phase'), self._connected)
+        before = self._display_state()
         if condition & (gl.IO_HUP | gl.IO_ERR | gl.IO_NVAL):
+            # SOCK_SEQPACKET can report the last packet and HUP together.
+            # Drain with normal peer/time checks and always revoke before
+            # returning to GTK, including if the very last packet was ready.
+            if condition & gl.IO_IN and not condition & gl.IO_NVAL:
+                self._poll()
             self._drop('control_lost')
         else:
             self._poll()
-        after = (self.message.get('state'), self.message.get('phase'), self._connected)
+        after = self._display_state()
         if before != after and self.state_changed and self._notify_source is None:
             self._notify_source = gl.idle_add(self._notify)
         return self.channel is channel
+
+    def _display_state(self):
+        # A one-minute Nym warning changes while the route remains ready.
+        # Neither the traffic counters nor the per-packet clock need a redraw.
+        return (self._connected, *(self.message.get(key) for key in (
+            "state", "phase", "reason", "expiring", "first_stop")))
 
     def _notify(self):
         self._notify_source = None
@@ -490,6 +507,12 @@ class Controller:
     def _stage(self):
         state = self.message.get("state")
         if self._connected:
+            if self.mode == "nym":
+                hint = self.message.get("expiring")
+                if hint == "directory_epoch":
+                    return "节点目录即将换期。约一分钟内将停止联网和下载，届时请重新连接。"
+                if hint == "session_duration":
+                    return "本次会话将在一分钟内到期，下载会中止。到期后请重新连接。"
             return ("普通网络" if self.mode == "standard" else LABEL[self.mode] + " · 已连接")
         if self._requested_stop and state != "blocked":
             return "正在停止连接…"
@@ -519,6 +542,12 @@ class Controller:
         if state == "checking":
             return LABEL[self.mode] + " · 正在验证 HTTPS 连接"
         reason = self.message.get("reason", "")
+        if reason == "cleanup_unknown":
+            first = self.message.get("first_stop")
+            if first in ("transport_unresponsive", "host_link_lost", "network_changed", "policy_expired"):
+                return REASON[first] + "。上次连接尚未确认退出，请关闭此窗口后重新打开。"
+        if self.mode == "nym" and reason == "policy_expired":
+            return "本次 Nym 会话已到期，联网已停止。请重新连接以核对最新节点目录。"
         if self.mode in ("tor", "chain") and reason in ("bootstrap_timeout", "bridge_bootstrap_timeout"):
             stage = {"descriptors": "获取中继信息", "directory": "获取节点目录",
                      "consensus": "更新网络信息", "certificates": "验证目录签名",
@@ -568,13 +597,15 @@ class Controller:
 
     def reconnect(self, *, new_reply=None):
         self._poll()
+        if self.message.get("reason") == "cleanup_unknown":
+            raise RuntimeError(REASON["cleanup_unknown"])
         if (new_reply != self.new_reply_offer() or new_reply is not None and type(new_reply) is not int
                 or "new_reply" in self.message and new_reply is None):
             raise RuntimeError("连接状态已改变，请核对后重试")
         if self.channel is None:
             self._start()
             return
-        if self.message.get("state") != "blocked" or self.message.get("reason") == "cleanup_unknown":
+        if self.message.get("state") != "blocked":
             return
         try:
             self._had_loss = self._requested_stop = self._connected = False

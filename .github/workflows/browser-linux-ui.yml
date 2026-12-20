@@ -6,6 +6,13 @@ on:
     paths:
       - 'apps/browser/linux/ui/**'
       - 'apps/browser/linux/search/**'
+      - 'apps/browser/linux/guest/**'
+      - 'apps/browser/linux/tests/test_guest_events.py'
+      - 'apps/browser/linux/tests/test_live_route_feedback.py'
+      - 'apps/browser/linux/tests/test_nym_session.py'
+      - 'apps/browser/linux/tests/test_tor*.py'
+      - 'apps/browser/linux/tor_session.py'
+      - 'apps/browser/linux/nym_session.py'
       - '.github/workflows/browser-linux-ui.yml'
   workflow_dispatch:
 
@@ -27,6 +34,13 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 gir1.2-javascriptcoregtk-4.1 fonts-noto-cjk fonts-dejavu-core dbus-x11 xvfb xauth
+      - name: Check route lifetime, shutdown and GLib channel notifications offline
+        working-directory: apps/browser/linux
+        run: |
+          for test in test_guest_events test_live_route_feedback test_tor_checkpoint_watchdog; do
+            /usr/bin/python3 -IB -m unittest discover -s tests -p "$test.py" -v
+          done
+          /usr/bin/python3 -IB -m unittest discover -s tests -p test_nym_session.py -k RuntimeLeaseControls -v
       - name: Exercise the offline controls without launching a renderer
         working-directory: apps/browser/linux
         env:
