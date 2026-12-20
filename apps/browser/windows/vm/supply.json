@@ -1,6 +1,6 @@
 {
   "schema": "ynx-windows-vm-public-inputs-v1",
-  "guest": "81.17",
+  "guest": "81.19",
   "winget": {
     "version": "11.1.0",
     "manifest": "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/s/SoftwareFreedomConservancy/QEMU/11.1.0/SoftwareFreedomConservancy.QEMU.installer.yaml",
@@ -70,5 +70,15 @@
       "name": "qemu-efi-aarch64_2025.02-8+deb13u1_all.deb",
       "sha256": "a00b2411a79c8aeafd95a7c868ac3cd1aab592f1af9fff965f02d81a625276ed"
     }
+  },
+  "offline": {
+    "archive": "YNX-Browser-Linux-Offline-81.19.1.1.tar",
+    "archiveSHA256": "e5c675caa032d602ab5c30058dccd22a0fbc7f71954fbb1b53d46284cbf07f73",
+    "bytes": 794675200,
+    "offlineManifestSHA256": "67bc1d97e85dd40d55c8757cc51cfad5a6742c8e679f0e5b050b218b7eb449cc",
+    "toolReleaseSHA256": "94bd61fdd97a7ff5038d531c947b5fccafd62a7baa6d74d38f3c63d86cf8058a",
+    "imageSHA256": "36334c2e03f6a62e43ce8fd774b0591e1fd90dfa61b25b50c4d9ec2d3d6e3702",
+    "templateSHA256": "8fef20aeef87467e67b710fcbc3476300db4dbca6a7f742962e46b78497b1c9b",
+    "applicationDebSHA256": "e6e8746a1141091129b0c687056519536008ca8d31df818bd732fb0055e5cc4b"
   }
 }

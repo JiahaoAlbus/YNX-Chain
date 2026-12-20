@@ -9,8 +9,16 @@ namespace YNXBrowser.VM;
 internal static class Program
 {
     const string Help = """
-        YNX Browser VM · Windows QA2 · Debian ARM64 81.17
+        YNX Browser VM · Windows QA3 · Debian ARM64 81.19
+        Double-click for interactive install and launch. No automatic downloads.
         self-check
+        qemu-source
+        verify-qemu --installer LOCAL_FILE
+        verify --bundle ORIGINAL_TAR
+        install --bundle ORIGINAL_TAR
+        open --qemu-dir DIR --allow-tcg [--firmware-code FILE --firmware-vars FILE]
+        desktop|probe --bundle ORIGINAL_TAR --output NEW_DIR --qemu-dir DIR --allow-tcg
+            [--firmware-code FILE --firmware-vars FILE]
         verify --record FILE --image QCOW2 --template QCOW2
         probe --output NEW_DIR --allow-tcg --qemu-dir DIR --firmware-code FILE --firmware-vars FILE
             [--record FILE --image QCOW2 --template QCOW2]
@@ -29,14 +37,38 @@ internal static class Program
     static int Main(string[] args)
     {
         if (args is ["--help"]) { Console.WriteLine(Help); return 0; }
+        bool interactive = args.Length == 0 && !Console.IsInputRedirected &&
+                           !Console.IsOutputRedirected && !Console.IsErrorRedirected;
         try
         {
             bool self = args is ["self-check"];
-            var options = self ? null : Options.Parse(args);
+            bool supply = args is ["qemu-source"] or ["verify-qemu", "--installer", _];
+            var options = self || interactive || supply ? null : Options.Parse(args);
             if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041) ||
                 RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64))
                 throw new PlatformNotSupportedException();
             if (self) return SelfCheck();
+            if (supply)
+            {
+                phase = "QEMU installer digest";
+                RuntimeInputs.NativeArchitecture();
+                var reviewed = QemuSupply.Reviewed(RuntimeInformation.OSArchitecture);
+                if (args.Length == 1) reviewed.Describe();
+                else
+                {
+                    using var file = Storage.Input(args[2]);
+                    reviewed.Check(file);
+                    Console.WriteLine(reviewed.Name + " SHA-256 / SHA-512 OK");
+                    Console.WriteLine("仅确认原文件摘要。请继续按 Windows 正常流程审核并安装。");
+                }
+                return 0;
+            }
+            if (interactive)
+            {
+                phase = "interactive setup";
+                options = Setup.Interactive();
+                if (options == null) return 0;
+            }
             return Execute(options!);
         }
         catch (Exception e)
@@ -53,6 +85,11 @@ internal static class Program
                 _ => e.GetType().Name
             };
             Console.Error.WriteLine($"YNX VM stopped during {phase}. {reason}");
+            if (interactive)
+            {
+                Console.WriteLine("请查看上面的原因和 SUPPLY.md。按回车退出。");
+                Console.ReadLine();
+            }
             return phase == "arguments" ? 2 : 1;
         }
     }
@@ -79,14 +116,44 @@ internal static class Program
     [SupportedOSPlatform("windows10.0.19041")]
     static int Execute(Options options)
     {
+        string? diagnostic = null;
+        bool installed = options.Mode == Operation.Open || options.Bundle != null;
+        if (options.Bundle != null)
+        {
+            phase = "offline archive verification";
+            if (options.Mode == Operation.Verify)
+            {
+                using var archive = Storage.Input(options.Bundle);
+                OfflineMedia.Verify(archive);
+                Console.WriteLine("离线包、系统盘和空资料盘已通过核对，未写入磁盘或运行 QEMU。");
+                return 0;
+            }
+            RuntimeInputs.NativeArchitecture();
+            if (options.Mode == Operation.Install)
+            {
+                Setup.Install(options.Bundle);
+                Console.WriteLine("81.19 来宾系统已安装，保留原有资料。双击本程序或使用 open 启动。");
+                return 0;
+            }
+            Guest.Require(options.Mode is Operation.Desktop or Operation.Probe, "Invalid diagnostic mode.");
+            diagnostic = Setup.DiagnosticOutput(options.Output!);
+            options = Setup.Installed(options, Setup.Install(options.Bundle, diagnostic));
+        }
+        else if (options.Mode == Operation.Open)
+        {
+            phase = "installed media";
+            options = Setup.Installed(options);
+        }
         phase = "sealed input verification";
-        using var receipt = options.Record == null ? null : Storage.Input(options.Record);
-        using var image = options.Image == null ? null : Storage.Input(options.Image);
-        using var template = options.Template == null ? null : Storage.Input(options.Template);
+        using var receipt = options.Record == null ? null : Storage.Input(options.Record, installed);
+        using var image = options.Image == null ? null : Storage.Input(options.Image, installed);
+        using var template = options.Template == null ? null : Storage.Input(options.Template, installed);
+        if (installed)
+            Guest.Require(receipt != null && Guest.Hash(receipt) == OfflineMedia.ReleaseHash, "Installed record changed.");
         if (receipt != null && image != null && template != null)
         {
             Guest.Verify(receipt, image, template);
-            Console.WriteLine("Debian ARM64 81.17 系统盘和新资料盘模板的 SHA-256 校验通过。");
+            Console.WriteLine("Debian ARM64 81.19 系统盘和新资料盘模板的 SHA-256 校验通过。");
         }
         else Guest.Require(options.Mode == Operation.Probe, "All sealed inputs are required.");
         if (options.Mode == Operation.Verify) return 0;
@@ -96,8 +163,9 @@ internal static class Program
         Guest.Require(bin.Length > 3 && !bin.Contains(';'), "Select the installed QEMU program directory.");
         using var vm = Storage.Input(Path.Combine(bin, "qemu-system-aarch64.exe"));
         using var img = Storage.Input(Path.Combine(bin, "qemu-img.exe"));
-        using var code = Storage.Input(options.Code!);
-        using var variables = Storage.Input(options.Variables!);
+        var (codePath, varsPath) = options.Code == null ? Setup.Firmware(bin) : (options.Code, options.Variables!);
+        using var code = Storage.Input(codePath);
+        using var variables = Storage.Input(varsPath);
         RuntimeInputs.NativeArchitecture();
         RuntimeInputs.NativeTool(vm, RuntimeInformation.OSArchitecture);
         RuntimeInputs.NativeTool(img, RuntimeInformation.OSArchitecture);
@@ -109,13 +177,7 @@ internal static class Program
         if (options.Mode is Operation.Probe or Operation.Desktop)
         {
             phase = "disconnected TCG and optional sealed input checks";
-            string destination = options.Output!;
-            Guest.Require(Path.IsPathFullyQualified(destination) && !Path.Exists(destination),
-                          "Use a new absolute probe output directory.");
-            var leaf = Path.GetFileName(destination);
-            Guest.Require(leaf.Length is > 0 and <= 96 && leaf.All(c => char.IsAsciiLetterOrDigit(c) ||
-                          c is '-' or '_'), "Use a simple new probe folder name.");
-            string test = Storage.Folder(Path.GetDirectoryName(destination)!, leaf, fresh: true);
+            string test = diagnostic ?? Setup.DiagnosticOutput(options.Output!);
             var minimal = Qemu.EnvironmentFor(bin, Path.GetDirectoryName(Environment.SystemDirectory)!, test);
             var hostVersion = Qemu.Capabilities(vm.Name, img.Name, minimal);
             var tools = new {

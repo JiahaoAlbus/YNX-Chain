@@ -35,6 +35,21 @@ sealed partial class Probe
         return submitted;
     }
 
+    long SubmitHome(string value)
+    {
+        var editor = Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern);
+        Require(!editor.Current.IsReadOnly, "HomeSearchNotEditable");
+        editor.SetValue(value);
+        Wait(() => Address() == value && Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == value,
+            "HomeDraftNotSharedWithAddress", 2500);
+        var button = Field("HomeSearchGo");
+        Require(button.Current.ControlType == ControlType.Button && button.Current.IsEnabled && !button.Current.IsOffscreen,
+            "HomeSubmitUnavailable");
+        long submitted = watch.ElapsedMilliseconds;
+        Pattern<InvokePattern>(button, InvokePattern.Pattern).Invoke();
+        return submitted;
+    }
+
     static bool IsBingHost(Uri u) => u.Scheme == Uri.UriSchemeHttps && u.IsDefaultPort &&
         u.UserInfo.Length == 0 && (u.IdnHost.Equals("bing.com", StringComparison.OrdinalIgnoreCase) ||
         u.IdnHost.EndsWith(".bing.com", StringComparison.OrdinalIgnoreCase));
@@ -340,7 +355,7 @@ sealed partial class Probe
         Require(Selected("Engine") == "Bing", "BingNotSelected");
         long start = watch.ElapsedMilliseconds;
         nextScroll = start + 3500;
-        long submitted = Submit(Query);
+        long submitted = SubmitHome(Query);
         Wait(() => Result() != null, "RenderedBingResultNotFound", 33000);
         Metric("bingSubmitToRenderedMs", watch.ElapsedMilliseconds - submitted);
         Metric("bingRenderedResultMs", watch.ElapsedMilliseconds - start);
@@ -542,7 +557,9 @@ sealed partial class Probe
     void NewBlank()
     {
         Click("NewTab");
-        Wait(() => Label("Identity") == "Standard · New tab" && Address() == "" && Selected("Tabs") == "New tab", "NewTabNotReady", 10000);
+        Wait(() => Label("Identity") == "Standard · New tab" && Address() == "" && Selected("Tabs") == "新标签页", "NewTabNotReady", 10000);
+        Require(!Field("TabStrip").Current.IsOffscreen &&
+            Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == "", "NativeHomeOrTabStripUnavailable");
     }
 
     void Download()
@@ -589,7 +606,7 @@ sealed partial class Probe
         {
             A? item = null;
             Wait(() => (item = Descendants(combo, ControlType.ListItem)
-                .LastOrDefault(x => x.Current.ProcessId == app!.Id && Name(x) == (privacy ? "InPrivate · Private tab" : "New tab"))) != null,
+                .LastOrDefault(x => x.Current.ProcessId == app!.Id && Name(x) == (privacy ? "无痕 · 新标签页" : "新标签页"))) != null,
                 "TabOptionNotFound", 4000);
             Root();
             Pattern<SelectionItemPattern>(item!, SelectionItemPattern.Pattern).Select();
@@ -735,6 +752,7 @@ sealed partial class Probe
             if (!Step("coldStart", 35, () => Launch(false))) return 1;
             Step("coldNativeEntry", 29, ColdEntry);
             Step("ownedLocalWindowCapture", 6, CaptureLocalTab);
+            Step("ownedNewTabPreview", 8, CaptureNewTab);
             if (Step("bingRenderedResult", 36, Bing))
                 Step("bingResultToIana", 46, ClickResult);
             Metric("bingChallengeOrRefusal", searchChallenge);

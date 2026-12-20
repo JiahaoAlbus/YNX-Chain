@@ -25,7 +25,13 @@ namespace System.Windows
     public static class MessageBox
     {
         public static MessageBoxResult Next = MessageBoxResult.Yes;
-        public static MessageBoxResult Show(string text, string title, MessageBoxButton buttons = MessageBoxButton.OK) => Next;
+        public static string LastText = "", LastTitle = "";
+        public static MessageBoxResult Show(string text, string title, MessageBoxButton buttons = MessageBoxButton.OK)
+        {
+            LastText = text;
+            LastTitle = title;
+            return Next;
+        }
     }
 }
 namespace System.Windows.Threading
@@ -66,6 +72,7 @@ namespace System.Windows.Automation
 namespace System.Windows.Controls
 {
     public class TextChangedEventArgs : RoutedEventArgs { }
+    public class Button { public object? Tag; }
     public class SelectionChangedEventArgs : RoutedEventArgs
     {
     }
@@ -284,10 +291,11 @@ namespace YNXBrowser.Windows
     {
         public System.Windows.Visibility Visibility;
         string text = "";
-        public int Writes;
+        public int Writes, FocusCalls;
         public string Text { get => text; set { text = value; Writes++; } }
         public void Focus()
         {
+            FocusCalls++;
         }
         public void SelectAll()
         {
@@ -298,16 +306,20 @@ namespace YNXBrowser.Windows
         public object? SelectedItem;
         public object? ItemsSource { set { SelectedIndex = -1; } }
         public int SelectedIndex = -1;
+        public int ScrollRequests;
+        public void ScrollIntoView(object item) { ScrollRequests++; }
     }
+    public class FakeMenu { public bool IsSubmenuOpen; }
     public class FakeContent
     {
         public List<Microsoft.Web.WebView2.Wpf.WebView2> Children = new();
     }
     public partial class MainWindow
     {
-        public FakeText Security = new(), Address = new(), WelcomeText = new(), Identity = new(), TemplateInput = new(), CustomPanel = new(), Welcome = new();
-        public FakeTabs Tabs = new(), Engine = new();
+        public FakeText Security = new(), Address = new(), WelcomeText = new(), Identity = new(), TemplateInput = new(), CustomPanel = new(), Welcome = new(), HomeInput = new(), ModeLabel = new();
+        public FakeTabs Tabs = new(), Engine = new(), TabStrip = new();
         public FakeContent ViewHost = new();
+        public FakeMenu BrowserMenu = new();
         void InitializeComponent()
         {
         }
@@ -351,5 +363,6 @@ public static class TestHost
         EnvironmentCalls = 0;
         ProfileClearCalls = 0;
         System.Windows.MessageBox.Next = System.Windows.MessageBoxResult.Yes;
+        System.Windows.MessageBox.LastText = System.Windows.MessageBox.LastTitle = "";
     }
 }

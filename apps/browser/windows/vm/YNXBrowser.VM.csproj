@@ -4,8 +4,8 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>YNXBrowser.VM</AssemblyName>
     <RootNamespace>YNXBrowser.VM</RootNamespace>
-    <Version>0.4.3-windows-vm-qa2</Version>
-    <Product>YNX Browser VM · Windows QA · Debian 81.17</Product>
+    <Version>0.4.3-windows-vm-qa3</Version>
+    <Product>YNX Browser VM · Windows QA · Debian 81.19</Product>
     <ApplicationManifest>vm.manifest</ApplicationManifest>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -15,6 +15,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="*.cs" />
+    <EmbeddedResource Include="supply.json" LogicalName="YNX.VM.Supply" />
     <InternalsVisibleTo Include="YNXBrowser.VM.Checks" />
   </ItemGroup>
 </Project>

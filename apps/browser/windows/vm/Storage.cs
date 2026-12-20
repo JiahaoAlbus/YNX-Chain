@@ -52,15 +52,28 @@ internal static class Storage
         Guest.Require(new DriveInfo(Path.GetPathRoot(path)!).DriveType == DriveType.Fixed,
                       "Only local fixed storage is supported in this QA release.");
         string branch = directory ? path : Path.GetDirectoryName(path)!;
+        // Check from the volume down. In particular, optional firmware
+        // discovery must refuse a junction before probing a child below it.
+        var parents = new Stack<string>();
         for (var parent = new DirectoryInfo(branch); parent != null; parent = parent.Parent)
-            Guest.Require(parent.Exists && (parent.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) == 0,
-                          "A parent directory is missing, offline or redirected.");
+            parents.Push(parent.FullName);
+        foreach (string parent in parents)
+            Guest.Require((File.GetAttributes(parent) &
+                          (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Offline)) ==
+                           FileAttributes.Directory, "A parent directory is offline or redirected.");
         if (!directory)
         {
             const FileAttributes blocked = FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Offline | FileAttributes.Device;
             Guest.Require((File.GetAttributes(path) & blocked) == 0, "A local, regular file is required.");
         }
         return path;
+    }
+
+    internal static bool Present(string path, bool directory = false)
+    {
+        try { Local(path, directory); return true; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
     }
 
     static void CheckFile(SafeFileHandle handle)
@@ -127,6 +140,14 @@ internal static class Storage
         string result = Local(location, true);
         CheckAcl(new DirectoryInfo(result));
         return result;
+    }
+
+    internal static string Existing(string path)
+    {
+        Guest.Require(Present(path, true), "No installed 81.19 media. Choose install with the original archive.");
+        var local = Local(path, true);
+        CheckAcl(new DirectoryInfo(local));
+        return local;
     }
 
     internal static FileStream Lock(string root)

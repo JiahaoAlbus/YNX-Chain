@@ -100,6 +100,113 @@ static class Checks
     {
         root = Path.GetFullPath(Environment.GetCommandLineArgs()[1]);
         Directory.CreateDirectory(root);
+        await Case("qa7-native-home-shares-provider-and-submits-once", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            Assert(w.TestHasHome && w.TestHomeText == "", "native home is unavailable or contains an old query");
+            w.TestChoose("Google");
+            const string query = "中文 Windows & C++ # 100%";
+            w.TestHomeDraft(query);
+            Assert(w.TestHomeText == query && w.TestAddressText == query && TestHost.NavigatedUrls.Count == 0,
+                "home edits did not share the current draft or navigated before submission");
+            await w.TestHomeEnter();
+            await w.TestWrites();
+            string expected = "https://www.google.com/search?q=" + Uri.EscapeDataString(query);
+            Assert(TestHost.NavigatedUrls.SequenceEqual(new[] { expected }) && Urls(file).SequenceEqual(new[] { expected }),
+                "home Enter used a different resolver, duplicated a request, or lost recovery");
+            w.TestClose();
+        });
+        await Case("qa7-home-private-choice-and-draft-stay-private", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            Assert(w.TestHasHome, "native home unavailable");
+            w.TestChoose("Bing");
+            string preference = Path.Combine(Path.GetDirectoryName(file)!, "search-engine.json");
+            byte[] original = File.ReadAllBytes(preference);
+            await w.TestOpen(AddressPolicy.Blank, true);
+            w.TestChoose("Yandex");
+            w.TestHomeDraft("无痕测试");
+            await w.TestHomeSubmit();
+            Assert(w.TestCore(1).Profile.IsInPrivateModeEnabled && TestHost.NavigatedUrls.Single().StartsWith("https://yandex.com/search/"),
+                "home left the confirmed private profile or its selected provider");
+            Assert(!File.Exists(file) && !File.Exists(Path.Combine(Path.GetDirectoryName(file)!, "history.jsonl")) &&
+                File.ReadAllBytes(preference).SequenceEqual(original) && w.TestHomeText == "",
+                "private home activity changed ordinary records/preferences or left a hidden home query");
+            w.TestStripSelect(0);
+            Assert(w.TestHomeText == "" && w.TestMode == "普通网络", "private home query or mode leaked to Standard");
+            w.TestClose();
+        });
+        await Case("qa7-home-pending-stop-requires-an-explicit-new-submit", async file =>
+        {
+            var environment = Gate();
+            TestHost.EnvironmentSteps.Enqueue(() => environment.Task);
+            var w = new MainWindow(file);
+            var startup = w.TestRestore();
+            await Wait(() => TestHost.EnvironmentCalls == 1);
+            Assert(w.TestHasHome, "native home unavailable");
+            w.TestHomeDraft("尚未发送的查询");
+            await w.TestHomeSubmit();
+            w.TestStop();
+            environment.SetResult();
+            await startup;
+            Assert(TestHost.NavigatedUrls.Count == 0 && w.TestHomeText == "尚未发送的查询", "Stop replayed or lost a pending home query");
+            await w.TestHomeSubmit();
+            Assert(TestHost.NavigatedUrls.Count == 1, "explicit submit after Stop was not usable");
+            w.TestClose();
+        });
+        await Case("qa7-tab-strip-keeps-drafts-and-does-not-reveal-on-background-refresh", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            Assert(w.TestHasHome, "native home unavailable");
+            await w.TestOpen("https://qa.invalid/background");
+            await w.TestOpen(AddressPolicy.Blank, true);
+            w.TestHomeDraft("私密草稿");
+            w.TestStripSelect(0);
+            Assert(w.TestSelected == 0 && w.TestStripSelected == 0 && w.TestHomeText == "", "strip selection diverged from the real active tab");
+            w.TestStripSelect(2);
+            int revealed = w.TestRevealCount;
+            w.TestCore(1).Navigate("https://qa.invalid/changed");
+            Assert(w.TestSelected == 2 && w.TestHomeText == "私密草稿" && w.TestRevealCount == revealed,
+                "background navigation stole the active draft or reset tab scrolling");
+            w.TestStripSelect(0);
+            Assert(w.TestRevealCount == revealed + 1, "newly active tab was not requested into view");
+            w.TestClose();
+        });
+        await Case("qa7-home-retired-window-does-not-refocus-or-navigate", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            Assert(w.TestHasHome, "native home unavailable");
+            var controller = Gate();
+            TestHost.ControllerSteps.Enqueue(() => controller.Task);
+            var home = w.TestHomeOpen();
+            await Wait(() => TestHost.ControllerCalls == 2);
+            w.TestClose();
+            controller.SetResult();
+            await home;
+            Assert(TestHost.NavigatedUrls.Count == 0 && w.HomeInput.FocusCalls == 0 &&
+                !File.Exists(file), "late Home startup refocused a retired window or produced a record");
+        });
+        await Case("qa7-home-onion-and-mode-info-never-claim-a-proxy", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            Assert(w.TestHasHome, "native home unavailable");
+            w.TestHomeDraft("secret-check.onion");
+            await w.TestHomeSubmit();
+            Assert(TestHost.NavigatedUrls.Count == 0 && w.TestStatus.Contains("Nothing was sent") &&
+                w.TestHomeText == "secret-check.onion", "home sent an onion address to a search engine");
+            await w.TestOpen(AddressPolicy.Blank, true);
+            w.TestModeInformation();
+            string information = System.Windows.MessageBox.LastText;
+            Assert(information.Contains("无痕") && information.Contains("不隐藏 IP") && information.Contains("未提供 Tor 或 Nym"),
+                "native privacy information suggests a protected proxy route");
+            Assert(TestHost.NavigatedUrls.Count == 0, "mode information itself performed navigation");
+            w.TestClose();
+        });
         await Case("enter-before-recovery-arrives-uses-confirmed-provider-once", async file =>
         {
             Seed(file, "https://qa.invalid/first", "https://qa.invalid/last");
@@ -758,7 +865,7 @@ static class Checks
             Assert(w.TestCount == saved.Length && w.TestSelected == 0 && w.TestViewCount == 1 &&
                 TestHost.ControllerCalls == 1 && TestHost.NavigatedUrls.SequenceEqual(saved.Take(1)),
                 "launch allocated or loaded an unselected saved tab");
-            Assert(w.TestTitle(20) == "Saved · " + saved[20], "unloaded title not distinguished");
+            Assert(w.TestTitle(20) == "已保存 · " + saved[20], "unloaded title not distinguished");
             await w.TestRestore();
             Assert(w.TestCount == saved.Length && TestHost.NavigatedUrls.Count == 1, "a repeated Loaded event reopened saved tabs");
             await w.TestSelect(20);
@@ -817,7 +924,7 @@ static class Checks
                 if (action == "reject-onion") Assert(w.TestStatus.Contains("Nothing was sent"), "lost policy warning");
                 if (action == "clear")
                 {
-                    Assert(w.TestCount == 1 && w.TestTitle(0) == "New tab" && w.TestAddressText == "",
+                    Assert(w.TestCount == 1 && w.TestTitle(0) == "新标签页" && w.TestAddressText == "",
                         "cleared addresses or unused tabs remained visible");
                     saved = [];
                 }

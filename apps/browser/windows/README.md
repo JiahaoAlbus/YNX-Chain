@@ -20,7 +20,7 @@ Startup reads and validates recovery data while WPF creates the window. All WebV
 
 The Downloads button opens the current page's WebView2 transfer panel. Menu > Download history lists completed ordinary downloads. A transfer interrupted before completion is not recorded as successful. Clearing site data removes the ordinary recovery snapshot and requests a WebView2 site-data clear. The command preserves the separate bookmark, history, download and search preference files as well as downloaded files.
 
-## Windows QA 6
+## Windows QA 7
 
 Use the .NET 8 SDK with WebView2 SDK 1.0.3537.50. The two supported build targets for this candidate are win-arm64 and win-x64. Run this from the Windows source directory, substituting the selected architecture in both places.
 
@@ -31,6 +31,16 @@ dotnet publish YNXBrowser.Windows/YNXBrowser.Windows.csproj -c Release -p:Enable
 Keep the complete published directory together. Launch YNXBrowser.exe on Windows 10 build 19041 or later with an up-to-date [Microsoft WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). The self-contained build includes .NET and WPF. WebView2 Runtime is supplied by Windows or Microsoft's installer. QA uses %LOCALAPPDATA%\YNXBrowser\WindowsQA and disables Wallet authorization and callback processing. The QA build is unsigned and does not register a protocol handler. Respect Windows application control and signing requirements.
 
 Cross-publish checks can verify PE architecture and the runtime files. A Windows run must separately confirm startup, navigation, private popup isolation, recovery, cancellation, and an actual completed transfer. The project does not claim a built or signed Windows package for public release on the basis of cross-compilation or handler tests.
+
+## QA7 native interface and upgrade
+
+The native WPF interface uses a light tab strip, a horizontal toolbar and a local Chinese new-tab page. The main search box and address field share the active tab's draft, confirmed search choice and existing submit policy. Neither typing nor selecting an engine sends a query. The Home button opens a new local tab in the current mode so the previous document and forms stay intact. The four home shortcuts open existing bookmarks, history, completed-download records and browser menu controls.
+
+`Tabs` remains the native all-tabs ComboBox for accessibility, keyboard selection and the existing prepared-controller path. `TabStrip` exposes the visible horizontal selection. A newly activated tab is requested into view; background navigation and title updates do not request a scroll. Local labels are Chinese. The existing `Standard`/`InPrivate` site identity markers remain explicit, while the mode button explains the current network capability in Chinese. InPrivate is not Tor or Nym.
+
+QA7 installs into its own `0.4.3-windows-qa7-<rid>` folder and creates its own QA7 shortcut. QA6 files and shortcuts are kept. Both editions deliberately use the existing `WindowsQA` test profile, so exit the previous QA browser before opening QA7. No migration, profile clearing, automatic launch or background update occurs. Unknown recovery records retain the existing fail-closed behavior.
+
+The existing native UI probe now exercises the home search button for the same bounded Bing stage and captures `observations/new-tab.png` after opening a new, owned local tab. Capture requires a Standard identity, an empty address and an empty visible home input before and after the capture. It never captures a real browsing page or a personal profile. This source change does not claim that the Windows screenshot or actual installation has run on macOS.
 
 ## Optional recovery check
 

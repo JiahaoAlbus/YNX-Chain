@@ -27,6 +27,27 @@ internal static class RuntimeInputs
         input.Position = 0;
     }
 
+    internal static (string Code, string Variables) FindPair(string bin, Func<string, bool> exists)
+    {
+        List<string> directories = [bin, Path.Combine(bin, "share"), Path.Combine(bin, "share", "qemu")];
+        if (Same(Path.GetFileName(bin), "bin") && Path.GetDirectoryName(bin) is string prefix)
+            directories.Add(Path.Combine(prefix, "share", "qemu"));
+        List<(string, string)> matches = [];
+        foreach (var directory in directories.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var code = Path.Combine(directory, "edk2-aarch64-code.fd");
+            if (!exists(code)) continue;
+            foreach (var leaf in new[] { "edk2-arm-vars.fd", "edk2-aarch64-vars.fd" })
+            {
+                var vars = Path.Combine(directory, leaf);
+                if (exists(vars)) matches.Add((code, vars));
+            }
+        }
+        Guest.Require(matches.Count == 1,
+            "Expected one matching EDK2 pair in this QEMU installation. Specify --firmware-code and --firmware-vars explicitly.");
+        return matches[0];
+    }
+
     internal static string Firmware(string bin, string code, string variables, long codeLength, long varsLength)
     {
         const long flash = 64L << 20;

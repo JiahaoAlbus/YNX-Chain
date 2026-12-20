@@ -4,54 +4,67 @@ using System.Text.Json;
 
 namespace YNXBrowser.VM;
 
-internal enum Operation { Verify, Run, Probe, Desktop }
+internal enum Operation { Verify, Run, Probe, Desktop, Install, Open }
 
 internal sealed record Options(Operation Mode, string? Record, string? Image, string? Template,
-                               string? QemuRoot, string? Code, string? Variables, string? Output)
+                               string? QemuRoot, string? Code, string? Variables, string? Output,
+                               string? Bundle = null)
 {
-    internal bool Run => Mode == Operation.Run;
+    internal bool Run => Mode is Operation.Run or Operation.Open;
 
     internal static Options Parse(string[] args)
     {
         var mode = args.FirstOrDefault() switch
         {
-            "verify" => Operation.Verify, "run" => Operation.Run, "probe" => Operation.Probe, "desktop" => Operation.Desktop,
-            _ => throw new ArgumentException("Choose verify, probe, desktop or run.")
+            "verify" => Operation.Verify, "run" => Operation.Run, "probe" => Operation.Probe,
+            "desktop" => Operation.Desktop, "install" => Operation.Install, "open" => Operation.Open,
+            _ => throw new ArgumentException("Choose verify, install, open, probe, desktop or run.")
         };
+        bool diagnostic = mode is Operation.Probe or Operation.Desktop;
+        bool runtime = mode is not (Operation.Verify or Operation.Install);
         Dictionary<string, string> paths = new(StringComparer.Ordinal);
         bool emulate = false;
         for (int i = 1; i < args.Length; i++)
         {
             string key = args[i];
-            if (key == "--allow-tcg" && mode != Operation.Verify && !emulate) { emulate = true; continue; }
-            bool valid = key is "--record" or "--image" or "--template" ||
-                         (mode != Operation.Verify && key is "--qemu-dir" or "--firmware-code" or "--firmware-vars") ||
-                         ((mode is Operation.Probe or Operation.Desktop) && key == "--output");
+            if (key == "--allow-tcg" && runtime && !emulate) { emulate = true; continue; }
+            bool valid = key switch
+            {
+                "--bundle" => mode is Operation.Verify or Operation.Install || diagnostic,
+                "--record" or "--image" or "--template" => mode is not (Operation.Open or Operation.Install),
+                "--qemu-dir" or "--firmware-code" or "--firmware-vars" => runtime,
+                "--output" => diagnostic,
+                _ => false
+            };
             if (!valid || ++i >= args.Length || string.IsNullOrWhiteSpace(args[i]) ||
                 args[i].StartsWith("--", StringComparison.Ordinal) || !paths.TryAdd(key, args[i]))
                 throw new ArgumentException("Missing, unknown or duplicate option.");
         }
+        bool bundle = paths.ContainsKey("--bundle");
         int images = new[] { "--record", "--image", "--template" }.Count(paths.ContainsKey);
-        if (images != 3 && (images != 0 || mode != Operation.Probe))
-            throw new ArgumentException("Supply the complete guest input set.");
-        if (mode != Operation.Verify && !emulate)
+        if ((images != 0 && (images != 3 || bundle)) ||
+            (images == 0 && !bundle && mode is not (Operation.Probe or Operation.Open)))
+            throw new ArgumentException("Supply a single complete sealed input set.");
+        if (runtime && !emulate)
             throw new ArgumentException("This QA release requires explicit --allow-tcg for slow ARM64 software emulation.");
-        if (paths.Count - images != (mode == Operation.Verify ? 0 : mode == Operation.Run ? 3 : 4))
-            throw new ArgumentException("Supply all required runtime and output paths.");
+        if ((runtime && !paths.ContainsKey("--qemu-dir")) ||
+            (diagnostic && !paths.ContainsKey("--output")) ||
+            paths.ContainsKey("--firmware-code") != paths.ContainsKey("--firmware-vars"))
+            throw new ArgumentException("Supply the runtime directory, both or neither firmware files and any required output.");
         return new(mode, paths.GetValueOrDefault("--record"), paths.GetValueOrDefault("--image"),
                    paths.GetValueOrDefault("--template"), paths.GetValueOrDefault("--qemu-dir"),
                    paths.GetValueOrDefault("--firmware-code"), paths.GetValueOrDefault("--firmware-vars"),
-                   paths.GetValueOrDefault("--output"));
+                   paths.GetValueOrDefault("--output"), paths.GetValueOrDefault("--bundle"));
     }
 }
 
 internal static class Guest
 {
-    // Sealed guest offline-13 + clean profile template. These are release
+    // Sealed guest 81.19 + clean profile template. These are release
     // inputs. Never replace them with hashes inferred from an installed disk.
-    internal const string Version = "81.17";
-    internal const string Image = "0676c79844a84384c7aacd76a9beb77ce950b6133235a468f57e5709e6ea3362";
-    internal const string Deb = "e576d93f301c372126c8c47b3e8c8320ab9d5013b47f23fccfc8abd31281f279";
+    internal const string Version = "81.19";
+    internal const string Image = "36334c2e03f6a62e43ce8fd774b0591e1fd90dfa61b25b50c4d9ec2d3d6e3702";
+    internal const string Deb = "e6e8746a1141091129b0c687056519536008ca8d31df818bd732fb0055e5cc4b";
     internal const string Template = "8fef20aeef87467e67b710fcbc3476300db4dbca6a7f742962e46b78497b1c9b";
     internal const long SystemSize = 12L << 30;
     internal const string Link = "org.ynx.browser.link";
@@ -161,7 +174,7 @@ internal static class Guest
     internal static void Verify(Stream receipt, Stream image, Stream template)
     {
         ValidateReceipt(receipt);
-        Require(Hash(image) == Image, "The system disk does not match the sealed 81.17 guest.");
+        Require(Hash(image) == Image, "The system disk does not match the sealed 81.19 guest.");
         Require(Hash(template) == Template, "The supplied template is not the clean YNX profile disk.");
         ValidateHeader(image, true);
         ValidateHeader(template, false);

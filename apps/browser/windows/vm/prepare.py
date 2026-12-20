@@ -23,14 +23,14 @@ import zipfile
 from xml.etree import ElementTree
 
 HERE = Path(__file__).resolve().parent
-SUPPLY_SHA = "e2d409725eef0df224b5dd29f4445260ebc6755d564752c6e2a09f59111f4356"
+SUPPLY_SHA = "4f7f350c0dc7ccf5dc7cf08ded878e4c5305e560c38c5e185b8d74caf0157ea9"
 NUGET_SHA = "b7cffc8d4d34db26dd1e3c81bf8ed211122df892b26542306e8506b9ea66df89"
 SDK = "8.0.428"
-VERSION = "0.4.3-windows-vm-qa2"
+VERSION = "0.4.3-windows-vm-qa3"
 MACHINE = {"win-x64": 0x8664, "win-arm64": 0xAA64}
 PROGRAM = ("YNXBrowser.VM.csproj", "vm.manifest", "GuestProcess.cs", "HeadlessProbe.cs", "HostPulse.cs",
-           "DiskNames.cs", "DesktopProbe.cs",
-           "Models.cs", "Program.cs", "Qemu.cs", "RuntimeInputs.cs", "Storage.cs")
+           "DiskNames.cs", "DesktopProbe.cs", "OfflineMedia.cs", "Setup.cs",
+           "Models.cs", "Program.cs", "Qemu.cs", "QemuSupply.cs", "RuntimeInputs.cs", "Storage.cs")
 EXTRAS = ("README.md", "SUPPLY.md", "supply.json")
 FLASH = 64 << 20
 
@@ -224,7 +224,7 @@ def bundle(published, dest, rid, runtime):
 
 
 def package(feed, rid, output):
-    manifest(HERE / "supply.json", SUPPLY_SHA)
+    supply = manifest(HERE / "supply.json", SUPPLY_SHA)
     pins = manifest(HERE.parent / "installer/nuget-versions.json", NUGET_SHA)
     plain(feed, True)
     source = fresh(output)
@@ -256,8 +256,9 @@ def package(feed, rid, output):
     # validation. Verify the staged copies using normal platform trust.
     subprocess.run(["dotnet", "nuget", "verify", "--all", *map(str, sorted(packages.glob("*.nupkg")))],
                    env=env, cwd=source, check=True)
-    for name in PROGRAM:
+    for name in (*PROGRAM, "supply.json"):
         shutil.copyfile(plain(HERE / name), src / name)
+    manifest(src / "supply.json", SUPPLY_SHA)
     project = str(src / "YNXBrowser.VM.csproj")
     pub = source / "published"
     flags = ["-p:RuntimeIdentifier=" + rid, "-p:SelfContained=true", "-p:UseSharedCompilation=false",
@@ -267,9 +268,12 @@ def package(feed, rid, output):
                  ["publish", project, "-c", "Release", "--no-restore", "-o", str(pub)]):
         subprocess.run(["dotnet", *args, *flags], env=env, cwd=source, check=True)
     for name in EXTRAS:
-        shutil.copyfile(plain(HERE / name), pub / name)
+        shutil.copyfile(plain((src if name == "supply.json" else HERE) / name), pub / name)
     receipt = bundle(pub, dest, rid, packages / f"Microsoft.NETCore.App.Runtime.{rid}.8.0.34.nupkg")
-    receipt.update(sdk=SDK, nupkg=hashes, inputs={name: sha((src if name in PROGRAM else pub) / name)
+    receipt.update(guest=supply["guest"], requiredOfflineMedia=supply["offline"],
+                   toolSource=supply["winget"]["packages"][rid][0],
+                   hostStatus="experimental" if rid == "win-arm64" else "primary QA target",
+                   sdk=SDK, nupkg=hashes, inputs={name: sha((src if name in PROGRAM else pub) / name)
                                               for name in (*PROGRAM, *EXTRAS)}, preparerSHA256=sha(HERE / "prepare.py"))
     write(dest / "PACKAGE.json", receipt)
     print("Launcher only", receipt["filename"], receipt["sha256"])

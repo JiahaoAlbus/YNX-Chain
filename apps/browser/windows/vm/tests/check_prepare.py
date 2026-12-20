@@ -1,5 +1,6 @@
 """Read QA6's existing runtime package and run negative offline preparation checks."""
 from pathlib import Path
+from types import SimpleNamespace
 import importlib.util
 import re
 import io
@@ -33,9 +34,24 @@ def main():
     require(rid in kit.MACHINE, "Unsupported architecture")
     pins = kit.manifest(source.parent / "installer/nuget-versions.json", kit.NUGET_SHA)
     dist = kit.manifest(source / "supply.json", kit.SUPPLY_SHA)
-    require(dist.get("guest") == "81.17" and
+    require(dist.get("guest") == "81.19" and
             f'const string Version = "{dist["guest"]}";' in (source / "Models.cs").read_text(encoding="utf-8"),
             "The launcher and its reviewed guest metadata disagree.")
+    require(kit.SUPPLY_SHA in (source / "QemuSupply.cs").read_text(encoding="utf-8"),
+            "Native and packaging supply checks disagree.")
+    media = dist["offline"]
+    code = (source / "OfflineMedia.cs").read_text(encoding="utf-8")
+    guest = (source / "Models.cs").read_text(encoding="utf-8")
+    require(set(kit.PROGRAM) == {p.name for p in source.glob("*.cs")} | {"YNXBrowser.VM.csproj", "vm.manifest"},
+            "The publication list must contain the entire reviewed VM program.")
+    require(kit.VERSION in (source / "YNXBrowser.VM.csproj").read_text(encoding="utf-8"),
+            "VM package and application versions differ.")
+    require(media["archive"] == "YNX-Browser-Linux-Offline-81.19.1.1.tar" and
+            'const string Release = "81.19.1.1"' in code and
+            f'const long Bytes = {media["bytes"]};' in code and
+            all(media[k] in code for k in ("archiveSHA256", "toolReleaseSHA256", "offlineManifestSHA256")) and
+            all(media[k] in guest for k in ("imageSHA256", "templateSHA256", "applicationDebSHA256")),
+            "VM and publisher's original offline media disagree.")
     for key in ("winget", "msys2"):
         provider = dist[key]
         require(set(provider["packages"]) == set(kit.MACHINE), "Incomplete architecture coverage")
@@ -77,6 +93,18 @@ def main():
     installer_spec = importlib.util.spec_from_file_location("ynx_installed", source / "tests/installed.py")
     installed = importlib.util.module_from_spec(installer_spec)
     installer_spec.loader.exec_module(installed)
+    def accepts(**options):
+        state = dict(desktop=False, allow_tcg=False, bundle=None, record=None, image=None, template=None,
+                     qemu_dir=None, firmware_code=None, firmware_vars=None)
+        state.update(options)
+        return installed.valid_inputs(SimpleNamespace(**state))
+    tcg = dict(desktop=True, allow_tcg=True, qemu_dir="q")
+    require(accepts() and accepts(**tcg, bundle="t") and
+            accepts(**tcg, record="r", image="i", template="e", firmware_code="c", firmware_vars="v"),
+            "Both explicit guest acceptance routes must be usable.")
+    require(not any((accepts(bundle="t"), accepts(**tcg), accepts(**tcg, bundle="t", record="r"),
+                     accepts(**tcg, image="i"), accepts(**tcg, bundle="t", firmware_vars="v"),
+                     accepts(desktop=True, qemu_dir="q", bundle="t"))), "Unauthorized guest inputs accepted.")
     # Validate the entry policy with names from this actual runtime.
     # No executables, images or installable ZIP files are created.
     names = {**expected, **{n: "0" * 64 for n in (*notices, *kit.EXTRAS,

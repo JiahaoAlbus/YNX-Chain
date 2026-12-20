@@ -1,33 +1,63 @@
-# YNX Browser VM · Windows QA2 · Debian ARM64 81.17
+# YNX Browser VM · Windows QA3 · Debian ARM64 81.19
 
 这是独立的 Windows 主机启动器。它在 QEMU 窗口内启动原版 Debian 浏览器，Tor 和 Nym 的连接、验证、搜索和下载仍由来宾系统负责。Windows 普通浏览器 QA6 的安装、WebView2 InPrivate 和用户资料保持独立。启动器没有将主机浏览器接入隐私网络的能力。
 
 见 [供件来源、包准备与断网 TCG 检查](SUPPLY.md)。当前提供启动器源码和离线检查。Windows 实机启动、QEMU 发行件、固件来源、Tor 和 Nym 实网、整窗防泄漏均需独立验收。请勿把主机有可用路由、进程已启动或退出码 0 当作隐私连接成功。
 
-## 准备材料
+## Windows x64 首次使用
+
+1. 从已核实的构建记录取得同一架构的 `YNX-Browser-VM-0.4.3-windows-vm-qa3-win-x64.zip`、对应 `PACKAGE.json` 及发布者提供的原始 `YNX-Browser-Linux-Offline-81.19.1.1.tar`。核对 ZIP 摘要并沿 Windows 正常审批流程解压到新的本机目录。保留解出的全部文件，把原始 tar 放在同一目录或稍后输入完整路径。遇到系统拒绝请保留原件并停止。
+2. 准备来源已确认的本机 QEMU。可在启动器目录用下面的命令查阅本版本记录的安装器和校验已取得的原件。正常完成发行方安装和系统批准后，确认同一安装包含模拟器、磁盘工具、固件、SDL、TCG 及用户模式网络。无需给启动器管理员权限。
+3. 双击 `YNXBrowser.VM.exe`，首次按提示选择原始 tar。启动器核对整包、发布记录、磁盘头和两份磁盘摘要，只将 `release.json`、系统盘和空白模板写入当前用户的私有目录。保留 Linux 脚本在原包内，不执行脚本。导入后可输入 0 退出。
+4. 启动时选择已核实的 QEMU 目录。若发现标准安装位置，确认显示的路径以后可按回车选用。按 1 明确接受本次 TCG 软件模拟。程序每次重新验证本机材料。后续双击无需再次导入离线包。
+5. 登录其他系统架构时请按主机分别取件。Windows 11 ARM64 的启动器为 `win-arm64`，需要原生 ARM64 工具。上游将该 Windows 安装器标为未实测，当前按实验性支持处理。
+
+```powershell
+.\YNXBrowser.VM.exe qemu-source
+.\YNXBrowser.VM.exe verify-qemu --installer 'D:\ApprovedArchives\qemu-w64-setup-20260811.exe'
+if ($LASTEXITCODE -ne 0) { throw '请检查 QEMU 原件' }
+```
+
+这两个命令不发起请求，不执行安装包。摘要依据嵌入程序的[发行清单](SUPPLY.md)，用于核对原文件。已安装的程序和依赖仍需核实。Windows 启动器 ZIP 不包含 QEMU、固件或来宾系统，用户运行无需另装 Python 和 .NET SDK。
+
+### 离线包命令行入口
+
+```powershell
+$bundle = 'D:\YNX\YNX-Browser-Linux-Offline-81.19.1.1.tar'
+.\YNXBrowser.VM.exe install --bundle $bundle
+if ($LASTEXITCODE -ne 0) { throw '安装未完成，已有内容保留' }
+.\YNXBrowser.VM.exe open --qemu-dir 'C:\Program Files\qemu' --allow-tcg
+```
+
+- 如只核对原包且不写入文件，可执行 `.\YNXBrowser.VM.exe verify --bundle $bundle`。正常安装已包含核验。
+- 首次导入需额外预留约 760 MiB。程序只接受指定原包，在 `%LOCALAPPDATA%\YNXBrowserVM` 下以禁止覆盖的目录重命名发布到 `media-81.19.1.1`。已安装请直接使用 `open`。中断时保留 `import-*` 供核查。既有损坏或身份不符时停止，不会重置资料或自动替换。
+- 自动选择固件只检查用户指定的同一 QEMU 安装下唯一的标准 EDK2 配对。缺少完整配对、存在多组或使用另行核实的标准 AAVMF 时，使用下文的 `--firmware-code` 和 `--firmware-vars` 同时指定两份文件。
+
+## 主机要求与可选分离磁盘入口
 
 - 使用未提权的 Windows 10 2004 或更新版 x64 账户，或 Windows 11 ARM64 账户，保留至少 3 GiB 可用内存和初次复制以外的 3 GiB 磁盘空间。请使用本机固定卷，路径不要经过链接、云端占位符或共享目录。
 - 从管理员或发行人员已经核实的本机 QEMU 安装中选择 `qemu-system-aarch64.exe` 和 `qemu-img.exe` 所在目录。要求版本相同且至少为 8.2，包含 SDL、TCG、user 网络、virtio、带 zstd 的 qcow2 和 ARM64 UEFI 支持。程序不从 PATH 猜测安装，不下载或安装依赖，运行前由供件人确认工具及其库的来源和完整性。启动器记录工具指纹，无法自行证明其发布者身份。
 - 从同一安装目录内指定配套的 `edk2-aarch64-code.fd` 和 `edk2-arm-vars.fd`，每个 64 MiB。11.2 新版变量名、MSYS2 同前缀布局和标准 AAVMF 配对见 [供件说明](SUPPLY.md)。旧版文件名和大小依据 [QEMU 的 ARM64 描述文件](https://raw.githubusercontent.com/qemu/qemu/v10.2.0/pc-bios/descriptors/60-edk2-aarch64.json) 和 [virt 的双闪存布局](https://raw.githubusercontent.com/qemu/qemu/v10.2.0/hw/arm/virt.c)。
-- 准备 81.17 的原始 `image.json`、`Build.json` 或 `release.json` 中的一份，及对应的系统盘与空白资料盘。程序只读取记录中的身份字段，磁盘路径必须另行明确提供。不会加载其他平台的启动文件。
+- 仅在使用分离磁盘方式时，准备 81.19 的原始 `image.json`、`Build.json` 或 `release.json` 中的一份，及对应的系统盘与空白资料盘。程序只读取记录中的身份字段，磁盘路径必须另行明确提供。不会加载其他平台的启动文件。
 
-| 81.17 发行输入 | SHA-256 |
+| 81.19 发行输入 | SHA-256 |
 | --- | --- |
-| 系统盘 Browser.qcow2 | `0676c79844a84384c7aacd76a9beb77ce950b6133235a468f57e5709e6ea3362` |
-| 来宾应用包的记录值 | `e576d93f301c372126c8c47b3e8c8320ab9d5013b47f23fccfc8abd31281f279` |
+| 原始 tar | `e5c675caa032d602ab5c30058dccd22a0fbc7f71954fbb1b53d46284cbf07f73` |
+| 系统盘 Browser.qcow2 | `36334c2e03f6a62e43ce8fd774b0591e1fd90dfa61b25b50c4d9ec2d3d6e3702` |
+| 来宾应用包的记录值 | `e6e8746a1141091129b0c687056519536008ca8d31df818bd732fb0055e5cc4b` |
 | 空资料盘 EmptyProfiles.qcow2 | `8fef20aeef87467e67b710fcbc3476300db4dbca6a7f742962e46b78497b1c9b` |
 
 安装输入由发行方提供。启动器对两份磁盘文件重新计算摘要，核对记录内的应用包摘要。系统盘使用 [qcow2](https://www.qemu.org/docs/master/interop/qcow2.html) 格式，每次运行均由新的写入层承接改动。
 
-## 使用
+## 已有独立磁盘和发行记录时启动
 
 在已发布启动器所在目录使用 PowerShell。下列路径仅说明如何指定已核实的本机材料，需按实际文件位置填写。
 
 ```powershell
 $sealed = @(
-  '--record', 'D:\YNX\81.17\image.json',
-  '--image', 'D:\YNX\81.17\Browser.qcow2',
-  '--template', 'D:\YNX\81.17\EmptyProfiles.qcow2'
+  '--record', 'D:\YNX\81.19\image.json',
+  '--image', 'D:\YNX\81.19\Browser.qcow2',
+  '--template', 'D:\YNX\81.19\EmptyProfiles.qcow2'
 )
 .\YNXBrowser.VM.exe verify @sealed
 if ($LASTEXITCODE -ne 0) { throw '请检查原版输入' }
@@ -65,10 +95,10 @@ python -I -B tests/check_guest.py "$out\frames.json" ..\..\linux\guest\host_link
 if ($LASTEXITCODE -ne 0) { throw '来宾协议检查失败' }
 ```
 
-其他系统省略 `--windows-pipe`，可在输出路径之后附加原始 `offline-13/image.json` 进行同版记录校验。Python 只加载当前仓库的来宾接收代码。无须复制镜像或启动虚拟机。
+其他系统省略 `--windows-pipe`，可在输出路径之后附加原始 `81.19/Build.json` 进行同版记录校验。其后还可以传入原始 tar，读取真实发行记录和两盘头部。该布局检查跳过磁盘正文，不能代替完整包校验。Python 只加载当前仓库的来宾接收代码。无须复制镜像或启动虚拟机。
 
-在已配置运行时包的独立构建环境中，按目标架构单独发布启动器。下面以 ARM64 为例，x64 使用 `win-x64`。输出只包含 Windows 启动器及 .NET 运行时，需另行配齐前述 QEMU、固件和密封镜像。
+在已配置运行时包的独立构建环境中，按目标架构单独发布启动器。下面以 x64 为例，Windows 11 ARM64 使用 `win-arm64`。输出只包含 Windows 启动器及 .NET 运行时，需另行配齐前述 QEMU、固件和密封镜像。
 
 ```powershell
-dotnet publish YNXBrowser.VM.csproj -c Release -r win-arm64 --self-contained true -o .\out\win-arm64
+dotnet publish YNXBrowser.VM.csproj -c Release -r win-x64 --self-contained true -o .\out\win-x64
 ```

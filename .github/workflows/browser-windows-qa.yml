@@ -89,7 +89,7 @@ jobs:
           # Do not export guest storage, telemetry, snapshots, host firmware or logs.
           $output = Join-Path $root 'vm-launcher'
           New-Item -ItemType Directory -Path $output | Out-Null
-          $archive = Get-Item -LiteralPath (Join-Path $kit "YNX-Browser-VM-0.4.3-windows-vm-qa2-$($env:TARGET_RID).zip")
+          $archive = Get-Item -LiteralPath (Join-Path $kit "YNX-Browser-VM-0.4.3-windows-vm-qa3-$($env:TARGET_RID).zip")
           if ((Get-FileHash $archive.FullName -Algorithm SHA256).Hash -ne $digest) { throw 'VM package changed after verification' }
           Copy-Item -LiteralPath $archive.FullName -Destination $output
           Copy-Item -LiteralPath "$kit/PACKAGE.json" -Destination $output
@@ -108,5 +108,6 @@ jobs:
             ${{ runner.temp }}/ynx-win/seal/SOURCE.json
             ${{ runner.temp }}/ynx-win/observations/result.json
             ${{ runner.temp }}/ynx-win/observations/local-tab.png
+            ${{ runner.temp }}/ynx-win/observations/new-tab.png
             ${{ runner.temp }}/ynx-win/vm-launcher/YNX-Browser-VM-*.zip
             ${{ runner.temp }}/ynx-win/vm-launcher/PACKAGE.json

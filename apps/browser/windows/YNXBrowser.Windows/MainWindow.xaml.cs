@@ -46,6 +46,20 @@ public partial class MainWindow : Window
 
     readonly List<RuntimeTab> all = [];
     readonly ObservableCollection<string> tabTitles = [];
+    sealed class TabLabel(Guid id, string title) : System.ComponentModel.INotifyPropertyChanged
+    {
+        public Guid Id { get; } = id;
+        public string Title { get; private set; } = title;
+        public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+        public void Rename(string value)
+        {
+            if (Title == value) return;
+            Title = value;
+            PropertyChanged?.Invoke(this, new(nameof(Title)));
+        }
+    }
+    readonly ObservableCollection<TabLabel> tabLabels = [];
+    Guid? revealedTab;
     bool titlesBound;
     // Unopened records remain until a matching successful navigation replaces them.
     readonly Dictionary<Guid, TabState> pendingRestore = [];
@@ -66,7 +80,7 @@ public partial class MainWindow : Window
     int openingPrivate;
     string? firstPrivateDraft;
     bool refreshing, sessionStarted, restoring, recoverySnapshotReady, clearing, closedWindow, preserveUnreadRecovery;
-    bool updatingAddress, updatingEngine;
+    bool updatingAddress, updatingEngine, updatingHome;
     long lifecycleGeneration, focusGeneration;
     readonly HashSet<Action> downloadObservers = [];
 
@@ -77,7 +91,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 6 · WebView2";
+        Title = "YNX Browser · Windows QA 7 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -816,26 +830,45 @@ public partial class MainWindow : Window
         if (blank)
         {
             string hint = item.State.Private
-                ? "InPrivate uses a separate local profile. It does not route traffic through Tor or Nym."
-                : item.Saved != null ? "This is a saved address. Press Stop to cancel a pending page or Enter to open the address."
-                : "Type a web address or search phrase above. A new tab sends no search request.";
+                ? "无痕仅隔离本机浏览资料，仍使用普通网络；此版本不提供 Tor 或 Nym。"
+                : item.Saved != null ? "这是保存的网址。可按停止取消待加载页面，或按 Enter 主动打开。"
+                : "";
             if (WelcomeText.Text != hint) WelcomeText.Text = hint;
+            WelcomeText.Visibility = hint.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
         string site = item.LivePage?.IdnHost ?? (item.Saved != null ? "Saved tab" : "New tab");
         string identity = (item.State.Private ? "InPrivate · " : "Standard · ") + site;
         if (Identity.Text != identity) Identity.Text = identity;
+        string mode = item.State.Private ? "无痕 · 普通网络" : "普通网络";
+        if (ModeLabel.Text != mode) ModeLabel.Text = mode;
         string status = Selection is null ? "Unknown search setting. Choose a provider before searching." : item.Status;
         if (Security.Text != status) Security.Text = status;
         string text = item.Draft ?? item.Saved?.Url ?? (blank ? "" : item.State.Url);
-        if (Address.Text == text) return;
-        updatingAddress = true;
-        try { Address.Text = text; }
-        finally { updatingAddress = false; }
+        if (Address.Text != text)
+        {
+            updatingAddress = true;
+            try { Address.Text = text; }
+            finally { updatingAddress = false; }
+        }
+        SyncHomeInput(blank ? text : "");
+    }
+
+    void SyncHomeInput(string text)
+    {
+        if (HomeInput.Text == text) return;
+        updatingHome = true;
+        try { HomeInput.Text = text; }
+        finally { updatingHome = false; }
     }
 
     void AddressEdited(object s, System.Windows.Controls.TextChangedEventArgs e)
     {
         if (updatingAddress) return;
+        ApplyAddressDraft();
+    }
+
+    void ApplyAddressDraft()
+    {
         // Input before the first private profile is verified is never a
         // Standard draft. A failed request leaves it only in this window.
         if (active == null && (openingPrivate > 0 || firstPrivateDraft != null))
@@ -849,6 +882,7 @@ public partial class MainWindow : Window
         focusGeneration++;
         string original = active.Saved?.Url ?? (active.State.Url == AddressPolicy.Blank ? "" : active.State.Url);
         active.Draft = Address.Text == original ? null : Address.Text;
+        if (active.State.Url == AddressPolicy.Blank) SyncHomeInput(Address.Text);
     }
 
     void SetStatus(RuntimeTab item, string status)
@@ -863,26 +897,44 @@ public partial class MainWindow : Window
         try
         {
             // Preserve the ComboBox binding and selection on navigation callbacks.
-            if (!titlesBound) { Tabs.ItemsSource = tabTitles; titlesBound = true; }
+            if (!titlesBound)
+            {
+                Tabs.ItemsSource = tabTitles;
+                TabStrip.ItemsSource = tabLabels;
+                titlesBound = true;
+            }
             // Selection alone cannot change every title. Changes to one
             // loaded document are handled by UpdateTitle instead.
             if (rebuild || tabTitles.Count != all.Count)
             {
                 while (tabTitles.Count > all.Count) tabTitles.RemoveAt(tabTitles.Count - 1);
+                while (tabLabels.Count > all.Count) tabLabels.RemoveAt(tabLabels.Count - 1);
                 for (int i = 0; i < all.Count; i++)
                 {
                     string title = TabTitle(all[i]);
                     if (i == tabTitles.Count) tabTitles.Add(title);
                     else if (tabTitles[i] != title) tabTitles[i] = title;
+                    if (i == tabLabels.Count) tabLabels.Add(new TabLabel(all[i].State.Id, title));
+                    else if (tabLabels[i].Id != all[i].State.Id) tabLabels[i] = new TabLabel(all[i].State.Id, title);
+                    else tabLabels[i].Rename(title);
                 }
             }
             int selected = active == null ? -1 : all.IndexOf(active);
             if (Tabs.SelectedIndex != selected) Tabs.SelectedIndex = selected;
+            if (TabStrip.SelectedIndex != selected) TabStrip.SelectedIndex = selected;
+            if (active != null && selected >= 0 && revealedTab != active.State.Id)
+            {
+                revealedTab = active.State.Id;
+                TabStrip.ScrollIntoView(tabLabels[selected]);
+            }
         }
         finally { refreshing = false; }
     }
-    static string TabTitle(RuntimeTab tab) => tab.State.Private ? "InPrivate · " + tab.State.Title
-        : tab.Saved != null ? "Saved · " + tab.State.Title : tab.State.Title;
+    static string TabTitle(RuntimeTab tab)
+    {
+        string title = tab.State.Url == AddressPolicy.Blank && tab.Saved == null ? "新标签页" : tab.State.Title;
+        return tab.State.Private ? "无痕 · " + title : tab.Saved != null ? "已保存 · " + title : title;
+    }
 
     void UpdateTitle(RuntimeTab tab)
     {
@@ -894,8 +946,10 @@ public partial class MainWindow : Window
         try
         {
             tabTitles[index] = title;
+            if (index < tabLabels.Count) tabLabels[index].Rename(title);
             int selected = active == null ? -1 : all.IndexOf(active);
             if (Tabs.SelectedIndex != selected) Tabs.SelectedIndex = selected;
+            if (TabStrip.SelectedIndex != selected) TabStrip.SelectedIndex = selected;
         }
         finally { refreshing = false; }
     }
@@ -1302,8 +1356,10 @@ public partial class MainWindow : Window
         AppendRecord("bookmarks.jsonl", Current.State);
     }
 
-    void ShowHistory(object s, RoutedEventArgs e) => ShowRecords("history.jsonl", "History", "Private pages never appear here.");
-    void ShowDownloads(object s, RoutedEventArgs e) => ShowRecords("downloads.jsonl", "Downloads", "Downloaded files remain outside browser data clearing.");
+    void ShowBookmarks(object s, RoutedEventArgs e) => ShowRecords("bookmarks.jsonl", "书签", "仅显示普通浏览保存的书签。");
+
+    void ShowHistory(object s, RoutedEventArgs e) => ShowRecords("history.jsonl", "历史记录", "无痕网页不会出现在此处。");
+    void ShowDownloads(object s, RoutedEventArgs e) => ShowRecords("downloads.jsonl", "下载记录", "仅列出普通模式已完成的下载。清除网站数据不会删除已下载文件。");
 
     void ShowRecords(string file, string title, string boundary)
     {
@@ -1359,6 +1415,64 @@ public partial class MainWindow : Window
         if (!refreshing && Tabs.SelectedIndex >= 0 && Tabs.SelectedIndex < all.Count)
             Show(all[Tabs.SelectedIndex].State.Id);
     }
+
+    void StripChanged(object s, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (!refreshing && TabStrip.SelectedIndex >= 0 && TabStrip.SelectedIndex < all.Count)
+            Show(all[TabStrip.SelectedIndex].State.Id);
+    }
+
+    async void Home(object s, RoutedEventArgs e)
+    {
+        if (closedWindow || clearing) return;
+        if (openingPrivate > 0 && active?.State.Private != true)
+        {
+            Security.Text = "正在验证无痕模式，请稍候再打开主页。";
+            return;
+        }
+        // A new local tab preserves the existing document, history and forms.
+        await BlankTab(active?.State.Private == true);
+        if (!closedWindow && !clearing && active?.State.Url == AddressPolicy.Blank) HomeInput.Focus();
+    }
+
+    void ModeInformation(object s, RoutedEventArgs e)
+    {
+        if (active == null)
+        {
+            MessageBox.Show("尚未有已验证的活动标签页。\n\n此 Windows 版本不提供 Tor 或 Nym，也不会将未就绪的无痕模式当作普通连接使用。", "当前浏览模式");
+            return;
+        }
+        string explanation = active.State.Private
+            ? "当前为无痕标签页。网站数据使用独立的临时本机资料，不写入普通历史、会话或书签。下载文件仍会保留。"
+            : "当前为普通网络浏览。普通历史、书签和恢复记录保存在此 Windows QA 资料目录。";
+        MessageBox.Show(explanation + "\n\n此 Windows 原生版本未提供 Tor 或 Nym；无痕不隐藏 IP，也不等于代理线路。", "当前浏览模式");
+    }
+
+    void HomeEdited(object s, System.Windows.Controls.TextChangedEventArgs e)
+    {
+        if (updatingHome || Welcome.Visibility != Visibility.Visible || closedWindow || clearing) return;
+        updatingAddress = true;
+        try { Address.Text = HomeInput.Text; }
+        finally { updatingAddress = false; }
+        AddressEdited(s, e);
+    }
+
+    async Task SubmitHome()
+    {
+        if (Welcome.Visibility != Visibility.Visible || closedWindow || clearing) return;
+        await SubmitAddress();
+    }
+
+    async void HomeGo(object s, RoutedEventArgs e) => await SubmitHome();
+
+    async void HomeKey(object s, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        await SubmitHome();
+    }
+
+    void ShowMenu(object s, RoutedEventArgs e) => BrowserMenu.IsSubmenuOpen = true;
 
     void FocusAddress(object s, RoutedEventArgs e)
     {

@@ -38,8 +38,8 @@ static partial class Checks
         {
             using var record = File.OpenRead(receipt);
             Guest.ValidateReceipt(record);
-            Assert(Guest.Hash(record) == "bab7b7061b62597a2602aa81999da0617bfbe379bda6415c32eb69ef99cda183",
-                   "original offline-13 image.json only");
+            Assert(Guest.Hash(record) == "105bf8d11857d6351e1118540a8c6604866a502c06b7cd3ad11820ae8707a756",
+                   "original sealed Mac 81.19 Build.json only");
         }
         string release = JsonSerializer.Serialize(new {
             schema = "ynx-linux-host-v1", guest = Guest.Version, guestArchitecture = "aarch64", profileSchema = 1,
@@ -47,7 +47,7 @@ static partial class Checks
         });
         Guest.ValidateReceipt(Bytes(release));
         Guest.ValidateReceipt(Bytes(JsonSerializer.Serialize(new {
-            launcher = "81.17.1", guest = Guest.Version,
+            launcher = "81.19.1", guest = Guest.Version,
             applicationDebSHA256 = Guest.Deb, imageSHA256 = Guest.Image, templateSHA256 = Guest.Template
         })));
         foreach (string hash in new[] { Guest.Deb, Guest.Image, Guest.Template })
@@ -221,10 +221,11 @@ static partial class Checks
         if (args is ["--pipe-sink"]) return Receive();
         bool windows = args.Contains("--windows-pipe");
         string[] files = args.Where(v => v != "--windows-pipe").ToArray();
-        if (files.Length is < 1 or > 2 || !Path.IsPathFullyQualified(files[0]) || Path.Exists(files[0]))
-            throw new ArgumentException("Supply a new absolute test directory and optionally the original image.json.");
+        if (files.Length is < 1 or > 3 || !Path.IsPathFullyQualified(files[0]) || Path.Exists(files[0]))
+            throw new ArgumentException("Supply a new absolute test directory and optionally the original 81.19 Build.json and matching tar for layout checks.");
         string output = Directory.CreateDirectory(files[0]).FullName;
-        Inputs(files.Length == 2 ? files[1] : null);
+        Inputs(files.Length >= 2 ? files[1] : null);
+        OfflineChecks(files.Length == 3 ? files[2] : null);
         StorageAndArguments(output);
         ProbeChecks();
         DesktopChecks();
@@ -235,7 +236,7 @@ static partial class Checks
             if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) throw new PlatformNotSupportedException();
             NativePipe(output);
         }
-        Console.WriteLine($"PASS {assertions} assertions. Original receipt={files.Length == 2}. Native pipe={windows}. VM launched=False.");
+        Console.WriteLine($"PASS {assertions} assertions. Original receipt={files.Length >= 2}. Native pipe={windows}. VM launched=False.");
         return 0;
     }
 }

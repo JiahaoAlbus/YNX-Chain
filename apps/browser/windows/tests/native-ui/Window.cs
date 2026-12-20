@@ -391,10 +391,22 @@ sealed partial class Probe
         p.Dispose();
     }
 
-    void CaptureLocalTab()
+    void CaptureLocalTab() => CaptureLocalTab("local-tab.png");
+
+    void CaptureNewTab()
+    {
+        NewBlank();
+        CaptureLocalTab("new-tab.png");
+        Click("CloseTab");
+        Wait(() => Label("Identity") == "Standard · New tab" && Address() == "", "PreviewTabDidNotRetire", 4000);
+    }
+
+    void CaptureLocalTab(string filename)
     {
         Root();
-        Require(Label("Identity") == "Standard · New tab" && Address() == "", "CaptureRestrictedToLocalTab");
+        Require(Label("Identity") == "Standard · New tab" && Address() == "" &&
+            Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == "" &&
+            !Field("HomeSearch").Current.IsOffscreen, "CaptureRestrictedToLocalTab");
         Require(GetClientRect(main, out var bounds) && bounds.Width > 350 && bounds.Height > 200 &&
                 bounds.Width <= 5000 && bounds.Height <= 3500, "InvalidClientArea");
         using var image = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format24bppRgb);
@@ -405,12 +417,13 @@ sealed partial class Probe
             finally { graphics.ReleaseHdc(hdc); }
         }
         Root();
-        Require(Label("Identity") == "Standard · New tab" && Address() == "", "CaptureContextChanged");
+        Require(Label("Identity") == "Standard · New tab" && Address() == "" &&
+            Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == "", "CaptureContextChanged");
         var samples = new System.Collections.Generic.HashSet<int>();
         for (int y = 0; y < Math.Min(image.Height, 200); y += 3)
             for (int x = 0; x < image.Width; x += 3)
                 samples.Add(image.GetPixel(x, y).ToArgb());
         Require(samples.Count >= 8, "WindowCaptureBlank");
-        image.Save(Path.Combine(output, "local-tab.png"), ImageFormat.Png);
+        image.Save(Path.Combine(output, filename), ImageFormat.Png);
     }
 }

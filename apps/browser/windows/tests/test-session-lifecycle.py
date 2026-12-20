@@ -32,6 +32,10 @@ if address_is_async:
     adapted = adapted.replace('async void AddressKey(', 'async Task AddressKey(', 1)
 (out / 'MainWindow.original.cs').write_bytes(raw)
 (out / 'driver.py').write_bytes(Path(__file__).read_bytes())
+has_home = 'async Task SubmitHome()' in source
+if has_home:
+    adapted = adapted.replace('async void HomeKey(', 'async Task HomeKey(', 1)
+    adapted = adapted.replace('async void Home(', 'async Task Home(', 1)
 (project / 'MainWindow.cs').write_text(adapted)
 shutil.copy2(args.source.with_name('AddressPolicy.cs'), project / 'AddressPolicy.cs')
 for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs']:
@@ -86,6 +90,36 @@ public partial class MainWindow {
  }
 }
 '''.replace('ADDRESS_CALL', address_call))
+ui_accessors = """namespace YNXBrowser.Windows;
+public partial class MainWindow {
+ public bool TestHasHome => true;
+ public string TestHomeText => HomeInput.Text;
+ public string TestMode => ModeLabel.Text;
+ public int TestRevealCount => TabStrip.ScrollRequests;
+ public int TestStripSelected => TabStrip.SelectedIndex;
+ public void TestHomeDraft(string text){HomeInput.Text=text;HomeEdited(this,new System.Windows.Controls.TextChangedEventArgs());}
+ public System.Threading.Tasks.Task TestHomeOpen()=>TestHost.Track(Home(this,new System.Windows.RoutedEventArgs()));
+ public System.Threading.Tasks.Task TestHomeSubmit()=>TestHost.Track(SubmitHome());
+ public System.Threading.Tasks.Task TestHomeEnter()=>TestHost.Track(HomeKey(this,new System.Windows.Input.KeyEventArgs{Key=System.Windows.Input.Key.Enter}));
+ public void TestStripSelect(int index){TabStrip.SelectedIndex=index;StripChanged(this,new System.Windows.Controls.SelectionChangedEventArgs());}
+ public void TestModeInformation()=>ModeInformation(this,new System.Windows.RoutedEventArgs());
+}
+""" if has_home else """namespace YNXBrowser.Windows;
+public partial class MainWindow {
+ public bool TestHasHome => false;
+ public string TestHomeText => HomeInput.Text;
+ public string TestMode => ModeLabel.Text;
+ public int TestRevealCount => 0;
+ public int TestStripSelected => -1;
+ public void TestHomeDraft(string text)=>throw new System.NotSupportedException("QA7 native home unavailable");
+ public System.Threading.Tasks.Task TestHomeOpen()=>throw new System.NotSupportedException("QA7 native home unavailable");
+ public System.Threading.Tasks.Task TestHomeSubmit()=>throw new System.NotSupportedException("QA7 native home unavailable");
+ public System.Threading.Tasks.Task TestHomeEnter()=>throw new System.NotSupportedException("QA7 native home unavailable");
+ public void TestStripSelect(int index)=>throw new System.NotSupportedException("QA7 tab strip unavailable");
+ public void TestModeInformation()=>throw new System.NotSupportedException("QA7 mode information unavailable");
+}
+"""
+(project / 'UiAccessors.cs').write_text(ui_accessors)
 (project / 'Lifecycle.csproj').write_text('''<Project Sdk="Microsoft.NET.Sdk">
  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><UseSharedCompilation>false</UseSharedCompilation><NuGetAudit>false</NuGetAudit></PropertyGroup>
 </Project>
@@ -128,12 +162,13 @@ result = {'status': 'PASS' if code == 0 and observed and observed['status'] == '
           'sourceUnchanged': args.source.read_bytes() == raw, 'observations': observed, 'processes': processes,
           'engine': 'EXPLICIT_WEBVIEW2_AND_WPF_DOUBLES', 'fileIO': 'REAL_ISOLATED_BCL_FILES',
           'windowsRuntime': 'NOT_TESTED', 'eventSignatureAdaptations': ['ClearData async void to Task'] +
-          (['AddressKey async void to Task'] if address_is_async else []), 'userProfileAccessed': False,
+          (['AddressKey async void to Task'] if address_is_async else []) +
+          (['HomeKey and Home async void to Task'] if has_home else []), 'userProfileAccessed': False,
           'sdkEnvironment': {key: env[key] for key in ['DOTNET_CLI_HOME', 'DOTNET_GENERATE_ASPNET_CERTIFICATE',
                              'DOTNET_ADD_GLOBAL_TOOLS_TO_PATH', 'DOTNET_CLI_TELEMETRY_OPTOUT',
                              'DOTNET_MULTILEVEL_LOOKUP', 'NUGET_PACKAGES']},
           'harnessSHA256': {name: hashlib.sha256((project / name).read_bytes()).hexdigest()
-                           for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs', 'TestAccessors.cs', 'AddressPolicy.cs']}}
+                           for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs', 'TestAccessors.cs', 'UiAccessors.cs', 'AddressPolicy.cs']}}
 (out / 'RESULT.json').write_text(json.dumps(result, indent=2) + '\n')
 print(json.dumps(result, indent=2))
 raise SystemExit(0 if result['status'] == 'PASS' else 1)

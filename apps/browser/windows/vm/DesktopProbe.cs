@@ -36,7 +36,7 @@ internal static class ScreenSignature
                       source.Length - source.Position == 3L * width * height, "Invalid guest display dimensions.");
         if (width < 640 || height < 480) return GuestScreen.Other;
 
-        // The sealed 81.17 GTK styles specify these solid RGB values.
+        // The sealed 81.19 GTK styles specify these solid RGB values.
         // Require separate regions for the wordmark, action and chrome.
         int tabs = 0, tools = 0, logo = 0, search = 0, standard = 0, paper = 0, panel = 0;
         var row = new byte[width * 3];
@@ -136,7 +136,7 @@ internal sealed class DesktopProbe
                 File.Delete(file);
                 await Task.Delay(consecutive == 0 ? 2500 : 600, token);
             }
-            throw new TimeoutException("Expected 81.17 guest screen not observed during " + name + ".");
+            throw new TimeoutException("Expected 81.19 guest screen not observed during " + name + ".");
         }
 
         async Task Shortcut(string number)
