@@ -52,7 +52,7 @@ REASON = {
     "resumed": "系统从休眠中恢复，连接已停止。请重新连接",
     "watchdog_gap": "连接保护未及时响应，已停止联网。请重新连接",
     "control_lost": "保护进程已退出，请重新连接",
-    "expired": "连接状态已过期",
+    "expired": "未能及时确认网络状态，连接已停止。请重新连接",
     "policy_expired": "连接配置已过期",
     "policy_unavailable": "缺少有效的会话配置",
     "cleanup_unknown": "上次连接的清理状态不明，请关闭这个窗口后再试",
@@ -63,11 +63,13 @@ REASON = {
     "bridge_tls_trust": "系统信任列表不符合网桥要求，未建立连接",
     "bridge_bootstrap_timeout": "网桥连接超时。请稍后重试或检查已配置的网桥。",
     "tor_control": "Tor 未能建立控制连接",
-    "control_auth_timeout": "本机 Tor 启动超时，尚未开始联网。请重试。",
+    "control_startup_timeout": "本机 Tor 还没有准备好，请稍后重新连接。",
+    "control_auth_timeout": "本机 Tor 身份验证超时，未发出网页请求。请重新连接。",
     "control_identity_timeout": "未能及时确认本机 Tor 进程，已停止连接。请重试。",
     "control_enable_timeout": "未能确认 Tor 已启用网络，已停止连接。请重试。",
     "control_timeout": "本机 Tor 控制连接超时，浏览请求已停止。请重新连接。",
     "control_bootstrap_timeout": "启动时本机 Tor 未及时回应，尚未开放浏览。请重新连接。",
+    "control_circuit_timeout": "Tor 建立线路时未及时回应，尚未开放浏览。请重新连接。",
     "control_directory_timeout": "Tor 处理目录时未及时回应，尚未开放浏览。请重新连接。",
     "control_closed": "Tor 的本地控制连接已断开，请重新连接。",
     "control_identity": "无法确认本机 Tor 进程身份，已停止连接。",
@@ -79,6 +81,7 @@ REASON = {
     "directory_transport": "与 Nym 节点目录的连接中断，请稍后重试",
     "directory_connect_timeout": "连接 Nym 节点目录超时，请检查网络后重试",
     "directory_rollover": "Nym 节点正在换期，请在名单更新后重新连接",
+    "directory_rollover_wait_timeout": "Nym 节点列表还未更新，本次连接已停止。请稍后重新连接。",
     "directory_timestamp": "无法核实 Nym 节点的更新时间，请稍后重试",
     "directory_epoch": "Nym 节点列表正在更新，请稍后重试",
     "directory_epoch_time_mismatch": "Nym 返回的节点周期与当前时间不符，请稍后重试",
@@ -360,10 +363,10 @@ class Controller:
         if self.channel is None:
             return
         try:
-            # Cold GTK/WebKit initialization may hold the Standard UI thread
-            # longer than one lease. Drain only a continuous sequence from
-            # this same authenticated socket. Never admit a stale tail, a
-            # missing heartbeat interval, or an intervening revocation.
+            # A busy GUI can fall behind a continuous sequence of progress
+            # reports. A private backlog is display-only and only before the
+            # broker even starts checking HTTPS. Never admit a queued lease.
+            # The independent broker watchdog and link checks stay in force.
             catching_up = False
             for index in range(41):
                 try:
@@ -374,16 +377,38 @@ class Controller:
                     self._drop("control_lost")
                     return
                 msg = json.loads(packet)
-                stamp = float(msg["stamp"])
+                stamp = msg["stamp"]
                 now = uptime()
+                if (index == 40 or msg["mode"] != self.mode or type(stamp) not in (int, float)
+                        or not math.isfinite(stamp) or stamp < self.last or stamp > now + 0.1):
+                    self._drop("expired")
+                    return
                 catching_up = catching_up or now - stamp >= STALE
-                if (index == 40 or msg["mode"] != self.mode or not math.isfinite(stamp)
-                        or stamp < self.last or stamp > now + 0.1
-                        or catching_up and (
-                            self.mode != "standard" or stamp - self.last >= STALE
-                            or msg["state"] not in ("starting", "ready")
-                            or self._connected and msg["state"] != "ready"
-                            or self._had_loss or self._requested_stop)):
+                if catching_up:
+                    if self.mode != "standard":
+                        if msg["state"] == "blocked":
+                            # Only carry a denial and its bounded cause across
+                            # close, never status authority or a reply ticket.
+                            reason = msg.get("reason")
+                            detail = msg.get("host_detail")
+                            self._drop(reason if isinstance(reason, str) and reason in REASON else "expired")
+                            if (reason == "host_link_lost" and isinstance(detail, str)
+                                    and detail in HOST_DETAIL):
+                                self.message["host_detail"] = detail
+                            return
+                        previous = self.message.get("state")
+                        valid = (self.mode in ("tor", "nym") and not self._connected
+                                 and previous in ("starting", "bootstrapping")
+                                 and (msg["state"] == "bootstrapping" or
+                                      previous == msg["state"] == "starting"))
+                    else:
+                        valid = (msg["state"] in ("starting", "ready")
+                                 and (not self._connected or msg["state"] == "ready"))
+                    if not valid or stamp - self.last >= STALE or self._had_loss or self._requested_stop:
+                        self._drop("expired")
+                        return
+                elif self.mode != "standard" and stamp - self.last >= STALE and msg["state"] == "ready":
+                    # A recent timestamp cannot conceal a missing interval.
                     self._drop("expired")
                     return
                 self.last = stamp
@@ -503,6 +528,8 @@ class Controller:
         self._poll()
         text = self._stage()
         if (self.mode != "standard" and not self._connected and not self._requested_stop
+                and not (self.mode == "nym" and self.message.get("phase") == "directory"
+                         and self.message.get("directory_retry_at") is not None)
                 and self.message.get("state") in ("starting", "bootstrapping", "checking")):
             seconds = int(uptime() - self.connect_started)
             if seconds >= 1:
@@ -540,6 +567,13 @@ class Controller:
                 hint = tor_bootstrap_status(self.message.get("tor_bootstrap"))
                 return status + (" · " + hint if hint else "")
             if self.message.get("phase") == "directory":
+                retry_at = self.message.get("directory_retry_at")
+                if self.mode == "nym" and type(retry_at) in (int, float):
+                    now = uptime()
+                    if now < retry_at <= now + 110:
+                        return f"Nym 节点列表正在更新，约 {math.ceil(retry_at - now)} 秒后自动重试"
+                    if now - 110 <= retry_at <= now:
+                        return "正在等待新的 Nym 节点列表…"
                 return directory_status(self.message.get("directory"))
             return {"checking_gateway": "正在确认 Nym 网关可用性",
                     "gateway": "正在连接 Nym 网关",

@@ -130,7 +130,8 @@ class WireFailures(unittest.IsolatedAsyncioTestCase):
 
     async def test_stale_epoch_never_replies_failure_or_success(self):
         live = True
-        relay = proxy.Relay("tor", lambda: live, lambda: True)
+        observations = []
+        relay = proxy.Relay("tor", lambda: live, lambda: True, connect_failure=observations.append)
         rd = asyncio.StreamReader()
         rd.feed_data(request())
         wr = writer()
@@ -143,19 +144,22 @@ class WireFailures(unittest.IsolatedAsyncioTestCase):
             direct.assert_not_called()
         self.assertEqual(sent(wr), b"\x05\x00")
         wr.close.assert_called_once()
+        self.assertEqual(observations, [])
 
     async def test_active_stream_failure_never_injects_socks_into_payload(self):
         rd = asyncio.StreamReader()
         rd.feed_data(request())
         wr, upstream = writer(), writer()
         peer = asyncio.StreamReader()
-        relay = proxy.Relay("tor", lambda: True, lambda: True)
+        observations = []
+        relay = proxy.Relay("tor", lambda: True, lambda: True, connect_failure=observations.append)
         with patch.object(proxy, "backend", new_callable=AsyncMock, return_value=(peer, upstream)), \
                 patch.object(proxy, "transfer", new_callable=AsyncMock, side_effect=OSError("stream gone")):
             await relay.run(rd, wr, 0)
         self.assertEqual(sent(wr), b"\x05\x00" + proxy._OK)
         upstream.close.assert_called_once()
         self.assertEqual((relay.total, relay.rejected), (1, 0))
+        self.assertEqual(observations, [])
 
     async def test_half_close_preserved_and_late_success_closed(self):
         source = asyncio.StreamReader()
@@ -179,6 +183,167 @@ class WireFailures(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent(downstream), b"\x05\x00")
         upstream.close.assert_called_once()
         self.assertEqual(relay.total, 0)
+
+
+class PrivateConnectFailures(unittest.IsolatedAsyncioTestCase):
+    async def test_buffered_handshake_never_grants_late_success(self):
+        # A stopped event loop can resume with the complete response buffered.
+        # Nothing must depend on the next scheduling turn to enforce this deadline.
+        for size in (2, 6):
+            with self.subTest(late_read=size):
+                rd, peer = asyncio.StreamReader(), asyncio.StreamReader()
+                rd.feed_data(request())
+                rd.feed_eof()
+                peer.feed_data(b"\x05\x00" + proxy._OK)
+                peer.feed_eof()
+                wr, upstream = writer(), writer()
+                loop = asyncio.get_running_loop()
+                instant = [loop.time()]
+                read = peer.readexactly
+                async def buffered(count):
+                    result = await read(count)
+                    if count == size:
+                        instant[0] += proxy.CLIENT_TIMEOUT["tor"]
+                    return result
+                relay = proxy.Relay("tor", lambda: True, lambda: True)
+                with patch.object(loop, "time", side_effect=lambda: instant[0]), \
+                        patch.object(peer, "readexactly", side_effect=buffered), \
+                        patch.object(asyncio, "open_connection", return_value=(peer, upstream)) as opened, \
+                        patch.object(proxy, "standard", new_callable=AsyncMock) as direct:
+                    await relay.run(rd, wr, relay.generation)
+                    opened.assert_awaited_once()
+                    direct.assert_not_called()
+                self.assertEqual(sent(wr), b"\x05\x00\x05\x01\x00\x01" + bytes(6))
+                self.assertEqual((relay.total, relay.rejected), (0, 1))
+                # A late method response must not authorize forwarding the target.
+                self.assertEqual(upstream.write.call_count, 1 if size == 2 else 2)
+                upstream.close.assert_called_once()
+                wr.close.assert_called_once()
+
+    async def handshake(self, *, packet=b"", unavailable=None, write_errors=None, stall=False,
+                        mode="tor", observe=True):
+        rd, peer = asyncio.StreamReader(), asyncio.StreamReader()
+        rd.feed_data(request())
+        rd.feed_eof()
+        peer.feed_data(packet)
+        if not stall:
+            peer.feed_eof()
+        wr, upstream = writer(), writer()
+        if write_errors:
+            upstream.drain.side_effect = write_errors
+        reports, closed, legacy = [], [], []
+        def observer(event):
+            reports.append(event)
+            closed.append(wr.close.called and (upstream.close.called or unavailable is not None))
+            raise RuntimeError("observer failure must not change the reply")
+        bridge = ("fixture.invalid", 443) if mode == "uplink" else None
+        relay = proxy.Relay(mode, lambda: True, lambda: True, bridge, qa_failure=lambda *row: legacy.append(row),
+                            connect_failure=observer if observe else None)
+        with patch.object(asyncio, "open_connection", return_value=(peer, upstream), side_effect=unavailable) as opened, \
+                patch.object(proxy, "standard", new_callable=AsyncMock) as direct, \
+                patch.object(proxy, "resolve_public", new_callable=AsyncMock) as lookup:
+            await relay.run(rd, wr, relay.generation)
+            opened.assert_awaited_once_with("127.0.0.1", proxy.PORTS[mode],
+                                             family=socket.AF_INET, flags=socket.AI_NUMERICHOST)
+            direct.assert_not_called()
+            lookup.assert_not_called()
+        self.assertEqual((relay.total, relay.rejected), (0, 1))
+        wr.close.assert_called_once()
+        if unavailable is None:
+            upstream.close.assert_called_once()
+        self.assertEqual(len(legacy), 1)
+        self.assertEqual(sent(wr), b"\x05\x00" + bytes([5, legacy[0][2], 0, 1]) + bytes(6))
+        if not observe:
+            self.assertFalse(reports)
+            return None, legacy[0]
+        self.assertEqual(closed, [True])
+        self.assertEqual(len(reports), 1)
+        event = reports[0]
+        self.assertEqual(set(event), {"phase", "cause", "rep", "elapsed_ms", "budget_ms"})
+        self.assertIn(event["phase"], proxy.CONNECT_PHASES)
+        self.assertIn(event["cause"], proxy.CONNECT_CAUSES)
+        self.assertTrue(all(type(event[k]) is int for k in ("rep", "elapsed_ms", "budget_ms")))
+        self.assertTrue(1 <= event["rep"] <= 8 and 0 <= event["elapsed_ms"] <= proxy.MAX_CONNECT_MS)
+        self.assertEqual(event["budget_ms"], round(1000 * proxy.CLIENT_TIMEOUT[mode]))
+        self.assertEqual(event["rep"], legacy[0][2])
+        return (event["phase"], event["cause"], event["rep"]), legacy[0]
+
+    async def test_private_wire_causes_keep_exact_status_without_external_text(self):
+        for rep in range(1, 9):
+            with self.subTest(rep=rep):
+                report, legacy = await self.handshake(packet=b"\x05\x00" + bytes([5, rep, 0, 1]))
+                self.assertEqual(report, ("connect_reply", "backend_reply", rep))
+                self.assertEqual(legacy, ("connect", "backend_reply", rep))
+        for options, phase, cause in (
+            (dict(unavailable=TimeoutError("not recorded")), "backend_open", "io_timeout"),
+            (dict(unavailable=ConnectionRefusedError("not recorded")), "backend_open", "backend_unavailable"),
+            (dict(write_errors=[ConnectionResetError("not recorded")]), "method_write", "backend_io"),
+            (dict(packet=b"\x05\xff"), "method_reply", "backend_protocol"),
+            (dict(packet=b"\x05\x00", write_errors=[None, TimeoutError("not recorded")]), "connect_write", "io_timeout"),
+            (dict(packet=b"\x05\x00\x05\xf0\x00\x01"), "connect_reply", "backend_protocol"),
+            (dict(packet=b"\x05\x00" + proxy._OK[:6]), "bound_address", "backend_protocol"),
+        ):
+            with self.subTest(phase=phase, cause=cause):
+                report, legacy = await self.handshake(**options)
+                self.assertEqual(report, (phase, cause, 1))
+                if cause == "io_timeout":
+                    self.assertEqual(legacy, ("connect", "deadline", 1))
+
+    async def test_timer_expiry_reports_the_pending_read_not_a_peer_error(self):
+        self.assertEqual(proxy.CLIENT_TIMEOUT, {"standard": 22, "tor": 65, "nym": 125, "chain": 125, "uplink": 125})
+        for packet, phase in ((b"", "method_reply"), (b"\x05\x00", "connect_reply"),
+                              (b"\x05\x00" + proxy._OK[:4], "bound_address")):
+            with self.subTest(phase=phase), patch.dict(proxy.CLIENT_TIMEOUT, tor=.02):
+                report, legacy = await self.handshake(packet=packet, stall=True)
+                self.assertEqual(report, (phase, "relay_deadline", 1))
+                self.assertEqual(legacy, ("connect", "deadline", 1))
+
+    async def test_same_contract_for_private_backends_and_no_observer(self):
+        for mode in ("nym", "chain", "uplink"):
+            with self.subTest(mode=mode):
+                report, _ = await self.handshake(packet=b"\x05\x00\x05\x04\x00\x01", mode=mode)
+                self.assertEqual(report, ("connect_reply", "backend_reply", 4))
+        _, legacy = await self.handshake(unavailable=TimeoutError("not recorded"), observe=False)
+        self.assertEqual(legacy, ("connect", "deadline", 1))
+
+    async def test_standard_and_privacy_policy_rejections_are_not_backend_events(self):
+        for mode, data in (("standard", request()), ("tor", request("127.0.0.1"))):
+            reports = []
+            relay = proxy.Relay(mode, lambda: True, lambda: True, connect_failure=reports.append)
+            rd = asyncio.StreamReader()
+            rd.feed_data(data)
+            wr = writer()
+            with patch.object(proxy, "standard", side_effect=TimeoutError("not recorded")) as direct, \
+                    patch.object(proxy, "backend", new_callable=AsyncMock) as backend:
+                await relay.run(rd, wr, relay.generation)
+                backend.assert_not_called()
+                self.assertEqual(direct.await_count, int(mode == "standard"))
+            self.assertEqual(reports, [])
+            self.assertEqual((relay.total, relay.rejected), (0, 1))
+            self.assertEqual(sent(wr)[3], 1 if mode == "standard" else 2)
+
+    async def test_concurrent_handshakes_keep_separate_phases_and_no_external_values(self):
+        reports = []
+        relay = proxy.Relay("tor", lambda: True, lambda: True, connect_failure=reports.append)
+        pending = [asyncio.Event(), asyncio.Event()]
+        async def backend(mode, host, port, current, phase):
+            index = int(port == 8443)
+            phase(("method_reply", "bound_address")[index])
+            pending[index].set()
+            await pending[1 - index].wait()
+            raise proxy.SocksFailure(1, "unrecognized external detail")
+        async def one(port):
+            rd = asyncio.StreamReader()
+            rd.feed_data(request(port=port))
+            await relay.run(rd, writer(), relay.generation)
+        with patch.object(proxy, "backend", side_effect=backend), \
+                patch.object(proxy, "standard", new_callable=AsyncMock) as direct:
+            await asyncio.wait_for(asyncio.gather(one(443), one(8443)), 1)
+            direct.assert_not_called()
+        self.assertCountEqual([(r["phase"], r["cause"]) for r in reports],
+                              [("method_reply", "connect_failed"), ("bound_address", "connect_failed")])
+        self.assertNotIn("fixture", repr(reports))
+        self.assertNotIn("external detail", repr(reports))
 
 
 class LoopbackFailures(unittest.IsolatedAsyncioTestCase):
@@ -275,7 +440,8 @@ class LoopbackFailures(unittest.IsolatedAsyncioTestCase):
         rd = asyncio.StreamReader()
         rd.feed_data(request())
         wr = writer()
-        relay = proxy.Relay("tor", lambda: True, lambda: True)
+        observations = []
+        relay = proxy.Relay("tor", lambda: True, lambda: True, connect_failure=observations.append)
         with patch.dict(proxy.PORTS, tor=port), patch.object(proxy, "standard", new_callable=AsyncMock) as direct:
             relay.accept(rd, wr)
             tasks = list(relay.tasks)
@@ -289,6 +455,7 @@ class LoopbackFailures(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(relay.tasks)
         await asyncio.wait_for(self.finished.wait(), 1)
         self.assertTrue(self.peer_closed.is_set())
+        self.assertEqual(observations, [])
 
     async def test_real_frontend_deadline_reply_and_eof(self):
         port = await self.listen()

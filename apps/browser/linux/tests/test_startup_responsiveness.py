@@ -42,6 +42,95 @@ class QueuedHeartbeat(TestCase):
         self.assertEqual(ctl.last, 107.45)
 
     @patch.object(route, 'uptime', return_value=108.)
+    def test_queued_startup_progress_is_not_route_authority(self, _):
+        for mode in ('tor', 'nym'):
+            with self.subTest(mode=mode):
+                ctl, send, _tx = self.channel(mode)
+                send(100.1, 'starting')
+                for i in range(17):
+                    send(100.25 + i * .45, 'bootstrapping')
+                self.assertFalse(ctl.ready())
+                self.assertIsNotNone(ctl.channel)
+                self.assertEqual(ctl.message['state'], 'bootstrapping')
+                self.assertTrue(ctl.is_connecting())
+                self.assertIsNone(ctl.connection_details())
+                # Only a later live control read can carry authority.
+                send(108., 'checking')
+                self.assertFalse(ctl.ready())
+                send(108., 'ready')
+                self.assertTrue(ctl.ready())
+
+    @patch.object(route, 'uptime', return_value=108.)
+    def test_late_startup_cannot_conceal_an_approval_loss_or_missing_interval(self, _):
+        for reason in ('authority', 'checking', 'hole', 'gap_at_tail', 'stale',
+                       'cancelled', 'previously_open', 'too_many', 'loss', 'changed',
+                       'out_of_order', 'invalid_time', 'combined', 'replaced', 'unknown', 'restart'):
+            with self.subTest(reason=reason):
+                ctl, send, _tx = self.channel('chain' if reason == 'combined' else 'nym')
+                send(100.25, 'bootstrapping')
+                if reason == 'cancelled':
+                    ctl._requested_stop = True
+                if reason == 'previously_open':
+                    ctl._connected = True
+                    ctl.message = dict(state='ready')
+                if reason == 'loss':
+                    ctl._had_loss = True
+                if reason == 'replaced':
+                    send(100.5, 'bootstrapping', actual='tor')
+                if reason == 'out_of_order':
+                    send(100.2, 'bootstrapping')
+                if reason == 'invalid_time':
+                    send(float('nan'), 'bootstrapping')
+                if reason == 'unknown':
+                    send(100.5, 'unexpected')
+                if reason == 'restart':
+                    send(100.5, 'starting')
+                if reason == 'changed':
+                    send(100.5, 'stopping')
+                if reason == 'too_many':
+                    for _ in range(45):
+                        send(100.5, 'bootstrapping')
+                if reason != 'hole':
+                    send(102., 'bootstrapping')
+                    if reason != 'gap_at_tail':
+                        send(104., 'bootstrapping')
+                if reason != 'stale':
+                    send(106., 'bootstrapping')
+                    send(107.9, {'authority':'ready', 'checking':'checking'}.get(reason, 'bootstrapping'))
+                self.assertFalse(ctl.ready())
+                self.assertIsNone(ctl.channel)
+                self.assertFalse(ctl.is_connecting())
+
+    @patch.object(route, 'uptime', return_value=108.)
+    def test_new_stamp_after_silence_cannot_grant_or_renew(self, _):
+        for mode in ('tor', 'nym', 'chain'):
+            for was_live in (True, False):
+                with self.subTest(mode=mode, was_live=was_live):
+                    ctl, send, _tx = self.channel(mode)
+                    ctl._connected = was_live
+                    send(107.9)
+                    self.assertFalse(ctl.ready())
+                    self.assertIsNone(ctl.channel)
+
+    @patch.object(route, 'uptime', return_value=108.)
+    def test_late_denial_preserves_reason_without_grant_or_ticket(self, _):
+        for reason in ('watchdog_gap', 'host_link_lost', 'cleanup_unknown', 'expired'):
+            with self.subTest(reason=reason):
+                ctl, send, tx = self.channel('nym')
+                send(100.4, 'bootstrapping')
+                send(103., 'bootstrapping')
+                send(105., 'bootstrapping')
+                tx.send(json.dumps(dict(stamp=107.8, mode='nym', state='blocked', reason=reason,
+                                        new_reply=123, host_detail='host_state_expired')).encode())
+                self.assertFalse(ctl.ready())
+                self.assertEqual(ctl.message['reason'], reason)
+                self.assertIsNone(ctl.channel)
+                self.assertIsNone(ctl.new_reply_offer())
+                self.assertEqual(ctl.can_retry(), reason != 'cleanup_unknown')
+                if reason == 'host_link_lost':
+                    self.assertIn('宿主', ctl.status())
+
+    @patch.object(route, 'uptime', return_value=108.)
     def test_private_authority_cannot_be_renewed_by_a_backlog(self, _):
         for mode in ('tor', 'nym', 'chain'):
             ctl, send, _tx = self.channel(mode)
@@ -188,6 +277,57 @@ class SelectedRestore(TestCase):
 
 
 class Progress(TestCase):
+    @patch.object(broker, 'log')
+    def test_nym_rollover_wait_is_a_single_hint_never_a_route(self, _log):
+        hint = dict(attempt=2, previousReason='directory_epoch_time_mismatch',
+                    afterSeconds=8, remainingSeconds=41)
+        for bad in (None, True, [], dict(hint, attempt=1), dict(hint, extra='x'),
+                    dict(hint, afterSeconds=True), dict(hint, afterSeconds=-1),
+                    dict(hint, afterSeconds=41), dict(hint, remainingSeconds=111),
+                    dict(hint, previousReason='gateway')):
+            self.assertIsNone(broker.directory_retry_hint(bad, 600.))
+
+        async def observe(mode):
+            ctl = Mock()
+            ctl.send.side_effect = lambda data, *_: len(data)
+            with patch.object(broker, 'uptime', return_value=600.):
+                b = broker.Broker(mode, ctl)
+            b.directory_hint, b.rollover_at = dict(body_bytes=937), 620.
+            b.stop = Mock()
+            clock = [600.]
+            event = dict(state='bootstrapping', progress=0, phase='directory',
+                         reason='directory_rollover_waiting', directoryRetry=hint)
+            incoming = iter((event, event, dict(state='bootstrapping', phase='directory'),
+                             dict(state='blocked', reason='directory_rollover_wait_timeout')))
+            async def receive():
+                clock[0] += 1
+                return json.dumps(next(incoming)).encode() + b'\n'
+            b.supervisor = SimpleNamespace(stdout=SimpleNamespace(readline=receive))
+            with patch.object(broker, 'uptime', side_effect=lambda: clock[0]):
+                await b.watch()
+            b.stop.assert_called_once_with('directory_rollover_wait_timeout')
+            self.assertNotEqual(b.state, 'ready')
+            return [json.loads(i.args[0]) for i in ctl.send.call_args_list]
+
+        rows = asyncio.run(observe('nym'))
+        self.assertEqual([v.get('directory_retry_at') for v in rows], [609., 609., None])
+        self.assertTrue(all('directory' not in v and 'next_epoch' not in v and
+                            v['state'] == 'bootstrapping' for v in rows))
+        self.assertTrue(all('directory_retry_at' not in v for v in asyncio.run(observe('tor'))))
+        c = object.__new__(route.Controller)
+        c._connected = c._requested_stop = False
+        c._poll, c.mode, c.message, c.connect_started = Mock(), 'nym', rows[0], 599.
+        with patch.object(route, 'uptime', return_value=604.):
+            self.assertIn('5 秒后自动重试', c.status())
+            self.assertNotIn(' · ', c.status())
+            self.assertFalse(c.ready())
+            c._requested_stop = True
+            self.assertIn('停止', c.status())
+            c._requested_stop = False
+        with patch.object(route, 'uptime', return_value=609.1):
+            self.assertIn('等待', c.status())
+            self.assertFalse(c.ready())
+
     def test_tor_timeout_reports_last_confirmed_phase_not_entry_failure(self):
         c = object.__new__(route.Controller)
         c._connected = c._requested_stop = False

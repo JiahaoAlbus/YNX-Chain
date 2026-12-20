@@ -130,6 +130,68 @@ class SessionFeedback(unittest.TestCase):
                         self.assertEqual(control.command.call_count, 1)
                     self.assertFalse(session.bootstrap.ready)
 
+    def test_circuit_build_wait_is_preflight_only(self):
+        # In the installed TCG guest the first circuit took longer than a
+        # live heartbeat to answer after the last descriptors were read.
+        for bridged in (True, False):
+            session = tor.Session(Path('/run/ynx-tor'), 420)
+            boot = session.bootstrap = tor.Bootstrap(cases.PID, bridged)
+            boot.observe(cases.observation(95, 'circuit_create', '0'), 321)
+            with self.subTest(bridged=bridged), patch.object(tor.time, 'monotonic', return_value=10):
+                wire = Mock()
+                wire.command.return_value = cases.observation(95, 'circuit_create', '0')
+                session.query_status(wire, 100, 12)
+                self.assertEqual(wire.command.call_args.args[1], 18)
+                session.query_status(wire, 13, 12)
+                self.assertEqual(wire.command.call_args.args[1], 13)
+                self.assertFalse(boot.ready)
+                session.via_nym = True
+                session.query_status(wire, 100, 12)
+                wire.command.assert_called_with(tor.QUERY, 12)
+                session.via_nym = False
+                boot.observe(cases.observation(), 321)
+                session.query_status(wire, 100, 12)
+                wire.command.assert_called_with(tor.QUERY, 12)
+
+    def test_circuit_build_delayed_ready_needs_another_fresh_query(self):
+        for cancellation in (None, tor.Cancelled, 'replaced'):
+            session = tor.Session(Path('/run/ynx-tor'), 420)
+            boot = session.bootstrap = tor.Bootstrap(cases.PID, True)
+            boot.observe(cases.observation(95, 'circuit_create', '0'), 321)
+            now = [10.]
+            def reply(*args):
+                if now[0] == 10:
+                    now[0] = 15.
+                    return cases.observation()
+                return cases.observation(95, 'circuit_create', '0')
+            ctl = Mock()
+            ctl.command.side_effect = reply
+            with self.subTest(cancellation=cancellation), patch.object(tor.time, 'monotonic', side_effect=lambda: now[0]), \
+                    patch.object(session, 'check', side_effect=tor.Cancelled if cancellation is tor.Cancelled else None), \
+                    patch.object(tor, 'kernel_listener', return_value=322 if cancellation == 'replaced' else 321):
+                if cancellation:
+                    with self.assertRaises(tor.Cancelled if cancellation is tor.Cancelled else tor.Blocked):
+                        session.query_status(ctl, 100, 12)
+                    self.assertEqual(ctl.command.call_count, 1)
+                else:
+                    result = session.query_status(ctl, 100, 12)
+                    self.assertEqual(ctl.command.call_count, 2)
+                    self.assertEqual(ctl.command.call_args.args[1], 17)
+                    self.assertEqual(result['status/circuit-established'], '0')
+                self.assertFalse(boot.ready)
+
+    def test_circuit_build_local_timeout_has_its_own_reason(self):
+        session = tor.Session(Path('/run/ynx-tor'), 420)
+        boot = session.bootstrap = tor.Bootstrap(cases.PID, True)
+        boot.observe(cases.observation(95, 'circuit_create', '0'), 321)
+        ctl = Mock()
+        ctl.command.side_effect = tor.Blocked('control_timeout')
+        with patch.object(session, 'check'), patch.object(tor.time, 'monotonic', return_value=10):
+            with self.assertRaisesRegex(tor.Blocked, '^control_circuit_timeout$'):
+                session.query_status(ctl, 100, 12)
+        self.assertEqual(ctl.command.call_count, 1)
+        self.assertFalse(boot.ready)
+
     def test_slow_bridge_control_checks_cancellation_and_has_a_distinct_timeout(self):
         for failure in (tor.Cancelled, tor.Blocked):
             session = tor.Session(Path('/run/ynx-tor'), 420)
@@ -305,7 +367,7 @@ class FeedbackContract(unittest.TestCase):
         controller._connected = controller._requested_stop = False
         for mode in ('tor', 'chain', 'nym'):
             controller.mode = mode
-            for code in ('control_directory_timeout', 'control_bootstrap_timeout', 'control_auth_timeout', 'control_closed',
+            for code in ('control_startup_timeout', 'control_directory_timeout', 'control_bootstrap_timeout', 'control_circuit_timeout', 'control_auth_timeout', 'control_closed',
                          'control_identity_timeout', 'control_enable_timeout', 'control_timeout'):
                 controller.message = {'state': 'blocked', 'reason': code}
                 self.assertEqual(controller._stage(), '连接控制已中断' if mode == 'nym' else route.REASON[code])

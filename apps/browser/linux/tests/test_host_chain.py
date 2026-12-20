@@ -15,6 +15,49 @@ from guest import broker, chain, host_link, proxy
 from search.engines import Search, ONION
 
 
+class RelayConnectDiagnosticTests(unittest.TestCase):
+    def setUp(self):
+        ctx = patch.object(broker, 'uptime', return_value=803.0)
+        ctx.start()
+        self.addCleanup(ctx.stop)
+        self.report = dict(phase="connect_reply", cause="relay_deadline",
+                           rep=1, elapsed_ms=65008, budget_ms=65000)
+
+    @patch.object(broker, 'log')
+    def test_failure_boundaries_and_bounded_unique_reporting(self, log):
+        self.assertIsNone(broker.Broker("standard", Mock()).relay._connect_failure)
+        owner = broker.Broker("tor", Mock())
+        owner.relay._connect_failure(self.report)
+        owner.state = 'ready'
+        for invalid in (dict(self.report, phase="example.invalid"), dict(self.report, host="secret"),
+                        dict(self.report, cause="a raw message"), None, dict(self.report, budget_ms=125000),
+                        dict(self.report, rep=0), dict(self.report, rep=True), dict(self.report, rep=9),
+                        dict(self.report, elapsed_ms=-1), dict(self.report, elapsed_ms=600001)):
+            owner.relay._connect_failure(invalid)
+        log.assert_not_called()
+        owner.relay._connect_failure(self.report)
+        owner.relay._connect_failure(dict(self.report, elapsed_ms=65222))
+        log.assert_called_once_with("relay_connect_failure", mode="tor", **self.report)
+        for cause in sorted(proxy.CONNECT_CAUSES):
+            owner.relay._connect_failure(dict(self.report, cause=cause))
+        self.assertEqual(log.call_count, 6)
+        self.assertEqual(owner.state, 'ready')
+        self.assertFalse(owner.end.is_set())
+
+    @patch.object(broker, 'log')
+    def test_distinct_mode_and_retired_attempt(self, log):
+        owner = broker.Broker("nym", Mock())
+        owner.state = 'ready'
+        owner.connect_failure(self.report)
+        log.assert_not_called()
+        report = dict(self.report, cause="backend_reply", budget_ms=125000, elapsed_ms=1218)
+        owner.connect_failure(report)
+        owner.end.set()
+        owner.connect_failure(dict(report, cause="backend_io"))
+        log.assert_called_once_with("relay_connect_failure", mode="nym", **report)
+        self.assertEqual(owner.state, 'ready')
+
+
 class DirectoryDiagnostics(unittest.TestCase):
     @patch.object(broker, "log")
     def test_only_relative_times_and_finite_retry(self, log):
@@ -144,12 +187,18 @@ class ChainTests(unittest.IsolatedAsyncioTestCase):
         self.link.ingest(self.frame())
         self.owner.watch_host = True
         self.owner.host_key = b'first'
-        with patch.object(host_link, 'snapshot', side_effect=[b'first', b'changed', b'first']):
+        with patch.object(host_link, 'snapshot_status',
+                          side_effect=[(b'first', None), (b'changed', None), (b'first', None)]) as reads, \
+                patch.object(broker, 'log'):
             self.assertTrue(self.owner.ready())
             self.clock += 0.3
             self.assertFalse(self.owner.ready())
+            self.assertTrue(self.owner.end.is_set())
+            self.assertEqual(self.owner.host_detail, 'host_state_changed')
+            self.assertEqual(self.owner.relay.generation, 1)
             self.clock += 0.3
             self.assertFalse(self.owner.ready())
+            self.assertEqual(reads.call_count, 2)
 
     async def test_uplink_rejects_other_origins_before_backend(self):
         relay = proxy.Relay("uplink", lambda: True, lambda: True, ("front.invalid", 443))

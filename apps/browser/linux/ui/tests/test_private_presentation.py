@@ -22,8 +22,8 @@ class Widget(fixture.Widget):
     def get_parent(self): return self.parent
     def get_sensitive(self): return self.sensitive
     def get_style_context(self): return types.SimpleNamespace(add_class=lambda name:self.styles.append(name))
-    def set_halign(self, value): pass
-    def set_valign(self, value): pass
+    def set_halign(self, value): self.halign = value
+    def set_valign(self, value): self.valign = value
     def set_line_wrap(self, value): pass
     def set_max_width_chars(self, value): pass
     def set_no_show_all(self, value): self.no_show_all=value
@@ -171,7 +171,11 @@ class PresentationTests(unittest.TestCase):
     def test_first_tab_has_lightweight_hint_stop_and_explicit_show(self):
         browser,tab,view,old=self.browser(previous=False)
         self.assertIsNone(old);self.assertIsNotNone(tab.opening.presentation.message)
+        hint=tab.opening.presentation.hint
+        align=browser.Gtk.Align
+        self.assertEqual((hint.halign,hint.valign),(align.CENTER,align.CENTER))
         self.commit(browser,tab,view)
+        self.assertEqual((hint.halign,hint.valign),(align.START,align.END))
         self.assertTrue(tab.opening.presentation.reveal.visible)
         self.assertNotIn('上一页不可操作',browser._page_status(tab))
         browser.reload_stop()

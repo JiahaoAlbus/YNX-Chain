@@ -1,4 +1,4 @@
-"""Consume the Mac launcher's one-way network notifications.
+"""Consume the host launcher's one-way network notifications.
 
 There is no RPC, guest-controlled host request, clock setting or network
 configuration on this channel. Failures invalidate a connection generation.
@@ -92,10 +92,11 @@ def publish(path, token, now, reason=None):
                     stream.write((reason + "\n").encode("ascii"))
                     os.fchmod(stream.fileno(), 0o644)
                 os.replace(tmp, note)
+                return True
         else:
             with suppress(OSError):
                 note.unlink(missing_ok=True)
-        return
+        return False
     tmp = path.with_name(".new")
     tmp.unlink(missing_ok=True)
     with tmp.open("xb") as stream:
@@ -148,6 +149,19 @@ def snapshot(path=STATE, now=None):
     return snapshot_status(path, now)[0]
 
 
+def revocation_note(path=STATE):
+    """Read only the optional fixed reason, never a replacement lease."""
+    raw, error = _read_record(path.with_name("reason"), 64)
+    if error is None:
+        try:
+            note = raw.decode("ascii").removesuffix("\n")
+        except UnicodeError:
+            return None
+        if note in FAULTS:
+            return note
+    return None
+
+
 def failure_reason(path=STATE, now=None):
     """Best-effort explanation after revocation; never used to authorize."""
     token, failure = snapshot_status(path, now)
@@ -156,15 +170,21 @@ def failure_reason(path=STATE, now=None):
         # interruption. Do not invent a more specific host-side cause.
         return "host_state_changed"
     if failure == "host_state_missing":
-        raw, error = _read_record(path.with_name("reason"), 64)
-        if error is None:
-            try:
-                note = raw.decode("ascii").removesuffix("\n")
-            except UnicodeError:
-                note = None
-            if note in FAULTS:
-                return note
+        return revocation_note(path) or failure
     return failure
+
+
+def _record_revocation(reason, written):
+    # Only after unlink. A broker may have observed the gap before the note
+    # was committed, or the service may lose its /run directory on restart.
+    # One bounded local journal event per lost key. Never log a frame or key.
+    if reason not in FAULTS:
+        return
+    with suppress(OSError, ValueError):
+        if select.select([], [2], [], 0)[1]:
+            flag = "true" if written else "false"
+            os.write(2, ('{"event":"host_link_revoked","reason":"' + reason +
+                         '","note_written":' + flag + '}\n').encode("ascii"))
 
 
 def required():
@@ -178,14 +198,24 @@ def required():
 def monitor(fd):
     state = LinkState()
     data = b""
-    publish(STATE, None, 0, state.reason)
+    live = False
+
+    def commit(token, now, reason):
+        nonlocal live
+        written = publish(STATE, token, now, reason)
+        revoked = live and token is None
+        live = token is not None
+        if revoked:
+            _record_revocation(reason, written)
+
+    commit(None, 0, state.reason)
     final_reason = "host_channel_closed"
     try:
         while True:
             readable, _, _ = select.select([fd], [], [], MAX_GAP)
             if not readable:
                 state.reset("host_notification_timeout")
-                publish(STATE, None, 0, state.reason)
+                commit(None, 0, state.reason)
                 data = b""
                 continue
             buf = os.read(fd, 4096)
@@ -197,9 +227,14 @@ def monitor(fd):
                 raise ValueError("Unexpected network notification length")
             if frames:
                 now = clock()
+                # A single read can contain multiple notices. Consume every
+                # frame as before, but retain the cause that revoked a live key.
+                first_loss = None
                 for frame in frames:
                     token = state.ingest(frame, now)
-                publish(STATE, token, now, state.reason)
+                    if live and token is None and first_loss is None:
+                        first_loss = state.reason
+                commit(token, now, first_loss or state.reason)
     except ValueError:
         final_reason = "host_notification_invalid"
         raise
@@ -207,7 +242,7 @@ def monitor(fd):
         final_reason = "host_channel_error"
         raise
     finally:
-        publish(STATE, None, 0, final_reason)
+        commit(None, 0, final_reason)
 
 
 if __name__ == "__main__":

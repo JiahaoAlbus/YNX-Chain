@@ -64,3 +64,6 @@
 .error-detail { font-size: 15px; color: #526481; }
 .retry { padding: 8px 28px; border: 0; border-radius: 18px; background: #002fa7; color: white; box-shadow: none; }
 .retry:hover { background: #153fae; }
+.error-back, .render-hint button { padding: 5px 12px; border: 1px solid #d7e0f1; border-radius: 15px; background: #fff; color: #002fa7; box-shadow: none; text-shadow: none; }
+.error-back:hover, .render-hint button:hover { background: #edf3ff; border-color: #b6c9f0; }
+.render-hint spinner { color: #002fa7; }

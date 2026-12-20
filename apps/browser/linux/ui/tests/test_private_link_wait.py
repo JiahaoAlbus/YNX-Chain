@@ -96,6 +96,9 @@ class LinkWaitTests(unittest.TestCase):
         self.assertEqual(tab.url, 'https://old.example/form')
         self.assertTrue(tab.failed)
         self.assertFalse(tab.retry_button.sensitive)
+        self.assertIs(tab.retry_button.visible, False)
+        self.assertNotIn('GET', tab.error_label.text)
+        self.assertIn('返回上一页', tab.error_label.text)
         self.assertIn('未自动重试', tab.message)
         browser.go_back()
         self.assertEqual(view.back_calls, 0)
@@ -133,6 +136,7 @@ class LinkWaitTests(unittest.TestCase):
         self.assertEqual(view.stops, 0)
         self.tick(browser, tab, watch, 75)
         self.assertTrue(tab.retry_button.sensitive)
+        self.assertIs(tab.retry_button.visible, True)
         self.assertEqual(view.stops, 1)
 
     def test_post_main_response_does_not_become_a_get_retry(self):

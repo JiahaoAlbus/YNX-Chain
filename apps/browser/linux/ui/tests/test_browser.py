@@ -490,7 +490,9 @@ class ControlTests(unittest.TestCase):
         browser._sync = lambda: None
         browser.current = lambda: tab
         browser.search = types.SimpleNamespace(allows=lambda *_: True)
+        tab.error_headline = Widget()
         browser._revoke()
+        self.assertEqual(tab.error_headline.text, '连接已中断')
         self.assertEqual(events, ['stop', 'terminate', 'destroy', ('disconnect', 4)])
         self.assertIsNone(browser.context)
         self.assertIsNone(browser.manager)
@@ -504,6 +506,7 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(tab.stack.visible, 'error')
         self.assertTrue(tab.lost_route)
         self.assertFalse(tab.retry_button.sensitive)
+        self.assertFalse(tab.retry_button.is_visible)
         browser._ready = lambda: True
         browser._reconnected_tab(tab)
         self.assertFalse(tab.retry_button.sensitive)
@@ -512,8 +515,10 @@ class ControlTests(unittest.TestCase):
         browser._load = lambda *args: loads.append(args)
         browser._reconnected_tab(tab)
         self.assertTrue(tab.retry_button.sensitive)
+        self.assertTrue(tab.retry_button.is_visible)
         self.assertFalse(tab.lost_route)
         self.assertIn('连接已恢复', tab.message)
+        self.assertEqual(tab.error_headline.text, '连接已恢复')
         self.assertEqual(loads, [])
         browser.retry(tab)
         self.assertEqual(loads, [(tab, 'https://example.org/private')])
@@ -895,6 +900,36 @@ class PageStatusTests(unittest.TestCase):
 
 
 class UsabilityTests(unittest.TestCase):
+    def test_error_page_does_not_offer_dead_links_or_an_empty_retry(self):
+        browser = ControlTests().browser()
+        tab = ui.Tab(None, Widget(), Widget(), error_label=Widget(), retry_button=Widget(),
+                     pending_method='GET', error_return=Widget())
+        browser.tabs = [tab]
+        browser._sync = lambda: None
+        browser.current = lambda: tab
+        called = []
+        browser._load = lambda *_: self.fail('Returning from an error must not fetch')
+        browser.go_back = lambda: called.append('back')
+        browser.show_home = lambda: called.append('home')
+        browser._error(tab, '私密网页加载失败')
+        self.assertFalse(tab.retry_button.is_visible)
+        self.assertFalse(tab.retry_button.sensitive)
+        self.assertEqual(tab.error_return.text, '返回新标签页')
+        browser._leave_error(tab)
+        self.assertEqual(called, ['home'])
+        tab.view = types.SimpleNamespace(can_go_back=lambda: False)
+        tab.committed = True
+        browser._error(tab, '网络连接中断', retry=False)
+        self.assertEqual(tab.error_return.text, '返回上一页')
+        browser._leave_error(tab)
+        self.assertEqual(called, ['home', 'back'])
+        tab.failed = False
+        browser._leave_error(tab)
+        tab.failed = True
+        browser.current = lambda: None
+        browser._leave_error(tab)
+        self.assertEqual(called, ['home', 'back'])
+
     def test_connection_details_inspect_only_booleans(self):
         self.assertEqual(ui.shortcut_action('I', control=True, shift=True), 'connection')
         self.assertIsNone(ui.shortcut_action('I', control=True, shift=True, alt=True))
@@ -1034,7 +1069,7 @@ class UsabilityTests(unittest.TestCase):
     def test_proxy_failure_is_not_misreported_as_an_engine_or_certificate_error(self):
         browser = ControlTests().browser()
         tab = ui.Tab(None, Widget(), Widget(), error_label=Widget(), retry_button=Widget(),
-                     pending_method='GET')
+                     pending_method='GET', pending_url='https://example.org/failure')
         browser.tabs = [tab]
         browser._sync = lambda: None
         original = '私密网页加载失败：SOCKSv5 connection not allowed by ruleset'

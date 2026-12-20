@@ -144,6 +144,8 @@ host_link.monitor(0)
                 child.stdin = None
                 _, error = child.communicate(timeout=3)
                 self.assertEqual(child.returncode, 0, error.decode(errors="replace"))
+                self.assertEqual([json.loads(line) for line in error.splitlines()], [{
+                    "event": "host_link_revoked", "reason": "host_notification_timeout", "note_written": True}])
                 self.assertEqual(note.read_bytes(), b"host_channel_closed\n")
                 self.assertFalse(path.exists())
             finally:
@@ -154,6 +156,48 @@ host_link.monitor(0)
                     child.communicate(timeout=3)
                 if child.stderr:
                     child.stderr.close()
+
+    def test_coalesced_notices_log_only_the_first_loss_after_unlink(self):
+        # The generation change and an offline indication arrive in one read.
+        frames = [b"YNX1 1 1 1000 1\n", b"YNX1 2 1 1400 1\n",
+                  b"YNX1 3 2 1800 1\nYNX1 4 2 2200 0\n", b""]
+        for fail_note in (False, True):
+            with self.subTest(fail_note=fail_note), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "state"
+                events = []
+                replace = os.replace
+
+                def commit_file(source, dest):
+                    if fail_note and source.name == ".reason-new" and source.read_bytes() == b"host_generation_changed\n":
+                        raise OSError("unavailable")
+                    return replace(source, dest)
+
+                def record(reason, written):
+                    self.assertFalse(path.exists())
+                    events.append((reason, written))
+
+                with patch.object(host_link, "STATE", path), patch.object(host_link, "_record_revocation", side_effect=record), \
+                        patch.object(host_link.select, "select", return_value=([7], [], [])), \
+                        patch.object(host_link, "clock", side_effect=[10, 10.4, 10.8]), \
+                        patch.object(host_link.os, "replace", side_effect=commit_file), \
+                        patch.object(host_link.os, "read", side_effect=frames):
+                    host_link.monitor(7)
+                self.assertEqual(events, [("host_generation_changed", not fail_note)])
+                self.assertIsNone(host_link.snapshot(path, 11))
+
+    def test_unavailable_or_non_fixed_journal_data_is_ignored(self):
+        with patch.object(host_link.select, "select", return_value=([], [], [])), \
+                patch.object(host_link.os, "write") as writer:
+            host_link._record_revocation("host_guest_gap", True)
+            writer.assert_not_called()
+        with patch.object(host_link.select, "select", return_value=([], [2], [])), \
+                patch.object(host_link.os, "write", side_effect=BlockingIOError) as writer:
+            host_link._record_revocation("not an allowed reason", False)
+            writer.assert_not_called()
+            host_link._record_revocation("host_guest_gap", False)
+            writer.assert_called_once()
+            self.assertEqual(json.loads(writer.call_args.args[1]), {
+                "event": "host_link_revoked", "reason": "host_guest_gap", "note_written": False})
 
     def test_monitor_timeout_and_eof_are_not_guessed_network_changes(self):
         for waiting, reason in ((False, "host_notification_timeout"), (True, "host_channel_closed")):
@@ -185,7 +229,7 @@ class BrokerDiagnostics(unittest.IsolatedAsyncioTestCase):
         owner.last_link = 99
         owner.state = "ready"
         owner.last = owner.last_transport = 100
-        owner.relay.stop = Mock()
+        owner.relay.stop = Mock(wraps=owner.relay.stop)
         return owner
 
     async def test_revoke_precedes_diagnostic_and_first_cause_is_latched(self):
@@ -212,11 +256,84 @@ class BrokerDiagnostics(unittest.IsolatedAsyncioTestCase):
     async def test_same_link_cannot_restore_itself_after_a_loss(self):
         owner = self.owner()
         with patch.object(broker, "uptime", return_value=100), \
-                patch.object(host_link, "snapshot", side_effect=[None, b"old", b"new"]):
+                patch.object(host_link, "snapshot_status", side_effect=[
+                    (None, "host_state_missing"), (b"old", None), (b"new", None)]) as reads, \
+                patch.object(host_link, "revocation_note", return_value=None), patch.object(broker, "log"):
             self.assertFalse(owner.ready())
             self.assertIsNone(owner.host_key)
             self.assertFalse(owner.ready())
             self.assertFalse(owner.same_link())
+            reads.assert_called_once()
+            self.assertTrue(owner.end.is_set())
+            self.assertEqual(owner.host_detail, "host_state_missing")
+
+    async def test_relay_poll_latches_first_file_failure_before_next_publication(self):
+        for code in ("host_state_expired", "host_state_invalid", "host_state_missing", "host_state_changed"):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "state"
+                if code == "host_state_expired":
+                    host_link.publish(path, "1" * 32, 98)
+                if code == "host_state_invalid":
+                    path.write_bytes(b"invalid\n")
+                if code == "host_state_changed":
+                    host_link.publish(path, "2" * 32, 99.9)
+                owner = self.owner()
+                owner.host_key = b"1" * 32
+                job = asyncio.create_task(asyncio.Event().wait())
+                owner.relay.tasks.add(job)
+                read = host_link._read_record
+                def isolated(name, limit):
+                    return read(path.with_name(name.name), limit)
+                try:
+                    with patch.object(host_link, "_read_record", side_effect=isolated) as reads, \
+                            patch.object(host_link, "clock", return_value=100), \
+                            patch.object(broker, "uptime", return_value=100), patch.object(broker, "log") as log:
+                        self.assertFalse(owner.ready())
+                        # A replacement may be published before the next heartbeat.
+                        host_link.publish(path, "3" * 32, 100)
+                        owner.stop("host_link_lost")
+                        self.assertEqual(owner.host_detail, code)
+                        self.assertEqual(log.call_args.kwargs["host_observation"], code)
+                        self.assertEqual(sum(c.args[0].name == "state" for c in reads.call_args_list), 1)
+                        self.assertTrue(owner.end.is_set())
+                        self.assertFalse(owner.ready())
+                        owner.relay.stop.assert_called_once()
+                        self.assertTrue(job.cancelling())
+                        self.assertNotIn("1" * 32, str(log.call_args))
+                        owner.emit()
+                        packet = json.loads(owner.channel.send.call_args.args[0])
+                        self.assertEqual(packet.get("host_detail"), code)
+                        self.assertNotIn("host_observation", packet)
+                        self.assertNotIn("1" * 32, str(packet))
+                finally:
+                    job.cancel()
+                    await asyncio.gather(job, return_exceptions=True)
+
+    async def test_missing_record_note_read_follows_relay_shutdown(self):
+        owner = self.owner()
+        def note():
+            self.assertTrue(owner.end.is_set())
+            owner.relay.stop.assert_called_once()
+            return "host_clock_mismatch"
+        with patch.object(broker, "uptime", return_value=100), patch.object(broker, "log") as log, \
+                patch.object(host_link, "snapshot_status", return_value=(None, "host_state_missing")) as reads, \
+                patch.object(host_link, "revocation_note", side_effect=note):
+            self.assertFalse(owner.ready())
+            self.assertTrue(owner.end.is_set())
+            self.assertEqual(log.call_args.kwargs["host_observation"], "host_state_missing")
+            self.assertEqual(owner.host_detail, "host_clock_mismatch")
+            reads.assert_called_once()
+
+    async def test_explicit_start_does_not_replace_a_failed_initial_read(self):
+        owner = self.owner()
+        with patch.object(host_link, "snapshot_status", side_effect=[(None, "host_state_expired"), (b"new", None)]) as reads, \
+                patch.object(broker, "uptime", return_value=100), patch.object(broker, "log"):
+            self.assertTrue(owner.begin())
+            await owner.worker
+            reads.assert_called_once()
+            self.assertEqual(owner.reason, "host_link_lost")
+            self.assertEqual(owner.host_detail, "host_state_expired")
+            self.assertFalse(owner.ready())
 
     async def test_explicit_begin_resets_detail_and_uses_only_current_key(self):
         owner = self.owner()
@@ -224,10 +341,11 @@ class BrokerDiagnostics(unittest.IsolatedAsyncioTestCase):
             owner.stop("host_link_lost")
         owner.drive = AsyncMock()
         with patch.object(broker, "uptime", return_value=101), \
-                patch.object(host_link, "snapshot", return_value=b"new"):
+                patch.object(host_link, "snapshot_status", return_value=(b"new", None)):
             self.assertTrue(owner.begin())
         await owner.worker
         self.assertEqual(owner.host_key, b"new")
+        self.assertIsNone(owner.host_observation)
         self.assertIsNone(owner.host_detail)
         self.assertEqual(owner.reason, "")
         self.assertFalse(owner.end.is_set())

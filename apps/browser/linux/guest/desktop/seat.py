@@ -1,10 +1,13 @@
 """Display and focus switcher. Window activation accepts mode names only."""
+import json
 import os
 from pathlib import Path
 import socket
 import stat
+import struct
 import subprocess
 import sys
+import time
 
 SEAT = Path("/run/ynx-seat")
 FOCUS = SEAT / "focus.sock"
@@ -48,6 +51,513 @@ def display():
     notifier.bind(str(FOCUS))
     FOCUS.chmod(0o660)
     return notifier
+
+
+
+# Only ynxdesk can reach its compositor IPC socket. Browser namespaces receive
+# the existing display/focus sockets, never this socket or a new permission.
+IPC_LIMIT = 1 << 20
+IPC_HEADER = struct.Struct("=6sII")
+
+
+def layout(tree, own_pid):
+    """Retain IDs/occupancy only, never window titles or browser content."""
+    focused, selectors, occupied = [], [], {}
+    count = 0
+
+    def walk(node, workspace=None, depth=0, internal=False):
+        nonlocal count
+        count += 1
+        if not isinstance(node, dict) or count > 512 or depth > 16:
+            raise ValueError("invalid compositor tree")
+        identity = node.get("id")
+        if type(identity) is not int or identity <= 0:
+            raise ValueError("invalid compositor node")
+        children, floating = node.get("nodes", []), node.get("floating_nodes", [])
+        if not isinstance(children, list) or not isinstance(floating, list):
+            raise ValueError("invalid compositor children")
+        children = children + floating
+        internal = internal or node.get("type") == "output" and node.get("name") == "__i3"
+        if internal:
+            # Sway's internal output contains __i3_scratch with no num. It
+            # is not a displayed workspace; hidden views cannot establish
+            # visible occupancy, selector identity or current focus.
+            if node.get("focused") is True:
+                raise ValueError("unexpected internal focus")
+            for child in children:
+                walk(child, None, depth + 1, internal=True)
+            return
+        if node.get("type") == "workspace":
+            number = node.get("num")
+            if type(number) is not int:
+                raise ValueError("invalid workspace")
+            workspace = (identity, number)
+            occupied[identity] = set()
+        if node.get("focused") is True and workspace is not None:
+            app = node.get("app_id")
+            focused.append((identity, workspace, app if app in {"ynx-" + mode for mode in MODES} else None))
+        if node.get("app_id") == "ynx-seat" and node.get("pid") == own_pid:
+            selectors.append((identity, workspace))
+        if node.get("type") in ("con", "floating_con") and not children and workspace is not None:
+            occupied[workspace[0]].add(identity)
+        for child in children:
+            walk(child, workspace, depth + 1)
+
+    walk(tree)
+    if len(focused) != 1 or len(selectors) != 1 or selectors[0][1] is None:
+        raise ValueError("ambiguous compositor focus")
+    identity, workspace, app = focused[0]
+    return {"focused": identity, "focus_app": app, "workspace": workspace, "occupied": occupied,
+            "selector": selectors[0]}
+
+
+class ReturnToSelector:
+    def __init__(self, query, command, own_pid):
+        self.query, self.command, self.pid = query, command, own_pid
+        self.routes = {"ynx-" + mode: number for mode, (_, number) in MODES.items()}
+        self.last_focus = None
+        self.last_workspace = None
+
+    def seed(self, tree):
+        # Covers an already-open browser when the selector starts. Before its
+        # own window maps, a missing/ambiguous snapshot simply leaves focus
+        # unknown; subsequent compositor focus events remain authoritative.
+        try:
+            current = layout(tree, self.pid)
+            app = current["focus_app"]
+            if app in self.routes and current["workspace"][1] == self.routes[app]:
+                self.last_focus = current["focused"]
+                self.last_workspace = self.routes[app]
+        except (ValueError, TypeError, KeyError):
+            return
+
+    def event(self, kind, event):
+        if not isinstance(event, dict):
+            return
+        change = event.get("change")
+        if kind == 0 and change == "focus":
+            current = event.get("current") or {}
+            if not isinstance(current, dict):
+                self.last_focus = None
+                return
+            if current.get("num") != self.last_workspace:
+                self.last_focus = None
+            return
+        if kind != 3:
+            return
+        container = event.get("container") or {}
+        if not isinstance(container, dict):
+            return
+        identity, app = container.get("id"), container.get("app_id")
+        if type(identity) is not int or identity <= 0:
+            return
+        if change == "focus":
+            self.last_focus = identity if app in self.routes else None
+            self.last_workspace = self.routes.get(app)
+            return
+        if change != "close" or app not in self.routes or identity != self.last_focus:
+            return
+        self.last_focus = None  # One close event cannot schedule a later focus steal.
+        try:
+            current = layout(self.query(), self.pid)
+            workspace = current["workspace"]
+            if (workspace[1] != self.routes[app] or current["selector"][1][1] != 4
+                    or current["occupied"].get(workspace[0], set()) - {identity}):
+                return
+            # Sway evaluates this criterion when executing, not at query time.
+            # If another view gained focus in between, its app_id differs from
+            # our selector, so no target matches. Do not replace with an
+            # unconditional workspace/focus command or use con_id criteria.
+            self.command('[pid=' + str(self.pid) + ' app_id="__focused__"] focus')
+        except (OSError, ValueError, TypeError, KeyError):
+            return  # Unknown state leaves manual Ctrl+Alt+0 available.
+
+
+class SelectorEvents:
+    def __init__(self, loop):
+        self.loop, self.source, self.channel = loop, None, None
+        self.buffer = bytearray()
+        self.path = Path(os.environ.get("SWAYSOCK", ""))
+        directory, endpoint = SEAT.lstat(), self.path.lstat()
+        if (not self.path.is_absolute() or self.path.parent != SEAT
+                or not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid()
+                or stat.S_IMODE(directory.st_mode) != 0o700
+                or not stat.S_ISSOCK(endpoint.st_mode) or endpoint.st_uid != os.getuid()):
+            raise ValueError("unexpected compositor endpoint")
+        version = self.request(7)
+        if (not isinstance(version, dict) or type(version.get("major")) is not int or type(version.get("minor")) is not int
+                or type(version.get("patch")) is not int
+                or (version["major"], version["minor"], version.get("patch")) not in
+                ((1, 10, 1), (1, 11, 0))):
+            raise ValueError("unreviewed compositor criteria")
+        try:
+            self.channel = self.connect()
+            self.channel.sendall(self.packet(2, b'["window","workspace","shutdown"]'))
+            reply = self.reply(self.channel, 2)
+            if not isinstance(reply, dict) or reply.get("success") is not True:
+                raise ValueError("compositor subscription refused")
+            self.channel.setblocking(False)
+            self.handler = ReturnToSelector(lambda: self.request(4), self.command, os.getpid())
+            self.handler.seed(self.request(4))
+            self.source = loop.io_add_watch(self.channel.fileno(), loop.PRIORITY_DEFAULT,
+                loop.IO_IN | loop.IO_HUP | loop.IO_ERR | loop.IO_NVAL, self.drain)
+        except Exception:
+            self.close()
+            raise
+
+    @staticmethod
+    def packet(kind, payload=b""):
+        return IPC_HEADER.pack(b"i3-ipc", len(payload), kind) + payload
+
+    def connect(self):
+        channel = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            channel.settimeout(.5)
+            channel.connect(str(self.path))
+            option = getattr(socket, "SO_PEERCRED", None)
+            if option is None:
+                raise ValueError("compositor peer credentials unavailable")
+            credentials = channel.getsockopt(socket.SOL_SOCKET, option, 12)
+            if struct.unpack("3i", credentials)[1] != os.getuid():
+                raise ValueError("unexpected compositor peer")
+            return channel
+        except Exception:
+            channel.close()
+            raise
+
+    @staticmethod
+    def reply(channel, expected):
+        deadline = time.monotonic() + .5
+        def read(size):
+            data = bytearray()
+            while len(data) < size:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("compositor response timed out")
+                channel.settimeout(remaining)
+                chunk = channel.recv(size - len(data))
+                if not chunk:
+                    raise ValueError("compositor closed")
+                data.extend(chunk)
+            return data
+        magic, size, kind = IPC_HEADER.unpack(read(IPC_HEADER.size))
+        if magic != b"i3-ipc" or size > IPC_LIMIT or kind != expected:
+            raise ValueError("invalid compositor message")
+        return json.loads(read(size))
+
+    def request(self, kind, payload=b""):
+        with self.connect() as channel:
+            channel.sendall(self.packet(kind, payload))
+            return self.reply(channel, kind)
+
+    def command(self, value):
+        results = self.request(0, value.encode("ascii"))
+        if not isinstance(results, list) or not all(isinstance(item, dict) and item.get("success") is True for item in results):
+            raise ValueError("compositor command refused")
+
+    def drain(self, _source, condition):
+        if condition & (self.loop.IO_HUP | self.loop.IO_ERR | self.loop.IO_NVAL):
+            self.close()
+            return False
+        try:
+            chunk = self.channel.recv(65536)
+            if not chunk:
+                self.close()
+                return False
+            self.buffer.extend(chunk)
+            if len(self.buffer) > IPC_LIMIT + IPC_HEADER.size:
+                raise ValueError("oversize compositor event")
+            for _ in range(64):
+                if len(self.buffer) < IPC_HEADER.size:
+                    return True
+                magic, size, kind = IPC_HEADER.unpack_from(self.buffer)
+                if magic != b"i3-ipc" or size > IPC_LIMIT:
+                    raise ValueError("invalid compositor event")
+                end = IPC_HEADER.size + size
+                if len(self.buffer) < end:
+                    return True
+                raw = bytes(self.buffer[IPC_HEADER.size:end])
+                del self.buffer[:end]
+                if kind == 0x80000006:  # Compositor shutdown: never refocus.
+                    self.close()
+                    return False
+                if kind in (0x80000000, 0x80000003):
+                    self.handler.event(kind & 0x7fffffff, json.loads(raw))
+            if self.buffer:
+                raise ValueError("compositor event burst exceeded bound")
+            return True
+        except BlockingIOError:
+            return True
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            self.close()
+            return False
+
+    def close(self):
+        if self.source is not None:
+            self.loop.source_remove(self.source)
+            self.source = None
+        if self.channel is not None:
+            self.channel.close()
+            self.channel = None
+        self.buffer.clear()
+
+
+# Power off only after the existing application processes have closed normally.
+# The compositor belongs to a login session and stops independently of ynx-open@.
+# Do not connect to an activation socket here: that would start an absent window.
+_WINDOW_PROPERTIES = (
+    "Id", "User", "LoadState", "ActiveState", "SubState", "Result", "MainPID",
+    "ControlPID", "ExecMainPID", "ExecMainStartTimestampMonotonic", "ExecMainCode", "ExecMainStatus",
+)
+_CLOSE_LIMIT = 14.0
+
+
+class ShutdownBlocked(Exception):
+    pass
+
+
+def _service_snapshot(raw):
+    """Return only lifecycle and process identity, without command lines or paths."""
+    if not raw or len(raw) > 16384:
+        raise ShutdownBlocked("service")
+    units = {"ynx-open@" + mode + ".service": mode for mode in MODES}
+    result = {}
+    for block in raw.decode("ascii").strip().split("\n\n"):
+        row = {}
+        for line in block.splitlines():
+            key, sep, value = line.partition("=")
+            if not sep or key not in _WINDOW_PROPERTIES or key in row:
+                raise ShutdownBlocked("service")
+            row[key] = value
+        mode = units.get(row.get("Id"))
+        if (not mode or mode in result or len(row) != len(_WINDOW_PROPERTIES)
+                or row["User"] != "ynx-" + mode or row["LoadState"] != "loaded"):
+            raise ShutdownBlocked("service")
+        def number(key):
+            value = row[key]
+            if not value.isdigit() or len(value) > 20:
+                raise ShutdownBlocked("service")
+            return int(value)
+        pid, started = number("ExecMainPID"), number("ExecMainStartTimestampMonotonic")
+        main, code = number("MainPID"), number("ExecMainCode")
+        state = row["ActiveState"]
+        status = number("ExecMainStatus")
+        if pid == 1 or pid > 0x7fffffff or row["ControlPID"] != "0":
+            raise ShutdownBlocked("service")
+        clean = row["Result"] == "success" and status == 0
+        if (state, row["SubState"]) in (("inactive", "dead"), ("failed", "failed")) and not main:
+            # Result may describe a failure long before this request. Retain
+            # that fact, but do not mistake it for a still-running process.
+            # CLD_EXITED (1) and status 0 are required for a close we requested.
+            if not clean or code != (1 if pid else 0):
+                state = "failed"
+        elif not clean or not pid or not started:
+            raise ShutdownBlocked("failed")
+        elif state == "active" and row["SubState"] == "running" and main == pid and code == 0:
+            pass
+        elif state == "deactivating" and main in (0, pid) and code in (0, 1):
+            pass  # Observe only. This is never sufficient to power off.
+        else:
+            raise ShutdownBlocked("changed")
+        result[mode] = (state, pid, started)
+    if result.keys() != MODES.keys():
+        raise ShutdownBlocked("service")
+    return result
+
+
+def _window_services(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ShutdownBlocked("waiting")
+    command = ["/usr/bin/systemctl", "--system", "--no-pager", "--no-ask-password", "show",
+               "--all", "--property=" + ",".join(_WINDOW_PROPERTIES)]
+    command.extend("ynx-open@" + mode + ".service" for mode in MODES)
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=min(3, remaining), check=False,
+                            env={"PATH": "/usr/bin:/bin", "LANG": "C", "SYSTEMD_COLORS": "0"})
+    if result.returncode:
+        raise ShutdownBlocked("service")
+    return _service_snapshot(result.stdout)
+
+
+def _window_ids(tree, services):
+    # A view is eligible only if the system manager, workspace and xdg-shell
+    # agree. Extra views (including save/download dialogs) require user action.
+    apps = {"ynx-" + mode: mode for mode in MODES}
+    views, nodes = {}, set()
+    selector = False
+
+    def walk(node, workspace=None, floating=False, depth=0, internal=False):
+        nonlocal selector
+        if not isinstance(node, dict) or depth > 16 or len(nodes) >= 512:
+            raise ShutdownBlocked("display")
+        ident = node.get("id")
+        if type(ident) is not int or not 0 < ident < 2**31 or ident in nodes:
+            raise ShutdownBlocked("display")
+        nodes.add(ident)
+        tiled, floats = node.get("nodes", []), node.get("floating_nodes", [])
+        if not isinstance(tiled, list) or not isinstance(floats, list):
+            raise ShutdownBlocked("display")
+        internal = internal or node.get("type") == "output" and node.get("name") == "__i3"
+        if internal:
+            # __i3_scratch has no num. Never authorize closing a hidden view
+            # or mistake a hidden browser for an empty, ready-to-stop seat.
+            if node.get("focused") is True or node.get("pid") is not None or node.get("app_id") is not None:
+                raise ShutdownBlocked("window")
+            for child in tiled + floats:
+                walk(child, None, True, depth + 1, internal=True)
+            return
+        if node.get("type") == "workspace":
+            workspace = node.get("num")
+            if type(workspace) is not int:
+                raise ShutdownBlocked("display")
+        app, pid = node.get("app_id"), node.get("pid")
+        if app is not None or pid is not None:
+            if (floating or tiled or floats or node.get("type") != "con" or node.get("shell") != "xdg_shell"
+                    or type(pid) is not int or pid < 2 or not isinstance(app, str)):
+                raise ShutdownBlocked("window")
+            if app == "ynx-seat":
+                if selector or pid != os.getpid() or workspace != 4:
+                    raise ShutdownBlocked("display")
+                selector = True
+            else:
+                mode = apps.get(app)
+                if (not mode or mode in views or workspace != MODES[mode][1]
+                        or services[mode][0] != "active" or pid != services[mode][1]):
+                    raise ShutdownBlocked("window")
+                views[mode] = ident
+        for child in tiled:
+            walk(child, workspace, floating, depth + 1)
+        for child in floats:
+            walk(child, workspace, True, depth + 1)
+
+    walk(tree)
+    if not selector or views.keys() != {mode for mode, status in services.items() if status[0] == "active"}:
+        raise ShutdownBlocked("window")
+    return views
+
+
+def _sway_owner(channel):
+    option = getattr(socket, "SO_PEERCRED", None)
+    if channel is None or option is None:
+        raise ShutdownBlocked("display")
+    pid, uid, _ = struct.unpack("3i", channel.getsockopt(socket.SOL_SOCKET, option, 12))
+    if pid <= 1 or uid != os.getuid():
+        raise ShutdownBlocked("display")
+    return pid
+
+
+def _close_windows(selector):
+    # One IPC connection pinned to the seat's already checked compositor.
+    # The worker never reads or changes focus, and never touches GTK.
+    deadline = time.monotonic() + _CLOSE_LIMIT
+    initial = _window_services(deadline)
+    if any(s[0] == "deactivating" for s in initial.values()):
+        raise ShutdownBlocked("waiting")
+    if selector is None or selector.channel is None:
+        # A host without supported compositor IPC must still be able to
+        # power off after all windows have been closed manually. A second
+        # systemd read must agree, including each terminal process identity.
+        if any(s[0] == "active" for s in initial.values()) or _window_services(deadline) != initial:
+            raise ShutdownBlocked("window")
+        return
+    owner = _sway_owner(selector.channel)
+    with selector.connect() as channel:
+        if _sway_owner(channel) != owner:
+            raise ShutdownBlocked("display")
+
+        def request(kind, payload=b""):
+            if time.monotonic() >= deadline:
+                raise ShutdownBlocked("waiting")
+            channel.settimeout(.5)
+            channel.sendall(selector.packet(kind, payload))
+            return selector.reply(channel, kind)
+
+        views = _window_ids(request(4), initial)
+        for mode, view in views.items():
+            pid = initial[mode][1]
+            # Sway 1.10.1/1.11: the existing Alt+F4 action on an xdg-shell
+            # leaf sends xdg_toplevel.close. Never issue an unqualified kill,
+            # a process signal, a focus command, or a second close on refusal.
+            command = (f'[con_id={view} pid={pid} app_id="^ynx-{mode}$" '
+                       'shell="^xdg_shell$" tiling] kill')
+            reply = request(0, command.encode("ascii"))
+            if (not isinstance(reply, list) or len(reply) != 1 or not isinstance(reply[0], dict)
+                    or reply[0].get("success") is not True):
+                raise ShutdownBlocked("changed")
+
+        while True:
+            current = _window_services(deadline)
+            for mode, status in current.items():
+                if mode not in views and status != initial[mode] or status[1:] != initial[mode][1:]:
+                    raise ShutdownBlocked("changed")
+                if mode in views and status[0] == "failed":
+                    raise ShutdownBlocked("failed")
+            if all(current[mode][0] == "inactive" for mode in views):
+                _window_ids(request(4), current)
+                if _sway_owner(selector.channel) != owner or time.monotonic() >= deadline:
+                    raise ShutdownBlocked("display")
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ShutdownBlocked("waiting")
+            time.sleep(min(.25, remaining))
+
+
+def _request_poweroff(selector):
+    try:
+        _close_windows(selector)
+        p = subprocess.run(["/usr/bin/systemctl", "poweroff", "--no-ask-password"], check=False,
+                           timeout=5, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return "requested" if p.returncode == 0 else "refused"
+    except ShutdownBlocked as error:
+        return error.args[0]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def _confirm_poweroff(_button, window, note, Gtk, GLib, selector):
+    import threading
+    if not _button.get_sensitive():
+        return
+    dialog = Gtk.MessageDialog(transient_for=window, modal=True, message_type=Gtk.MessageType.QUESTION,
+                               text="关闭虚拟机？")
+    dialog.format_secondary_text("先正常关闭现有浏览器窗口，确认保存并退出后再关机。未完成的下载会取消。")
+    dialog.add_button("返回", Gtk.ResponseType.CANCEL)
+    dialog.add_button("关闭", Gtk.ResponseType.OK)
+    dialog.set_default_response(Gtk.ResponseType.CANCEL)
+    response = dialog.run()
+    dialog.destroy()
+    if response != Gtk.ResponseType.OK:
+        return
+    _button.set_sensitive(False)
+    note.set_text("正在等待浏览器保存并退出…")
+
+    def finished(result):
+        if result == "requested":
+            note.set_text("已请求关闭虚拟机。")
+        else:
+            _button.set_sensitive(True)
+            if result in ("waiting", "window", "changed"):
+                note.set_text("已暂停关机。请检查各窗口的保存提示或下载，处理后重试。")
+            elif result == "failed":
+                note.set_text("浏览器未正常退出。已暂停关机，请核对保存的资料后再确认。")
+            elif result == "refused":
+                note.set_text("系统未接受关机请求。请保留当前会话并检查系统权限。")
+            else:
+                note.set_text("无法确认窗口或关机状态。请核对当前会话后重试。")
+        return False
+
+    def worker():
+        result = "unknown"
+        try:
+            result = _request_poweroff(selector)
+        finally:
+            GLib.idle_add(finished, result)
+    try:
+        threading.Thread(target=worker, daemon=True).start()
+    except RuntimeError:
+        finished("unknown")
 
 
 def run():
@@ -107,17 +617,7 @@ def run():
     wrap.add(shutdown)
 
     def confirm_poweroff(_button):
-        dialog = Gtk.MessageDialog(transient_for=window, modal=True, message_type=Gtk.MessageType.QUESTION,
-                                   text="关闭虚拟机？")
-        dialog.format_secondary_text("请先完成文件下载，并关闭仍在使用的网页。")
-        dialog.add_button("返回", Gtk.ResponseType.CANCEL)
-        dialog.add_button("关闭", Gtk.ResponseType.OK)
-        response = dialog.run()
-        dialog.destroy()
-        if response == Gtk.ResponseType.OK:
-            p = subprocess.run(["/usr/bin/systemctl", "poweroff", "--no-ask-password"], check=False)
-            if p.returncode:
-                note.set_text("请使用虚拟机窗口的关机按钮。")
+        _confirm_poweroff(_button, window, note, Gtk, GLib, returns)
 
     shutdown.connect("clicked", confirm_poweroff)
 
@@ -134,8 +634,16 @@ def run():
         return True
     GLib.io_add_watch(notifier.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN, drain)
     window.show_all()
+    try:
+        returns = SelectorEvents(GLib)
+    except (OSError, ValueError, TypeError, KeyError):
+        returns = None  # Manual switching and normal startup remain usable.
     GLib.idle_add(start, "standard")
-    Gtk.main()
+    try:
+        Gtk.main()
+    finally:
+        if returns is not None:
+            returns.close()
 
 
 if __name__ == "__main__":

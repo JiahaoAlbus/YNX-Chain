@@ -165,10 +165,13 @@ def run(mode, timeout):
         note('after_stall', elapsed=round(tick() - started, 2), failed=tab.failed,
              counter=browser.response_timeouts, retry=tab.retry_button.get_sensitive())
         assert tab.failed and not tab.retry_button.get_sensitive()
+        assert not tab.retry_button.get_visible()
+        assert tab.error_return.get_visible() and tab.error_return.get_label() == '返回上一页'
+        assert 'GET' not in tab.error_label.get_text()
         assert tab.private_wait is None and browser.response_timeouts == 1
         assert tick() - started >= limit
         until(lambda: observed('peer_closed', '/late') == 1, 5)
-        browser.go_back()
+        tab.error_return.clicked()
         until(lambda: not tab.failed and tab.view is view and view.get_title() == 'Starting page')
     click('final')
     until(lambda: tab.committed and tab.url == TARGET and tab.view.get_title() == 'Arrived')

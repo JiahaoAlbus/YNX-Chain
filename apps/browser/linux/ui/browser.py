@@ -108,6 +108,18 @@ def friendly_error(message, subject='网页'):
     """A short explanation; the untouched underlying diagnostic stays in the tooltip."""
     text = str(message or '')
     lower = text.lower()
+    # These two diagnostics come from our navigation timer. Keep the exact
+    # phase and the never-replayed decision in the tooltip and event record.
+    for prefix, detail in (
+        ('私密导航等待网站首响应超时', '网站没有及时响应。'),
+        ('私密导航等待页面显示超时', '已收到网站响应，页面未能及时显示。'),
+    ):
+        if text.startswith(prefix):
+            if text.endswith('请点「返回上一页」，重新选择链接。'):
+                return detail + '请返回上一页，再选择链接。'
+            if text.endswith('请重新输入网址或搜索词。'):
+                return detail + '请重新输入网址或搜索词。'
+            return detail + '已停止加载，未自动重试。'
     if text.startswith('私密导航'):
         return text
     if any(word in lower for word in ('certificate', '证书')):
@@ -252,6 +264,7 @@ class PrivateNavigationWait:
 @dataclass(eq=False)
 class PrivatePresentation:
     stage: object = None
+    hint: object = None
     message: object = None
     reveal: object = None
     spinner: object = None
@@ -546,6 +559,8 @@ class Tab:
     request_methods: object = None
     error_label: object = None
     retry_button: object = None
+    error_return: object = None
+    error_headline: object = None
 
 
 class Browser:
@@ -1100,16 +1115,22 @@ class Browser:
         errorbox.set_halign(G.Align.CENTER)
         errorbox.set_valign(G.Align.CENTER)
         headline = G.Label(label='暂时无法打开此页面')
+        tab.error_headline = headline
         headline.get_style_context().add_class('error-title')
         errorbox.pack_start(headline, False, False, 0)
         tab.error_label = G.Label(wrap=True, max_width_chars=63)
         tab.error_label.get_style_context().add_class('error-detail')
         errorbox.pack_start(tab.error_label, False, False, 0)
         tab.retry_button = self._button('重试', lambda *_: self.retry(tab))
+        # GTK's recursive show_all must never resurrect a disabled action.
+        tab.retry_button.set_no_show_all(True)
         tab.retry_button.get_style_context().add_class('retry')
         tab.retry_button.set_halign(G.Align.CENTER)
         errorbox.pack_start(tab.retry_button, False, False, 0)
-        errorbox.pack_start(self._button('返回上一页', lambda *_: self.go_back()), False, False, 0)
+        tab.error_return = self._button('返回上一页', lambda *_: self._leave_error(tab))
+        tab.error_return.set_halign(G.Align.CENTER)
+        tab.error_return.get_style_context().add_class('error-back')
+        errorbox.pack_start(tab.error_return, False, False, 0)
         stack.add_named(errorbox, 'error')
         header = G.Box(spacing=0)
         header.get_style_context().add_class('tab-pill')
@@ -1497,7 +1518,12 @@ class Browser:
                     message += '原网页仍保留，可按后退返回后再次操作。'
             elif expected.opening.previous is not None and (tab.committed or tab.internal):
                 message += '上一页已保留，可按后退返回。'
-            message += '连接正常时可手动重试已确认的 GET；表单或未知请求请返回来源页操作。'
+            if tab.pending_method == 'GET' and tab.pending_url:
+                message += '你可以手动重试。'
+            elif tab.committed or tab.internal:
+                message += '请点「返回上一页」，重新选择链接。'
+            else:
+                message += '请重新输入网址或搜索词。'
             self._error(tab, message, retry=tab.pending_method == 'GET')
             return
         if expected.opening is None or now - expected.started >= PRIVATE_WAIT_NOTICE_SECONDS:
@@ -1538,9 +1564,8 @@ class Browser:
             presentation.stage.add_overlay(previous)
             presentation.stage.set_overlay_pass_through(previous, False)
         hint = G.Box(spacing=8)
+        presentation.hint = hint
         hint.get_style_context().add_class('render-hint')
-        hint.set_halign(G.Align.START)
-        hint.set_valign(G.Align.END)
         presentation.spinner = G.Spinner()
         presentation.spinner.start()
         hint.pack_start(presentation.spinner, False, False, 0)
@@ -1566,6 +1591,13 @@ class Browser:
     def _presentation_hint(self, tab, opening, presentation):
         if presentation.retired:
             return
+        # A first page has nothing to leave on screen yet. Keep the real
+        # progress hint in sight, and out of the way of any existing content.
+        if presentation.hint is not None:
+            align = self.Gtk.Align
+            first = opening.previous is None and not presentation.committed
+            presentation.hint.set_halign(align.CENTER if first else align.START)
+            presentation.hint.set_valign(align.CENTER if first else align.END)
         host = urlsplit(tab.pending_url or opening.target).hostname or '目标网站'
         wait = tab.private_wait
         if (not presentation.committed and wait is not None and wait.warned
@@ -2294,6 +2326,25 @@ class Browser:
         tab.label.set_text(tab.title[:22])
         tab.label.set_tooltip_text(tab.title)
 
+    @staticmethod
+    def _can_return(tab):
+        return bool(tab.view and (tab.committed or tab.internal or tab.view.can_go_back()))
+
+    def _leave_error(self, tab):
+        if self.current() is not tab or not tab.failed:
+            return
+        if self._can_return(tab):
+            self.go_back()
+        else:
+            self.show_home()
+
+    def _error_actions(self, tab, retry):
+        usable = bool(retry and tab.pending_method == 'GET' and tab.pending_url)
+        tab.retry_button.set_sensitive(usable)
+        tab.retry_button.set_visible(usable)
+        if getattr(tab, 'error_return', None) is not None:
+            tab.error_return.set_label('返回上一页' if self._can_return(tab) else '返回新标签页')
+
     def _error(self, tab, message, retry=True):
         if tab not in self.tabs:
             return
@@ -2304,9 +2355,11 @@ class Browser:
         tab.message = message
         if tab.spinner is not None:
             tab.spinner.stop()
+        if getattr(tab, 'error_headline', None) is not None:
+            tab.error_headline.set_text('连接已中断' if tab.lost_route else '暂时无法打开此页面')
         tab.error_label.set_text(friendly_error(message))
         tab.error_label.set_tooltip_text(str(message))
-        tab.retry_button.set_sensitive(retry and tab.pending_method == 'GET')
+        self._error_actions(tab, retry)
         tab.stack.set_visible_child_name('error')
         if self.current() is tab:
             self._notice(friendly_error(message), tab)
@@ -2768,9 +2821,11 @@ class Browser:
             tab.label.set_text(tab.title)
         tab.message = ('连接已恢复。点「重试」重新打开网页。' if allowed else
                        '连接已恢复。请重新输入网址或搜索词，之前的操作未重发。')
+        if getattr(tab, 'error_headline', None) is not None:
+            tab.error_headline.set_text('连接已恢复')
         tab.error_label.set_text(tab.message)
         tab.error_label.set_tooltip_text(tab.message)
-        tab.retry_button.set_sensitive(bool(allowed))
+        self._error_actions(tab, allowed)
         if tab is self.current():
             self._notice(tab.message, tab)
 

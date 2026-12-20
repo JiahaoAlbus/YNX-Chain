@@ -18,7 +18,8 @@ BASE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BASE))
 from guest import host_link
 from guest.chain import Coupling
-from guest.proxy import Relay, PORTS, verify_https
+from guest.proxy import (CLIENT_TIMEOUT, CONNECT_CAUSES, CONNECT_PHASES,
+                         MAX_CONNECT_MS, PORTS, Relay, verify_https)
 from guest.route import BIND, MODES, activated_socket, network_path, peer, cookie, uptime, tor_bootstrap_hint
 
 
@@ -142,6 +143,21 @@ def directory_progress(record):
     return {k: record[k] for k in ("endpoint", "phase", "body_bytes")}
 
 
+def directory_retry_hint(value, now):
+    """A display deadline only. Never part of ready, egress, or lease state."""
+    if type(value) is not dict or value.keys() != {
+            "attempt", "afterSeconds", "remainingSeconds", "previousReason"}:
+        return
+    delay, remaining = value["afterSeconds"], value["remainingSeconds"]
+    if (type(value["attempt"]) is not int or value["attempt"] != 2
+            or type(delay) is not int or type(remaining) is not int
+            or not 0 <= delay < remaining <= 110
+            or value["previousReason"] not in ("directory_rollover", "directory_epoch_time_mismatch",
+                                               "directory_stale")):
+        return
+    return now + delay
+
+
 def directory_freshness(value):
     # Anonymous relative times only. The data never affects admission.
     fields = ("epoch_elapsed_s", "epoch_remaining_s", "refresh_age_s")
@@ -216,11 +232,13 @@ class Broker:
         self.channel = control
         self.state = "starting"
         self.progress = 0
-        self.directory_hint = self.rollover_at = None
+        self.directory_hint = self.rollover_at = self.directory_retry_at = None
         self.phase = ""
         self.tor_bootstrap = None
         self.reason = ""
-        self.relay = Relay(mode, self.ready, self.identity, bridge_target)
+        self.connect_causes = set()
+        self.relay = Relay(mode, self.ready, self.identity, bridge_target,
+                           connect_failure=self.connect_failure if mode != "standard" else None)
         self.session_base = 0
         self.supervisor = self.worker = None
         self.child = self.start_id = self.inode = None
@@ -232,6 +250,7 @@ class Broker:
         self.network = None
         self.watch_host = mode != "standard" and host_link.required()
         self.host_key = None
+        self.host_observation = None
         self.host_detail = None
         self.last_link = 0.0
         self.nonce = 0
@@ -248,6 +267,25 @@ class Broker:
         self.runtime_seen = False
         self.reply_ticket = None
 
+    def connect_failure(self, report):
+        # A failed CONNECT may only be one subresource. Never infer a route
+        # outage or retry from it. Bound both event count and vocabulary: no
+        # target, port, credentials, exception text or navigation identity.
+        if (self.mode not in PORTS or self.end.is_set() or self.state != "ready"
+                or len(self.connect_causes) >= 6 or type(report) is not dict
+                or report.keys() != {"phase", "cause", "rep", "elapsed_ms", "budget_ms"}):
+            return
+        phase, cause = report["phase"], report["cause"]
+        if (type(phase) is not str or phase not in CONNECT_PHASES
+                or type(cause) is not str or cause not in CONNECT_CAUSES
+                or type(report["rep"]) is not int or not 1 <= report["rep"] <= 8
+                or type(report["elapsed_ms"]) is not int or not 0 <= report["elapsed_ms"] <= MAX_CONNECT_MS
+                or type(report["budget_ms"]) is not int or report["budget_ms"] != CLIENT_TIMEOUT[self.mode] * 1000):
+            return
+        if (phase, cause) not in self.connect_causes:
+            self.connect_causes.add((phase, cause))
+            log("relay_connect_failure", mode=self.mode, **report)
+
     def same_link(self):
         if not self.watch_host:
             return True
@@ -257,8 +295,13 @@ class Broker:
         if now - self.last_link >= 0.08:
             # Read the clock *after* the atomically replaced state file.
             # A tick between the two reads is not a clock reversal.
-            if host_link.snapshot() != self.host_key:
+            token, failure = host_link.snapshot_status()
+            if token != self.host_key:
                 self.host_key = None
+                # A relay callback can see the loss before heartbeat(). Retire
+                # every stream now, with the cause from this exact state read.
+                self.host_observation = failure or "host_state_changed"
+                self.stop("host_link_lost")
                 return False
             self.last_link = now
         return True
@@ -302,8 +345,11 @@ class Broker:
         if self.mode == "nym":
             if self.state == "blocked" and self.reply_ticket is not None and not self.unsafe:
                 packet["new_reply"] = self.reply_ticket
-            if self.state == "bootstrapping" and self.phase == "directory" and self.directory_hint:
-                packet["directory"] = self.directory_hint
+            if self.state == "bootstrapping" and self.phase == "directory":
+                if self.directory_retry_at is not None:
+                    packet["directory_retry_at"] = self.directory_retry_at
+                elif self.directory_hint:
+                    packet["directory"] = self.directory_hint
             if self.state == "blocked" and self.reason == "directory_rollover" and self.rollover_at:
                 packet["next_epoch"] = self.rollover_at
         if self.transport == "tor" and self.state == "bootstrapping" and self.tor_bootstrap:
@@ -341,8 +387,17 @@ class Broker:
             detail = {}
             if reason == "host_link_lost":
                 # Already revoked above. Diagnostics cannot hold a route open.
+                observed = self.host_observation
+                if observed:
+                    detail["host_observation"] = observed
+                self.host_detail = observed
                 with suppress(OSError, ValueError):
-                    self.host_detail = host_link.failure_reason()
+                    if observed == "host_state_missing":
+                        # Publication is unlink-first. A note may not have
+                        # arrived yet. Never wait or sample a new host key.
+                        self.host_detail = host_link.revocation_note() or observed
+                    elif not observed:
+                        self.host_detail = host_link.failure_reason()
                 if self.host_detail:
                     detail["host_detail"] = self.host_detail
             log("stop", mode=self.mode, reason=reason,
@@ -368,14 +423,16 @@ class Broker:
         self.last_awake = time.monotonic()
         self.nonce += 1
         self.session_base = self.relay.total
+        self.connect_causes.clear()
         self.progress, self.reason, self.phase = 0, "", ""
         self.tor_bootstrap = None
-        self.directory_hint = self.rollover_at = None
+        self.directory_hint = self.rollover_at = self.directory_retry_at = None
         self.last_transport = 0.0
         self.nym_lease = None
         self.first_stop = None
         self.host_detail = None
-        self.host_key = host_link.snapshot() if self.watch_host else None
+        self.host_key, self.host_observation = (
+            host_link.snapshot_status() if self.watch_host else (None, None))
         self.last_link = 0.0
         self.mark("starting")
         self.worker = asyncio.create_task(self.drive())
@@ -528,6 +585,7 @@ class Broker:
     async def watch(self):
         stream = self.supervisor.stdout
         last_snapshot = None
+        retry_seen = False
         try:
             while True:
                 data = await stream.readline()
@@ -585,6 +643,18 @@ class Broker:
                     phase = msg.get("phase")
                     if self.transport == "tor":
                         self.tor_bootstrap = tor_bootstrap_hint(msg.get("tor_bootstrap"))
+                    if (self.transport == "nym" and state == "bootstrapping" and phase == "directory"
+                            and msg.get("reason") == "directory_rollover_waiting"):
+                        # The first child has stopped. Clear its byte counts and
+                        # timestamp. Repeated progress must not extend the wait.
+                        self.directory_hint = self.rollover_at = last_snapshot = None
+                        if not retry_seen:
+                            self.directory_retry_at = directory_retry_hint(msg.get("directoryRetry"), uptime())
+                            retry_seen = True
+                            if "terminal" in msg:
+                                terminal_progress(self.mode, msg["terminal"])
+                    else:
+                        self.directory_retry_at = None
                     if phase != "directory" or msg.get("reason") == "directory_publication_pending":
                         self.directory_hint = None
                     allowed_phases = (("initializing", "bridge", "relay", "handshake", "directory",

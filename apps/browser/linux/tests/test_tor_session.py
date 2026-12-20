@@ -368,7 +368,56 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse(tor.transports_reaped(time.monotonic() - 1))
 
 
+PROTOCOL_INFO = (b'250-PROTOCOLINFO 1\r\n250-AUTH METHODS=COOKIE,SAFECOOKIE COOKIEFILE="/ignored"\r\n'
+                 b'250-VERSION Tor="0.4.9.15"\r\n250 OK\r\n')
+
+
 class ControlTests(unittest.TestCase):
+    def test_busy_local_peer_is_not_a_late_authentication_or_replay(self):
+        wire = MemoryControl(TimeoutError(), PROTOCOL_INFO[:11], TimeoutError(), PROTOCOL_INFO[11:],
+                             b"250 OK\r\n", b"250-process/pid=1024\r\n250 OK\r\n",
+                             b"250 OK\r\n", b"250 OK\r\n")
+        clock = [100.]
+        def check():
+            if len(wire.requests) == 1:
+                clock[0] += 3.5
+        with patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]):
+            control = tor.Control(wire)
+            control.wait_for_protocol(520., check)
+            self.assertGreater(clock[0] - 100, tor.COLD_AUTH_SECONDS)
+            self.assertEqual(wire.requests, [b"PROTOCOLINFO 1\r\n"])
+            control.authorize(PID, COOKIE, 520., check)
+        self.assertEqual([req.split()[0] for req in wire.requests],
+                         [b"PROTOCOLINFO", b"AUTHENTICATE", b"GETINFO", b"TAKEOWNERSHIP", b"SETCONF"])
+
+    def test_protocol_wait_retains_deadline_and_owner(self):
+        for deadline, delta, expected in [(103., 4., "control_startup_timeout"),
+                                          (520., 19., "control_startup_timeout"),
+                                          (520., 0., "owner_closed")]:
+            wire = MemoryControl(TimeoutError(), PROTOCOL_INFO)
+            clock = [100.]
+            def check():
+                if wire.requests:
+                    if delta == 0:
+                        raise tor.Blocked("owner_closed")
+                    clock[0] += delta
+            with self.subTest(expected=expected), patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]):
+                with self.assertRaisesRegex(tor.Blocked, expected):
+                    tor.Control(wire).wait_for_protocol(deadline, check)
+                self.assertEqual(wire.requests, [b"PROTOCOLINFO 1\r\n"])
+
+    def test_protocol_rejection_is_terminal_before_auth(self):
+        for reply in [b"250 OK\r\n", b"515 not allowed\r\n", PROTOCOL_INFO.replace(b"COOKIE,", b""),
+                      PROTOCOL_INFO.replace(b"COOKIE,", b"NULL,COOKIE,"),
+                      PROTOCOL_INFO.replace(b"PROTOCOLINFO 1", b"PROTOCOLINFO 7"),
+                      PROTOCOL_INFO.replace(b"250-AUTH", b"250-AUTH METHODS=COOKIE\r\n250-AUTH"),
+                      PROTOCOL_INFO.replace(b"250-VERSION", b"250-VERSION\n250-VERSION")]:
+            wire = MemoryControl(reply)
+            with self.assertRaises(tor.Blocked):
+                tor.Control(wire).wait_for_protocol(time.monotonic() + 20, lambda: None)
+            self.assertEqual(wire.requests, [b"PROTOCOLINFO 1\r\n"])
+
+
     def test_cold_auth_keeps_partial_frame_and_polls_owner_without_replay(self):
         wire = MemoryControl(TimeoutError(), b"25", TimeoutError(), b"0 OK\r\n",
                              b"250-process/pid=1024\r\n250 OK\r\n", b"250 OK\r\n", b"250 OK\r\n")
@@ -933,7 +982,7 @@ class LifecycleTests(unittest.TestCase):
         session.bootstrap = tor.Bootstrap(PID)
         first, second = Mock(), Mock()
         first.connect.side_effect = ConnectionRefusedError(tor.errno.ECONNREFUSED, "refused")
-        second.recv.side_effect = [b"250 OK\r\n", b"250-process/pid=1024\r\n250 OK\r\n",
+        second.recv.side_effect = [PROTOCOL_INFO, b"250 OK\r\n", b"250-process/pid=1024\r\n250 OK\r\n",
                                    b"250 OK\r\n", b"250 OK\r\n"]
         second.getsockopt.return_value = struct.pack("3i", PID, os.geteuid(), 1)
         info = Mock(st_mode=stat.S_IFSOCK | 0o700, st_uid=os.geteuid())
@@ -944,7 +993,9 @@ class LifecycleTests(unittest.TestCase):
         first.close.assert_called_once()
         first.sendall.assert_not_called()
         self.assertIs(control.sock, second)
-        self.assertEqual(second.sendall.call_count, 4)
+        self.assertEqual(second.sendall.call_count, 5)
+        self.assertEqual(second.sendall.call_args_list[0].args[0], b"PROTOCOLINFO 1\r\n")
+        self.assertEqual(second.getsockopt.call_count, 2)
         control.sock.close()
 
     def test_occupied_port_blocks_without_adopting_or_killing_listener(self):

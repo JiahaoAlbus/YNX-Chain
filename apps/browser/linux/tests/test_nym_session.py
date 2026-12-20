@@ -2095,5 +2095,262 @@ class RuntimeSummaryControls(unittest.TestCase):
         with mock.patch.object(nym.os, 'fstat', return_value=SimpleNamespace(st_mode=nym.stat.S_IFREG)):
             self.assertFalse(nym.write_runtime_summary(b'{}\n', -1))
 
+
+class RolloverRecoveryControls(unittest.TestCase):
+    """Injected clock and DATA batches; only the final test starts a harmless pipe child."""
+    temporary = ControllerControls.temporary
+
+    def setup_clock(self):
+        clock = SimpleNamespace(mono=0.0, wall=1800000000.0, hook=None)
+        class Event(threading.Event):
+            def wait(event, seconds=None):
+                clock.mono += seconds or 0
+                clock.wall += seconds or 0
+                if clock.hook is not None:
+                    clock.hook(event)
+                return event.is_set()
+        session = nym.Session(self.temporary(), 180)
+        session.environment = dict(PATH='/usr/bin:/bin')
+        session.owner = SimpleNamespace(poll=lambda _: [])
+        session.cancelled = Event()
+        patches = [mock.patch.object(nym.time, 'monotonic', side_effect=lambda: clock.mono),
+                   mock.patch.object(nym.time, 'time', side_effect=lambda: clock.wall),
+                   mock.patch.object(nym, 'emit')]
+        entered = [p.start() for p in patches]
+        for patch in patches:
+            self.addCleanup(patch.stop)
+        return session, clock, entered[-1]
+
+    def stale_child(self, session, clock, remaining=79.148, *, clean=True, complete_eof=True, consumed=123):
+        child = nym.Child.__new__(nym.Child)
+        child.owner = session
+        child.lock = threading.Lock()
+        child.failure = None
+        child.startup = None
+        child.data = bytearray(b'partial-DATA-must-disappear')
+        child.counts = [consumed, 0]
+        child.eof = [False, False]
+        child.threads = []
+        child.process = SimpleNamespace(pid=123, returncode=None)
+        child.process.poll = lambda: child.process.returncode
+        fresh = dict(epoch_elapsed_s=3600-remaining, epoch_remaining_s=remaining,
+                     refresh_age_s=149.032, epoch_delta=0)
+        child.diagnostics = SimpleNamespace(freshness_anchor=(fresh, clock.mono, clock.wall))
+        def stop():
+            child.process.returncode = -2
+            child.eof[:] = [True, complete_eof]
+            return clean
+        child.stop = mock.Mock(side_effect=stop)
+        session.child = child
+        return child
+
+    def test_original_real_sample_waits_boundary_then_new_full_batch_same_budgets(self):
+        session, clock, emit = self.setup_clock()
+        old = None
+        calls = []
+        def command(args, deadline, limit, phase, directory=False):
+            nonlocal old
+            calls.append((args, deadline, limit, clock.mono))
+            self.assertIsNone(session.selection)
+            if len(calls) == 1:
+                old = self.stale_child(session, clock)
+                raise nym.Blocked('directory_rollover')
+            self.assertIsNone(session.child)
+            self.assertTrue(all(old.eof))
+            self.assertEqual(old.data, b'')
+            self.assertGreaterEqual(clock.mono, 84.148)
+            return nym.encoded(document(clock.wall)), 124
+        session.command = mock.Mock(side_effect=command)
+        result = session.directory(180)
+        self.assertIs(session.selection, result)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([row[1] for row in calls], [110, 110])
+        self.assertEqual(calls[1][2], 16*1024**2-123)
+        self.assertTrue(all(row[0] == ['ynx-reviewed-directory'] for row in calls))
+        self.assertEqual(session.environment, dict(PATH='/usr/bin:/bin'))
+        wait = next(call for call in emit.call_args_list if call.args[3] == 'directory_rollover_waiting')
+        self.assertEqual(wait.kwargs['directory_retry'], dict(attempt=2, afterSeconds=85, remainingSeconds=110,
+                                                            previousReason='directory_rollover'))
+        self.assertTrue(wait.kwargs['terminal']['reaped'])
+        self.assertNotIn('freshness', wait.kwargs)  # Do not re-anchor the old four values.
+
+    def test_expired_same_epoch_recovers_once_but_a_second_failure_stays_failure(self):
+        for second_reason in ('directory_epoch_time_mismatch', 'directory_connect_timeout'):
+            session, clock, _ = self.setup_clock()
+            def command(*args, **kwargs):
+                child = self.stale_child(session, clock, remaining=-136.595)
+                if session.command.call_count == 1:
+                    raise nym.Blocked('directory_epoch_time_mismatch')
+                raise nym.Blocked(second_reason)
+            session.command = mock.Mock(side_effect=command)
+            with self.assertRaisesRegex(nym.Blocked, '^'+second_reason+'$'):
+                session.directory(180)
+            self.assertEqual(session.command.call_count, 2)
+            self.assertGreaterEqual(clock.mono, 5)
+            self.assertLess(clock.mono, 6)
+            self.assertIsNone(session.selection)
+
+    def test_future_old_far_past_network_and_mutation_never_get_extra_attempt(self):
+        cases = [(3601, 'directory_epoch_time_mismatch', False), (-301, 'directory_epoch_time_mismatch', False),
+                 (79, 'directory_connect_timeout', False), (79, 'directory_body_idle_timeout', False),
+                 (79, 'directory_epoch_time_mismatch', True), (300, 'directory_rollover', False)]
+        for remaining, reason, mutated in cases:
+            session, clock, _ = self.setup_clock()
+            session.mutation_attempted = mutated
+            old = []
+            def command(*args, **kwargs):
+                old.append(self.stale_child(session, clock, remaining))
+                raise nym.Blocked(reason)
+            session.command = mock.Mock(side_effect=command)
+            with self.assertRaisesRegex(nym.Blocked, '^'+reason+'$'):
+                session.directory(180)
+            self.assertEqual(session.command.call_count, 1)
+            old[0].stop.assert_not_called()  # Original outer cleanup still owns it.
+            self.assertEqual(clock.mono, 0)
+
+    def test_unknown_or_incomplete_old_cleanup_is_sticky_and_never_retried(self):
+        for clean, eof, live_thread, reaped in [(False, True, False, True), (True, False, False, True),
+                                               (True, True, True, True), (True, True, False, False)]:
+            session, clock, _ = self.setup_clock()
+            old = []
+            def command(*args, **kwargs):
+                child = self.stale_child(session, clock, remaining=-16.011, clean=clean, complete_eof=eof)
+                if live_thread:
+                    child.threads = [SimpleNamespace(is_alive=lambda: True)]
+                if not reaped:
+                    child.stop.side_effect = lambda: child.eof.__setitem__(slice(None), [True, True]) or True
+                old.append(child)
+                raise nym.Blocked('directory_epoch_time_mismatch')
+            session.command = mock.Mock(side_effect=command)
+            with self.assertRaisesRegex(nym.Blocked, '^directory_epoch_time_mismatch$'):
+                session.directory(180)
+            self.assertEqual(session.command.call_count, 1)
+            self.assertIs(session.child, old[0])
+            self.assertTrue(session._directory_cleanup_unknown)
+            old[0].stop.side_effect = lambda: old[0].eof.__setitem__(slice(None), [True, True]) or True
+            self.assertFalse(session.cleanup())  # Later local stop cannot erase UNKNOWN.
+
+    def test_old_foreign_or_runtime_child_cannot_be_used_as_retirement_proof(self):
+        for kind in ('old', 'foreign', 'runtime'):
+            session, clock, _ = self.setup_clock()
+            original = self.stale_child(session, clock) if kind == 'old' else None
+            seen = []
+            def command(*args, **kwargs):
+                child = original or self.stale_child(session, clock)
+                if kind == 'foreign':
+                    child.owner = object()
+                if kind == 'runtime':
+                    child.startup = mock.Mock()
+                seen.append(child)
+                raise nym.Blocked('directory_rollover')
+            session.command = mock.Mock(side_effect=command)
+            with self.assertRaisesRegex(nym.Blocked, '^directory_rollover$'):
+                session.directory(180)
+            self.assertEqual(session.command.call_count, 1)
+            seen[0].stop.assert_not_called()
+            self.assertIs(session.child, seen[0])
+
+    def test_cancel_owner_loss_and_wait_budget_keep_distinct_reasons(self):
+        for action, expected in [('cancel', nym.Cancelled), ('owner', 'owner_closed'),
+                                 ('stall', 'directory_rollover_wait_timeout'),
+                                 ('rollback', 'directory_rollover_wait_timeout')]:
+            session, clock, _ = self.setup_clock()
+            def hook(event):
+                if action == 'cancel':
+                    event.set()
+                elif action == 'owner':
+                    session.owner = SimpleNamespace(poll=lambda _: [(1, 1)])
+                elif action == 'rollback':
+                    clock.wall -= 200
+                else:
+                    clock.mono = 111
+                    clock.wall += 111
+            clock.hook = hook
+            def command(*args, **kwargs):
+                self.stale_child(session, clock, remaining=79.148)
+                raise nym.Blocked('directory_rollover')
+            session.command = mock.Mock(side_effect=command)
+            if expected is nym.Cancelled:
+                with self.assertRaises(nym.Cancelled):
+                    session.directory(180)
+            else:
+                with self.assertRaisesRegex(nym.Blocked, '^'+expected+'$'):
+                    session.directory(180)
+            self.assertEqual(session.command.call_count, 1)
+            self.assertIsNone(session.child)
+            self.assertIsNone(session.selection)
+
+    def test_complete_json_rollover_requires_original_success_terminal_before_retry(self):
+        for proof in [False, True]:
+            session, clock, _ = self.setup_clock()
+            def command(*args, **kwargs):
+                value = document(clock.wall)
+                if session.command.call_count == 1:
+                    value['epoch']['current_epoch_start'] = dt.datetime.fromtimestamp(clock.wall-3520, dt.timezone.utc).isoformat()
+                    if proof:
+                        session._last_directory_terminal = dict(phase='directory', exit_code=0, signal=None,
+                                                               reaped=True, stdout_eof=True, stderr_eof=True)
+                return nym.encoded(value), 123
+            session.command = mock.Mock(side_effect=command)
+            if proof:
+                session.directory(180)
+                self.assertEqual(session.command.call_count, 2)
+            else:
+                with self.assertRaisesRegex(nym.Blocked, '^directory_rollover$'):
+                    session.directory(180)
+                self.assertEqual(session.command.call_count, 1)
+
+    def test_failed_stdout_bytes_are_charged_and_full_budget_never_refetched(self):
+        session, clock, _ = self.setup_clock()
+        def command(*args, **kwargs):
+            self.stale_child(session, clock, remaining=-16.011, consumed=16*1024**2)
+            raise nym.Blocked('directory_epoch_time_mismatch')
+        session.command = mock.Mock(side_effect=command)
+        with self.assertRaisesRegex(nym.Blocked, '^directory_epoch_time_mismatch$'):
+            session.directory(180)
+        self.assertEqual(session.command.call_count, 1)
+        self.assertIsNone(session.child)
+        self.assertIsNone(session.selection)
+
+    def test_wait_hint_is_strict_diagnostic_not_readiness_or_authority(self):
+        good = dict(attempt=2, afterSeconds=5, remainingSeconds=110, previousReason='directory_rollover')
+        for changed in [dict(good, attempt=True), dict(good, afterSeconds=-1), dict(good, remainingSeconds=111),
+                        dict(good, afterSeconds=110), dict(good, previousReason='network'), dict(good, url='DATA')]:
+            with mock.patch.object(nym.os, 'write') as write:
+                with self.assertRaisesRegex(nym.Blocked, '^directory_retry_metadata$'):
+                    nym.emit('bootstrapping', None, 0, 'directory_rollover_waiting', 'directory', directory_retry=changed)
+                write.assert_not_called()
+        with self.assertRaisesRegex(nym.Blocked, '^directory_retry_metadata$'):
+            nym.emit('ready', 123, 100, directory_retry=good)
+
+    def test_original_pipe_child_is_reaped_and_both_streams_closed_before_release(self):
+        session = nym.Session(self.temporary(), 180)
+        child = nym.Child.__new__(nym.Child)
+        child.owner, child.limit, child.startup = session, 4096, None
+        child.lock = threading.Lock()
+        child.data, child.counts, child.eof = bytearray(), [0, 0], [False, False]
+        child.failure, child.diagnostics = None, nym.Diagnostics()
+        child.process = subprocess.Popen([sys.executable, '-I', '-B', '-c', 'import time; time.sleep(2)'],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+        session.child = child
+        child.threads = [threading.Thread(target=child.drain, args=(i, stream), daemon=True)
+                         for i, stream in enumerate([child.process.stdout, child.process.stderr])]
+        for worker in child.threads:
+            worker.start()
+        try:
+            used, terminal = session._retire_directory(child, 'directory_rollover')
+            self.assertIsNone(session.child)
+            self.assertIsNotNone(child.process.returncode)
+            self.assertTrue(all(child.eof))
+            self.assertTrue(all(not worker.is_alive() for worker in child.threads))
+            self.assertTrue(terminal['reaped'])
+            self.assertTrue(terminal['stdout_eof'] and terminal['stderr_eof'])
+        finally:
+            if child.process.poll() is None:
+                child.process.kill()
+            child.process.wait(timeout=2)
+            for worker in child.threads:
+                worker.join(timeout=1)
+
 if __name__ == '__main__':
     unittest.main()

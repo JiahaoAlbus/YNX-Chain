@@ -114,7 +114,10 @@ class TimeoutUITests(unittest.TestCase):
         self.assertEqual((old.stops, old.destroyed), (0, 0))
         self.assertEqual((tab.url, tab.draft), ('https://old.example/form', '中文未提交'))
         self.assertIn('未自动重试', tab.message)
-        self.assertIn('Timeout', tab.error_label.text)
+        self.assertIn('Timeout', tab.error_label.tooltip)
+        self.assertEqual(tab.message, tab.error_label.tooltip)
+        self.assertIn('网站没有及时响应', tab.error_label.text)
+        self.assertNotIn('Timeout', tab.error_label.text)
 
     def test_notice_is_not_failure_or_connected_page_success(self):
         browser, tab, view, old = self.browser()

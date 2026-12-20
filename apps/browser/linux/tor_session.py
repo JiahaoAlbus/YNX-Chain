@@ -59,6 +59,10 @@ HEARTBEAT_SECONDS = 2.0
 CONTROL_SECONDS = 2.0
 # The socket can appear before Tor serves AUTH. The network is still disabled.
 COLD_AUTH_SECONDS = 8.0
+# Under TCG the control socket may accept while Tor is still busy starting.
+# PROTOCOLINFO is a one-shot readiness check, never authority to use Tor.
+# The parent, cancellation, bootstrap, AUTH and live traffic budgets still apply.
+COLD_PROTOCOL_SECONDS = 18.0
 # Tor can start processing network data between two GETINFO observations.
 # This bound is for a pinned listener before the first circuit only. It
 # never extends a live lease, an ownership check or the bootstrap deadline.
@@ -1076,7 +1080,7 @@ class Control:
         self.sock = sock
         self.wait_check = wait_check
 
-    def command(self, request: bytes, deadline: float, wait_check=None) -> dict[str, str]:
+    def _exchange(self, request: bytes, deadline: float, wait_check=None) -> list[str]:
         if any(ch in request for ch in (b"\r", b"\n", b"\0")):
             raise Blocked("control_protocol")
 
@@ -1090,7 +1094,7 @@ class Control:
             return left
 
         try:
-            self.sock.settimeout(remaining())
+            self.sock.settimeout(min(CONTROL_SECONDS, remaining()))
             self.sock.sendall(request + b"\r\n")
             buffer = bytearray()
             while not buffer.endswith(b"250 OK\r\n"):
@@ -1121,14 +1125,47 @@ class Control:
             raise Blocked("control_protocol") from exc
         if lines[-2:] != ["250 OK", ""]:
             raise Blocked("control_protocol")
+        # Enforce the absolute deadline even after a buffered final recv.
+        remaining()
+        return lines[:-2]
+
+    def wait_for_protocol(self, deadline: float, check) -> None:
+        """Read the pinned local controller once, before sending the cookie."""
+        check()
+        until = min(deadline, time.monotonic() + COLD_PROTOCOL_SECONDS)
+        try:
+            lines = self._exchange(b"PROTOCOLINFO 1", until, check)
+        except Blocked as exc:
+            if str(exc) == "control_timeout":
+                raise Blocked("control_startup_timeout") from None
+            raise
+        check()
+        if not lines or lines[0] != "250-PROTOCOLINFO 1":
+            raise Blocked("control_protocol")
+        # Tor control-spec PROTOCOLINFO. Ignore unknown extension lines.
+        # Never take a cookie filename, credentials or program path from the reply.
+        if any(not row.startswith("250-") or any(ord(c) < 32 or ord(c) >= 127 for c in row)
+               for row in lines[1:]):
+            raise Blocked("control_protocol")
+        fields = [row for row in lines[1:] if row.split(" ", 1)[0] == "250-AUTH"]
+        if (len(fields) != 1 or not fields[0].startswith("250-AUTH METHODS=")
+                or any(row.startswith("250-PROTOCOLINFO") for row in lines[1:])):
+            raise Blocked("control_protocol")
+        methods = fields[0].split(" ", 2)[1][len("METHODS="):].split(",")
+        if ("COOKIE" not in methods or len(set(methods)) != len(methods)
+                or set(methods) - {"COOKIE", "SAFECOOKIE"}):
+            raise Blocked("control_protocol")
+
+    def command(self, request: bytes, deadline: float, wait_check=None) -> dict[str, str]:
+        lines = self._exchange(request, deadline, wait_check)
         result = {}
-        for line in lines[:-2]:
+        for line in lines:
             key, eq, value = line[4:].partition("=")
             if not line.startswith("250-") or not eq or not key or key in result:
                 raise Blocked("control_protocol")
             result[key] = value
-        # A successful final recv can return after a scheduling stall.
-        remaining()
+        if time.monotonic() >= deadline:
+            raise Blocked("control_timeout")
         return result
 
     def check_chain_config(self, deadline: float, *, active: bool) -> None:
@@ -1382,7 +1419,11 @@ class Session:
         boot = self.bootstrap
         directory = boot.phase in ("consensus", "certificates", "descriptors")
         entering_directory = boot.bridged and boot.phase in ("bridge", "handshake", "directory")
-        if (self.via_nym or boot.ready or not boot.inode or not (directory or entering_directory)):
+        # The same busy event loop can hold the last GETINFO at 95%
+        # while building a circuit. A pinned listener is necessary here;
+        # the check below still requires a fresh answer before admission.
+        circuit = boot.phase == "circuit"
+        if self.via_nym or boot.ready or not boot.inode or not (directory or entering_directory or circuit):
             return control.command(QUERY, deadline)
         # Keep one in-flight request. Waits recheck the owner, cancellation,
         # process and listener without issuing a second command mid-frame.
@@ -1398,6 +1439,8 @@ class Session:
             if str(exc) != "control_timeout":
                 raise
             self.check(until)
+            if circuit:
+                raise Blocked("control_circuit_timeout") from None
             reason = "control_directory_timeout" if directory else "control_bootstrap_timeout"
             raise Blocked(reason) from None
         if time.monotonic() >= deadline and fields.get("status/circuit-established") == "1":
@@ -1441,6 +1484,10 @@ class Session:
                 if self.chain:
                     self.chain.check()
                 self.check(until)
+            # The same Unix peer must be present on both sides of readiness.
+            # There is no second connection or automatic replay on failure.
+            control.wait_for_protocol(until, before_enable)
+            check_peer(sock, self.child.pid)
             control.authorize(self.child.pid, cookie, until, before_enable,
                               self.bridge_options, via_nym=self.via_nym)
             return control

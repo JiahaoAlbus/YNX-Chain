@@ -14,6 +14,17 @@ PORTS = {"tor": 19051, "nym": 19052, "chain": 19051, "uplink": 19053}
 _REJECT = b"\x05\x02\x00\x01" + bytes(6)
 _OK = b"\x05\x00\x00\x01" + bytes(6)
 
+# Only these fixed fields cross the optional local broker diagnostics boundary.
+# No exception text, addresses, peer bytes or per-destination identifiers.
+CONNECT_PHASES = frozenset({
+    "backend_open", "method_write", "method_reply", "connect_write", "connect_reply", "bound_address",
+})
+CONNECT_CAUSES = frozenset({
+    "relay_deadline", "io_timeout", "backend_reply", "backend_protocol",
+    "backend_unavailable", "backend_io", "local_policy", "connect_failed",
+})
+MAX_CONNECT_MS = 600_000  # Saturate the observation only. CLIENT_TIMEOUT governs the actual operation.
+
 
 class SocksFailure(OSError):
     """A fixed, non-identifying failure; None means no CONNECT reply is due."""
@@ -161,7 +172,7 @@ async def standard(name, port):
                 result[1].close()
 
 
-async def backend(mode, name, port, current):
+async def backend(mode, name, port, current, phase=lambda _step: None):
     if mode not in PORTS or not current():
         raise OSError("transport lost")
     name = normalize_host(name)
@@ -171,6 +182,7 @@ async def backend(mode, name, port, current):
     raw = name.encode("ascii")
     if not 1 <= len(raw) <= 253 or not 1 <= port <= 65535:
         raise ValueError("invalid destination")
+    phase("backend_open")
     try:
         rd, wr = await asyncio.open_connection("127.0.0.1", PORTS[mode],
                                               family=socket.AF_INET, flags=socket.AI_NUMERICHOST)
@@ -180,14 +192,18 @@ async def backend(mode, name, port, current):
     try:
         if not current():
             raise OSError("listener changed")
+        phase("method_write")
         wr.write(b"\x05\x01\x00")
         await wr.drain()
+        phase("method_reply")
         if await rd.readexactly(2) != b"\x05\x00":
             raise SocksFailure(1, "backend_protocol")
         if not current():
             raise OSError("route changed")
+        phase("connect_write")
         wr.write(b"\x05\x01\x00\x03" + bytes([len(raw)]) + raw + port.to_bytes(2, "big"))
         await wr.drain()
+        phase("connect_reply")
         response = await rd.readexactly(4)
         if response[0] != 5 or response[2] != 0 or response[3] not in (1, 3, 4):
             raise SocksFailure(1, "backend_protocol")
@@ -197,6 +213,7 @@ async def backend(mode, name, port, current):
             rep = response[1] if 1 <= response[1] <= 8 else 1
             category = "backend_reply" if 1 <= response[1] <= 8 else "backend_protocol"
             raise SocksFailure(rep, category)
+        phase("bound_address")
         if response[3] == 3:
             n, = await rd.readexactly(1)
         elif response[3] in (1, 4):
@@ -271,9 +288,49 @@ async def transfer(reader, writer, allowed):
         await writer.drain()
 
 
+class _PrivateConnect:
+    """One deadline per private CONNECT. Never shared across concurrent streams."""
+    def __init__(self, budget):
+        self.clock = asyncio.get_running_loop().time
+        self.started = self.clock()
+        self.budget = budget
+        self.timer = asyncio.timeout_at(self.started + budget)
+        self.phase = "backend_open"
+        self.overrun = False
+
+    def check(self):
+        # Buffered reads and drain() may finish without yielding to the timer
+        # callback. Do not forward a late destination or acknowledge late success.
+        if self.clock() >= self.timer.when():
+            self.overrun = True
+            raise TimeoutError
+
+    def enter(self, phase):
+        self.check()
+        self.phase = phase
+
+    def report(self, error, category, rep):
+        if (type(rep) is not int or not 1 <= rep <= 8
+                or type(self.phase) is not str or self.phase not in CONNECT_PHASES):
+            return None
+        if category == "deadline":
+            # ETIMEDOUT from a local socket can precede the relay's own timer.
+            cause = "relay_deadline" if self.overrun or self.timer.expired() else "io_timeout"
+        elif type(category) is str and category in (
+                "backend_reply", "backend_protocol", "backend_unavailable", "local_policy"):
+            cause = category
+        elif isinstance(error, OSError) and not isinstance(error, SocksFailure):
+            cause = "backend_io"
+        else:
+            cause = "connect_failed"
+        elapsed = max(0, min(MAX_CONNECT_MS, round((self.clock() - self.started) * 1000)))
+        return {"phase": self.phase, "cause": cause, "rep": rep,
+                "elapsed_ms": elapsed, "budget_ms": round(self.budget * 1000)}
+
+
 class Relay:
     """Only the fixed Standard mode has a call site for ordinary connections."""
-    def __init__(self, mode, ready, identity, bridge_target=None, *, qa_failure=None):
+    def __init__(self, mode, ready, identity, bridge_target=None, *, qa_failure=None, connect_failure=None):
         if mode not in ("standard", *PORTS):
             raise ValueError("mode")
         if mode == "uplink":
@@ -284,7 +341,10 @@ class Relay:
             raise ValueError("unexpected bridge target")
         if qa_failure is not None and not callable(qa_failure):
             raise ValueError("QA observer")
+        if connect_failure is not None and not callable(connect_failure):
+            raise ValueError("connect observer")
         self._qa_failure = qa_failure
+        self._connect_failure = connect_failure
         self.bridge_target = bridge_target
         self.mode = mode
         self._ready = ready
@@ -323,6 +383,7 @@ class Relay:
         upstream = None
         tasks = []
         active = False
+        attempt = report = None
         stage = "client"
         def allowed():
             return generation == self.generation and self._ready()
@@ -336,15 +397,19 @@ class Relay:
             if not current():
                 return
             stage = "connect"
-            async with asyncio.timeout(CLIENT_TIMEOUT[self.mode]):
-                if self.mode == "standard":
+            if self.mode == "standard":
+                async with asyncio.timeout(CLIENT_TIMEOUT[self.mode]):
                     r, upstream = await standard(host, port)
-                elif self.mode in PORTS:
-                    r, upstream = await backend(self.mode, host, port, current)
-                else:
-                    raise ValueError("mode")
+            elif self.mode in PORTS:
+                attempt = _PrivateConnect(CLIENT_TIMEOUT[self.mode])
+                async with attempt.timer:
+                    r, upstream = await backend(self.mode, host, port, current, attempt.enter)
+            else:
+                raise ValueError("mode")
             if not current():
                 return
+            if attempt is not None:
+                attempt.check()
             active = True
             self.total += 1
             wr.write(_OK)
@@ -365,6 +430,9 @@ class Relay:
                     category = "connect_failed" if stage == "connect" else "client_protocol"
                 # Stale epochs close silently, not with a new peer failure.
                 if current():
+                    if attempt is not None and self._connect_failure is not None:
+                        with suppress(Exception):
+                            report = attempt.report(error, category, rep)
                     if self._qa_failure is not None:
                         with suppress(Exception):
                             self._qa_failure(stage, category, rep)
@@ -379,3 +447,7 @@ class Relay:
             wr.close()
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
+            # A bounded local observer must not delay the wire reply or own a stream.
+            if report is not None:
+                with suppress(Exception):
+                    self._connect_failure(report)

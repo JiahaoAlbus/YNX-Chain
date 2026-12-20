@@ -1203,7 +1203,7 @@ class RuntimeLease:
         return dict(remainingSeconds=self.remaining, limiter=self.limiter, renewable=False)
 
 
-def emit(state, pid, progress, reason='', phase='', directory=None, port=PORT, terminal=None, freshness=None, lease=None):
+def emit(state, pid, progress, reason='', phase='', directory=None, port=PORT, terminal=None, freshness=None, lease=None, directory_retry=None):
     require_port(port)
     value = dict(state=state, pid=pid, progress=progress, reason=reason)
     if phase:
@@ -1224,6 +1224,18 @@ def emit(state, pid, progress, reason='', phase='', directory=None, port=PORT, t
                 or lease['renewable'] is not False):
             raise Blocked('runtime_lease_metadata')
         value['lease'] = lease
+    if directory_retry is not None:
+        if (state != 'bootstrapping' or phase != 'directory' or reason != 'directory_rollover_waiting'
+                or type(directory_retry) is not dict
+                or set(directory_retry) != {'attempt', 'afterSeconds', 'remainingSeconds', 'previousReason'}
+                or type(directory_retry['attempt']) is not int or directory_retry['attempt'] != 2
+                or type(directory_retry['afterSeconds']) is not int
+                or type(directory_retry['remainingSeconds']) is not int
+                or not 0 <= directory_retry['afterSeconds'] < directory_retry['remainingSeconds'] <= SESSION_SECONDS
+                or type(directory_retry['previousReason']) is not str
+                or directory_retry['previousReason'] not in ('directory_rollover', 'directory_epoch_time_mismatch', 'directory_stale')):
+            raise Blocked('directory_retry_metadata')
+        value['directoryRetry'] = directory_retry
     if state in ['ready', 'heartbeat']:
         value.update(host=HOST, port=port, remoteDNS=True)
     raw = encoded(value) + b'\n'
@@ -1451,6 +1463,9 @@ class Session:
         self.complete = None
         self.ready = False
         self.refreshes = 0
+        self._directory_cleanup_unknown = False
+        self._last_directory_terminal = None
+        self._directory_freshness_reported = False
         self.last_heartbeat = 0.0
         self.runtime_lease = None
         self.last_resource = 0.0
@@ -1558,6 +1573,7 @@ class Session:
         if freshness is not None:
             self.last_freshness = freshness
             emit('bootstrapping', child.process.pid, 0, 'directory_freshness', 'directory', freshness=freshness)
+            self._directory_freshness_reported = True
         for record in records:
             self.last_directory = record
             emit('bootstrapping', child.process.pid, 0, 'directory_observation', 'directory', record)
@@ -1586,6 +1602,8 @@ class Session:
         code, raw = self.finish_child(child, phase, deadline, wall_end)
         if code != 0:
             raise Blocked(self.exit_reason(child, phase, code))
+        if directory:
+            self._last_directory_terminal = child.terminal('directory')
         self.child = None
         return raw, child.process.pid
     def finish_child(self, child, phase, deadline, wall_end=None):
@@ -1614,34 +1632,135 @@ class Session:
                 or ('backend_signalled' if code < 0 else None)
                 or {'directory': 'directory_transport', 'initializing': 'initialization_failed',
                     'gateway': 'gateway_failed', 'runtime': 'backend_exited'}.get(phase, 'backend_failed'))
+    def _rollover_pause(self, anchor, deadline, reason):
+        """Rejection-only scheduling; no old snapshot or endpoint is accepted."""
+        if reason not in ('directory_rollover', 'directory_epoch_time_mismatch', 'directory_stale'):
+            return None
+        fresh, mono, wall = anchor
+        if (type(fresh) is not dict or set(fresh) != {'epoch_elapsed_s', 'epoch_remaining_s', 'refresh_age_s', 'epoch_delta'}
+                or type(fresh['epoch_delta']) is not int or fresh['epoch_delta'] != 0
+                or any(type(fresh[k]) not in (int, float) or not math.isfinite(fresh[k])
+                       for k in ('epoch_elapsed_s', 'epoch_remaining_s', 'refresh_age_s'))):
+            return None
+        elapsed, remaining = fresh['epoch_elapsed_s'], fresh['epoch_remaining_s']
+        span = elapsed + remaining
+        if (elapsed < 0 or not -300 <= remaining <= DIRECTORY_RESERVE_SECONDS
+                or not 599.998 <= span <= 86400.002 or not -60 <= fresh['refresh_age_s'] <= span + 300
+                or (reason == 'directory_stale' and remaining > 0)):
+            return None
+        now_mono, now_wall = time.monotonic(), time.time()
+        pause = (max(now_mono + 5, mono + max(0, remaining) + 5),
+                 max(now_wall + 5, wall + max(0, remaining) + 5))
+        delay = max(pause[0] - now_mono, pause[1] - now_wall)
+        # Do not wait for a boundary we cannot reach, or knowingly launch with
+        # no remaining GET budget. The original absolute deadline never moves.
+        return pause if delay + 1 < deadline - now_mono else None
+
+    def _retire_directory(self, child, reason):
+        if self.child is not child or child.owner is not self or child.startup is not None:
+            raise Blocked(reason)
+        clean = child.stop()
+        self.terminal_result = child.terminal('directory')
+        if (not clean or child.process.poll() is None or not all(child.eof)
+                or any(worker.is_alive() for worker in child.threads)):
+            self._directory_cleanup_unknown = True
+            raise Blocked(reason)
+        child.require_output()
+        with child.lock:
+            consumed = child.counts[0]
+            child.data.clear()  # Discard every partial byte; never combine batches.
+        self.child = None
+        return consumed, self.terminal_result
+
+    def _wait_directory_rollover(self, anchor, deadline, reason, terminal):
+        if self.child is not None or self.mutation_attempted:
+            raise Blocked(reason)
+        pause = self._rollover_pause(anchor, deadline, reason)
+        if pause is None:
+            raise Blocked(reason)
+        if (terminal is None or terminal.get('phase') != 'directory'
+                or terminal.get('reaped') is not True or terminal.get('stdout_eof') is not True
+                or terminal.get('stderr_eof') is not True):
+            raise Blocked(reason)
+        now = time.monotonic()
+        hint = dict(attempt=2, afterSeconds=math.ceil(max(pause[0] - now, pause[1] - time.time())),
+                    remainingSeconds=math.ceil(deadline - now), previousReason=reason)
+        emit('bootstrapping', None, 0, 'directory_rollover_waiting', 'directory',
+             port=self.port, terminal=terminal, directory_retry=hint)
+        while True:
+            try:
+                self.check(deadline, timeout_reason='directory_total_timeout')
+            except Blocked as exc:
+                if str(exc) == 'directory_total_timeout':
+                    raise Blocked('directory_rollover_wait_timeout') from exc
+                raise
+            now = time.monotonic()
+            delay = max(0, pause[0] - now, pause[1] - time.time())
+            if delay == 0:
+                return
+            if delay + 1 >= deadline - now:
+                raise Blocked('directory_rollover_wait_timeout')
+            self.cancelled.wait(min(.05, delay))
+
     def directory(self, until, previous=None):
         self.selection = None
         self.last_directory = None
-        # The only controller-level retry is a complete, structurally validated
-        # previous-epoch publication snapshot before any mutation in this session.
-        # Rust owns GET transport retries; those are not retried here.
+        # Both controller recoveries share this original two-attempt, byte and
+        # absolute time budget. Rust still owns its existing transport retries.
         deadline = min(until, time.monotonic() + SESSION_SECONDS)
         remaining = 16 * 1024**2
         for attempt in range(2):
             self.last_freshness = None
+            self._last_directory_terminal = None
+            self._directory_freshness_reported = False
             original_environment = self.environment
+            previous_child = self.child
+            failure = None
             try:
-                # Only this finite directory child receives a fixed format enum.
-                # Initialization, gateway and runtime use the original environment.
                 self.environment = dict(original_environment, YNX_DIRECTORY_OUTPUT=self.directory_format)
-                raw, _ = self.command(['ynx-reviewed-directory'], deadline, remaining, 'directory', directory=True)
+                raw, directory_pid = self.command(['ynx-reviewed-directory'], deadline, remaining, 'directory', directory=True)
+            except Blocked as exc:
+                failure = exc
             finally:
                 self.environment = original_environment
+            if failure is not None:
+                child = self.child
+                anchor = None
+                if child is not None and child is not previous_child:
+                    with child.lock:
+                        anchor = child.diagnostics.freshness_anchor
+                if (attempt != 0 or self.mutation_attempted or anchor is None
+                        or self._rollover_pause(anchor, deadline, str(failure)) is None):
+                    raise failure
+                self.last_freshness = anchor[0]
+                if not self._directory_freshness_reported:
+                    emit('bootstrapping', child.process.pid, 0, 'directory_freshness', 'directory', freshness=anchor[0])
+                    self._directory_freshness_reported = True
+                consumed, terminal = self._retire_directory(child, str(failure))
+                remaining -= consumed
+                if remaining <= 0:
+                    raise failure
+                self._wait_directory_rollover(anchor, deadline, str(failure), terminal)
+                continue
             remaining -= len(raw)
             try:
                 candidate = Selection(raw, previous)
             except Blocked as exc:
                 if isinstance(exc, DirectoryFreshnessFailure):
                     self.last_freshness = exc.freshness
+                    anchor = (dict(exc.freshness), time.monotonic(), time.time())
+                    if (attempt == 0 and not self.mutation_attempted and remaining > 0
+                            and self._rollover_pause(anchor, deadline, str(exc)) is not None):
+                        del raw
+                        if not self._directory_freshness_reported:
+                            emit('bootstrapping', directory_pid, 0, 'directory_freshness', 'directory', freshness=exc.freshness)
+                            self._directory_freshness_reported = True
+                        self._wait_directory_rollover(anchor, deadline, str(exc), self._last_directory_terminal)
+                        continue
                 if (str(exc) != 'directory_publication_pending' or attempt != 0
                         or self.mutation_attempted or remaining <= 0):
                     raise
-                del raw  # Never combine old and new tables or keep half snapshots.
+                del raw
                 self.notify('bootstrapping', 'directory_publication_pending', 'directory')
                 pause = min(deadline, time.monotonic() + 5)
                 while time.monotonic() < pause:
@@ -1650,8 +1769,6 @@ class Session:
                 self.check(deadline, timeout_reason='directory_total_timeout')
                 continue
             self.selection = candidate
-            # Preserve the directory observations already emitted. A recovered
-            # attempt doesn't describe a later gateway or runtime failure.
             self.last_directory = None
             self.last_freshness = None
             return candidate
@@ -1992,7 +2109,7 @@ class Session:
     def cleanup(self):
         clean = False
         try:
-            clean = self.child is None or self.child.stop()
+            clean = (self.child is None or self.child.stop()) and not self._directory_cleanup_unknown
             if not clean and self.lock is not None and not (self.root / 'cleanup-unknown.json').exists():
                 write_new(self.root / 'cleanup-unknown.json', dict(schema='YNX_NYM_CLEANUP_UNKNOWN_1',
                     pid=self.child.process.pid if self.child else None))
