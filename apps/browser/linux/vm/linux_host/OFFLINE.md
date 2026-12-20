@@ -91,3 +91,17 @@ python3 full_package.py --tools /path/to/verified-tools-folder \
 先核对两盘再创建输出，归档流再核对输入字节及读取期间变化；失配不会生成可交付最终包。
 失败保留FAILED.json与自有partial，不覆盖原件；使用全新输出路径纠正后重做，不把partial发给用户。
 最终目录的PACKAGE.json与完整tar必须同时存在且摘要一致。真实大包生成、Linux安装和冷启动由发行owner另行验收。
+
+## 构建者直接从 Linux 来宾生成发行包
+
+普通用户跳过此节。81.21 支持使用 `vm/image.py` 已封存的只读系统盘与 `image.json`，无需先生成 macOS 应用。使用由发布方从同一构建独立核对的记录、系统盘和 arm64 Debian 包摘要，另备固定的空白资料盘。不可使用正在运行的虚拟机或个人资料盘。只读磁盘检查需要本机可信的 `qemu-img`。
+
+```sh
+python3 -B package.py --sealed-image "$SEALED" --source-record-sha256 "$RECORD_SHA256" \
+  --image-sha256 "$IMAGE_SHA256" --template "$EMPTY_TEMPLATE" \
+  --guest-deb "$DEB" --guest-deb-sha256 "$DEB_SHA256" --version 81.21.1.1 --output bundle
+python3 -B full_package.py --tools bundle/YNX-Browser-Linux-Host-81.21.1.1 \
+  --release-sha256 "$RELEASE_SHA256" --image "$SEALED/image.qcow2" --template "$EMPTY_TEMPLATE" --output offline
+```
+
+第二条命令的 RELEASE_SHA256 来自经核对的 `bundle/PACKAGE.json` 的 releaseSHA256。工具内记录的 sourceBuildRecordSHA256 此时对应实际 image.json。旧 Mac 来源仍沿用原 Build.json。Debian 和 Windows 的发行目录还需要固定生成的完整离线包及版本记录的摘要。重建后不能沿用先前目录的摘要。

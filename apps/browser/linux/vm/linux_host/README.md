@@ -1,10 +1,10 @@
 # YNX Browser · Linux 主机版（独立 QA 候选）
 
 本工具运行现有 Debian 13 arm64 Browser 虚拟机，不在宿主机安装浏览器内核、代理或系统扩展。
-Linux 版与同版本 Mac 启动器共用相同的 Debian 系统镜像与空资料模板。版本号和各文件摘要见随包 release.json。
+Linux 版使用独立封装的 Debian 系统镜像与空资料模板。版本号和各文件摘要见随包 release.json。
 
 **请以同版本的实测记录为准。Debian 虚拟主机下的软件模拟、实体 ARM64/KVM 和 x86_64/TCG 是三种不同环境。**
-原 Mac 成功运行记录不能代替 Linux 验收；心跳仅证明本机网络路径状态，不证明 Tor/Nym 连接成功。
+主机心跳仅说明本机网络路径状态。请在来宾窗口分别验证 Tor 和 Nym 的连接与页面。
 
 ## 准备
 

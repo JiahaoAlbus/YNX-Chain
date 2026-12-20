@@ -7,6 +7,7 @@ on:
       - 'apps/browser/linux/ui/**'
       - 'apps/browser/linux/search/**'
       - 'apps/browser/linux/guest/**'
+      - 'apps/browser/linux/vm/linux_host/**'
       - 'apps/browser/linux/tests/test_guest_events.py'
       - 'apps/browser/linux/tests/test_live_route_feedback.py'
       - 'apps/browser/linux/tests/test_nym_session.py'
@@ -30,6 +31,13 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             apps/browser/linux
+      - name: Check native Linux publisher, media pins and desktop upgrades offline
+        working-directory: apps/browser/linux/vm/linux_host
+        run: |
+          for suite in test_sealed test_full_package; do
+            /usr/bin/python3 -IB -m unittest discover -s tests -p "$suite.py"
+          done
+          /usr/bin/python3 -IB -m unittest discover -s debian/tests -p 'test_debian.py'
       - name: Install system GTK and WebKit dependencies
         run: |
           sudo apt-get update -q
