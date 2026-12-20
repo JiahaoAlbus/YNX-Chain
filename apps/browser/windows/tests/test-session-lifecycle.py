@@ -13,6 +13,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import time
+import xml.etree.ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser(description=__doc__)
@@ -119,6 +120,7 @@ public partial class MainWindow {
  public System.Threading.Tasks.Task TestHomeEnter()=>TestHost.Track(HomeKey(this,new System.Windows.Input.KeyEventArgs{Key=System.Windows.Input.Key.Enter}));
  public void TestStripSelect(int index){TabStrip.SelectedIndex=index;StripChanged(this,new System.Windows.Controls.SelectionChangedEventArgs());}
  public void TestModeInformation()=>ModeInformation(this,new System.Windows.RoutedEventArgs());
+
 }
 """ if has_home else """namespace YNXBrowser.Windows;
 public partial class MainWindow {
@@ -136,6 +138,35 @@ public partial class MainWindow {
 }
 """
 (project / 'UiAccessors.cs').write_text(ui_accessors)
+inline_tabs = 'async Task CloseTabById(Guid? id)' in source
+inline_accessors = """using System;
+using System.Linq;
+using System.Threading.Tasks;
+namespace YNXBrowser.Windows;
+public partial class MainWindow {
+ public bool TestHasInlineClose => true;
+ public int TestPickerCount => (int)(Tabs.Tag ?? -1);
+ public int TestActiveCloseCount => tabLabels.Count(label => label.CloseAutomationId == "CloseTab");
+ public string TestCloseId(int index) => tabLabels[index].CloseAutomationId;
+ public Task TestCloseIndex(int index)=>TestHost.Track(CloseTabById(all[index].State.Id));
+ public Task TestCloseStale(Guid id)=>TestHost.Track(CloseTabById(id));
+ public Guid TestTabId(int index)=>all[index].State.Id;
+}
+""" if inline_tabs else """using System;
+using System.Threading.Tasks;
+namespace YNXBrowser.Windows;
+public partial class MainWindow {
+ public bool TestHasInlineClose => false;
+ public int TestPickerCount => -1;
+ public int TestActiveCloseCount => 1;
+ public string TestCloseId(int index) => "CloseTab";
+ public Task TestCloseIndex(int index)=>throw new NotSupportedException("QA7 has no tab-specific close entry");
+ public Task TestCloseStale(Guid id)=>throw new NotSupportedException("QA7 has no tab-specific close entry");
+ public Guid TestTabId(int index)=>all[index].State.Id;
+}
+"""
+(project / 'InlineTabAccessors.cs').write_text(inline_accessors)
+
 (project / 'Lifecycle.csproj').write_text('''<Project Sdk="Microsoft.NET.Sdk">
  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><UseSharedCompilation>false</UseSharedCompilation><NuGetAudit>false</NuGetAudit></PropertyGroup>
 </Project>
@@ -173,7 +204,38 @@ if code == 0:
     for line in stdout.decode().splitlines():
         if line.startswith('{'):
             observed = json.loads(line)
-result = {'status': 'PASS' if code == 0 and observed and observed['status'] == 'PASS' else 'FAIL',
+# XAML structure only: this cannot establish rendered bounds or mouse routing.
+xaml_path = args.source.with_name('MainWindow.xaml')
+xaml_contract = {'status': 'NOT_TESTED', 'boundary': 'XML_STRUCTURE_ONLY'}
+if xaml_path.is_file():
+    xaml_raw = xaml_path.read_bytes()
+    root = ET.fromstring(xaml_raw)
+    ns = {'p': 'http://schemas.microsoft.com/winfx/2006/xaml/presentation'}
+    xname = '{http://schemas.microsoft.com/winfx/2006/xaml}Name'
+    tabs = next(node for node in root.iter() if node.get(xname) == 'Tabs')
+    strip = next(node for node in root.iter() if node.get(xname) == 'TabStrip')
+    template = tabs.find('p:ComboBox.Template', ns)
+    inline_close = strip.find(".//p:Button[@Click='CloseTabAt']", ns)
+    checks = {
+        'count_only_collapsed_picker': template is not None and
+            template.find('.//p:ContentPresenter', ns) is None and
+            template.find(".//p:TextBlock[@AutomationProperties.AutomationId='TabCount']", ns) is not None,
+        'picker_preserves_full_items_and_handlers': tabs.get('DropDownOpened') == 'PickerOpened' and
+            tabs.get('DropDownClosed') == 'PickerClosed' and tabs.get('SelectionChanged') == 'TabChanged' and
+            template is not None and template.find('.//p:ItemsPresenter', ns) is not None,
+        'close_bound_to_real_item_identity': inline_close is not None and
+            inline_close.get('Tag') == '{Binding Id}' and
+            inline_close.get('AutomationProperties.AutomationId') == '{Binding CloseAutomationId}',
+        'overflow_keeps_new_tab_outside_scroll_content': strip.get('ScrollViewer.HorizontalScrollBarVisibility') == 'Auto' and
+            strip.find(".//p:Button[@AutomationProperties.AutomationId='NewTab']", ns) is None,
+    }
+    xaml_contract = {'status': 'PASS' if all(checks.values()) else 'FAIL',
+                     'boundary': 'XML_STRUCTURE_ONLY', 'checks': checks,
+                     'source': str(xaml_path), 'sha256': hashlib.sha256(xaml_raw).hexdigest(),
+                     'sourceUnchanged': xaml_path.read_bytes() == xaml_raw}
+result = {'status': 'PASS' if code == 0 and observed and observed['status'] == 'PASS' and
+          xaml_contract['status'] != 'FAIL' else 'FAIL',
+          'xamlContract': xaml_contract,
           'sourceSHA256': hashlib.sha256(raw).hexdigest(), 'source': str(args.source),
           'uiFlowSource': str(args.ui_flow_source), 'uiFlowSHA256': hashlib.sha256(ui_flow_raw).hexdigest(),
           'uiFlowUnchanged': args.ui_flow_source.read_bytes() == ui_flow_raw,
@@ -186,7 +248,7 @@ result = {'status': 'PASS' if code == 0 and observed and observed['status'] == '
                              'DOTNET_ADD_GLOBAL_TOOLS_TO_PATH', 'DOTNET_CLI_TELEMETRY_OPTOUT',
                              'DOTNET_MULTILEVEL_LOOKUP', 'NUGET_PACKAGES']},
           'harnessSHA256': {name: hashlib.sha256((project / name).read_bytes()).hexdigest()
-                           for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs', 'TestAccessors.cs', 'UiAccessors.cs', 'AddressPolicy.cs']}}
+                           for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs', 'TestAccessors.cs', 'UiAccessors.cs', 'AddressPolicy.cs', 'InlineTabAccessors.cs']}}
 (out / 'RESULT.json').write_text(json.dumps(result, indent=2) + '\n')
 print(json.dumps(result, indent=2))
 raise SystemExit(0 if result['status'] == 'PASS' else 1)

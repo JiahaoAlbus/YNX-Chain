@@ -100,6 +100,82 @@ static class Checks
     {
         root = Path.GetFullPath(Environment.GetCommandLineArgs()[1]);
         Directory.CreateDirectory(root);
+        await Case("qa8-inline-close-keeps-background-selection-draft-and-controller", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            await w.TestOpen("https://qa.invalid/background");
+            await w.TestOpen(AddressPolicy.Blank, true);
+            Assert(w.TestHasInlineClose, "tab-specific native close entry is absent");
+            w.TestHomeDraft("私密标签草稿 不发送");
+            var current = w.TestCore(2);
+            var currentId = w.TestTabId(2);
+            var removed = w.TestTabId(1);
+            int requests = TestHost.NavigatedUrls.Count;
+            int revealed = w.TestRevealCount;
+            Assert(w.TestPickerCount == 3 && w.TestActiveCloseCount == 1 &&
+                w.TestCloseId(2) == "CloseTab" && w.TestCloseId(1) == "CloseTab_" + removed.ToString("N"),
+                "count or unique active close identity does not match actual tabs");
+            await w.TestCloseIndex(1);
+            Assert(w.TestCount == 2 && w.TestSelected == 1 && w.TestTabId(1) == currentId &&
+                w.TestCore(1) == current && w.TestHomeText == "私密标签草稿 不发送" &&
+                w.TestMode == "无痕 · 普通网络" && w.TestRevealCount == revealed,
+                "closing a background tab replaced the active controller, draft, mode or scroll");
+            Assert(TestHost.NavigatedUrls.Count == requests && w.TestPickerCount == 2 && w.TestActiveCloseCount == 1,
+                "background close requested a page or left a stale count/active close target");
+            await w.TestCloseStale(removed);
+            Assert(w.TestCount == 2 && w.TestTabId(1) == currentId, "late close closed an unrelated tab");
+            w.TestClose();
+        });
+        await Case("qa8-inline-close-active-chooses-adjacent-and-keeps-recovery-order", async file =>
+        {
+            Seed(file, "https://qa.invalid/a", "https://qa.invalid/b", "https://qa.invalid/c");
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            Assert(w.TestHasInlineClose, "tab-specific native close entry is absent");
+            await w.TestSelect(1);
+            var next = w.TestTabId(2);
+            await w.TestCloseIndex(1);
+            Assert(w.TestCount == 2 && w.TestSelected == 1 && w.TestTabId(1) == next &&
+                w.TestActiveCloseCount == 1 && w.TestCloseId(1) == "CloseTab" && w.TestPickerCount == 2,
+                "active close did not select the existing adjacent tab and move its close entry");
+            await w.TestWrites();
+            Assert(Urls(file).SequenceEqual(new[] { "https://qa.invalid/a", "https://qa.invalid/c" }),
+                "tab-specific close changed the surviving recovery order or retained the removed tab");
+            w.TestClose();
+        });
+        await Case("qa8-last-inline-private-close-remains-local-and-private", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank, true);
+            Assert(w.TestHasInlineClose, "tab-specific native close entry is absent");
+            w.TestHomeDraft("不得重放");
+            var retired = w.TestTabId(0);
+            await w.TestCloseIndex(0);
+            Assert(w.TestCount == 1 && w.TestTabId(0) != retired && w.TestCore(0).Profile.IsInPrivateModeEnabled &&
+                w.TestHomeText == "" && w.TestMode == "无痕 · 普通网络" && w.TestPickerCount == 1 &&
+                w.TestActiveCloseCount == 1 && TestHost.NavigatedUrls.Count == 0 && !File.Exists(file),
+                "last private close replayed input, changed privacy or persisted a record");
+            w.TestClose();
+        });
+        await Case("qa8-overflow-count-tracks-real-dormant-tabs-without-loading-them", async file =>
+        {
+            var urls = Enumerable.Range(0, 35).Select(n => "https://qa.invalid/page/" + n).ToArray();
+            Seed(file, urls);
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            Assert(w.TestHasInlineClose && w.TestPickerCount == 35 && w.TestActiveCloseCount == 1,
+                "all-tabs summary does not count the real saved tabs");
+            var current = w.TestTabId(0);
+            int requests = TestHost.NavigatedUrls.Count;
+            await w.TestCloseIndex(34);
+            Assert(w.TestCount == 34 && w.TestPickerCount == 34 && w.TestTabId(0) == current &&
+                TestHost.NavigatedUrls.Count == requests && TestHost.ControllerCalls == 1,
+                "closing an offscreen dormant tab selected it or loaded a saved destination");
+            await w.TestWrites();
+            Assert(Urls(file).SequenceEqual(urls.Take(34)), "overflow close lost or reordered surviving saved tabs");
+            w.TestClose();
+        });
         await Case("qa7-native-home-shares-provider-and-submits-once", async file =>
         {
             var w = new MainWindow(file);

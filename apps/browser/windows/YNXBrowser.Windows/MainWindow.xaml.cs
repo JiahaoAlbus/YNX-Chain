@@ -50,12 +50,24 @@ public partial class MainWindow : Window
     {
         public Guid Id { get; } = id;
         public string Title { get; private set; } = title;
+        public bool IsActive { get; private set; }
+        public string AutomationId => "Tab_" + Id.ToString("N");
+        public string CloseAutomationId => IsActive ? "CloseTab" : "CloseTab_" + Id.ToString("N");
+        public string CloseLabel => "关闭标签页 · " + Title;
+        public void SetActive(bool value)
+        {
+            if (IsActive == value) return;
+            IsActive = value;
+            PropertyChanged?.Invoke(this, new(nameof(IsActive)));
+            PropertyChanged?.Invoke(this, new(nameof(CloseAutomationId)));
+        }
         public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
         public void Rename(string value)
         {
             if (Title == value) return;
             Title = value;
             PropertyChanged?.Invoke(this, new(nameof(Title)));
+            PropertyChanged?.Invoke(this, new(nameof(CloseLabel)));
         }
     }
     readonly ObservableCollection<TabLabel> tabLabels = [];
@@ -91,7 +103,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 7 · WebView2";
+        Title = "YNX Browser · Windows QA 8 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -919,6 +931,8 @@ public partial class MainWindow : Window
                     else tabLabels[i].Rename(title);
                 }
             }
+            Tabs.Tag = all.Count;
+            foreach (var label in tabLabels) label.SetActive(label.Id == active?.State.Id);
             int selected = active == null ? -1 : all.IndexOf(active);
             if (Tabs.SelectedIndex != selected) Tabs.SelectedIndex = selected;
             if (TabStrip.SelectedIndex != selected) TabStrip.SelectedIndex = selected;
@@ -1232,28 +1246,47 @@ public partial class MainWindow : Window
     async void NewTab(object s, RoutedEventArgs e) => await BlankTab(false);
     async void NewPrivate(object s, RoutedEventArgs e) => await BlankTab(true);
 
-    async Task CloseActive()
+    Task CloseActive() => CloseTabById(active?.State.Id);
+
+    async void CloseTabAt(object sender, RoutedEventArgs e)
     {
-        if (active == null || clearing || closedWindow) return;
+        e.Handled = true;
+        if (sender is System.Windows.Controls.Button { Tag: Guid id })
+            await CloseTabById(id);
+    }
+
+    async Task CloseTabById(Guid? id)
+    {
+        if (id == null || clearing || closedWindow) return;
+        var tab = all.FirstOrDefault(item => item.State.Id == id);
+        if (tab == null) return;
         DiscardPicker();
-        var tab = active;
+        bool wasActive = active == tab;
         var index = all.IndexOf(tab);
         CancelWaiting(tab);
         CancelPopups(tab);
         all.Remove(tab);
-        active = null;
+        if (wasActive) active = null;
         bool saved = pendingRestore.Remove(tab.State.Id) || tab.Recovery != null;
         recoveryOrder.Remove(tab.State.Id);
-        CancelCustom(this, new());
-        updatingAddress = true;
-        try { Address.Text = ""; }
-        finally { updatingAddress = false; }
+        if (wasActive)
+        {
+            CancelCustom(this, new());
+            updatingAddress = true;
+            try { Address.Text = ""; }
+            finally { updatingAddress = false; }
+        }
         if (saved && !tab.State.Private)
         {
             removedRecovery = true;
             QueueWrite(null, Snapshot(allowEmpty: true));
         }
         Retire(tab);
+        if (!wasActive)
+        {
+            Refresh(rebuild: true);
+            return;
+        }
         if (all.Count > 0) Show(all[Math.Min(index, all.Count - 1)].State.Id);
         else
         {

@@ -562,6 +562,55 @@ sealed partial class Probe
             Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == "", "NativeHomeOrTabStripUnavailable");
     }
 
+    void VerifyTabStripControls()
+    {
+        var strip = Field("TabStrip");
+        var selection = Pattern<SelectionPattern>(strip, SelectionPattern.Pattern).Current.GetSelection();
+        Require(selection.Length == 1, "NativeStripSelectionMissing");
+        var selected = selection[0];
+        string selectedId = selected.Current.AutomationId;
+        Require(selectedId.StartsWith("Tab_", StringComparison.Ordinal), "TabIdentityMissing");
+        var entries = Descendants(strip, ControlType.ListItem).Where(x => x.Current.ProcessId == app!.Id).ToArray();
+        Require(entries.Length >= 2 && entries.All(x => Name(x) == "新标签页") &&
+            int.TryParse(Label("TabCount"), out int count) && count == entries.Length,
+            "LocalPreviewTabCountMismatch");
+        var picker = Pattern<ExpandCollapsePattern>(Field("Tabs"), ExpandCollapsePattern.Pattern);
+        Require(picker.Current.ExpandCollapseState == ExpandCollapseState.Collapsed && !Field("TabCount").Current.IsOffscreen,
+            "AllTabsSummaryUnavailable");
+        var close = Field("CloseTab");
+        var tabBounds = selected.Current.BoundingRectangle;
+        var closeBounds = close.Current.BoundingRectangle;
+        Require(!close.Current.IsOffscreen && closeBounds.Width > 0 &&
+            closeBounds.Left >= tabBounds.Left && closeBounds.Right <= tabBounds.Right &&
+            closeBounds.Top >= tabBounds.Top && closeBounds.Bottom <= tabBounds.Bottom,
+            "CloseNotInsideSelectedTab");
+        var background = entries.First(x => x.Current.AutomationId != selectedId);
+        var backgroundClose = Descendants(background, ControlType.Button).SingleOrDefault(x =>
+            x.Current.ProcessId == app!.Id && x.Current.AutomationId.StartsWith("CloseTab_", StringComparison.Ordinal));
+        Require(backgroundClose != null && !backgroundClose.Current.IsOffscreen && backgroundClose.Current.IsEnabled,
+            "BackgroundTabCloseUnavailable");
+        const string localDraft = "QA8 本地标签草稿";
+        var address = Pattern<ValuePattern>(Field("Address"), ValuePattern.Pattern);
+        address.SetValue(localDraft);
+        Wait(() => Address() == localDraft &&
+            Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == localDraft,
+            "LocalTabDraftNotAccepted", 4000);
+        Root();
+        Pattern<InvokePattern>(backgroundClose!, InvokePattern.Pattern).Invoke();
+        Wait(() => Label("TabCount") == (entries.Length - 1).ToString() &&
+            Pattern<SelectionPattern>(Field("TabStrip"), SelectionPattern.Pattern).Current.GetSelection()
+                .Single().Current.AutomationId == selectedId && Address() == localDraft &&
+            Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == localDraft,
+            "BackgroundCloseChangedSelectedTabOrDraft", 4000);
+        Require(Label("Identity") == "Standard · New tab", "BackgroundCloseChangedLocalIdentity");
+        address.SetValue("");
+        Wait(() => Address() == "" && Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == "",
+            "LocalPreviewDraftDidNotClear", 4000);
+        Metric("nativeTabCountBeforeBackgroundClose", entries.Length);
+        Metric("selectedCloseWithinTab", true);
+        Metric("backgroundClosePreservedLocalDraft", true);
+    }
+
     void Download()
     {
         MustBeAbsent(download);
@@ -754,7 +803,7 @@ sealed partial class Probe
             if (!Step("coldStart", 35, () => Launch(false))) return 1;
             Step("coldNativeEntry", 29, ColdEntry);
             Step("ownedLocalWindowCapture", 6, CaptureLocalTab);
-            Step("ownedNewTabPreview", 8, CaptureNewTab);
+            Step("ownedNewTabPreview", 16, CaptureNewTab);
             if (Step("bingRenderedResult", 36, Bing))
                 Step("bingResultToIana", 46, ClickResult);
             Metric("bingChallengeOrRefusal", searchChallenge);

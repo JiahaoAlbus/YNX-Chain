@@ -396,6 +396,7 @@ sealed partial class Probe
     void CaptureNewTab()
     {
         NewBlank();
+        VerifyTabStripControls();
         CaptureLocalTab("new-tab.png");
         Click("CloseTab");
         Wait(() => Label("Identity") == "Standard · New tab" && Address() == "", "PreviewTabDidNotRetire", 4000);

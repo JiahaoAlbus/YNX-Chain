@@ -8,6 +8,7 @@ namespace System.Windows
 {
     public class RoutedEventArgs : EventArgs
     {
+        public bool Handled;
     }
     public enum Visibility { Visible, Hidden, Collapsed }
     public class Window
@@ -304,6 +305,7 @@ namespace YNXBrowser.Windows
     public class FakeTabs
     {
         public object? SelectedItem;
+        public object? Tag;
         public object? ItemsSource { set { SelectedIndex = -1; } }
         public int SelectedIndex = -1;
         public int ScrollRequests;
