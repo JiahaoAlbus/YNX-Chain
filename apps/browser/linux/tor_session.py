@@ -59,9 +59,9 @@ HEARTBEAT_SECONDS = 2.0
 CONTROL_SECONDS = 2.0
 # The socket can appear before Tor serves AUTH. The network is still disabled.
 COLD_AUTH_SECONDS = 8.0
-# While loading signed network data on an emulated CPU Tor may briefly stop
-# servicing GETINFO. This budget applies only before the first circuit, with
-# the browser blocked. It never extends a live lease or the bootstrap deadline.
+# Tor can start processing network data between two GETINFO observations.
+# This bound is for a pinned listener before the first circuit only. It
+# never extends a live lease, an ownership check or the bootstrap deadline.
 DIRECTORY_POLL_SECONDS = 8.0
 MAX_CONTROL_BYTES = 16384
 PUBLIC_CHECKPOINT_INTERVAL = 300.0
@@ -1380,11 +1380,12 @@ class Session:
 
     def query_status(self, control: Control, until: float, deadline: float) -> dict[str, str]:
         boot = self.bootstrap
-        if (self.via_nym or boot.ready or not boot.inode
-                or boot.phase not in ("consensus", "certificates", "descriptors")):
+        directory = boot.phase in ("consensus", "certificates", "descriptors")
+        entering_directory = boot.bridged and boot.phase in ("bridge", "handshake", "directory")
+        if (self.via_nym or boot.ready or not boot.inode or not (directory or entering_directory)):
             return control.command(QUERY, deadline)
-        # One request only. Cancellation and loss of the parent, Tor process
-        # or authorized listener must still terminate a slow read promptly.
+        # Keep one in-flight request. Waits recheck the owner, cancellation,
+        # process and listener without issuing a second command mid-frame.
         def check_wait():
             self.check(until)
             if kernel_listener() != boot.inode:
@@ -1392,12 +1393,24 @@ class Session:
 
         bound = min(until, time.monotonic() + DIRECTORY_POLL_SECONDS)
         try:
-            return control.command(QUERY, bound, check_wait)
+            fields = control.command(QUERY, bound, check_wait)
         except Blocked as exc:
             if str(exc) != "control_timeout":
                 raise
             self.check(until)
-            raise Blocked("control_directory_timeout") from None
+            reason = "control_directory_timeout" if directory else "control_bootstrap_timeout"
+            raise Blocked(reason) from None
+        if time.monotonic() >= deadline and fields.get("status/circuit-established") == "1":
+            # A delayed reply may describe a circuit that has already gone
+            # away. Validate it without mutating the live bootstrap state,
+            # then require a fresh read within the ordinary control budget.
+            check_wait()
+            sample = Bootstrap(boot.pid, boot.bridged)
+            sample.inode = boot.inode
+            if sample.observe(fields, boot.inode) == "ready":
+                self.check(until)
+                return control.command(QUERY, self.deadline(until), check_wait)
+        return fields
 
     def connect(self, until: float) -> Control:
         path = self.directory / "control"

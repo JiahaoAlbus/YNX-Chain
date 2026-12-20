@@ -67,6 +67,7 @@ REASON = {
     "control_identity_timeout": "未能及时确认本机 Tor 进程，已停止连接。请重试。",
     "control_enable_timeout": "未能确认 Tor 已启用网络，已停止连接。请重试。",
     "control_timeout": "本机 Tor 控制连接超时，浏览请求已停止。请重新连接。",
+    "control_bootstrap_timeout": "启动时本机 Tor 未及时回应，尚未开放浏览。请重新连接。",
     "control_directory_timeout": "Tor 处理目录时未及时回应，尚未开放浏览。请重新连接。",
     "control_closed": "Tor 的本地控制连接已断开，请重新连接。",
     "control_identity": "无法确认本机 Tor 进程身份，已停止连接。",

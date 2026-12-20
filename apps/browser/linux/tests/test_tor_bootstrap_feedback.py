@@ -82,6 +82,75 @@ class BootstrapFeedback(unittest.TestCase):
 
 
 class SessionFeedback(unittest.TestCase):
+    def test_local_bridge_poll_is_bounded_and_not_a_live_lease(self):
+        for tag in ('conn_done', 'handshake', 'onehop_create'):
+            with self.subTest(tag=tag), patch.object(tor.time, 'monotonic', return_value=10):
+                session = tor.Session(Path('/run/ynx-tor'), 420)
+                session.bootstrap = tor.Bootstrap(cases.PID, True)
+                session.bootstrap.observe(cases.observation(10, tag, '0'), 321)
+                control = Mock()
+                control.command.return_value = cases.observation(10, tag, '0')
+                session.query_status(control, 100, 12)
+                self.assertEqual(control.command.call_args.args[1], 18)
+                session.query_status(control, 14, 12)
+                self.assertEqual(control.command.call_args.args[1], 14)
+                session.via_nym = True
+                session.query_status(control, 100, 12)
+                control.command.assert_called_with(tor.QUERY, 12)
+                session.via_nym = False
+                session.bootstrap.observe(cases.observation(), 321)
+                session.query_status(control, 100, 12)
+                control.command.assert_called_with(tor.QUERY, 12)
+
+    def test_verified_bridge_wait_cannot_open_from_a_stale_done_or_replace_the_listener(self):
+        for inode, outcome in ((321, 'fresh'), (322, 'listener_changed'), (None, 'listener_changed')):
+            with self.subTest(outcome=outcome, inode=inode):
+                session = tor.Session(Path('/run/ynx-tor'), 420)
+                session.bootstrap = tor.Bootstrap(cases.PID, True)
+                session.bootstrap.observe(cases.observation(10, 'conn_done', '0'), 321)
+                clock = [10.0]
+                def frames(*args):
+                    if clock[0] == 10:
+                        clock[0] = 13.0
+                        return cases.observation()
+                    return cases.observation(95, 'circuit_create', '0')
+                control = Mock()
+                control.command.side_effect = frames
+                with patch.object(tor.time, 'monotonic', side_effect=lambda: clock[0]), \
+                        patch.object(tor, 'kernel_listener', return_value=inode), \
+                        patch.object(session, 'check'):
+                    if outcome == 'fresh':
+                        fields = session.query_status(control, 100, 12)
+                        self.assertEqual(fields['status/circuit-established'], '0')
+                        self.assertEqual(control.command.call_count, 2)
+                        self.assertEqual(control.command.call_args.args[1], 15)
+                    else:
+                        with self.assertRaisesRegex(tor.Blocked, 'listener_changed'):
+                            session.query_status(control, 100, 12)
+                        self.assertEqual(control.command.call_count, 1)
+                    self.assertFalse(session.bootstrap.ready)
+
+    def test_slow_bridge_control_checks_cancellation_and_has_a_distinct_timeout(self):
+        for failure in (tor.Cancelled, tor.Blocked):
+            session = tor.Session(Path('/run/ynx-tor'), 420)
+            session.bootstrap = tor.Bootstrap(cases.PID, True)
+            session.bootstrap.observe(cases.observation(10, 'conn_done', '0'), 321)
+            wire = cases.MemoryControl(b"250-", TimeoutError(), b"ok")
+            clock = [10.]
+            def poll(_):
+                if failure is tor.Cancelled:
+                    raise tor.Cancelled
+                clock[0] = 18.01
+            with patch.object(tor.time, 'monotonic', side_effect=lambda: clock[0]), \
+                    patch.object(tor, 'kernel_listener', return_value=321), \
+                    patch.object(session, 'check', side_effect=poll):
+                with self.assertRaises(failure) as error:
+                    session.query_status(tor.Control(wire), 100, 12)
+                if failure is tor.Blocked:
+                    self.assertEqual(str(error.exception), 'control_bootstrap_timeout')
+                self.assertFalse(session.bootstrap.ready)
+                self.assertEqual(wire.requests, [tor.QUERY + b'\r\n'])
+
     def test_directory_query_does_not_resend_partial_responses(self):
         session = tor.Session(Path('/run/ynx-tor'), 420)
         session.bootstrap = tor.Bootstrap(cases.PID)
@@ -236,7 +305,7 @@ class FeedbackContract(unittest.TestCase):
         controller._connected = controller._requested_stop = False
         for mode in ('tor', 'chain', 'nym'):
             controller.mode = mode
-            for code in ('control_directory_timeout', 'control_auth_timeout', 'control_closed',
+            for code in ('control_directory_timeout', 'control_bootstrap_timeout', 'control_auth_timeout', 'control_closed',
                          'control_identity_timeout', 'control_enable_timeout', 'control_timeout'):
                 controller.message = {'state': 'blocked', 'reason': code}
                 self.assertEqual(controller._stage(), '连接控制已中断' if mode == 'nym' else route.REASON[code])
