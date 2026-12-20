@@ -77,9 +77,17 @@ class Proxy(socketserver.StreamRequestHandler):
         host = self.rfile.read(self.rfile.read(1)[0]).decode('ascii')
         assert host == HOST and self.rfile.read(2) == b'\0P'
         self.wfile.write(b'\x05\0\0\x01\x7f\0\0\x01\x00\x50')
-        line = self.rfile.readline(1500)
-        if not line:
+        # WebKit may open a spare connection and leave it idle after the
+        # SOCKS handshake. Only allow silence before the first HTTP byte.
+        # Partial requests still fail and each expected GET is counted.
+        try:
+            first = self.rfile.read(1)
+        except TimeoutError:
+            note('idle_tunnel_closed_before_http')
             return
+        if not first:
+            return
+        line = first + self.rfile.readline(1499)
         method, path, _ = line.decode('ascii').strip().split()
         assert method == 'GET' and path in ('/source', '/cancelled', '/late', '/jump', '/final', '/favicon.ico')
         for _ in range(90):
