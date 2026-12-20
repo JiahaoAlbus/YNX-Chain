@@ -1,6 +1,6 @@
 [Unit]
 Description=YNX Browser %i window
-After=ynx-net@%i.socket
+After=ynx-net@%i.socket ynx-net@%i.service
 Requires=ynx-open@%i.socket ynx-net@%i.socket
 ConditionPathExists=/run/ynx-seat/display
 

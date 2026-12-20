@@ -11,6 +11,7 @@ on:
       - 'apps/browser/linux/tests/test_guest_events.py'
       - 'apps/browser/linux/tests/test_live_route_feedback.py'
       - 'apps/browser/linux/tests/test_nym_session.py'
+      - 'apps/browser/linux/tests/test_route_shutdown.py'
       - 'apps/browser/linux/tests/test_tor*.py'
       - 'apps/browser/linux/tor_session.py'
       - 'apps/browser/linux/nym_session.py'
@@ -45,7 +46,7 @@ jobs:
       - name: Check route lifetime, shutdown and GLib channel notifications offline
         working-directory: apps/browser/linux
         run: |
-          for test in test_guest_events test_live_route_feedback test_tor_checkpoint_watchdog; do
+          for test in test_guest_events test_live_route_feedback test_route_shutdown test_tor_checkpoint_watchdog; do
             /usr/bin/python3 -IB -m unittest discover -s tests -p "$test.py" -v
           done
           /usr/bin/python3 -IB -m unittest discover -s tests -p test_nym_session.py -k RuntimeLeaseControls -k RuntimeSummaryControls -v

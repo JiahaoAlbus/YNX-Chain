@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import pwd
+import signal
 import socket
 import stat
 import struct
@@ -302,6 +303,7 @@ class Controller:
         self._connected = False
         self._requested_stop = False
         self._had_loss = False
+        self._shutdown_requested = False
         self._start()
 
     def _block(self, cause):
@@ -400,6 +402,8 @@ class Controller:
         self._opener_watch = GLib.io_add_watch(self.opener.fileno(), GLib.PRIORITY_DEFAULT,
                                               GLib.IO_IN, self._present)
         self._watch_channel()
+        if getattr(self, '_shutdown_requested', False):
+            GLib.idle_add(self.request_shutdown, priority=GLib.PRIORITY_HIGH)
 
     def _unwatch(self, name):
         watch = getattr(self, name, None)
@@ -617,6 +621,16 @@ class Controller:
         except OSError:
             self._drop("control_lost")
 
+    def request_shutdown(self):
+        # The service's SIGTERM is delivered through the GTK main loop. Use
+        # the same delete-event path as a user closing the window: it flushes
+        # the ordinary profile and can refuse closure when saving failed.
+        # Never report success or terminate WebKit behind that decision.
+        self._shutdown_requested = True
+        if self.window is not None:
+            self.window.close()
+        return False
+
     def close(self):
         self._unwatch('_notify_source')
         self._unwatch('_opener_watch')
@@ -678,6 +692,18 @@ def close_helper(proc):
             proc.wait()
 
 
+def install_shutdown_handler(controller, loop):
+    """Forward TERM to the owner of the GTK window, never re-enter a save."""
+    previous = signal.getsignal(signal.SIGTERM)
+
+    def terminate(_number, _frame):
+        # Keep the systemd deadline. A hung or declined close is not an exit 0.
+        loop.idle_add(controller.request_shutdown, priority=loop.PRIORITY_HIGH)
+
+    signal.signal(signal.SIGTERM, terminate)
+    return previous
+
+
 def main():
     mode, = sys.argv[1:]
     if mode not in MODES or pwd.getpwuid(os.getuid()).pw_name != "ynx-" + mode:
@@ -704,6 +730,7 @@ def main():
     GLib.set_prgname("ynx-" + mode)
     GLib.set_application_name("YNX Browser")
     controller = Controller(mode)
+    previous_term = install_shutdown_handler(controller, GLib)
     ime = None
     try:
         try:
@@ -714,9 +741,12 @@ def main():
         from ui.browser import run
         run(mode, controller)
     finally:
-        controller.close()
-        close_helper(ime)
-        close_helper(bus)
+        try:
+            controller.close()
+            close_helper(ime)
+            close_helper(bus)
+        finally:
+            signal.signal(signal.SIGTERM, previous_term)
 
 
 if __name__ == "__main__":
