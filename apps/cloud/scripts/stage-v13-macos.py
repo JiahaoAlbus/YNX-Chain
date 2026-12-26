@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 DAEMON = '2af718bdea6dce97f1a9423db0af7b708e56a91a9ec4bc77e35a9d2aca7c95c8'
+TLS_PAIR = '527e81a1dbcb96e7c595524d86d84dbadfc350064c7a5224d4019214cc61c777'
 OBSERVATION = 'b77e4961d183688429a03742adb0cd11dd50cc4de805f52b9188a0a6ee1868a4'
 REVIEW = '1d2c3d31e2f426658af56a12c23ae3d207475f44adcf12508aad0abcdd33c917'
 LIBS = ('libcrypto.3.dylib', 'libssl.3.dylib')
@@ -50,7 +51,14 @@ def stage(binary, observation_dir, review_file, out):
         witness, = [w for w in review['observations'] if w['relativePath'] == path]
         check(witness['after'] == {k: row[k] for k in ('bytes', 'sha256')}, path)
         original(observation_dir / 'after' / path, row['sha256'])
-    daemon_bytes = original(binary, DAEMON)
+    pair = None
+    daemon_pin = DAEMON
+    if binary.is_dir():
+        pair = json.loads(original(binary / 'BUILD.json', TLS_PAIR))
+        daemon_pin = pair['products']['ynx-cloudd']
+        review_bytes = original(binary / 'bin/ynx-ide-tls-review', pair['products']['ynx-ide-tls-review'])
+        binary = binary / 'bin/ynx-cloudd'
+    daemon_bytes = original(binary, daemon_pin)
     out.mkdir(mode=0o700)
     lib = out / 'lib'
     lib.mkdir(mode=0o700)
@@ -87,20 +95,30 @@ def stage(binary, observation_dir, review_file, out):
     for name in LIBS:
         found = [line for line in loaded if line.endswith('/' + name)]
         check(len(found) == 1 and found[0].endswith(str(lib / name)), ('library mismatch', name, found))
+    if pair:
+        checker = out / 'ynx-ide-tls-review'
+        checker.write_bytes(review_bytes)
+        checker.chmod(0o700)
+        run('/usr/bin/codesign', '--verify', '--strict', checker)
+        imports = run('/usr/bin/otool', '-L', checker).splitlines()[1:]
+        check(all(line.strip().startswith(('/usr/lib/', '/System/Library/')) for line in imports), 'unexpected checker dependency')
+        files[checker.name] = pair['products'][checker.name]
     for name, digest in files.items():
         original(out / name, digest)
     minima = {}
     for name in files:
-        if name == daemon.name or name.endswith('.dylib'):
+        if name in (daemon.name, 'ynx-ide-tls-review') or name.endswith('.dylib'):
             metadata = run('/usr/bin/xcrun', 'vtool', '-show-build', out / name)
             values = [line.split()[1] for line in metadata.splitlines() if line.strip().startswith('minos ')]
             check(len(values) == 1, ('unexpected slice count', name))
             minima[name] = values[0]
     minimum = max(minima.values(), key=lambda v: tuple(map(int, v.split('.'))))
-    report = dict(inputDaemon=DAEMON, packagedObservation=OBSERVATION, files=files,
+    report = dict(inputDaemon=daemon_pin, packagedObservation=OBSERVATION, files=files,
                   developmentReview=REVIEW, approved=False,
                   mode='development-ad-hoc', loaded=list(LIBS), minimumMacOS=minimum, componentMinima=minima,
                   serviceStarted=False, registered=False, deployed=False)
+    if pair:
+        report.update(tlsPair=TLS_PAIR, tlsSource=pair['link'])
     (out / 'BUILD.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report))
 

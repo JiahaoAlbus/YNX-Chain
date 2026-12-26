@@ -66,3 +66,16 @@ For the offline bridge test use the inspected payload as ROOT and the public SDK
     "$ROOT/bin/node" apps/cloud/tests/v13-install-bridge.mjs "$ROOT" "$ARTIFACT" "$PUBLIC_VECTOR"
 
 The inventory-v2 artifact is fixed to SHA256 a05b61ff555c796adb284b69450e8360920418b511e5bb86fded7c1a4b2b18eb. The fixture has no project authority.
+
+## TLS review pair
+
+The local-only successor builds a read-only TLS checker alongside the daemon. Its directory, component identifier and archive hash are separate from the original R4. Keep a new physical output path at each step. Use the original Go 1.26.10 macOS arm64 toolchain, preloaded module cache and OpenSSL 3.6.4. Set GOCACHE, TMPDIR and PKG_CONFIG_PATH before the build.
+
+    python3 apps/cloud/scripts/build-v13-reviewed-tls.py "$V13_R1" "$LINK_TLS_INTAKE" "$PAIR"
+    python3 apps/cloud/scripts/stage-v13-macos.py "$PAIR" "$OBS" "$ROOT_REVIEW" "$STAGE"
+    python3 apps/cloud/scripts/package-v13-macos.py build --tls-review "$STAGE" "$BUNDLE" "$AUTH_STAGE" "$TLS_INVENTORY" "$FRESH_OUTPUT"
+    python3 apps/cloud/scripts/package-v13-macos.py inspect-r4 --tls-review "$PINNED_TLS_PKG" "$FRESH_INSPECTION"
+
+The build checks the 556-file parent, incorporates four pinned runtime sources with one replacement and excludes LINK test overlays. The stage accepts only the recorded same-build pair and checks that both private TLS libraries load from the component. The inspector expects the original 13.4.1 development archive. It does not install it. The package has no scripts, credentials, independent reviewer, ledger writer or activation.
+
+The command bin/ynx-ide-tls-review takes no arguments. It reports public input status only. The current empty selectors yield exit 78 before any protected material is opened. An eventual zero means only that the public files match. Live identity, V4 and V5 approval, signing and deployment remain separate requirements.
