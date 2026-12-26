@@ -646,6 +646,23 @@ sealed partial class Probe
         Wait(() => Address() == localDraft &&
             Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == localDraft,
             "LocalTabDraftNotAccepted", 4000);
+        // Exercise the real menu actions on owned local tabs without issuing a request.
+        foreach (string command in new[] { "NextTab", "PreviousTab" })
+        {
+            Pattern<ExpandCollapsePattern>(Field("MoreMenu"), ExpandCollapsePattern.Pattern).Expand();
+            var action = Field(command);
+            Require(action.Current.IsEnabled && !action.Current.IsOffscreen, "TabMenuUnavailable_" + command);
+            Pattern<InvokePattern>(action, InvokePattern.Pattern).Invoke();
+            int selectedIndex = Array.FindIndex(entries, x => x.Current.AutomationId == selectedId);
+            string expected = command == "NextTab"
+                ? entries[(selectedIndex + 1) % entries.Length].Current.AutomationId : selectedId;
+            Wait(() => Pattern<SelectionPattern>(Field("TabStrip"), SelectionPattern.Pattern).Current.GetSelection()
+                .Single().Current.AutomationId == expected, "TabMenuSelectionMismatch_" + command, 4000);
+        }
+        Wait(() => Address() == localDraft &&
+            Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == localDraft,
+            "TabMenuDiscardedLocalDraft", 4000);
+        Metric("tabMenuSwitchPreservedLocalDraft", true);
         Root();
         Pattern<InvokePattern>(backgroundClose, InvokePattern.Pattern).Invoke();
         Wait(() => TabCountMatches(entries.Length - 1) &&

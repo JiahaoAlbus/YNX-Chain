@@ -110,6 +110,15 @@ public partial class MainWindow {
  public Task TestWrites()=>navigationWrites;
  public void TestHoldWriter(Task task) { if (!navigationWrites.IsCompleted) throw new InvalidOperationException(); navigationWrites=task; }
  public int TestCount=>all.Count;
+ public bool TestTabKey(System.Windows.Input.Key key, System.Windows.Input.ModifierKeys modifiers) {
+  var previous=System.Windows.Input.Keyboard.Modifiers;
+  try {
+   System.Windows.Input.Keyboard.Modifiers=modifiers;
+   var args=new System.Windows.Input.KeyEventArgs{Key=key};
+   OnKeyDown(this,args);return args.Handled;
+  } finally {System.Windows.Input.Keyboard.Modifiers=previous;}
+ }
+
  public int TestPrivateCount=>all.FindAll(x=>x.State.Private).Count;
  public string TestStatus=>Security.Text;
  public CoreWebView2 TestCore(int index)=>all[index].View.CoreWebView2;

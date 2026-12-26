@@ -140,7 +140,7 @@
                       AutomationProperties.AutomationId="{Binding CloseAutomationId}" AutomationProperties.Name="{Binding CloseLabel}" ToolTip="{Binding CloseLabel}">
                 <Path Style="{StaticResource Glyph}" Data="{StaticResource CloseIcon}" Width="12" Height="12"/>
               </Button>
-              <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" MaxWidth="160" VerticalAlignment="Center"/>
+              <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" MaxWidth="160" VerticalAlignment="Center" ToolTip="{Binding Title}"/>
             </DockPanel>
           </DataTemplate></ListBox.ItemTemplate>
         </ListBox>
@@ -196,6 +196,8 @@
             <MenuItem x:Name="BrowserMenu" AutomationProperties.AutomationId="MoreMenu" Header="···" Padding="10,5" AutomationProperties.Name="浏览器菜单" ToolTip="浏览器菜单">
               <MenuItem Header="新建标签页" Click="NewTab" InputGestureText="Ctrl+T"/>
               <MenuItem Header="新建无痕标签页" Click="NewPrivate" InputGestureText="Ctrl+Shift+N"/>
+                  <MenuItem Header="上一个标签页" AutomationProperties.AutomationId="PreviousTab" Click="PreviousTab" InputGestureText="Ctrl+Shift+Tab"/>
+                  <MenuItem Header="下一个标签页" AutomationProperties.AutomationId="NextTab" Click="NextTab" InputGestureText="Ctrl+Tab"/>
               <Separator/>
               <MenuItem Header="书签" AutomationProperties.AutomationId="Bookmarks" Click="ShowBookmarks"/>
               <MenuItem Header="历史记录" AutomationProperties.AutomationId="History" Click="ShowHistory"/>
@@ -203,7 +205,7 @@
               <MenuItem Header="自定义搜索引擎…" AutomationProperties.AutomationId="CustomSearch" Click="EditCustom"/>
               <MenuItem Header="当前模式说明…" Click="ModeInformation"/>
               <MenuItem Header="Tor / Nym 独立虚拟机说明…" AutomationProperties.AutomationId="VmGuide" Click="ShowVmGuide"
-                        InputGestureText="Ctrl+Shift+P" AutomationProperties.HelpText="只读说明，按本机 Windows 架构提示 VM-QA7 文件。需另备 QEMU，不启动程序或传送网页。"/>
+                        InputGestureText="Ctrl+Shift+P" AutomationProperties.HelpText="只读说明，按本机 Windows 架构提示 VM-QA8 文件。需另备 QEMU，不启动程序或传送网页。"/>
               <Separator/>
               <MenuItem Header="Wallet" AutomationProperties.AutomationId="WalletBoundary" Click="WalletBoundary" x:Name="WalletItem"/>
               <MenuItem Header="页面 AI 信息" AutomationProperties.AutomationId="PageAi" Click="PageAi"/>
@@ -256,20 +258,20 @@
         </Border>
         <TextBlock x:Name="WelcomeText" AutomationProperties.AutomationId="WelcomeText" Text="" Visibility="Collapsed" TextWrapping="Wrap" TextAlignment="Center" Foreground="#53647B" FontSize="12" Margin="8,14,8,0"/>
         <WrapPanel HorizontalAlignment="Center" Margin="0,22,0,0">
-          <Button AutomationProperties.AutomationId="HomeBookmarks" Click="ShowBookmarks" Margin="6,0" Padding="12,10" MinWidth="90">
+          <Button AutomationProperties.AutomationId="HomeBookmarks" ToolTip="查看已保存的普通书签" AutomationProperties.Name="查看已保存的普通书签" Click="ShowBookmarks" Margin="6,0" Padding="12,10" MinWidth="90">
             <StackPanel><Border Width="44" Height="44" CornerRadius="16" Background="#EAF0FF" Margin="0,0,0,8"><Path Style="{StaticResource Glyph}" Data="{StaticResource BookmarkIcon}" Stroke="#002FA7" Width="21" Height="21"/></Border><TextBlock Text="书签" HorizontalAlignment="Center"/></StackPanel>
           </Button>
-          <Button AutomationProperties.AutomationId="HomeHistory" Click="ShowHistory" Margin="6,0" Padding="12,10" MinWidth="90">
+          <Button AutomationProperties.AutomationId="HomeHistory" ToolTip="查看普通浏览历史；无痕不写入历史" AutomationProperties.Name="查看普通浏览历史；无痕不写入历史" Click="ShowHistory" Margin="6,0" Padding="12,10" MinWidth="90">
             <StackPanel><Border Width="44" Height="44" CornerRadius="16" Background="#F0EBFF" Margin="0,0,0,8"><Path Style="{StaticResource Glyph}" Data="{StaticResource HistoryIcon}" Stroke="#7861B2" Width="21" Height="21"/></Border><TextBlock Text="历史记录" HorizontalAlignment="Center"/></StackPanel>
           </Button>
-          <Button AutomationProperties.AutomationId="HomeDownloads" Click="ShowDownloads" Margin="6,0" Padding="12,10" MinWidth="90">
+          <Button AutomationProperties.AutomationId="HomeDownloads" ToolTip="查看已完成的普通下载记录" AutomationProperties.Name="查看已完成的普通下载记录" Click="ShowDownloads" Margin="6,0" Padding="12,10" MinWidth="90">
             <StackPanel><Border Width="44" Height="44" CornerRadius="16" Background="#E3F4F2" Margin="0,0,0,8"><Path Style="{StaticResource Glyph}" Data="{StaticResource DownloadIcon}" Stroke="#168F8A" Width="21" Height="21"/></Border><TextBlock Text="下载记录" HorizontalAlignment="Center"/></StackPanel>
           </Button>
-          <Button AutomationProperties.AutomationId="HomeSettings" Click="ShowMenu" Margin="6,0" Padding="12,10" MinWidth="90">
+          <Button AutomationProperties.AutomationId="HomeSettings" ToolTip="选择搜索引擎、查看模式说明与清理浏览数据" AutomationProperties.Name="选择搜索引擎、查看模式说明与清理浏览数据" Click="ShowMenu" Margin="6,0" Padding="12,10" MinWidth="90">
             <StackPanel><Border Width="44" Height="44" CornerRadius="16" Background="#EAF0F5" Margin="0,0,0,8"><Path Style="{StaticResource Glyph}" Data="{StaticResource SettingsIcon}" Stroke="#667A91" Width="21" Height="21"/></Border><TextBlock Text="浏览设置" HorizontalAlignment="Center"/></StackPanel>
           </Button>
         </WrapPanel>
-        <TextBlock Text="Enter 打开或搜索　·　Ctrl+L 地址栏　·　Ctrl+T 新标签页" Foreground="#53647B" FontSize="11" TextAlignment="Center" Margin="0,27,0,0"/>
+        <TextBlock Text="Enter 打开　·　Ctrl+L 地址栏　·　Ctrl+T 新建　·　Ctrl+Tab 切换" Foreground="#53647B" FontSize="11" TextAlignment="Center" Margin="0,27,0,0"/>
       </StackPanel>
     </Grid>
   </DockPanel>

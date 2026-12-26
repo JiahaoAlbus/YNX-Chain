@@ -49,7 +49,7 @@ namespace System.Windows.Input
 {
     public enum Key
     {
-        Enter, L, T, N, W, P
+        Enter, L, T, N, W, P, Tab, D1, D2, D3, D4, D5, D6, D7, D8, D9
     }
     [Flags]
     public enum ModifierKeys

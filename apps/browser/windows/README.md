@@ -20,7 +20,7 @@ Startup reads and validates recovery data while WPF creates the window. All WebV
 
 The Downloads button opens the current page's WebView2 transfer panel. Menu > Download history lists completed ordinary downloads. A transfer interrupted before completion is not recorded as successful. Clearing site data removes the ordinary recovery snapshot and requests a WebView2 site-data clear. The command preserves the separate bookmark, history, download and search preference files as well as downloaded files.
 
-## Windows QA 10
+## Windows QA 11
 
 Use the .NET 8 SDK with WebView2 SDK 1.0.3537.50. The two supported build targets for this candidate are win-arm64 and win-x64. Run this from the Windows source directory, substituting the selected architecture in both places.
 
@@ -32,13 +32,15 @@ Keep the complete published directory together. Launch YNXBrowser.exe on Windows
 
 Cross-publish checks can verify PE architecture and the runtime files. A Windows run must separately confirm startup, navigation, private popup isolation, recovery, cancellation, and an actual completed transfer. The project does not claim a built or signed Windows package for public release on the basis of cross-compilation or handler tests.
 
-## QA10 native interface and upgrade
+## QA11 native interface and upgrade
+
+Ctrl+Tab / Ctrl+Shift+Tab switch this window’s tabs with wraparound; Ctrl+1…8 select by position and Ctrl+9 selects the last tab. The browser menu exposes Previous/Next with the same actions. Switching keeps each tab’s controller, draft and local privacy mode. A missing numbered position leaves selection unchanged. Long titles retain their full tooltip; the home shortcuts explain what they open.
 
 The native WPF interface uses a light tab strip, a horizontal toolbar and a local Chinese new-tab page. The main search box and address field share the active tab's draft, confirmed search choice and existing submit policy. Neither typing nor selecting an engine sends a query. The Home button opens a new local tab in the current mode so the previous document and forms stay intact. The four home shortcuts open existing bookmarks, history, completed-download records and browser menu controls.
 
 `Tabs` remains the native all-tabs ComboBox for accessibility, keyboard selection and the existing prepared-controller path. Its collapsed face shows only an icon and the actual tab count; opening it reveals every full tab title. `TabStrip` exposes the single horizontal selection, with a close button inside each tab. The active close keeps the `CloseTab` automation ID and Ctrl+W action. Closing a background tab preserves the selected controller, draft and scroll position. The new-tab and all-tabs buttons stay visible when the strip overflows. A newly activated tab is requested into view; background navigation and title updates do not request a scroll. Local labels are Chinese. The existing `Standard`/`InPrivate` site identity markers remain explicit, while the mode button explains the current network capability in Chinese. InPrivate is not Tor or Nym.
 
-QA10 installs into its own `0.4.3-windows-qa10-<rid>` folder and creates `YNX Browser Windows QA 10 (<rid>)` in the Start menu. Existing QA9 and earlier files and shortcuts are kept. All QA editions share the existing `WindowsQA` test profile. Exit the previous QA browser before opening QA10. No migration, profile clearing, automatic launch or background update occurs. Unknown recovery records retain the existing fail-closed behavior.
+QA11 installs into its own `0.4.3-windows-qa11-<rid>` folder and creates `YNX Browser Windows QA 11 (<rid>)` in the Start menu. Existing QA10 and earlier files and shortcuts are kept. All QA editions share the existing `WindowsQA` test profile. Exit the previous QA browser before opening QA11. No migration, profile clearing, automatic launch or background update occurs. Unknown recovery records retain the existing fail-closed behavior.
 
 The existing native UI probe also verifies the actual count, selected close-button bounds and background-close draft preservation on owned blank tabs, then exercises the home search button for the same bounded Bing stage and captures `observations/new-tab.png` after opening a new, owned local tab. Capture requires a Standard identity, an empty address and an empty visible home input before and after the capture. It never captures a real browsing page or a personal profile. This source change does not claim that the Windows screenshot or actual installation has run on macOS.
 
@@ -62,20 +64,20 @@ The Windows Wallet boundary now constructs the reviewed `ynx-browser-windows` au
 Updates are deliberately outside the app process: only a future signed MSIX/App Installer feed may update the app. Web content and AI responses cannot replace binaries.
 
 
-## 原生 QA10 的独立 VM 使用说明
+## 原生 QA11 的独立 VM 使用说明
 
 在菜单中选择 **Tor / Nym 独立虚拟机说明…** 或按 **Ctrl+Shift+P**。说明只读取 `RuntimeInformation.OSArchitecture`，即使应用处于模拟环境，也按 Windows 系统架构给出首选包。说明不会查找、下载或启动程序，不读取或传送当前网址、查询和个人资料，也不会切换代理。**Ctrl+Shift+N** 继续新建使用普通网络的本机无痕标签。
 
-| Windows 系统 | 首选 VM-QA7 压缩包 |
+| Windows 系统 | 首选 VM-QA8 压缩包 |
 | --- | --- |
-| x64 | `YNX-Browser-VM-0.4.3-windows-vm-qa7-win-x64.zip` |
-| ARM64 | `YNX-Browser-VM-0.4.3-windows-vm-qa7-win-arm64.zip` |
+| x64 | `YNX-Browser-VM-0.4.3-windows-vm-qa8-win-x64.zip` |
+| ARM64 | `YNX-Browser-VM-0.4.3-windows-vm-qa8-win-arm64.zip` |
 
 其他系统架构不受支持。请勿混用安装包。缺包、身份无法核实或系统拒绝时请停止并联系发行方，保留系统保护。
 
-1. 用发行方单独提供的 SHA-256 核验同次交付的 VM-QA7 完整 ZIP 和来宾原包。包内 `PACKAGE.json` 是文件清单，不能独立证明发布者身份。
+1. 用发行方单独提供的 SHA-256 核验同次交付的 VM-QA8 完整 ZIP 和来宾原包。包内 `PACKAGE.json` 是文件清单，不能独立证明发布者身份。
 2. 将对应 ZIP 完整解压到新目录，在已核验的目录内双击 `YNXBrowser.VM.exe`。原生应用不会通过环境变量、目录搜索、文件选择器或同名程序启动 VM。
-3. 新系统请选择 `81.23.1.1`，首次导入 `YNX-Browser-Linux-Offline-81.23.1.1.tar`。已有 `81.21.1.1` 或 `81.20.1.1` 可按启动器批准清单明确选择复用，无需重新导入，不隐式升级。资料仍按独立 VM 的原合同保存。
+3. 新系统请选择 `81.24.1.1`，首次导入 `YNX-Browser-Linux-Offline-81.24.1.1.tar`。已有 `81.23.1.1`、`81.21.1.1` 或 `81.20.1.1` 可按启动器批准清单明确选择复用，无需重新导入，不隐式升级。资料仍按独立 VM 的原合同保存。
 4. 另备并核验适用的 QEMU。TCG 软件模拟较慢，明确同意后再启动。
 5. 进入来宾后，按 Ctrl+Alt+2 选择 Tor 或 Ctrl+Alt+3 选择 Nym，等待实际连接验证。结束时在来宾按 Ctrl+Alt+0 正常关机。
 

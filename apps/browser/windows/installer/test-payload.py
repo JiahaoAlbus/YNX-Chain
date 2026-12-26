@@ -57,7 +57,7 @@ foreach (var bad in new[] { "../escape", "/absolute", "x/../test", "C:/escape", 
     Refused(() => Read(raw with { Files = [..list, list[0] with { Path = bad }] }, rid));
 Refused(() => Read(raw, "win-x64"));
 Refused(() => Read(raw with { Version = "0.4.3-windows-qa8" }, rid));
-Refused(() => Read(raw with { Version = "0.4.3-windows-qa9" }, rid)); // an older payload cannot masquerade as QA10
+Refused(() => Read(raw with { Version = "0.4.3-windows-qa10" }, rid)); // an older payload cannot masquerade as QA11
 string fail = Path.Combine(parent, "fail");
 File.WriteAllText(Path.Combine(src, "coreclr.dll"), "CORECLR.DLL"); // same size, wrong hash
 Refused(() => payload.InstallFiles(src, parent, fail));

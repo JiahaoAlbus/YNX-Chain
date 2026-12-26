@@ -74,12 +74,17 @@ Actual x64 and ARM64 run 50566805746 stopped at `MissingControl_TabCount`: WPF's
 Close buttons are real item-content Buttons, not ComboBox chrome. The probe now scopes each close lookup to its actual ListItem and requires exactly one matching identity, correct accessible label, Invoke pattern, enabled visible bounds inside that item, and unchanged selection/draft after invocation. Missing or ambiguous peers have distinct selected/background error codes with numeric peer counts; no website labels or page contents are added to logs. These native peer/geometry checks still require the actual Windows run; XML and cross-compilation cannot pass them on macOS. The failed original run remains a failure.
 
 
-## QA10 独立 VM 只读入口与中文状态
+## QA11 独立 VM 只读入口与中文状态
 
-菜单 `VmGuide` 和 Ctrl+Shift+P 按 Windows 的 `RuntimeInformation.OSArchitecture` 首先显示对应 VM-QA7 文件，并明确禁止混用。其他架构只提示停止操作。说明保留核验身份、另备 QEMU、慢速 TCG 需同意、首次导入 81.23.1.1 及选择复用 81.21.1.1 或 81.20.1.1 的提示。原 Mode、Address、Identity、Security 等 AutomationId、中文状态、Ctrl+Shift+N、引擎和原数据合同保留。
+菜单 `VmGuide` 和 Ctrl+Shift+P 按 Windows 的 `RuntimeInformation.OSArchitecture` 首先显示对应 VM-QA8 文件，并明确禁止混用。其他架构只提示停止操作。说明保留核验身份、另备 QEMU、慢速 TCG 需同意、首次导入 81.24.1.1 及选择复用 81.23.1.1、81.21.1.1 或 81.20.1.1 的提示。原 Mode、Address、Identity、Security 等 AutomationId、中文状态、Ctrl+Shift+N、引擎和原数据合同保留。
 
 `python3 tests/test-vm-guide-contract.py --output <new-dir>` 在 Windows 源目录执行纯 Python 源合同和对比度检查。它限制说明的输入、固定文字和架构映射，检查菜单与快捷键接线、两个文件名、旧版复用及安全提示。不编译、不联网、不开 GUI。
 
-`test-session-lifecycle.py` 通过现有 WPF/WebView2 替身保留三项处理器回归，分别检查普通草稿与导航、无痕快捷键、关窗后的行为。QA10 另用实际产品函数覆盖 x64、ARM64、x86、Arm 和未知架构。旧程序源码缺少该函数时不得冒报通过。
+`test-session-lifecycle.py` 通过现有 WPF/WebView2 替身保留三项处理器回归，分别检查普通草稿与导航、无痕快捷键、关窗后的行为。QA11 另用实际产品函数覆盖 x64、ARM64、x86、Arm 和未知架构。旧程序源码缺少该函数时不得冒报通过。
 
-一次性 Windows 试验机的 UIA 探针版本为 `qa10-vm-guide-1`。`nativeVmEntryGuide` 从本进程的 MoreMenu 打开说明，核对本机首选和另一架构警示、来宾版本、身份与同意要求，确认返回后页面、模式及标签未变。仅输出 `nativeVmGuideRecommendedRid`、`nativeVmGuideGuest`、`nativeVmGuideQemuSeparate` 和原 `nativeVmGuideReadOnly`，不记录当前网址或草稿。此步骤不启动 VM，快捷键走上述处理器回归。C# 编译、Windows 安装与界面验证须以实机结果为准。
+一次性 Windows 试验机的 UIA 探针版本为 `qa11-tabs-1`。`nativeVmEntryGuide` 从本进程的 MoreMenu 打开说明，核对本机首选和另一架构警示、来宾版本、身份与同意要求，确认返回后页面、模式及标签未变。仅输出 `nativeVmGuideRecommendedRid`、`nativeVmGuideGuest`、`nativeVmGuideQemuSeparate` 和原 `nativeVmGuideReadOnly`，不记录当前网址或草稿。此步骤不启动 VM，快捷键走上述处理器回归。C# 编译、Windows 安装与界面验证须以实机结果为准。
+
+
+## QA11 标签操作
+
+原 `test-session-lifecycle.py --output <新目录>` 默认包含两项 QA11 处理器回归，使用真实 MainWindow 方法与显式 WPF/WebView2 替身：10 标签前后循环、Ctrl+1/8/9、中文草稿、组合键不抢占、关窗拒绝及无痕不落恢复档。它不是 Windows 运行证据。原 native-ui 默认的 ownedNewTabPreview 在自有空白页中以 UIA 调用 NextTab/PreviousTab，核实际选中项和草稿保留，随后执行原后台关闭检查。Windows 实际物理快捷键与 WebView2 获焦时的行为需同版实机验收。

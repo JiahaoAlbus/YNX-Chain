@@ -8,7 +8,7 @@ import struct
 import zipfile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "0.4.3-windows-qa10"
+VERSION = "0.4.3-windows-qa11"
 RUNTIME = "8.0.34"
 WEBVIEW = "1.0.3537.50"
 
@@ -65,7 +65,7 @@ def prepare(args):
                  "runtimes/" + rid + "/native/WebView2Loader.dll"]:
         pe(pub / name, rid)
     main = (pub / "YNXBrowser.dll").read_bytes()
-    require("YNX Browser · Windows QA 10".encode("utf-16le") in main and VERSION.encode() in main, "Not Windows QA 10")
+    require("YNX Browser · Windows QA 11".encode("utf-16le") in main and VERSION.encode() in main, "Not Windows QA 11")
     runtime = json.loads((pub / "YNXBrowser.runtimeconfig.json").read_text(encoding="utf-8"))
     frameworks = runtime["runtimeOptions"]["includedFrameworks"]
     require({k["name"]: k["version"] for k in frameworks} ==

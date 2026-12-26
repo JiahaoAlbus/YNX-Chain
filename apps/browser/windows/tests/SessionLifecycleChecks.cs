@@ -101,24 +101,68 @@ static class Checks
     {
         root = Path.GetFullPath(Environment.GetCommandLineArgs()[1]);
         Directory.CreateDirectory(root);
-        await Case("qa10-vm-guide-uses-the-system-architecture-and-rejects-unsupported-hosts", file =>
+        await Case("qa11-tab-shortcuts-wrap-select-and-preserve-drafts", async file =>
         {
-            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa7-win-x64.zip";
-            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa7-win-arm64.zip";
+            var w = new MainWindow(file);
+            for (int i = 0; i < 10; i++) await w.TestOpen(AddressPolicy.Blank);
+            var ctrl = System.Windows.Input.ModifierKeys.Control;
+            var shift = ctrl | System.Windows.Input.ModifierKeys.Shift;
+            Assert(w.TestTabKey(System.Windows.Input.Key.D1, ctrl) && w.TestSelected == 0, "Ctrl+1 did not select the first tab");
+            int reveals = w.TestRevealCount;
+            Assert(w.TestTabKey(System.Windows.Input.Key.D1, ctrl) && w.TestRevealCount == reveals,
+                "reselecting the active tab disturbed tab visibility");
+            w.TestHomeDraft("中文 QA11 未提交草稿 %20");
+            var original = w.TestCore(0);
+            int requests = TestHost.NavigatedUrls.Count;
+            Assert(w.TestTabKey(System.Windows.Input.Key.Tab, shift) && w.TestSelected == 9, "reverse did not wrap to the last tab");
+            Assert(w.TestTabKey(System.Windows.Input.Key.Tab, ctrl) && w.TestSelected == 0, "forward did not wrap to the first tab");
+            Assert(w.TestCore(0) == original && w.TestHomeText == "中文 QA11 未提交草稿 %20" && w.TestAddressText == w.TestHomeText,
+                "switching discarded the controller or input draft");
+            Assert(w.TestTabKey(System.Windows.Input.Key.D8, ctrl) && w.TestSelected == 7, "Ctrl+8 selected the wrong tab");
+            Assert(w.TestTabKey(System.Windows.Input.Key.D9, ctrl) && w.TestSelected == 9, "Ctrl+9 did not select the last tab");
+            Assert(!w.TestTabKey(System.Windows.Input.Key.D1, shift) && w.TestSelected == 9,
+                "Ctrl+Shift+digit was stolen from editing");
+            Assert(TestHost.NavigatedUrls.Count == requests, "local switching sent a request");
+            w.TestClose();
+            Assert(!w.TestTabKey(System.Windows.Input.Key.Tab, ctrl), "a closed window accepted a tab command");
+        });
+        await Case("qa11-tab-shortcuts-keep-private-tabs-out-of-recovery", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank, true);
+            await w.TestOpen(AddressPolicy.Blank, true);
+            var ctrl = System.Windows.Input.ModifierKeys.Control;
+            Assert(w.TestTabKey(System.Windows.Input.Key.D1, ctrl) && w.TestSelected == 0 && w.TestPrivateCount == 2,
+                "private selection changed the profile");
+            w.TestHomeDraft("无痕本地草稿");
+            Assert(w.TestTabKey(System.Windows.Input.Key.D8, ctrl) && w.TestSelected == 0,
+                "out-of-range shortcut selected another tab");
+            w.TestTabKey(System.Windows.Input.Key.D9, ctrl);
+            w.TestTabKey(System.Windows.Input.Key.Tab, ctrl);
+            Assert(w.TestHomeText == "无痕本地草稿" && w.TestPrivateCount == 2 && TestHost.NavigatedUrls.Count == 0,
+                "private local switching lost its draft or navigated");
+            w.TestClose();
+            await w.TestWrites();
+            Assert(!File.Exists(file), "private shortcut wrote a recovery record");
+        });
+        await Case("qa11-vm-guide-uses-the-system-architecture-and-rejects-unsupported-hosts", file =>
+        {
+            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa8-win-x64.zip";
+            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa8-win-arm64.zip";
             string x64 = MainWindow.TestVmGuideFor(Architecture.X64);
             string arm64 = MainWindow.TestVmGuideFor(Architecture.Arm64);
             Assert(x64.StartsWith("本机 Windows x64，请选择\n" + x64Zip + "\n以下仅供 ARM64 系统使用，不能混用\n" + arm64Zip + "\n", StringComparison.Ordinal)
                 && arm64.StartsWith("本机 Windows ARM64，请选择\n" + arm64Zip + "\n以下仅供 x64 系统使用，不能混用\n" + x64Zip + "\n", StringComparison.Ordinal),
                 "guide recommends an incompatible archive or omits the cross-architecture warning");
             foreach (string guide in new[] { x64, arm64 })
-                Assert(guide.Contains("YNX-Browser-Linux-Offline-81.23.1.1.tar") &&
-                    guide.Contains("已有 81.21.1.1 或 81.20.1.1") && guide.Contains("明确选择复用，不必重导入或自动升级") &&
+                Assert(guide.Contains("YNX-Browser-Linux-Offline-81.24.1.1.tar") &&
+                    guide.Contains("已有 81.23.1.1、81.21.1.1 或 81.20.1.1") && guide.Contains("明确选择复用，不必重导入或自动升级") &&
                     guide.Contains("另备并核验 QEMU") && guide.Contains("TCG 软件模拟较慢，明确同意后再启动") &&
                     guide.Contains("等待来宾实际验证") && guide.Contains("遇到系统拒绝时停止"), "guide omits a VM prerequisite");
             foreach (var architecture in new[] { Architecture.X86, Architecture.Arm, (Architecture)999 })
             {
                 string unavailable = MainWindow.TestVmGuideFor(architecture);
-                Assert(unavailable.Contains("不受 VM-QA7 支持") && unavailable.Contains("请停止操作") &&
+                Assert(unavailable.Contains("不受 VM-QA8 支持") && unavailable.Contains("请停止操作") &&
                     unavailable.Contains("不会启动虚拟机") && !unavailable.Contains(".zip") &&
                     !unavailable.Contains(".exe") && !unavailable.Contains(".tar"),
                     "unsupported host offers an executable or fallback");
@@ -136,9 +180,9 @@ static class Checks
             w.TestVmGuide();
             string text = System.Windows.MessageBox.LastText;
             Assert(text == MainWindow.TestVmGuideFor(RuntimeInformation.OSArchitecture) &&
-                text.Contains("0.4.3-windows-vm-qa7-win-x64.zip") &&
-                text.Contains("0.4.3-windows-vm-qa7-win-arm64.zip") &&
-                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa7") &&
+                text.Contains("0.4.3-windows-vm-qa8-win-x64.zip") &&
+                text.Contains("0.4.3-windows-vm-qa8-win-arm64.zip") &&
+                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa8") &&
                 text.Contains("81.23.1.1") && text.Contains("81.21.1.1") && text.Contains("81.20.1.1") && text.Contains("不会启动虚拟机") &&
                 text.Contains("不能单独证明发布者身份") && !text.Contains(w.TestHomeText),
                 "guide misrepresents identity/launch authority or includes the active query");
