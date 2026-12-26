@@ -9,7 +9,7 @@ const colors = {blue:'#002FA7', ink:'#344664', slate:'#425778', white:'#ffffff',
 const render = {
   ink: {18:'arrow-left arrow-right rotate-cw circle-stop house download menu plus star', 15:'x'},
   muted: {16:'search globe', 14:'keyboard', 13:'chevron-down', 19:'search'},
-  blue: {15:'globe', 21:'bookmark network', 30:'globe', 16:'star'},
+  blue: {15:'globe', 21:'bookmark network', 30:'globe', 16:'star', 23:'globe compass network route'},
   slate: {21:'sliders-horizontal keyboard'},
   white: {20:'arrow-right'}, teal: {21:'download'}, violet: {21:'history search'}
 }

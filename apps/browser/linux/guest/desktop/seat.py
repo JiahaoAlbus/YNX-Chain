@@ -560,6 +560,153 @@ def _confirm_poweroff(_button, window, note, Gtk, GLib, selector):
         finished("unknown")
 
 
+def _chooser(window, Gtk, Gdk):
+    """Keep the compositor idle until the user chooses a window.
+
+    The absence of a standard window is meaningful. Restoring its session
+    during a private launch may make unrelated DNS and network requests.
+    """
+    import base64
+    from gi.repository import GdkPixbuf
+
+    descriptions = {
+        "standard": ("普通浏览", "使用普通网络，恢复上次的普通标签页", "S", "globe"),
+        "tor": ("Tor", "通过 Tor 浏览网站和 .onion 地址", "T", "compass"),
+        "nym": ("Nym", "通过 Nym 混合网络浏览网站", "N", "network"),
+        "chain": ("Nym＋Tor", "先连接 Nym，再经 Tor 访问网站", "4", "route"),
+    }
+    atlas = json.loads((Path(__file__).resolve().parents[2] / "ui/chrome-icons.json").read_bytes())
+
+    def icon(name):
+        # Same immutable local PNGs as the toolbar. Do not fetch remote icons.
+        loader = GdkPixbuf.PixbufLoader.new_with_type("png")
+        loader.write(base64.b64decode(atlas[name + "/23/blue"], validate=True))
+        loader.close()
+        bitmap = loader.get_pixbuf()
+        if not bitmap or bitmap.get_width() != 23 or bitmap.get_height() != 23:
+            raise ValueError("unexpected selector icon")
+        return Gtk.Image.new_from_pixbuf(bitmap)
+
+    def label(text, name):
+        item = Gtk.Label(label=text, xalign=0)
+        item.set_name(name)
+        return item
+
+    style = Gtk.CssProvider()
+    style.load_from_data(b"""
+        window#ynx-chooser { background:#f5f7fb; }
+        #ynx-chooser label { font-family:"Noto Sans CJK SC",sans-serif; color:#16253d; font-size:14px; }
+        #ynx-chooser label#brand { font-family:"DejaVu Sans",sans-serif; font-weight:800;
+                                    font-size:21px; letter-spacing:-1px; color:#002fa7; }
+        #ynx-chooser label#heading { font-size:18px; font-weight:600; }
+        #ynx-chooser #choices { padding:5px; border-radius:13px; border:1px solid #dce3ed; background:#fff; }
+        #ynx-chooser button { background:none; border:1px solid transparent; box-shadow:none;
+                              text-shadow:none; border-radius:8px; padding:8px 14px; outline-style:none; transition:none; }
+        #ynx-chooser button:hover { background:#f0f4fb; }
+        #ynx-chooser button:focus { border-color:#002fa7; background:#edf3ff; }
+        #ynx-chooser button:active { background:#dae6ff; }
+        #ynx-chooser label#mode { font-weight:600; font-size:16px; }
+        #ynx-chooser button:focus label#mode { color:#002fa7; }
+        #ynx-chooser label#description, #ynx-chooser label#hint, #ynx-chooser label#message,
+        #ynx-chooser label#exit, #ynx-chooser label#shortcut { font-size:13px; color:#4e607b; }
+        #ynx-chooser label#shortcut { font-family:"DejaVu Sans",sans-serif; font-size:12px; }
+        #ynx-chooser label#marker { color:#794314; background:#fff2db; font-size:12px;
+                                    border-radius:4px; padding:0 5px; }
+        #ynx-chooser label#hint { color:#002fa7; font-weight:500; }
+        #ynx-chooser button#power { padding:4px 9px; min-height:22px; }
+        #ynx-chooser button#power:hover { background:#e8edf6; }
+    """)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), style,
+                                              Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    window.set_name("ynx-chooser")
+    wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=13)
+    wrap.set_valign(Gtk.Align.CENTER)
+    wrap.set_halign(Gtk.Align.CENTER)
+    wrap.set_size_request(508, -1)
+    window.add(wrap)
+    title = Gtk.Box(spacing=10)
+    title.set_margin_start(5)
+    title.set_margin_end(7)
+    title.add(label("YNX", "brand"))
+    title.add(label("选择窗口", "heading"))
+    title.pack_end(label("↑ ↓  选择     Enter  打开", "description"), False, False, 0)
+    wrap.add(title)
+    rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+    rows.set_name("choices")
+    wrap.add(rows)
+    footer = Gtk.Box(spacing=8)
+    footer.set_margin_start(5)
+    back = "Ctrl + Alt + 0  返回这里"
+    note = label(back, "message")
+    note.set_line_wrap(True)
+    note.set_max_width_chars(29)
+    footer.pack_start(note, True, True, 0)
+    shutdown = Gtk.Button()
+    shutdown.set_name("power")
+    shutdown.add(label("关闭虚拟机", "exit"))
+    shutdown.set_tooltip_text("保存并关闭已打开的窗口，然后关闭虚拟机")
+    shutdown.get_accessible().set_name("关闭虚拟机")
+    footer.pack_end(shutdown, False, False, 0)
+    wrap.add(footer)
+
+    def start(_button, mode):
+        if not shutdown.get_sensitive():
+            return
+        try:
+            open_window(mode)
+        except OSError:
+            note.set_name("message")
+            note.set_text("未能打开窗口。请稍后重试。")
+        else:
+            note.set_name("hint")
+            note.set_text("正在打开 " + descriptions[mode][0] + " 窗口…")
+
+    def move(button, event):
+        if event.state & Gtk.accelerator_get_default_mod_mask():
+            return False
+        if event.keyval not in (Gdk.KEY_Up, Gdk.KEY_Down):
+            return False
+        items = rows.get_children()
+        items[(items.index(button) + (1 if event.keyval == Gdk.KEY_Down else -1)) % len(items)].grab_focus()
+        return True
+
+    for mode in MODES:
+        name, detail, key, symbol = descriptions[mode]
+        button = Gtk.Button()
+        shortcut = "Ctrl + Alt + " + key
+        row = Gtk.Box(spacing=14)
+        row.add(icon(symbol))
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        caption = Gtk.Box(spacing=8)
+        caption.add(label(name, "mode"))
+        if mode == "chain":
+            marker = label("实验", "marker")
+            marker.set_valign(Gtk.Align.CENTER)
+            caption.add(marker)
+        body.add(caption)
+        body.add(label(detail, "description"))
+        row.add(body)
+        row.pack_end(label(shortcut, "shortcut"), False, False, 0)
+        button.add(row)
+        button.get_accessible().set_name(name + ("，实验功能" if mode == "chain" else ""))
+        button.get_accessible().set_description(detail + "，" + shortcut)
+        button.connect("clicked", start, mode)
+        button.connect("key-press-event", move)
+        rows.add(button)
+    # Set keyboard focus, never a pending activation. A click, Space, Return
+    # or a compositor shortcut is required even when a saved session exists.
+    window.set_focus(rows.get_children()[0])
+
+    def reset(_window, _event):
+        if shutdown.get_sensitive() and note.get_name() == "hint":
+            note.set_text(back)
+            note.set_name("message")
+        return False
+
+    window.connect("focus-in-event", reset)
+    return rows, shutdown, note
+
+
 def run():
     import gi
     gi.require_version("Gtk", "3.0")
@@ -569,54 +716,10 @@ def run():
     notifier = display()
     window = Gtk.Window(title="YNX 浏览器")
     window.connect("delete-event", lambda *_: True)
-    wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
-    wrap.set_valign(Gtk.Align.CENTER)
-    wrap.set_halign(Gtk.Align.CENTER)
-    window.add(wrap)
-    style = Gtk.CssProvider()
-    style.load_from_data(b"""
-        window { background-color:#f5f7fb; }
-        box { color:#142345; font-family:"Noto Sans CJK SC"; font-size:15px; }
-        label#brand { color:#002fa7; font-weight:800; font-size:34px; }
-        button { background-image:none; background-color:white; border:1px solid #d9deea;
-                 box-shadow:none; color:#152340; padding:10px 24px; border-radius:9px; }
-        button:hover { background-color:#eef3ff; }
-        button#primary { color:white; background-color:#002fa7; border:1px solid #002fa7; }
-        label#detail { color:#52637e; font-size:13px; }
-    """)
-    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), style,
-                                              Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    brand = Gtk.Label(label="YNX")
-    brand.set_name("brand")
-    wrap.add(brand)
-    wrap.add(Gtk.Label(label="选择窗口"))
-    row = Gtk.Box(spacing=12)
-    row.set_halign(Gtk.Align.CENTER)
-    wrap.add(row)
-    note = Gtk.Label(label="按住 Ctrl + Alt   ·   0 返回此处   ·   S 普通   ·   T Tor   ·   N Nym")
-    note.set_tooltip_text("也可用 Ctrl + Alt + 1、2、3 切换窗口" +
-                          ("，4 打开组合路线" if "chain" in MODES else ""))
-    note.set_name("detail")
-
-    def start(mode):
-        try:
-            open_window(mode)
-        except OSError:
-            note.set_text("窗口暂时无法启动，请稍后重试。")
-        return False
-
-    for key, (title, _) in MODES.items():
-        b = Gtk.Button(label=title)
-        if key == "standard":
-            b.set_name("primary")
-        b.connect("clicked", lambda _b, name=key: start(name))
-        row.add(b)
-    wrap.add(note)
-    shutdown = Gtk.Button(label="关闭虚拟机")
-    shutdown.set_halign(Gtk.Align.CENTER)
-    wrap.add(shutdown)
+    _rows, shutdown, note = _chooser(window, Gtk, Gdk)
 
     def confirm_poweroff(_button):
+        note.set_name("message")
         _confirm_poweroff(_button, window, note, Gtk, GLib, returns)
 
     shutdown.connect("clicked", confirm_poweroff)
@@ -638,7 +741,6 @@ def run():
         returns = SelectorEvents(GLib)
     except (OSError, ValueError, TypeError, KeyError):
         returns = None  # Manual switching and normal startup remain usable.
-    GLib.idle_add(start, "standard")
     try:
         Gtk.main()
     finally:

@@ -200,7 +200,8 @@ def tab_summary(tab):
     # host appears separately and cannot be overwritten by bidi controls.
     title = ' '.join(''.join(c for c in (tab.title or '')[:256]
                              if c.isspace() or unicodedata.category(c) not in ('Cf', 'Cc')).split())
-    if title == raw or title.startswith(('https://', 'http://')):
+    if (title == raw or title.casefold().startswith(('https://', 'http://')) or
+            tab.committed and tab.awaiting_title):
         title = ''
     return title or host or '网页', host
 
@@ -594,6 +595,7 @@ class Tab:
     retry_button: object = None
     error_return: object = None
     error_headline: object = None
+    awaiting_title: bool = False
 
 
 class Browser:
@@ -1205,7 +1207,8 @@ class Browser:
                 self.GLib.idle_add(self._warm_standard_view)
         if not self.restoring:
             self._sync()
-            if related is None and self.current() is tab:
+            self._tabs_changed()
+            if related is None and self.current() is tab and not self._tab_picker():
                 self._focus_address()
         return tab
 
@@ -1304,6 +1307,7 @@ class Browser:
             tab.restore_target = ''
             tab.home = True
             tab.stack.set_visible_child_name('home')
+            self._tabs_changed()
             self._sync()
             return False
         if tab.safe_restore is not True or not web_address(url) or not self.search.allows(url):
@@ -1330,6 +1334,7 @@ class Browser:
             if self.tabs[index].restore_target:
                 self.GLib.idle_add(self._resume_selected, self.tabs[index])
         self.GLib.idle_add(self._sync)
+        self._tabs_changed()
         self._persist()
 
     def _draft_changed(self, entry):
@@ -1443,6 +1448,7 @@ class Browser:
                 tab.request_methods.clear()
                 tab.committed_status, tab.committed_response_url = 0, ''
                 tab.title = '本地搜索'
+                self._tabs_changed()
                 tab.stack.set_visible_child_name('web')
                 view.load_html(value, 'about:blank')
             elif kind == 'url':
@@ -1451,7 +1457,7 @@ class Browser:
                 raise ValueError('搜索结果类型不受支持')
             tab.editing = False
             self._sync()
-            if tab.view and self.current() is tab:
+            if tab.view and self.current() is tab and not self._tab_picker():
                 tab.view.grab_focus()
         except Exception as error:
             self._notice('无法打开：' + str(error))
@@ -1889,6 +1895,7 @@ class Browser:
                     self._error(tab, '私密页面未能启动。请检查连接后手动重试。')
         else:
             view.load_uri(url)
+        self._tabs_changed()
         self._sync()
 
     def _policy(self, view, decision, kind, tab):
@@ -1959,6 +1966,7 @@ class Browser:
                     if tab.spinner is not None:
                         tab.spinner.stop()
                     tab.stack.set_visible_child_name('home' if tab.home else 'web')
+                    self._tabs_changed()
                     self._sync()
                 return True
             if decision.is_main_frame_main_resource():
@@ -2073,6 +2081,9 @@ class Browser:
             tab.committed_response_url = ''
         else:
             tab.internal = False
+            # Do not pair a previous page's title with a new committed host.
+            # The WebView's next title event (or FINISHED) supplies its title.
+            tab.awaiting_title = uri != tab.url or tab.awaiting_title
             tab.url = uri
             tab.committed = web_address(uri)
             tab.safe_restore = tab.response_method == 'GET' and tab.response_url == uri
@@ -2084,6 +2095,7 @@ class Browser:
         if tab.spinner is not None:
             tab.spinner.stop()
         tab.stack.set_visible_child_name('web')
+        self._tabs_changed()
         self._persist()
 
     def _private_load_changed(self, view, event, tab, opening):
@@ -2367,6 +2379,7 @@ class Browser:
             uri = tab.view.get_uri() or ''
             if web_address(uri):
                 tab.url = uri
+                self._tabs_changed()
                 self._persist()
         if self.current() is tab:
             self._sync()
@@ -2374,9 +2387,12 @@ class Browser:
     def _title(self, tab):
         if tab not in self.tabs or tab.view is None or tab.opening:
             return
-        tab.title = tab.view.get_title() or tab.title
+        title = tab.view.get_title()
+        tab.awaiting_title = not title
+        tab.title = title or tab.title
         tab.label.set_text(tab.title[:22])
         tab.label.set_tooltip_text(tab.title)
+        self._tabs_changed()
 
     @staticmethod
     def _can_return(tab):
@@ -2413,6 +2429,7 @@ class Browser:
         tab.error_label.set_tooltip_text(str(message))
         self._error_actions(tab, retry)
         tab.stack.set_visible_child_name('error')
+        self._tabs_changed()
         if self.current() is tab:
             self._notice(friendly_error(message), tab)
             self._sync()
@@ -2465,6 +2482,7 @@ class Browser:
                 self.reload_stop()
             tab.home = True
             tab.stack.set_visible_child_name('home')
+            self._tabs_changed()
             self._sync()
 
     def go_back(self):
@@ -2480,6 +2498,7 @@ class Browser:
             tab.stack.set_visible_child_name('web')
         elif tab.view.can_go_back():
             tab.view.go_back()
+        self._tabs_changed()
         self._sync()
 
     def go_forward(self):
@@ -2491,6 +2510,7 @@ class Browser:
             tab.home = tab.failed = False
             tab.stack.set_visible_child_name('web')
             tab.view.go_forward()
+        self._tabs_changed()
         self._sync()
 
     def reload_stop(self):
@@ -2516,6 +2536,7 @@ class Browser:
             self.retry(tab)
         else:
             tab.view.reload()
+        self._tabs_changed()
         self._sync()
 
     def _persist(self):
@@ -2760,6 +2781,16 @@ class Browser:
         scroller.set_propagate_natural_height(True)
         return scroller
 
+    def _tab_picker(self):
+        return getattr(getattr(self, '_picker', None), 'tabs_changed', None)
+
+    def _tabs_changed(self):
+        # Only actual window/tab events enqueue work. _sync also runs on a
+        # route timer and must not poll the picker or reset its selection.
+        notify = self._tab_picker()
+        if notify:
+            notify()
+
     def _find_tab(self, *_):
         # No server, history or cross-window search. A row holds its tab object,
         # not an index that can be reassigned by a closing page.
@@ -2786,53 +2817,112 @@ class Browser:
         empty.set_margin_top(10)
         empty.get_style_context().add_class('muted')
         root.pack_start(empty, False, False, 0)
-        for number, tab in enumerate(self.tabs, 1):
+        rows.set_sort_func(lambda a, b, *_: a.number - b.number)
+
+        def add_row(tab, number):
             item = G.ListBoxRow()
-            item.tab = tab
-            item.summary = tab_summary(tab)
-            title, host = item.summary
+            item.tab, item.number, item.summary = tab, number, None
             body = G.Box(spacing=9)
             body.get_style_context().add_class('found-tab')
-            ordinal = G.Label(label=str(number))
-            ordinal.set_width_chars(2)
-            ordinal.get_style_context().add_class('ordinal')
-            body.pack_start(ordinal, False, False, 0)
+            item.ordinal = G.Label(label=str(number))
+            item.ordinal.set_width_chars(2)
+            item.ordinal.get_style_context().add_class('ordinal')
+            body.pack_start(item.ordinal, False, False, 0)
             details = G.Box(orientation=G.Orientation.VERTICAL)
             body.pack_start(details, True, True, 0)
-            for value, style in [(title, 'result-title'), (host if host != title else '', 'result-host')]:
-                if value:
-                    label = G.Label(label=value, xalign=0)
-                    label.set_ellipsize(3)
-                    label.set_max_width_chars(25)
-                    label.get_style_context().add_class(style)
-                    details.pack_start(label, False, False, 0)
-            if tab is self.current():
-                here = G.Label(label='当前')
-                here.get_style_context().add_class('here')
-                body.pack_end(here, False, False, 0)
+            item.caption, item.site = G.Label(xalign=0), G.Label(xalign=0)
+            for label, style in ((item.caption, 'result-title'), (item.site, 'result-host')):
+                label.set_ellipsize(3)
+                label.set_max_width_chars(25)
+                label.get_style_context().add_class(style)
+                details.pack_start(label, False, False, 0)
+            item.here = G.Label(label='当前')
+            item.here.get_style_context().add_class('here')
+            body.pack_end(item.here, False, False, 0)
             item.add(body)
+            body.show_all()
             rows.add(item)
+            return item
+
         def highlight(_, selected):
             # GTK themes may hide selection while focus stays in SearchEntry.
             for row in rows.get_children():
                 style = row.get_child().get_style_context()
                 (style.add_class if row is selected else style.remove_class)('active-match')
-        def filter_rows(*_):
-            query = entry.get_text()
-            first = None
-            for row in rows.get_children():
-                visible = row.tab in self.tabs and tab_matches(row.summary, query)
+
+        def refresh(*, typing=False):
+            if self._picker is not picker or self.destroying:
+                return
+            selected = rows.get_selected_row()
+            old_number = selected.number if selected is not None else 1
+            existing = {row.tab: row for row in rows.get_children()}
+            current, query = self.current(), entry.get_text()
+            matches = []
+            reordered = False
+            for number, tab in enumerate(self.tabs, 1):
+                row = existing.pop(tab, None)
+                if row is None:
+                    row = add_row(tab, number)
+                elif row.number != number:
+                    row.number = number
+                    row.ordinal.set_text(str(number))
+                    reordered = True
+                summary = tab_summary(tab)
+                if summary != row.summary:
+                    row.summary = summary
+                    caption, host = summary
+                    if row.caption.get_text() != caption:
+                        row.caption.set_text(caption)
+                    if row.site.get_text() != host:
+                        row.site.set_text(host)
+                    row.site.set_visible(bool(host and host != caption))
+                row.here.set_visible(tab is current)
+                visible = tab_matches(summary, query)
                 row.set_visible(visible)
-                if visible and first is None:
-                    first = row
-            rows.select_row(first)
-            empty.set_visible(first is None)
-            scroller.set_visible(first is not None)
-            scroller.get_vadjustment().set_value(0)
+                if visible:
+                    matches.append(row)
+            for stale in existing.values():
+                rows.remove(stale)
+            if reordered:
+                rows.invalidate_sort()
+            if selected not in matches:
+                selected = min(matches, key=lambda r: abs(r.number - old_number), default=None)
+                if typing and matches:
+                    selected = matches[0]
+                    scroller.get_vadjustment().set_value(0)
+            if rows.get_selected_row() is not selected:
+                rows.select_row(selected)
+            empty.set_visible(not matches)
+            scroller.set_visible(bool(matches))
+
+        queued = False
+
+        def flush():
+            nonlocal queued
+            queued = False
+            refresh()
+            return False
+
+        def schedule():
+            # switch-page can precede the new index. Wait for this GTK turn,
+            # coalescing commit + title and close + automatic replacement.
+            nonlocal queued
+            if not queued and self._picker is picker:
+                queued = True
+                self.GLib.idle_add(flush)
+
+        picker.tabs_changed = schedule
+        picker.connect('destroy', lambda widget: setattr(widget, 'tabs_changed', None))
+
         def choose(_list, row):
             if self._picker is not picker or row is None or not row.get_visible():
                 return
             chosen = row.tab
+            # Enter may race a queued removal or a new filter result. Never
+            # substitute another tab for the one the user saw highlighted.
+            if chosen not in self.tabs or not tab_matches(tab_summary(chosen), entry.get_text()):
+                refresh()
+                return
             self._close_picker()
             if chosen in self.tabs and not self.destroying:
                 self._select_tab(chosen)
@@ -2844,6 +2934,10 @@ class Browser:
             key = self.Gdk.keyval_name(event.keyval)
             if key not in ('Down', 'Up'):
                 return False
+            if self._picker is not picker:
+                return False
+            if queued:
+                refresh()
             items = [r for r in rows.get_children() if r.get_visible()]
             if items:
                 active = rows.get_selected_row()
@@ -2855,12 +2949,12 @@ class Browser:
             return True
         rows.connect('row-selected', highlight)
         rows.connect('row-activated', choose)
-        entry.connect('activate', lambda *_: choose(rows, rows.get_selected_row()))
-        entry.connect('changed', filter_rows)
+        entry.connect('activate', lambda *_: choose(rows, rows.get_selected_row()) if self._picker is picker else None)
+        entry.connect('changed', lambda *_: refresh(typing=True))
         entry.connect('key-press-event', move)
-        entry.connect('stop-search', lambda *_: self._close_picker())
+        entry.connect('stop-search', lambda *_: self._close_picker() if self._picker is picker else None)
         picker.show_all()
-        filter_rows()
+        refresh()
         entry.grab_focus()
 
     def _engine_menu(self, button):
@@ -3077,6 +3171,7 @@ class Browser:
             self.notice_until = 0
         if self.private:
             tab.title = headline if connecting else '私密连接已停止'
+            self._tabs_changed()
             tab.label.set_text(tab.title)
             tab.label.set_tooltip_text(tab.title)
         tab.message = message
@@ -3101,6 +3196,7 @@ class Browser:
         tab.lost_route = False
         if self.private:
             tab.title = '连接已恢复'
+            self._tabs_changed()
             tab.label.set_text(tab.title)
             tab.label.set_tooltip_text(tab.title)
         tab.message = ('连接已恢复。点「重试」重新打开网页。' if allowed else
@@ -3263,7 +3359,8 @@ class Browser:
     def close_tab(self, tab):
         if tab not in self.tabs:
             return
-        self._close_picker()
+        if not self._tab_picker():
+            self._close_picker()
         self._drop_private_wait(tab)
         self._release_prior(tab)
         self._discard_opening(tab)
@@ -3284,6 +3381,7 @@ class Browser:
             self.new_tab()
         elif active in self.tabs:
             self.notebook.set_current_page(self.tabs.index(active))
+        self._tabs_changed()
         self._persist()
         self._sync()
 
@@ -3313,6 +3411,7 @@ class Browser:
         else:
             tab.home = False
             self._error(tab, '已重开保存地址。未重放未知请求或表单；请在地址栏按回车明确打开地址。', retry=False)
+        self._tabs_changed()
         self._persist()
         self._sync()
 
@@ -3524,7 +3623,9 @@ class Browser:
             if key == 'Escape':
                 self._close_picker()
                 return True
-            if action:
+            keep_finder = self._tab_picker() and action and (action.startswith('tab-') or
+                action in ('new', 'reopen', 'close', 'next-tab', 'previous-tab', 'last-tab'))
+            if action and not keep_finder:
                 self._close_picker()
         if action == 'connection':
             self._show_connection()

@@ -294,12 +294,15 @@ class IpcBoundsTests(unittest.TestCase):
         self.assertEqual(self.monitor.handler.event.call_count, 64)
         self.assertIsNone(self.monitor.channel)
 
-    def test_source_keeps_startup_shortcuts_and_poweroff_path(self):
+    def test_startup_requires_a_choice_and_keeps_shortcuts_and_poweroff(self):
         code = SOURCE.read_text()
-        self.assertIn('GLib.idle_add(start, "standard")', code)
+        self.assertNotIn('GLib.idle_add(start, "standard")', code)
         self.assertIn('["/usr/bin/systemctl", "poweroff", "--no-ask-password"]', code)
         config = SOURCE.with_name('sway.conf').read_text()
         self.assertIn('bindsym Ctrl+Mod1+0 workspace number 4', config)
+        for key, mode in (('s', 'standard'), ('t', 'tor'), ('n', 'nym')):
+            self.assertIn(f'bindsym Ctrl+Mod1+{key} exec /usr/bin/python3 -I -B '
+                          f'/usr/lib/ynx-browser/guest/desktop/seat.py {mode}', config)
         self.assertNotIn('SWAYSOCK', config)
 
 

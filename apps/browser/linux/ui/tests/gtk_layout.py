@@ -147,6 +147,12 @@ def check(folder):
             return chosen.tab
         assert press(Gdk.KEY_Down) is extra
         assert press(Gdk.KEY_Up) is first
+        selected = rows.get_selected_row()
+        ui._select_tab(first)
+        wait(lambda: selected.here.get_visible())
+        ui._select_tab(extra)
+        wait(lambda: not selected.here.get_visible())
+        assert rows.get_selected_row() is selected and field.is_focus() and field.get_text() == '标签'
         field.emit('activate')
         assert ui._picker is None and ui.current() is first and ui.engine.get_label() == 'Google'
         ui.close_tab(extra)
@@ -165,6 +171,29 @@ def check(folder):
             paint()
             assert len(ui.tabs) == 2 and ui.address.get_allocated_width() >= 115
             assert all(t.view is None for t in ui.tabs) and ui.context is None
+            # Keyboard selection and scroll stay put when another tab becomes
+            # current, even in a small offline window with a long strip.
+            for _ in range(10):
+                ui.new_tab()
+            ui.tab_selector.clicked()
+            wait(lambda: ui._picker is not None and ui._picker.get_mapped())
+            field = next(item for item in children(ui._picker) if isinstance(item, Gtk.SearchEntry))
+            rows = next(item for item in children(ui._picker) if isinstance(item, Gtk.ListBox))
+            scroll = next(item for item in children(ui._picker) if isinstance(item, Gtk.ScrolledWindow))
+            adjustment = scroll.get_vadjustment()
+            wait(lambda: adjustment.get_upper() > adjustment.get_page_size() > 0)
+            for _ in range(10):
+                press(Gdk.KEY_Down)
+            paint()
+            selected, value = rows.get_selected_row(), adjustment.get_value()
+            assert selected.tab is ui.tabs[10] and value > 0
+            ui._select_tab(first)
+            wait(lambda: rows.get_children()[0].here.get_visible())
+            paint()
+            assert rows.get_selected_row() is selected and field.is_focus()
+            assert abs(adjustment.get_value() - value) < 1
+            assert all(t.view is None for t in ui.tabs) and ui.context is None
+            ui._close_picker()
             if failures:
                 raise failures[0]
             print('Offline GTK controls only. WebKit sandbox, engine and networking NOT TESTED.')
@@ -178,9 +207,22 @@ def check(folder):
         assert first.home_field.get_text() == '中文 + & / ?' and ui.search.default() == 'bing'
         ui._temporary('local', first.home_field)
         first.home_field.set_text('sqlite3')
+        ui.tab_selector.clicked()
+        wait(lambda: ui._picker is not None and ui._picker.get_mapped())
+        field = next(item for item in children(ui._picker) if isinstance(item, Gtk.SearchEntry))
+        rows = next(item for item in children(ui._picker) if isinstance(item, Gtk.ListBox))
+        before = rows.get_children()[0]
+        field.set_text('本机文档')
+        field.set_position(2)
+        assert rows.get_selected_row() is None
+        # The actual bundled WebKit result commits while this picker is open.
         first.home_field.emit('activate')
         wait(lambda: first.internal and not first.view.is_loading()
              and first.view.get_title() == 'YNX Search · 本机文档', 60)
+        wait(lambda: rows.get_selected_row() is before and before.site.get_mapped())
+        assert before.caption.get_text() == 'YNX Search' and before.site.get_text() == '本机文档'
+        assert field.is_focus() and field.get_text() == '本机文档' and field.get_position() == 2
+        ui._close_picker()
         assert not ui.star_button.get_sensitive()
         assert first.temporary_engine is None and ui.search.default() == 'bing'
         assert 'library/sqlite3.html' in ui.search.resolve('sqlite3', 'local')[1]
@@ -197,9 +239,12 @@ def check(folder):
         ui.tab_selector.clicked()
         wait(lambda: ui._picker is not None and ui._picker.get_mapped())
         capture(folder / 'tab-picker.png')
-        ui._close_picker()
+        rows = next(item for item in children(ui._picker) if isinstance(item, Gtk.ListBox))
+        selected = rows.get_selected_row()
         ui.close_tab(second)
-        assert ui.current() is first
+        wait(lambda: rows.get_children() == [selected] and selected.here.get_visible())
+        assert ui.current() is first and selected.tab is first and rows.get_selected_row() is selected
+        ui._close_picker()
         if failures:
             raise failures[0]
         print(json.dumps({'indexQuery': 'sqlite3', 'sizes': [1180, 810],
@@ -221,6 +266,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix='ynx-layout-') as temp:
         os.environ.update(HOME=temp, XDG_DATA_HOME=temp + '/data', XDG_CONFIG_HOME=temp + '/config',
                           XDG_CACHE_HOME=temp + '/cache', GTK_THEME='Adwaita')
+        from ui.tests.gtk_seat import check_selector
+        check_selector(output)
         check(output)
 
 
