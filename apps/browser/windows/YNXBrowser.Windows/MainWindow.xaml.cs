@@ -44,6 +44,8 @@ public partial class MainWindow : Window
         public string? Draft;
         public string Status = "就绪";
         public SearchChoice? PrivateSearch;
+        // Runtime only. Neither a saved preference nor part of the recovery record.
+        public SearchChoice? OnceSearch;
     }
 
     readonly List<RuntimeTab> all = [];
@@ -105,7 +107,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 13 · WebView2";
+        Title = "YNX Browser · Windows QA 14 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -195,6 +197,162 @@ public partial class MainWindow : Window
         Choose(new("Custom", template));
     }
 
+    const string UnknownSearch = "Unknown search setting. Choose a provider before searching.";
+    sealed record OnceMenu(RuntimeTab Owner, long Generation, bool Home);
+    OnceMenu? onceMenu;
+    bool homeEditor;
+
+    void RememberSearchField(object sender, RoutedEventArgs e) => homeEditor = ReferenceEquals(sender, HomeInput);
+
+    void RenderOnceSearch()
+    {
+        if (onceMenu != null) return;
+        var choice = active?.OnceSearch;
+        OnceHint.Text = choice == null ? "" :
+            "本次 · " + (choice.Engine == "Custom" ? "自定义" : choice.Engine) + "    默认设置不变";
+        OnceBar.Visibility = choice == null ? Visibility.Collapsed : Visibility.Visible;
+        if (active != null && Selection == null && (Security.Text == UnknownSearch || Security.Text == active.Status))
+            Security.Text = choice == null ? UnknownSearch : active.Status;
+    }
+
+    void CloseOnceMenu()
+    {
+        onceMenu = null;
+        OnceOptions.Children.Clear();
+        OnceCustom.Visibility = OnceOptions.Visibility = Visibility.Collapsed;
+        OnceTemplate.Clear();
+    }
+
+    void DropOnceSearch(RuntimeTab tab)
+    {
+        if (tab.OnceSearch == null && onceMenu?.Owner != tab) return;
+        tab.OnceSearch = null;
+        if (onceMenu?.Owner == tab) CloseOnceMenu();
+        if (active == tab) RenderOnceSearch();
+    }
+
+    bool CurrentMenu(OnceMenu menu) =>
+        ReferenceEquals(onceMenu, menu) && menu.Owner == active && all.Contains(menu.Owner) &&
+        menu.Generation == lifecycleGeneration && !closedWindow && !clearing &&
+        (openingPrivate == 0 || menu.Owner.State.Private);
+
+    void OpenOnceSearch(object sender, RoutedEventArgs e)
+    {
+        if (closedWindow || clearing || FinderIsOpen) return;
+        ClaimEarlyInput(forSearch: true);
+        if (active == null || !all.Contains(active) || openingPrivate > 0 && !active.State.Private)
+        {
+            Security.Text = "请等待当前标签页就绪，再按 Ctrl+K。";
+            return;
+        }
+        if (CustomPanel.Visibility == Visibility.Visible)
+        {
+            TemplateInput.Focus();
+            Security.Text = "请先保存或取消正在编辑的默认搜索模板。";
+            return;
+        }
+        if (onceMenu is { } current && CurrentMenu(current) && OnceCustom.Visibility == Visibility.Visible)
+        {
+            OnceTemplate.Focus(); // Ctrl+K must not erase an unsaved template.
+            return;
+        }
+        // Opening the chooser never resumes a stored address or submits a draft.
+        var tab = active;
+        CancelWaiting(tab, keepOnce: true);
+        focusGeneration++;
+        CloseOnceMenu();
+        var menu = onceMenu = new OnceMenu(tab, lifecycleGeneration,
+            homeEditor && Welcome.Visibility == Visibility.Visible);
+        OnceHint.Text = "仅这一次搜索";
+        OnceBar.Visibility = OnceOptions.Visibility = Visibility.Visible;
+        System.Windows.Controls.Button? focus = null;
+        foreach (string name in SearchChoice.Engines)
+        {
+            var label = name == "Custom" ? "自定义…" : name;
+            var button = new System.Windows.Controls.Button { Content = label, Tag = name };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(button, "SearchOnce" + name);
+            System.Windows.Automation.AutomationProperties.SetName(button, "仅这一次 · " + label);
+            button.Click += (_, _) => PickOnceSearch(menu, name);
+            OnceOptions.Children.Add(button);
+            if (focus == null || name == (tab.OnceSearch ?? Selection)?.Engine) focus = button;
+        }
+        if (focus != null && !focus.Focus()) _ = FocusOnceAfterLayout(menu, focus);
+    }
+
+    async Task FocusOnceAfterLayout(OnceMenu menu, System.Windows.Controls.Button button)
+    {
+        var prior = Keyboard.FocusedElement;
+        await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Input);
+        if (CurrentMenu(menu) && OnceOptions.Visibility == Visibility.Visible && IsActive &&
+            !FinderIsOpen && ReferenceEquals(prior, Keyboard.FocusedElement)) button.Focus();
+    }
+
+    void PickOnceSearch(OnceMenu menu, string name)
+    {
+        if (!CurrentMenu(menu) || OnceOptions.Visibility != Visibility.Visible ||
+            !SearchChoice.Engines.Contains(name)) return;
+        if (name == "Custom")
+        {
+            OnceOptions.Visibility = Visibility.Collapsed;
+            OnceHint.Text = "本次模板 · HTTPS 和 {query}";
+            OnceCustom.Visibility = Visibility.Visible;
+            OnceTemplate.Text = menu.Owner.OnceSearch?.Engine == "Custom"
+                ? menu.Owner.OnceSearch.Template : Selection?.Template ?? "";
+            OnceTemplate.Focus();
+            OnceTemplate.SelectAll();
+            return;
+        }
+        ArmOnceSearch(menu, new SearchChoice(name, ""));
+    }
+
+    void ApplyOnceTemplate(object sender, RoutedEventArgs e)
+    {
+        if (onceMenu is not { } menu || !CurrentMenu(menu) || OnceCustom.Visibility != Visibility.Visible) return;
+        var value = OnceTemplate.Text.Trim();
+        if (!SearchChoice.ValidTemplate(value))
+        {
+            OnceHint.Text = "模板无效 · 需 HTTPS 和一个 {query}";
+            OnceTemplate.Focus();
+            return;
+        }
+        ArmOnceSearch(menu, new SearchChoice("Custom", value));
+    }
+
+    void OnceTemplateKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        if (!e.IsRepeat) ApplyOnceTemplate(sender, new());
+    }
+
+    void ReturnSearchFocus(RuntimeTab tab, bool home)
+    {
+        if (closedWindow || clearing || active != tab) return;
+        if (home && Welcome.Visibility == Visibility.Visible) HomeInput.Focus();
+        else
+        {
+            Address.Focus();
+            if (tab.Draft == null) Address.SelectAll();
+        }
+    }
+
+    void ArmOnceSearch(OnceMenu menu, SearchChoice choice)
+    {
+        if (!CurrentMenu(menu) || !SearchChoice.ValidTemplate(choice.Endpoint)) return;
+        menu.Owner.OnceSearch = choice;
+        CloseOnceMenu();
+        RenderOnceSearch();
+        ReturnSearchFocus(menu.Owner, menu.Home);
+    }
+
+    void CancelOnceSearch(object sender, RoutedEventArgs e)
+    {
+        if (active is not { } tab || closedWindow || clearing || onceMenu == null && tab.OnceSearch == null) return;
+        bool home = onceMenu?.Home ?? homeEditor;
+        CancelWaiting(tab);
+        ReturnSearchFocus(tab, home);
+    }
+
     async Task<CoreWebView2Environment> GetStandardEnvironment()
     {
         // Coalesce simultaneous tab opens without retaining a failed environment.
@@ -232,13 +390,13 @@ public partial class MainWindow : Window
         return tab;
     }
 
-    void ClaimEarlyInput()
+    void ClaimEarlyInput(bool forSearch = false)
     {
         // Restore starts only after the persisted search selection has been
         // resolved. Never route input through an assumed default provider.
         if (active == null && all.Count == 0 && openingPrivate == 0 && firstPrivateDraft == null &&
             restoring && !recoverySnapshotReady &&
-            !clearing && !closedWindow && Address.Text.Length != 0)
+            !clearing && !closedWindow && (forSearch || Address.Text.Length != 0))
             StartStandardTab();
     }
 
@@ -315,9 +473,10 @@ public partial class MainWindow : Window
         return view;
     }
 
-    void CancelWaiting(RuntimeTab? tab, bool cancelRestore = true)
+    void CancelWaiting(RuntimeTab? tab, bool cancelRestore = true, bool keepOnce = false)
     {
         if (tab == null) return;
+        if (!keepOnce) DropOnceSearch(tab);
         if (cancelRestore && tab.ResumeOnSelection)
         {
             tab.ResumeOnSelection = false;
@@ -366,7 +525,9 @@ public partial class MainWindow : Window
             tab.WaitingTarget = null;
             tab.Engine = EngineState.Failed;
             tab.ResumeOnSelection = false;
-            Retire(tab);
+            // This tab remains active. A failed controller has received no
+            // request. Keep the explicit provider, never the pending target.
+            Retire(tab, preserveSearch: active == tab);
             SetStatus(tab, "WebView2 could not start. Check the runtime and press Enter to retry.");
             return;
         }
@@ -489,6 +650,9 @@ public partial class MainWindow : Window
             runtime.PendingNavigationGenerations[navigation] = lifecycleGeneration;
             if (!e.IsRedirected || runtime.NavigationId != navigation)
             {
+                if ((runtime.OnceSearch != null || onceMenu?.Owner == runtime) &&
+                    !e.IsRedirected && !runtime.ExplicitNavigationRequested && e.IsUserInitiated)
+                    DropOnceSearch(runtime);
                 CancelPopups(runtime);
                 runtime.NavigationId = navigation;
                 runtime.NavigationGeneration = lifecycleGeneration;
@@ -545,6 +709,7 @@ public partial class MainWindow : Window
         {
             runtime.RendererStopped = true;
             if (closedWindow || !all.Contains(runtime)) return;
+            CancelWaiting(runtime);
             runtime.NavigationId = null;
             CancelPopups(runtime);
             SetStatus(runtime, "网页组件已停止，请核对网址后重新打开或刷新。");
@@ -707,8 +872,9 @@ public partial class MainWindow : Window
         }
     }
 
-    void Retire(RuntimeTab tab)
+    void Retire(RuntimeTab tab, bool preserveSearch = false)
     {
+        if (!preserveSearch) DropOnceSearch(tab);
         if (tab.CreatedView is not { } view) return;
         tab.CreatedView = null;
         ViewHost.Children.Remove(view);
@@ -820,9 +986,14 @@ public partial class MainWindow : Window
             item = SelectFromPicker(item);
             focusGeneration++;
             CancelCustom(this, new());
-            CancelWaiting(active, cancelRestore: false);
+            // An unsubmitted choice belongs to its own tab. A queued request
+            // is cancelled when leaving and cannot be replayed on selection.
+            if (onceMenu != null) CloseOnceMenu();
+            homeEditor = false;
+            CancelWaiting(active, cancelRestore: false, keepOnce: active?.WaitingTarget == null);
             if (active?.Engine == EngineState.Available) active.View.Visibility = Visibility.Collapsed;
             active = item;
+            RenderOnceSearch();
         }
         bool start = item.Engine == EngineState.Deferred && !closedWindow && !clearing;
         if (start)
@@ -878,7 +1049,8 @@ public partial class MainWindow : Window
         if (Identity.Text != identity) Identity.Text = identity;
         string mode = item.State.Private ? "无痕 · 普通网络" : "普通网络";
         if (ModeLabel.Text != mode) ModeLabel.Text = mode;
-        string status = Selection is null ? "Unknown search setting. Choose a provider before searching." : item.Status;
+        string status = Selection is null && item.OnceSearch is null
+            ? UnknownSearch : item.Status;
         if (Security.Text != status) Security.Text = status;
         string text = item.Draft ?? item.Saved?.Url ?? (blank ? "" : item.State.Url);
         if (Address.Text != text)
@@ -915,7 +1087,7 @@ public partial class MainWindow : Window
         }
         ClaimEarlyInput();
         if (active == null) return;
-        CancelWaiting(active);
+        CancelWaiting(active, keepOnce: true);
         focusGeneration++;
         string original = active.Saved?.Url ?? (active.State.Url == AddressPolicy.Blank ? "" : active.State.Url);
         active.Draft = Address.Text == original ? null : Address.Text;
@@ -1263,7 +1435,7 @@ public partial class MainWindow : Window
     async Task BlankTab(bool privacy)
     {
         DiscardPicker();
-        CancelWaiting(active, cancelRestore: privacy);
+        CancelWaiting(active, cancelRestore: privacy, keepOnce: active?.WaitingTarget == null);
         try { await Open(AddressPolicy.Blank, privacy); }
         catch
         {
@@ -1497,23 +1669,24 @@ public partial class MainWindow : Window
         }
         // A new local tab preserves the existing document, history and forms.
         await BlankTab(active?.State.Private == true);
-        if (!closedWindow && !clearing && active?.State.Url == AddressPolicy.Blank) HomeInput.Focus();
+        if (!closedWindow && !clearing && active?.State.Url == AddressPolicy.Blank &&
+            !FinderIsOpen && onceMenu == null && active.OnceSearch == null) HomeInput.Focus();
     }
 
     const string VmGuideTitle = "Tor / Nym 独立虚拟机说明";
-    const string VmX64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa10-win-x64.zip";
-    const string VmArm64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa10-win-arm64.zip";
+    const string VmX64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa11-win-x64.zip";
+    const string VmArm64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa11-win-arm64.zip";
     const string VmX64First = "本机 Windows x64，请选择\n" + VmX64Archive
         + "\n以下仅供 ARM64 系统使用，不能混用\n" + VmArm64Archive;
     const string VmArm64First = "本机 Windows ARM64，请选择\n" + VmArm64Archive
         + "\n以下仅供 x64 系统使用，不能混用\n" + VmX64Archive;
-    const string VmUnsupported = "当前 Windows 系统架构不受 VM-QA10 支持。请停止操作，不要改用其他架构的包或绕过系统限制。";
+    const string VmUnsupported = "当前 Windows 系统架构不受 VM-QA11 支持。请停止操作，不要改用其他架构的包或绕过系统限制。";
     const string VmReadOnly = "\n\n只读说明。本窗口不会启动虚拟机，也不会传送网址、搜索词或个人资料。";
-    const string VmGuide = "\n请按发行方另行提供的 SHA-256 核对同次交付的 VM-QA10 完整包和原始镜像。"
+    const string VmGuide = "\n请按发行方另行提供的 SHA-256 核对同次交付的 VM-QA11 完整包和原始镜像。"
         + "\nPACKAGE.json 是文件清单，不能单独证明发布者身份。不要运行其他目录的同名程序。\n\n"
-        + "完整解压 ZIP 后，在该目录双击 YNXBrowser.VM.exe · 0.4.3-windows-vm-qa10\n"
-        + "新系统明确选择 81.27.1.1，首次导入原包\nYNX-Browser-Linux-Offline-81.27.1.1.tar\n"
-        + "已有 81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1 可按启动器清单明确选择复用，不必重导入或自动升级。\n"
+        + "完整解压 ZIP 后，在该目录双击 YNXBrowser.VM.exe · 0.4.3-windows-vm-qa11\n"
+        + "新系统明确选择 81.28.1.1，首次导入原包\nYNX-Browser-Linux-Offline-81.28.1.1.tar\n"
+        + "已有 81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1 可按启动器清单明确选择复用，不必重导入或自动升级。\n"
         + "需另备并核验 QEMU。TCG 软件模拟较慢，明确同意后再启动。\n\n"
         + "在来宾按 Ctrl+Alt+2 选择 Tor、Ctrl+Alt+3 选择 Nym，等待来宾实际验证。原生无痕仍使用普通网络。\n"
         + "结束时在来宾按 Ctrl+Alt+0 正常关机。缺少同版包或遇到系统拒绝时停止并联系发行方，不替换或绕过。";
@@ -1535,13 +1708,13 @@ public partial class MainWindow : Window
     {
         if (active == null)
         {
-            MessageBox.Show("尚未有已验证的活动标签页。\n\n此 Windows 版本不提供 Tor 或 Nym，也不会将未就绪的无痕模式当作普通连接使用。\n\n独立 VM-QA10 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");
+            MessageBox.Show("尚未有已验证的活动标签页。\n\n此 Windows 版本不提供 Tor 或 Nym，也不会将未就绪的无痕模式当作普通连接使用。\n\n独立 VM-QA11 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");
             return;
         }
         string explanation = active.State.Private
             ? "当前为无痕标签页。网站数据使用独立的临时本机资料，不写入普通历史、会话或书签。下载文件仍会保留。"
             : "当前为普通网络浏览。普通历史、书签和恢复记录保存在此 Windows QA 资料目录。";
-        MessageBox.Show(explanation + "\n\n此 Windows 原生版本未提供 Tor 或 Nym；无痕不隐藏 IP，也不等于代理线路。\n\nTor / Nym 请使用同次交付的独立 VM-QA10。浏览器菜单 → Tor / Nym 独立虚拟机说明（Ctrl+Shift+P）可查看文件名和步骤。", "当前浏览模式");
+        MessageBox.Show(explanation + "\n\n此 Windows 原生版本未提供 Tor 或 Nym；无痕不隐藏 IP，也不等于代理线路。\n\nTor / Nym 请使用同次交付的独立 VM-QA11。浏览器菜单 → Tor / Nym 独立虚拟机说明（Ctrl+Shift+P）可查看文件名和步骤。", "当前浏览模式");
     }
 
     void HomeEdited(object s, System.Windows.Controls.TextChangedEventArgs e)
@@ -1565,7 +1738,7 @@ public partial class MainWindow : Window
     {
         if (e.Key != Key.Enter) return;
         e.Handled = true;
-        await SubmitHome();
+        if (!e.IsRepeat) await SubmitHome();
     }
 
     void ShowMenu(object s, RoutedEventArgs e) => BrowserMenu.IsSubmenuOpen = true;
@@ -1580,7 +1753,7 @@ public partial class MainWindow : Window
     {
         if (e.Key != Key.Enter) return;
         e.Handled = true;
-        await SubmitAddress();
+        if (!e.IsRepeat) await SubmitAddress();
     }
 
     async void Go(object s, RoutedEventArgs e) => await SubmitAddress();
@@ -1593,9 +1766,15 @@ public partial class MainWindow : Window
             Security.Text = "正在验证本机无痕模式；请确认标签，就绪后再按 Enter。";
             return Task.CompletedTask;
         }
+        if (onceMenu != null)
+        {
+            OnceHint.Text = OnceCustom.Visibility == Visibility.Visible
+                ? "请先应用模板，或按 Esc 取消" : "请选择引擎，或按 Esc 取消";
+            return Task.CompletedTask;
+        }
         ClaimEarlyInput();
-        CancelWaiting(active);
-        if (!AddressPolicy.TryResolve(Address.Text, Selection, out var target, out var problem))
+        CancelWaiting(active, keepOnce: true);
+        if (!AddressPolicy.TryResolve(Address.Text, active?.OnceSearch ?? Selection, out var target, out var problem))
         {
             Security.Text = problem;
             return Task.CompletedTask;
@@ -1624,6 +1803,9 @@ public partial class MainWindow : Window
     void NavigateSubmitted(RuntimeTab tab, string target)
     {
         if (tab.Engine != EngineState.Available || tab != active || clearing || closedWindow) return;
+        // Consume before WebView2 callbacks, including a failed dispatch.
+        // Direct addresses use AddressPolicy's URL branch and never become queries.
+        DropOnceSearch(tab);
         tab.Draft = null;
         ExplicitNavigation(tab, () => tab.View.CoreWebView2.Navigate(target));
     }
@@ -1899,6 +2081,20 @@ public partial class MainWindow : Window
     void OnKeyDown(object s, KeyEventArgs e)
     {
         if (closedWindow || clearing) return;
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.K)
+        {
+            e.Handled = true;
+            if (!e.IsRepeat) OpenOnceSearch(s, new());
+            return;
+        }
+        if (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.Escape &&
+            (onceMenu != null || active?.OnceSearch != null) && !Engine.IsDropDownOpen &&
+            !Tabs.IsDropDownOpen && !BrowserMenu.IsSubmenuOpen)
+        {
+            e.Handled = true;
+            CancelOnceSearch(s, new());
+            return;
+        }
         if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.A)
         {
             FindTabs(s, new());

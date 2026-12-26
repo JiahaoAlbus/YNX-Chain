@@ -159,6 +159,23 @@ public partial class MainWindow {
  public void TestModeInformation()=>throw new System.NotSupportedException("QA7 mode information unavailable");
 }
 """
+ui_accessors += """
+public partial class MainWindow {
+ public string? TestOnceEngine => active?.OnceSearch?.Engine;
+ public void TestOnceOpen() => OpenOnceSearch(this,new());
+ public void TestOnceCancel() => CancelOnceSearch(this,new());
+ public void TestOnceHomeFocus(){HomeInput.Focus();RememberSearchField(HomeInput,new());}
+ public void TestOnceTemplate(string value){OnceTemplate.Text=value;ApplyOnceTemplate(this,new());}
+}
+""" if 'void OpenOnceSearch(' in source else """
+public partial class MainWindow {
+ public string? TestOnceEngine => null;
+ public void TestOnceOpen()=>throw new System.NotSupportedException();
+ public void TestOnceCancel()=>throw new System.NotSupportedException();
+ public void TestOnceHomeFocus()=>throw new System.NotSupportedException();
+ public void TestOnceTemplate(string value)=>throw new System.NotSupportedException();
+}
+"""
 (project / 'UiAccessors.cs').write_text(ui_accessors)
 has_vm_guide = 'void ShowVmGuide(object sender, RoutedEventArgs e)' in source
 vm_accessors = """namespace YNXBrowser.Windows;
@@ -291,7 +308,21 @@ if xaml_path.is_file():
     strip = next(node for node in root.iter() if node.get(xname) == 'TabStrip')
     template = tabs.find('p:ComboBox.Template', ns)
     inline_close = strip.find(".//p:Button[@Click='CloseTabAt']", ns)
+    ids = {node.get('AutomationProperties.AutomationId'): node for node in root.iter()
+           if node.get('AutomationProperties.AutomationId')}
     checks = {
+        'single_once_search_button': len([n for n in root.iter() if n.get('Click') == 'OpenOnceSearch']) == 1 and
+            'SearchOnce' in ids and ids['SearchOnce'].get('AutomationProperties.AcceleratorKey') == 'Ctrl+K' and
+            ids['SearchOnce'].get('AutomationProperties.Name') == '仅这一次搜索' and
+            ids['SearchOnce'].get('Focusable') != 'False',
+        'once_search_explicit_cancel_and_template': all(k in ids for k in
+            ('CancelSearchOnce', 'ApplySearchOnceCustom', 'SearchOnceTemplate', 'SearchOnceStatus')) and
+            ids['CancelSearchOnce'].get('Click') == 'CancelOnceSearch' and
+            ids['ApplySearchOnceCustom'].get('Click') == 'ApplyOnceTemplate' and
+            ids['SearchOnceTemplate'].get('KeyDown') == 'OnceTemplateKey',
+        'default_and_both_editors_remain': all(k in ids for k in ('Engine', 'Address', 'HomeSearch')) and
+            ids['Engine'].get('SelectionChanged') == 'EngineChanged' and
+            all(ids[k].get('GotFocus') == 'RememberSearchField' for k in ('Address','HomeSearch')),
         'count_only_collapsed_picker': template is not None and
             template.find('.//p:ContentPresenter', ns) is None and
             template.find(".//p:TextBlock[@AutomationProperties.AutomationId='TabCount']", ns) is not None,

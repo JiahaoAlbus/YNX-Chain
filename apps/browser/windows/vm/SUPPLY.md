@@ -1,4 +1,4 @@
-# Windows VM QA10 的本机供件与断网检查
+# Windows VM QA11 的本机供件与断网检查
 
 ## 来源和适用范围
 
@@ -25,7 +25,7 @@ MSYS2 核对 11.2.0-1 的两份搬运包摘要。主包提供模拟器与固件�
 
 ## 三套原始 tar 的成品验收
 
-使用已审核的原始 tar 即可，无需另装 Linux 或手工解包。离线安装和启动参见 [Windows 首次使用](README.md)。下表保留原三份本地 QA 材料。81.21.1.1、81.23.1.1、81.24.1.1、81.25.1.1 和本版 81.27.1.1 的记录见下节。已有旧包的安装不会自动切换。
+使用已审核的原始 tar 即可，无需另装 Linux 或手工解包。离线安装和启动参见 [Windows 首次使用](README.md)。下表保留原三份本地 QA 材料。81.21.1.1、81.23.1.1、81.24.1.1、81.25.1.1 和本版 81.28.1.1 的记录见下节。已有旧包的安装不会自动切换。
 
 | 核对内容 | 81.19.1.1 | 81.19.1.3 | 81.20.1.1 |
 | --- | --- | --- | --- |
@@ -39,14 +39,14 @@ MSYS2 核对 11.2.0-1 的两份搬运包摘要。主包提供模拟器与固件�
 在原发行方本地工作目录可使用下列可选检查。它对同一份原始 tar 顺序只读一次，同时核对整包、两份磁盘和两个 JSON 文件，输出摘要，不复制镜像。仅用于可信原件。Windows 安装入口会自行复核，无需用户执行这一步。
 
 ```powershell
-python -I -B tests/check_offline.py --guest 81.27.1.1 'D:\YNX\YNX-Browser-Linux-Offline-81.27.1.1.tar'
+python -I -B tests/check_offline.py --guest 81.28.1.1 'D:\YNX\YNX-Browser-Linux-Offline-81.28.1.1.tar'
 ```
 
 在没有 Python 的普通用户电脑上，可直接从已批准并解开的启动器运行一次断网验收。下方目录要求全新，导入只发生在本次检查目录。保留源文件和原资料盘。启动器确认存在唯一配套 EDK2 时可省略固件路径，其他情况使用下文完整参数。
 
 ```powershell
-$bundle = 'D:\YNX\YNX-Browser-Linux-Offline-81.27.1.1.tar'
-.\YNXBrowser.VM.exe desktop --bundle $bundle --expect-release 81.27.1.1 --qemu-dir 'C:\Program Files\qemu' --allow-tcg --output 'D:\QA\desktop-8125'
+$bundle = 'D:\YNX\YNX-Browser-Linux-Offline-81.28.1.1.tar'
+.\YNXBrowser.VM.exe desktop --bundle $bundle --expect-release 81.28.1.1 --qemu-dir 'C:\Program Files\qemu' --allow-tcg --output 'D:\QA\desktop-8125'
 if ($LASTEXITCODE -ne 0) { throw '来宾桌面未验收，请保留检查目录' }
 ```
 
@@ -105,9 +105,27 @@ QA7 的审核行与清单摘要原样保留；它不是 QA8 的当前清单摘�
 python -I -B tests/check_catalog.py
 ```
 
-默认检查真实六行清单、旧五行不变、版本选择和篡改拒绝。`--source-only` 不等于核验磁盘正文或 Windows 运行。发行时沿用 `tests/check_prepare.py`、C# Checks、两架构 `prepare.py package` 和 `tests/installed.py --dialogs`。原生成脚本会发布 QA8 文件名，实际工作流版本名由构建负责人同步。
+默认检查当前九行清单及每版的固定记录、版本选择和篡改拒绝。`--source-only` 不等于核验磁盘正文或 Windows 运行。发行时沿用 `tests/check_prepare.py`、C# Checks、两架构 `prepare.py package` 和 `tests/installed.py --dialogs`。原生成脚本会发布 QA8 文件名，实际工作流版本名由构建负责人同步。
 
 六个 radio 选择项来自同一排序，无默认新版本。新系统只安装到 `media-81.24.1.1`，不覆盖旧介质。启动仍先持有同根 `Session.lock` 再打开 `Profiles-v1.qcow2`；任何版本的 `Active.json` 未解决时，切换版本也不能绕过。跨版本关闭／校验失败回归随原 C# Checks 执行。本次只做离线源码检查；没有将启动器编译、旧来宾或其他平台验收当作同版 Tor／Nym 浏览成功。
+
+## QA11 与 Linux 81.28.1.1
+
+请使用独立交付的原始镜像包。首次进入时请明确选择模式。81.27 和 81.28 均显示模式选择页。升级沿用原用户资料，导入新系统盘之前须先正常关机。Windows 主机实际引导和网络验收需另行完成。
+
+| 文件或字段 | 值 |
+| --- | --- |
+| archive | `YNX-Browser-Linux-Offline-81.28.1.1.tar` |
+| bytes | `795310080` |
+| imageBytes | `790495232` |
+| archiveSHA256 | `f91f9f374313ef8e71654f0f54409fe3dd2c224960a189ec4eff04fedd828d8b` |
+| offlineManifestSHA256 | `83dd62831143b0d95b00d19787570b982ee924543e09dfb38e665ad05d83b88d` |
+| applicationDebSHA256 | `d1d50644c6073aeef3d13e9c96ef2971df6578517cb154f49a7c8172aaece572` |
+| toolReleaseSHA256 | `9a22993d844df74daf37fa4ccacdc030c70b26bd27e6e234596c0ec7e0930e48` |
+| sourceBuildRecordSHA256 | `a9c0db2f347f7bf6ef630314afe954c6072b37cedc9fa5874e05fc807a2bdccb` |
+| imageSHA256 | `797bc4c3b2a4d7a7c7f8e2af7b774ec09199b9faa18d7a63cbde6c3f511dc003` |
+| templateSHA256 | `8fef20aeef87467e67b710fcbc3476300db4dbca6a7f742962e46b78497b1c9b` |
+| QA11 supply.json | `07f4d20f8e76f84f1764df9ac2d52d496317849c2ccd98307970b4ff95384a07` |
 
 ## QA10 与 Linux 81.27.1.1
 

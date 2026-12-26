@@ -5,7 +5,7 @@ static partial class Checks
 {
     sealed class SetupDialogs : ISetupDialogs
     {
-        internal string? Release = "81.27.1.1", Archive = @"D:\资料, 原包\81.27.1.1.tar", Qemu = @"C:\Program Files\QEMU, 本机";
+        internal string? Release = "81.28.1.1", Archive = @"D:\资料, 原包\81.28.1.1.tar", Qemu = @"C:\Program Files\QEMU, 本机";
         internal string Code = @"D:\审核的固件\AAVMF_CODE.fd", Variables = @"D:\审核的固件\AAVMF_VARS.fd";
         internal HostRuntime? ConsentedRuntime;
         internal bool ImportAccepted = true, StartAccepted = true;
@@ -31,7 +31,7 @@ static partial class Checks
                Marshal.OffsetOf<NativeTaskConfig>(nameof(NativeTaskConfig.Callback)).ToInt32() == 140 &&
                Marshal.OffsetOf<NativeTaskButton>(nameof(NativeTaskButton.Text)).ToInt32() == 4,
                "official 64-bit TaskDialog packed ABI, no native call");
-        var latest = GuestRelease.Exact("81.27.1.1")!;
+        var latest = GuestRelease.Exact("81.28.1.1")!;
         var installed = new HashSet<string>();
         var ui = new SetupDialogs();
         int imports = 0;
@@ -78,7 +78,7 @@ static partial class Checks
         }
         foreach (string unknown in new[] {
             "", "81.19", "latest", "81.20.1.2", "81.21", "81.21.1.2", "../81.21.1.1",
-            "81.23", "81.23.1.2", "../81.23.1.1", "81.24", "81.24.1.2", "../81.24.1.1", "81.26.1.1", "81.27", "81.27.1.2", "81.25", "81.25.1.2", "../81.25.1.1"
+            "81.23", "81.23.1.2", "../81.23.1.1", "81.24", "81.24.1.2", "../81.24.1.1", "81.26.1.1", "81.28", "81.28.1.2", "../81.28.1.1", "81.27", "81.27.1.2", "81.25", "81.25.1.2", "../81.25.1.1"
         })
         {
             var bad = new SetupDialogs { Release = unknown };

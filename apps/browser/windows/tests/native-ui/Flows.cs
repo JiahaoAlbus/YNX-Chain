@@ -712,6 +712,51 @@ sealed partial class Probe
         }
     }
 
+    // An owned local tab only. Never submit this draft or invoke a renderer.
+    void VerifyOnceSearch(string draft)
+    {
+        string original = Selected("Engine");
+        var address = Field("Address");
+        var bounds = address.Current.BoundingRectangle;
+        var button = Field("SearchOnce");
+        Require(original == "Bing" && address.Current.IsKeyboardFocusable &&
+            button.Current.IsKeyboardFocusable && button.Current.AcceleratorKey == "Ctrl+K" &&
+            bounds.Width >= 180 && button.Current.BoundingRectangle.Right <= bounds.Left,
+            "TemporarySearchEntryUnavailable");
+        address.SetFocus();
+        Wait(() => address.Current.HasKeyboardFocus, "AddressFocusNotAcquired", 3000);
+        Click("SearchOnce");
+        bool cancelled = false;
+        try
+        {
+            Wait(() => Control("SearchOnceBing") is { Current.HasKeyboardFocus: true } &&
+                Control("SearchOnceGoogle") is { Current.IsOffscreen: false, Current.IsKeyboardFocusable: true },
+                "TemporarySearchChoiceUnavailable", 3500);
+            Click("SearchOnceGoogle");
+            Wait(() => Control("SearchOnceStatus") is { Current.IsOffscreen: false } hint &&
+                Name(hint).StartsWith("本次 · Google", StringComparison.Ordinal) && address.Current.HasKeyboardFocus,
+                "TemporarySearchSelectionNotReflected", 3500);
+            Require(Selected("Engine") == original && Address() == draft &&
+                Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == draft &&
+                Label("Identity") == "普通网络 · 新标签页" &&
+                address.Current.BoundingRectangle.Width >= bounds.Width - 1,
+                "TemporarySearchChangedDefaultDraftOrAddressWidth");
+            Click("CancelSearchOnce");
+            cancelled = true;
+            Wait(() => Control("CancelSearchOnce") is not { Current.IsOffscreen: false } &&
+                address.Current.HasKeyboardFocus && Address() == draft && Selected("Engine") == original &&
+                Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == draft,
+                "TemporarySearchCancelDidNotRestoreEditor", 3500);
+            Metric("ownedTemporarySearchSelectionAndCancellation", true);
+        }
+        finally
+        {
+            // A failed assertion must not leave a live override for the later Bing flow.
+            if (!cancelled && Control("CancelSearchOnce") is { Current.IsOffscreen: false, Current.IsEnabled: true })
+                Click("CancelSearchOnce");
+        }
+    }
+
     void VerifyTabStripControls()
     {
         var strip = Field("TabStrip");
@@ -742,6 +787,7 @@ sealed partial class Probe
         Wait(() => Address() == localDraft &&
             Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == localDraft,
             "LocalTabDraftNotAccepted", 4000);
+        VerifyOnceSearch(localDraft);
         FindOwnedLocalTab(selected, background, localDraft);
         // Exercise the real menu actions on owned local tabs without issuing a request.
         foreach (string command in new[] { "NextTab", "PreviousTab" })

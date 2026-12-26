@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using YNXBrowser.Windows;
 using Microsoft.Web.WebView2.Core;
+using System.Windows.Input;
 
 // Await continuations on one thread, like the owning WPF dispatcher. This is not WPF.
 sealed class SerialContext : SynchronizationContext
@@ -199,29 +200,29 @@ static class Checks
         });
         await Case("qa11-vm-guide-uses-the-system-architecture-and-rejects-unsupported-hosts", file =>
         {
-            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa10-win-x64.zip";
-            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa10-win-arm64.zip";
+            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa11-win-x64.zip";
+            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa11-win-arm64.zip";
             string x64 = MainWindow.TestVmGuideFor(Architecture.X64);
             string arm64 = MainWindow.TestVmGuideFor(Architecture.Arm64);
             Assert(x64.StartsWith("本机 Windows x64，请选择\n" + x64Zip + "\n以下仅供 ARM64 系统使用，不能混用\n" + arm64Zip + "\n", StringComparison.Ordinal)
                 && arm64.StartsWith("本机 Windows ARM64，请选择\n" + arm64Zip + "\n以下仅供 x64 系统使用，不能混用\n" + x64Zip + "\n", StringComparison.Ordinal),
                 "guide recommends an incompatible archive or omits the cross-architecture warning");
             foreach (string guide in new[] { x64, arm64 })
-                Assert(guide.Contains("YNX-Browser-Linux-Offline-81.27.1.1.tar") &&
-                    guide.Contains("已有 81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1") && guide.Contains("明确选择复用，不必重导入或自动升级") &&
+                Assert(guide.Contains("YNX-Browser-Linux-Offline-81.28.1.1.tar") &&
+                    guide.Contains("已有 81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1") && guide.Contains("明确选择复用，不必重导入或自动升级") &&
                     guide.Contains("另备并核验 QEMU") && guide.Contains("TCG 软件模拟较慢，明确同意后再启动") &&
                     guide.Contains("等待来宾实际验证") && guide.Contains("遇到系统拒绝时停止"), "guide omits a VM prerequisite");
             foreach (var architecture in new[] { Architecture.X86, Architecture.Arm, (Architecture)999 })
             {
                 string unavailable = MainWindow.TestVmGuideFor(architecture);
-                Assert(unavailable.Contains("不受 VM-QA10 支持") && unavailable.Contains("请停止操作") &&
+                Assert(unavailable.Contains("不受 VM-QA11 支持") && unavailable.Contains("请停止操作") &&
                     unavailable.Contains("不会启动虚拟机") && !unavailable.Contains(".zip") &&
                     !unavailable.Contains(".exe") && !unavailable.Contains(".tar"),
                     "unsupported host offers an executable or fallback");
             }
             return Task.CompletedTask;
         });
-        await Case("qa10-vm-guide-never-sends-the-active-query-or-launches-a-page", async file =>
+        await Case("qa11-vm-guide-never-sends-the-active-query-or-launches-a-page", async file =>
         {
             var w = new MainWindow(file);
             await w.TestRestore();
@@ -232,9 +233,9 @@ static class Checks
             w.TestVmGuide();
             string text = System.Windows.MessageBox.LastText;
             Assert(text == MainWindow.TestVmGuideFor(RuntimeInformation.OSArchitecture) &&
-                text.Contains("0.4.3-windows-vm-qa10-win-x64.zip") &&
-                text.Contains("0.4.3-windows-vm-qa10-win-arm64.zip") &&
-                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa10") &&
+                text.Contains("0.4.3-windows-vm-qa11-win-x64.zip") &&
+                text.Contains("0.4.3-windows-vm-qa11-win-arm64.zip") &&
+                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa11") &&
                 text.Contains("81.23.1.1") && text.Contains("81.21.1.1") && text.Contains("81.20.1.1") && text.Contains("不会启动虚拟机") &&
                 text.Contains("不能单独证明发布者身份") && !text.Contains(w.TestHomeText),
                 "guide misrepresents identity/launch authority or includes the active query");
@@ -243,7 +244,7 @@ static class Checks
                 "guide changed the current controller, query, navigation or ordinary recovery");
             w.TestClose();
         });
-        await Case("qa10-vm-guide-shortcut-keeps-private-context-local", async file =>
+        await Case("qa11-vm-guide-shortcut-keeps-private-context-local", async file =>
         {
             var w = new MainWindow(file);
             await w.TestOpen(AddressPolicy.Blank, true);
@@ -257,7 +258,7 @@ static class Checks
                 !System.Windows.MessageBox.LastText.Contains(w.TestHomeText), "guide exposed or changed private context");
             w.TestClose();
         });
-        await Case("qa10-vm-guide-is-inert-after-window-retirement", async file =>
+        await Case("qa11-vm-guide-is-inert-after-window-retirement", async file =>
         {
             var w = new MainWindow(file);
             await w.TestRestore();
@@ -1425,6 +1426,180 @@ static class Checks
             Assert(profile.Deleted && w.TestPrivateCount == 0 && w.TestSelected == 1, "wrong tab closed or private profile not retired");
             w.TestClose();
             Assert(!File.Exists(file), "closing empty tabs wrote a fake recovery entry");
+        });
+        await Case("once-search-keyboard-draft-unicode-and-default", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            w.TestChoose("Yandex");
+            string path = Path.Combine(Path.GetDirectoryName(file)!, "search-engine.json");
+            var saved = File.ReadAllBytes(path);
+            const string text = "中文 C++ & 100%";
+            w.TestOnceHomeFocus();
+            w.TestHomeDraft(text);
+            Assert(!w.TestTabKey(Key.K, ModifierKeys.Control | ModifierKeys.Shift) &&
+                w.TestTabKey(Key.K, ModifierKeys.Control), "wrong Ctrl+K handling");
+            Assert(w.OnceOptions.Children.Select(b => (string)b.Tag!).SequenceEqual(SearchChoice.Engines) &&
+                Keyboard.FocusedElement == w.OnceOptions.Children.Single(b => Equals(b.Tag, "Yandex")),
+                "not the current engine list or initial focus");
+            await w.TestSubmit();
+            Assert(TestHost.NavigatedUrls.Count == 0, "chooser submitted a draft");
+            w.OnceOptions.Children.Single(b => Equals(b.Tag, "Google")).Press();
+            Assert(Keyboard.FocusedElement == w.HomeInput && w.TestEngine == "Yandex" &&
+                w.TestOnceEngine == "Google" && w.TestHomeText == text && w.TestAddressText == text &&
+                w.OnceHint.Text.Contains("Google") && TestHost.NavigatedUrls.Count == 0,
+                "choosing once changed input, focus, default or navigation");
+            await w.TestHomeEnter();
+            var encoded = Uri.EscapeDataString(text);
+            Assert(TestHost.NavigatedUrls.Single() == "https://www.google.com/search?q=" + encoded &&
+                w.TestOnceEngine == null, "one-shot target was missing or reused");
+            await w.TestAddress(0, text);
+            Assert(TestHost.NavigatedUrls.Count == 2 &&
+                TestHost.NavigatedUrls.Last() == "https://yandex.com/search/?text=" + encoded &&
+                File.ReadAllBytes(path).SequenceEqual(saved), "default did not survive one-shot search");
+            w.TestClose();
+        });
+        await Case("once-search-temporary-template-and-direct-url", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank, true);
+            w.TestDraft("自定义");
+            w.TestOnceOpen();
+            w.OnceOptions.Children.Single(b => Equals(b.Tag, "Custom")).Press();
+            w.TestOnceTemplate("https://bad.onion/?q={query}");
+            Assert(w.TestTabKey(Key.K, ModifierKeys.Control) && w.OnceTemplate.Text == "https://bad.onion/?q={query}" &&
+                Keyboard.FocusedElement == w.OnceTemplate, "reopening discarded the template");
+            await w.TestSubmit();
+            Assert(w.TestOnceEngine == null && TestHost.NavigatedUrls.Count == 0, "invalid template was used");
+            w.TestOnceTemplate("https://once.invalid/?term={query}");
+            Assert(w.OnceTemplate.Text == "" && w.TestOnceEngine == "Custom", "temporary template not isolated");
+            await w.TestSubmit();
+            Assert(TestHost.NavigatedUrls.Single() == "https://once.invalid/?term=" + Uri.EscapeDataString("自定义"),
+                "wrong temporary template");
+            w.TestOnceOpen();
+            w.OnceOptions.Children.Single(b => Equals(b.Tag, "Google")).Press();
+            await w.TestAddress(0, "secret%2eonion");
+            Assert(TestHost.NavigatedUrls.Count == 1 && w.TestOnceEngine == "Google", "onion leaked or consumed selection");
+            await w.TestAddress(0, "www.iana.org/domains/reserved");
+            Assert(TestHost.NavigatedUrls.Last() == "https://www.iana.org/domains/reserved" &&
+                w.TestOnceEngine == null && w.TestEngine == "Bing", "URL became a search or carried a stale override");
+            w.TestClose();
+            Assert(!File.Exists(file) && !File.Exists(Path.Combine(Path.GetDirectoryName(file)!, "search-engine.json")),
+                "private temporary search was persisted");
+        });
+        await Case("once-search-tab-owner-escape-and-retired-command", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            w.TestDraft("未提交");
+            w.TestOnceOpen();
+            var old = w.OnceOptions.Children.Single(b => Equals(b.Tag, "Yandex"));
+            old.Press();
+            await w.TestOpen(AddressPolicy.Blank, true);
+            Assert(w.TestOnceEngine == null && w.TestAddressText == "", "ordinary temporary selection crossed mode");
+            w.TestDraft("私密草稿");
+            w.TestOnceOpen();
+            old.Press();
+            Assert(w.TestOnceEngine == null, "late button entered another tab");
+            w.OnceOptions.Children.Single(b => Equals(b.Tag, "Google")).Press();
+            w.TestShow(0);
+            Assert(w.TestOnceEngine == "Yandex" && w.TestAddressText == "未提交", "ordinary draft lost");
+            Assert(w.TestTabKey(Key.Escape, ModifierKeys.None) && w.TestOnceEngine == null &&
+                w.TestAddressText == "未提交" && !w.TestTabKey(Key.Escape, ModifierKeys.None),
+                "Escape changed the draft or was trapped twice");
+            w.TestShow(1);
+            Assert(w.TestOnceEngine == "Google" && w.TestAddressText == "私密草稿", "private selection was mixed");
+            w.TestOnceCancel();
+            Assert(w.TestOnceEngine == null && TestHost.NavigatedUrls.Count == 0, "cancel submitted a search");
+            w.TestClose();
+        });
+        foreach (var action in new[] { "ready", "cancel", "stop", "switch", "edit", "choose-default" })
+        {
+            await Case("once-search-controller-start-" + action, async file =>
+            {
+                var gate = Gate();
+                TestHost.ControllerSteps.Enqueue(() => gate.Task);
+                var w = new MainWindow(file);
+                var opening = w.TestOpen(AddressPolicy.Blank);
+                await Wait(() => TestHost.ControllerCalls == 1);
+                w.TestDraft("one attempt");
+                w.TestOnceOpen();
+                w.OnceOptions.Children.Single(b => Equals(b.Tag, "Google")).Press();
+                await w.TestSubmit();
+                Assert(TestHost.NavigatedUrls.Count == 0, "unverified controller received a query");
+                switch (action)
+                {
+                    case "cancel": w.TestOnceCancel(); break;
+                    case "stop": w.TestStop(); break;
+                    case "switch": await w.TestOpen(AddressPolicy.Blank, true); w.TestShow(0); break;
+                    case "edit": w.TestDraft("revised"); break;
+                    case "choose-default": w.TestChoose("Yandex"); break;
+                }
+                gate.SetResult();
+                await opening;
+                Assert(action == "ready" ? TestHost.NavigatedUrls.SequenceEqual(new[]
+                    { "https://www.google.com/search?q=one%20attempt" }) : TestHost.NavigatedUrls.Count == 0,
+                    "lost or replayed single-use request");
+                if (action != "edit") Assert(w.TestOnceEngine == null, "retained a consumed or cancelled engine");
+                w.TestClose();
+            });
+        }
+        await Case("once-search-cold-key-before-session-merge", async file =>
+        {
+            Seed(file, "https://qa.invalid/not-requested");
+            var saved = File.ReadAllText(file);
+            var recovery = Gate();
+            var w = new MainWindow(file);
+            w.TestDelayRecovery(recovery.Task);
+            var reading = w.TestRestore();
+            Assert(w.TestTabKey(Key.K, ModifierKeys.Control) && w.TestCount == 1, "cold Ctrl+K had no local tab");
+            w.OnceOptions.Children.Single(b => Equals(b.Tag, "Yandex")).Press();
+            w.TestDraft("未发送");
+            recovery.SetResult();
+            await reading;
+            await w.TestSelect(0);
+            Assert(w.TestCount == 2 && w.TestOnceEngine == "Yandex" && w.TestAddressText == "未发送" &&
+                TestHost.NavigatedUrls.Count == 0 && File.ReadAllText(file) == saved,
+                "session recovery replayed a request, rewrote saved data or replaced an active draft");
+            w.TestClose();
+        });
+        await Case("once-search-failed-controller-requires-explicit-retry", async file =>
+        {
+            var gate = Gate();
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
+            var w = new MainWindow(file);
+            var opening = w.TestOpen(AddressPolicy.Blank);
+            await Wait(() => TestHost.ControllerCalls == 1);
+            w.TestDraft("failed launch");
+            w.TestOnceOpen();
+            w.OnceOptions.Children.Single(b => Equals(b.Tag, "Google")).Press();
+            await w.TestSubmit();
+            gate.SetException(new InvalidOperationException("fixture controller failure"));
+            await opening;
+            Assert(w.TestOnceEngine == "Google" && w.TestAddressText == "failed launch" &&
+                TestHost.ControllerCalls == 1 && TestHost.NavigatedUrls.Count == 0, "replayed or silently changed provider");
+            await w.TestSubmit();
+            Assert(TestHost.NavigatedUrls.Single() == "https://www.google.com/search?q=failed%20launch" &&
+                w.TestOnceEngine == null && w.TestEngine == "Bing", "explicit retry changed the intended engine");
+            w.TestClose();
+        });
+        await Case("once-search-unknown-default-and-user-leaving-page", async file =>
+        {
+            var path = Path.Combine(Path.GetDirectoryName(file)!, "search-engine.json");
+            File.WriteAllText(path, "unknown");
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            w.TestOnceOpen();
+            w.OnceOptions.Children.Single(b => Equals(b.Tag, "Yandex")).Press();
+            await w.TestAddress(0, "explicit choice");
+            await w.TestAddress(0, "no fallback");
+            Assert(TestHost.NavigatedUrls.Single() == "https://yandex.com/search/?text=explicit%20choice" &&
+                w.TestEngine == null && File.ReadAllText(path) == "unknown", "provider silently became the default");
+            w.TestOnceOpen();
+            w.OnceOptions.Children.Single(b => Equals(b.Tag, "Google")).Press();
+            w.TestCore(0).NavigateFromPage("https://qa.invalid/click", true);
+            Assert(w.TestOnceEngine == null && TestHost.NavigatedUrls.Count == 2, "page link kept an armed search");
+            w.TestClose();
         });
         await Case("engine-selection-unicode-and-atomic-preferences", async file =>
         {

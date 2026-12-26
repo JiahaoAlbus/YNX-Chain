@@ -202,7 +202,7 @@ def desktop(exe, work, options):
 
 def desktop_frames(guest):
     screens = ("first-standard", "window-picker", "returned-standard")
-    return ("startup-picker", *screens) if guest == "81.27" else screens
+    return ("startup-picker", *screens) if guest in ("81.27", "81.28") else screens
 
 
 def picker_radio_id(releases, selected):
@@ -270,7 +270,7 @@ def installed_picker(exe, work):
         child = subprocess.Popen([str(exe), *args], cwd=work, stdin=subprocess.DEVNULL,
                                  env=env, creationflags=subprocess.CREATE_NO_WINDOW)
         try:
-            picker = visible("YNX Browser VM · Windows QA10", "version")
+            picker = visible("YNX Browser VM · Windows QA11", "version")
             if selected is not None:
                 post(picker, 0x400 + 110, picker_radio_id(releases, selected))  # TDM_CLICK_RADIO_BUTTON
                 post(picker, 0x400 + 102, 200)   # TDM_CLICK_BUTTON, Continue
@@ -284,7 +284,7 @@ def installed_picker(exe, work):
                 child.terminate()
                 child.wait(timeout=5)
     kit.require(not (local / "YNXBrowserVM").exists(), "Cancellation wrote user data.")
-    print("PASS installed Windows QA10 version selection and archive picker cancellation. No guest started.")
+    print("PASS installed Windows QA11 version selection and archive picker cancellation. No guest started.")
 
 
 def valid_inputs(args):

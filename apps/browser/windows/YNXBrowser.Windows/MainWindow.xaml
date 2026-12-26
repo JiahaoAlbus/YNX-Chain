@@ -249,7 +249,7 @@
               <MenuItem Header="自定义搜索引擎…" AutomationProperties.AutomationId="CustomSearch" Click="EditCustom"/>
               <MenuItem Header="当前模式说明…" Click="ModeInformation"/>
               <MenuItem Header="Tor / Nym 独立虚拟机说明…" AutomationProperties.AutomationId="VmGuide" Click="ShowVmGuide"
-                        InputGestureText="Ctrl+Shift+P" AutomationProperties.HelpText="只读说明，按本机 Windows 架构提示 VM-QA10 文件。需另备 QEMU，不启动程序或传送网页。"/>
+                        InputGestureText="Ctrl+Shift+P" AutomationProperties.HelpText="只读说明，按本机 Windows 架构提示 VM-QA11 文件。需另备 QEMU，不启动程序或传送网页。"/>
               <Separator/>
               <MenuItem Header="Wallet" AutomationProperties.AutomationId="WalletBoundary" Click="WalletBoundary" x:Name="WalletItem"/>
               <MenuItem Header="页面 AI 信息" AutomationProperties.AutomationId="PageAi" Click="PageAi"/>
@@ -259,15 +259,42 @@
         </StackPanel>
         <Border Background="#F1F4F9" BorderBrush="#E8EDF6" BorderThickness="1" CornerRadius="20" MinWidth="180">
           <DockPanel>
-            <Path DockPanel.Dock="Left" Data="{StaticResource SearchIcon}" Stroke="#53647B" StrokeThickness="1.6" Width="15" Height="15" Stretch="Uniform" Margin="12,0,8,0"/>
+            <Button DockPanel.Dock="Left" AutomationProperties.AutomationId="SearchOnce" Click="OpenOnceSearch"
+                    AutomationProperties.Name="仅这一次搜索" AutomationProperties.AcceleratorKey="Ctrl+K"
+                    AutomationProperties.HelpText="为当前标签页选择一次搜索引擎，不改默认设置"
+                    ToolTip="仅这一次搜索 · Ctrl+K" Padding="6,3" Margin="4,2,3,2">
+              <StackPanel Orientation="Horizontal">
+                <Path Data="{StaticResource SearchIcon}" Stroke="#53647B" StrokeThickness="1.6" Width="15" Height="15" Stretch="Uniform" Margin="0,0,5,0"/>
+                <TextBlock Text="仅一次" VerticalAlignment="Center" Foreground="#002FA7"/>
+              </StackPanel>
+            </Button>
             <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="Go" Click="Go" Style="{StaticResource IconButton}" AutomationProperties.Name="打开或搜索" ToolTip="打开或搜索 · Enter"><Path Style="{StaticResource Glyph}" Data="{StaticResource ArrowIcon}"/></Button>
             <ComboBox DockPanel.Dock="Right" x:Name="Engine" AutomationProperties.AutomationId="Engine" Width="112" Margin="3,3" Background="White"
-                      SelectionChanged="EngineChanged" AutomationProperties.Name="搜索引擎" ToolTip="仅在提交时使用选择的搜索引擎"/>
+                      SelectionChanged="EngineChanged" AutomationProperties.Name="搜索引擎" ToolTip="默认引擎 · 普通模式保存选择，无痕仅影响当前标签页。临时选择请按 Ctrl+K"/>
             <TextBox x:Name="Address" AutomationProperties.AutomationId="Address" BorderThickness="0" Background="Transparent" Padding="0,7" FontSize="14"
-                     VerticalContentAlignment="Center" KeyDown="AddressKey" TextChanged="AddressEdited"
+                     VerticalContentAlignment="Center" KeyDown="AddressKey" TextChanged="AddressEdited" GotFocus="RememberSearchField"
                      AutomationProperties.Name="网址或搜索内容" ToolTip="输入网址或搜索内容 · Ctrl+L"/>
           </DockPanel>
         </Border>
+      </DockPanel>
+    </Border>
+    <Border DockPanel.Dock="Top" x:Name="OnceBar" Visibility="Collapsed" Background="#EFF3F9" Padding="12,4">
+      <DockPanel>
+        <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="CancelSearchOnce" Click="CancelOnceSearch"
+                AutomationProperties.Name="取消本次搜索引擎" ToolTip="取消一次性选择，保留输入 · Esc">取消 · Esc</Button>
+        <TextBlock DockPanel.Dock="Left" x:Name="OnceHint" AutomationProperties.AutomationId="SearchOnceStatus"
+                   VerticalAlignment="Center" Margin="5,0,12,0" FontWeight="SemiBold" Foreground="#002FA7"/>
+        <Grid>
+          <StackPanel x:Name="OnceOptions" Orientation="Horizontal" KeyboardNavigation.TabNavigation="Once"
+                      KeyboardNavigation.DirectionalNavigation="Cycle" AutomationProperties.Name="仅这一次搜索"/>
+          <DockPanel x:Name="OnceCustom" Visibility="Collapsed">
+            <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="ApplySearchOnceCustom"
+                    Click="ApplyOnceTemplate" Margin="6,0" Foreground="#002FA7">仅本次使用</Button>
+            <TextBox x:Name="OnceTemplate" AutomationProperties.AutomationId="SearchOnceTemplate"
+                     AutomationProperties.Name="本次自定义 HTTPS 搜索模板" KeyDown="OnceTemplateKey" IsUndoEnabled="False"
+                     Padding="7,4" VerticalContentAlignment="Center" MaxLength="2048"/>
+          </DockPanel>
+        </Grid>
       </DockPanel>
     </Border>
     <DockPanel DockPanel.Dock="Top" x:Name="CustomPanel" AutomationProperties.AutomationId="CustomPanel" Visibility="Collapsed" Background="#F4F7FC" Margin="12,7">
@@ -293,7 +320,7 @@
             <Path DockPanel.Dock="Left" Data="{StaticResource SearchIcon}" Stroke="#62799C" StrokeThickness="1.6" Width="20" Height="20" Stretch="Uniform" Margin="10,0,13,0"/>
             <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="HomeSearchGo" Click="HomeGo" Width="42" Height="42" Style="{StaticResource PrimaryButton}" AutomationProperties.Name="搜索或打开网址" ToolTip="搜索或打开网址 · Enter"><Path Style="{StaticResource Glyph}" Data="{StaticResource ArrowIcon}"/></Button>
             <Grid>
-              <TextBox x:Name="HomeInput" AutomationProperties.AutomationId="HomeSearch" TextChanged="HomeEdited" KeyDown="HomeKey" BorderThickness="0" Background="Transparent" FontSize="17" Padding="0,9" VerticalContentAlignment="Center" AutomationProperties.Name="主页网址或搜索内容"/>
+              <TextBox x:Name="HomeInput" AutomationProperties.AutomationId="HomeSearch" TextChanged="HomeEdited" KeyDown="HomeKey" GotFocus="RememberSearchField" BorderThickness="0" Background="Transparent" FontSize="17" Padding="0,9" VerticalContentAlignment="Center" AutomationProperties.Name="主页网址或搜索内容"/>
               <TextBlock Text="输入网址，或搜索你想了解的内容" Foreground="#53647B" FontSize="16" VerticalAlignment="Center" IsHitTestVisible="False">
                 <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=HomeInput}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
               </TextBlock>

@@ -43,8 +43,8 @@ static partial class Checks
                !DesktopProbe.GuestShutdown(shutdown.Replace("SHUTDOWN", "POWERDOWN")), "no host exit as shutdown");
         foreach (var pin in GuestRelease.All)
         {
-            bool compact = pin.Version is "81.20" or "81.21" or "81.23" or "81.24" or "81.25" or "81.27";
-            bool explicitChoice = pin.Version == "81.27";
+            bool compact = pin.Version is "81.20" or "81.21" or "81.23" or "81.24" or "81.25" or "81.27" or "81.28";
+            bool explicitChoice = pin.Version is "81.27" or "81.28";
             Assert(ScreenSignature.Read(Synthetic(GuestScreen.Other), pin) == GuestScreen.Other, "white background not a browser");
             Assert(ScreenSignature.Read(Synthetic(GuestScreen.Standard, compact), pin) == GuestScreen.Standard,
                    "version-specific standard layout " + pin.Release);

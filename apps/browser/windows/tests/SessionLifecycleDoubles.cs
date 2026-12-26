@@ -55,7 +55,7 @@ namespace System.Windows.Input
 {
     public enum Key
     {
-        Enter, L, T, N, W, P, Tab, D1, D2, D3, D4, D5, D6, D7, D8, D9, A, Up, Down, Escape
+        Enter, L, T, N, W, P, Tab, D1, D2, D3, D4, D5, D6, D7, D8, D9, A, Up, Down, Escape, K
     }
     [Flags]
     public enum ModifierKeys
@@ -70,7 +70,7 @@ namespace System.Windows.Input
     }
     public class KeyEventArgs : EventArgs
     {
-        public Key Key; public bool Handled; public object? OriginalSource;
+        public Key Key; public bool IsRepeat, Handled; public object? OriginalSource;
     }
 }
 namespace System.Windows.Automation
@@ -78,6 +78,7 @@ namespace System.Windows.Automation
     public static class AutomationProperties
     {
         public static void SetAutomationId(object view, string id) { }
+        public static void SetName(object view, string name) { }
     }
 }
 namespace System.Windows.Controls
@@ -85,7 +86,9 @@ namespace System.Windows.Controls
     public class TextChangedEventArgs : RoutedEventArgs { }
     public class Button : UIElement
     {
-        public object? Tag;
+        public object? Tag, Content;
+        public event EventHandler<RoutedEventArgs>? Click;
+        public void Press() => Click?.Invoke(this, new RoutedEventArgs());
         public Visibility Visibility;
         public bool IsKeyboardFocused => ReferenceEquals(Input.Keyboard.FocusedElement, this);
         public override bool IsVisible => Visibility == System.Windows.Visibility.Visible;
@@ -318,8 +321,14 @@ namespace YNXBrowser.Windows
         {
         }
     }
+    public class FakeSearchOptions
+    {
+        public System.Windows.Visibility Visibility;
+        public List<System.Windows.Controls.Button> Children = [];
+    }
     public class FakeTabs
     {
+        public bool IsDropDownOpen;
         public object? SelectedItem;
         public object? Tag;
         public object? ItemsSource { set { SelectedIndex = -1; } }
@@ -355,6 +364,8 @@ namespace YNXBrowser.Windows
         public System.Windows.Controls.Button ReloadButton = new();
         public System.Windows.Controls.Button StopButton = new() { Visibility = System.Windows.Visibility.Collapsed };
         public FakeText Security = new(), Address = new(), WelcomeText = new(), Identity = new(), TemplateInput = new(), CustomPanel = new(), Welcome = new(), HomeInput = new(), ModeLabel = new();
+        public FakeSearchOptions OnceOptions = new();
+        public FakeText OnceHint = new(), OnceTemplate = new(), OnceCustom = new(), OnceBar = new();
         public FakePopup TabFinder = new();
         public FakeFinderContent FinderContentHost = new();
         public object TabFindPanel = new();
