@@ -5,7 +5,7 @@ static partial class Checks
 {
     sealed class SetupDialogs : ISetupDialogs
     {
-        internal string? Release = "81.28.1.1", Archive = @"D:\资料, 原包\81.28.1.1.tar", Qemu = @"C:\Program Files\QEMU, 本机";
+        internal string? Release = "81.29.1.1", Archive = @"D:\资料, 原包\81.29.1.1.tar", Qemu = @"C:\Program Files\QEMU, 本机";
         internal string Code = @"D:\审核的固件\AAVMF_CODE.fd", Variables = @"D:\审核的固件\AAVMF_VARS.fd";
         internal HostRuntime? ConsentedRuntime;
         internal bool ImportAccepted = true, StartAccepted = true;
@@ -31,7 +31,25 @@ static partial class Checks
                Marshal.OffsetOf<NativeTaskConfig>(nameof(NativeTaskConfig.Callback)).ToInt32() == 140 &&
                Marshal.OffsetOf<NativeTaskButton>(nameof(NativeTaskButton.Text)).ToInt32() == 4,
                "official 64-bit TaskDialog packed ABI, no native call");
-        var latest = GuestRelease.Exact("81.28.1.1")!;
+        var latest = GuestRelease.Exact("81.29.1.1")!;
+        var clean = GuestRelease.All.Select(pin => new SetupChoice(pin.Release, false)).ToArray();
+        var quick = ReleaseRow.ForPage(clean, false);
+        Assert(quick.Length == 1 && quick[0].Choice.Release == latest.Release &&
+               quick[0].Id == 999 + clean.Length, "first launch shows latest, keeping the reviewed ID");
+        Assert(ReleaseRow.Selected(quick, 0) == null && ReleaseRow.Selected(quick, 1000) == null,
+               "neither a missing nor a hidden selection advances");
+        var some = clean.Select((c, i) => c with { Installed = i < 2 }).ToArray();
+        var common = ReleaseRow.ForPage(some, false);
+        Assert(common.Select(row => row.Id).SequenceEqual(new[] { 1001, 1000, quick[0].Id }) &&
+               ReleaseRow.Selected(common, 1000) == some[0].Release, "prefer installed media without changing IDs");
+        var older = clean.Select(c => c with { Installed = c.Release != latest.Release }).ToArray();
+        Assert(ReleaseRow.ForPage(older, false).Last().Choice.Release == latest.Release,
+               "new package remains visible with several older installations");
+        var full = ReleaseRow.ForPage(some, true);
+        Assert(full.Length == some.Length && full.All(row => ReleaseRow.Selected(full, row.Id) ==
+               some[row.Id - 1000].Release), "all reviewed guest versions remain individually selectable");
+        var many = clean.Select(c => c with { Installed = true }).ToArray();
+        Assert(ReleaseRow.ForPage(many, false).Length == 3, "compact first page");
         var installed = new HashSet<string>();
         var ui = new SetupDialogs();
         int imports = 0;
@@ -78,7 +96,7 @@ static partial class Checks
         }
         foreach (string unknown in new[] {
             "", "81.19", "latest", "81.20.1.2", "81.21", "81.21.1.2", "../81.21.1.1",
-            "81.23", "81.23.1.2", "../81.23.1.1", "81.24", "81.24.1.2", "../81.24.1.1", "81.26.1.1", "81.28", "81.28.1.2", "../81.28.1.1", "81.27", "81.27.1.2", "81.25", "81.25.1.2", "../81.25.1.1"
+            "81.23", "81.23.1.2", "../81.23.1.1", "81.24", "81.24.1.2", "../81.24.1.1", "81.26.1.1", "81.29", "81.29.1.2", "../81.29.1.1", "81.28", "81.28.1.2", "../81.28.1.1", "81.27", "81.27.1.2", "81.25", "81.25.1.2", "../81.25.1.1"
         })
         {
             var bad = new SetupDialogs { Release = unknown };
@@ -86,7 +104,7 @@ static partial class Checks
                 throw new InvalidOperationException("unexpected write")), "GUI cannot add/shorten a release authority");
             Assert(bad.Archives == 0 && bad.Folders == 0 && bad.Consents == 0, "unknown release stops before file selection or launch consent");
         }
-        foreach (string release in new[] { "81.19.1.1", "81.19.1.3", "81.20.1.1", "81.21.1.1", "81.23.1.1", "81.24.1.1" })
+        foreach (string release in GuestRelease.All.Where(pin => pin.Release != latest.Release).Select(pin => pin.Release))
         {
             var old = new SetupDialogs { Release = release };
             var chosen = SetupFlow.Prepare(old, _ => true, (_, _) => throw new Exception("no reimport"))!;

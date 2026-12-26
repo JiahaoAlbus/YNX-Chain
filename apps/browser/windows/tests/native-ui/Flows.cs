@@ -916,7 +916,7 @@ sealed partial class Probe
         Require(Label("Identity") == "普通网络 · 新标签页" && Address() == "qa-check.onion", "UnexpectedOnionNavigation");
     }
 
-    bool SnapshotHasIana(bool soleTab = false)
+    bool SnapshotHasIana(bool soleTab = false, TimingOrigin? secondary = null)
     {
         string path = Path.Combine(profile, "state.json");
         if (!File.Exists(path)) return false;
@@ -927,6 +927,9 @@ sealed partial class Probe
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         using var json = JsonDocument.Parse(input);
         if (soleTab && json.RootElement.GetArrayLength() != 1) return false;
+        if (secondary != null && (json.RootElement.GetArrayLength() != 2 ||
+            json.RootElement[1].GetProperty("Url").GetString() != secondary.Url ||
+            json.RootElement[1].GetProperty("Title").GetString() != secondary.Title)) return false;
         return json.RootElement.EnumerateArray().Any(tab => !tab.GetProperty("Private").GetBoolean() &&
             ExactIana(tab.GetProperty("Url").GetString()!));
     }
@@ -1019,6 +1022,53 @@ sealed partial class Probe
         Require(origin.ExactRequests == 2, "SecondaryReplayedAfterClose");
     }
 
+    void VerifyReopenedSecondary(TimingOrigin origin, bool requireDownload)
+    {
+        // Only the disposable runner's known loopback GET is ever confirmed.
+        // A wrong or missing candidate must fail before another navigation.
+        Require(origin.Healthy && origin.ExactRequests == 2 && SnapshotHasIana(soleTab: true) &&
+            ExactIana(Address()), "ReopenBaselineUnavailable");
+        var menu = Pattern<ExpandCollapsePattern>(Field("MoreMenu"), ExpandCollapsePattern.Pattern);
+        bool invoked = false;
+        menu.Expand();
+        try
+        {
+            var action = Field("ReopenClosedTab");
+            Require(action.Current.ControlType == ControlType.MenuItem && action.Current.IsEnabled &&
+                !action.Current.IsOffscreen && action.Current.AcceleratorKey == "Ctrl+Shift+T",
+                "ReopenMenuUnavailable");
+            Pattern<InvokePattern>(action, InvokePattern.Pattern).Invoke();
+            invoked = true;
+        }
+        finally { if (!invoked && menu.Current.ExpandCollapseState == ExpandCollapseState.Expanded) menu.Collapse(); }
+        Wait(() => Label("Identity") == "普通网络 · 待确认网址" && Address() == origin.Url &&
+            Field("Address").Current.HasKeyboardFocus &&
+            Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == origin.Url &&
+            Control("OpenReviewedAddress") is { Current.IsOffscreen: false, Current.IsEnabled: true },
+            "ReopenReviewNotFocused", 4500);
+        var open = Field("OpenReviewedAddress");
+        var bounds = open.Current.BoundingRectangle;
+        var editor = Field("HomeSearch").Current.BoundingRectangle;
+        Require(!bounds.IsEmpty && !editor.IsEmpty && bounds.Left >= editor.Right - 1 &&
+            bounds.Top < editor.Bottom && open.Current.IsKeyboardFocusable &&
+            Control("HomeSearchGo") is not { Current.IsOffscreen: false } &&
+            Label("WelcomeText").Contains("不会重发原表单", StringComparison.Ordinal),
+            "ReopenConfirmationNotUsable");
+        Require(origin.Healthy && origin.ExactRequests == 2 && SnapshotHasIana(soleTab: true) &&
+            Address() == origin.Url && Label("Identity") == "普通网络 · 待确认网址", "ReopenBeforeConfirmation");
+        Metric("reopenRequestsBeforeConfirmation", origin.ExactRequests);
+        Click("OpenReviewedAddress");
+        Wait(() => Address() == origin.Url && StartLink(false, origin) != null && Selected("Tabs") == origin.Title &&
+            SnapshotHasIana(secondary: origin), "ReopenedLoopbackNotRenderedOrSaved", 13000);
+        Require(origin.Healthy && origin.ExactRequests == 3, "ReopenedLoopbackNotExactlyOnce");
+        Metric("reopenRequestsAfterConfirmation", origin.ExactRequests);
+        Click("CloseTab");
+        Wait(() => ExactIana(Address()) && Label("Identity") == "普通网络 · www.iana.org" &&
+            SnapshotHasIana(soleTab: true), "ReopenReferenceNotRestored", 4500);
+        VerifyRecords(true, requireDownload);
+        Require(origin.Healthy && origin.ExactRequests == 3, "ReopenedTabReplayedAfterClose");
+    }
+
     int Execute()
     {
         TimingOrigin? secondary = null;
@@ -1054,7 +1104,11 @@ sealed partial class Probe
                 bool records = Step("restoredRecords", 6, () => VerifyRecords(true, downloadOk, secondary));
                 bool secondaryRetired = secondary == null;
                 if (secondary != null && restored && records)
+                {
                     secondaryRetired = Step("deferredTabActivation", 26, () => SelectSecondary(secondary, downloadOk));
+                    if (secondaryRetired)
+                        secondaryRetired = Step("reopenClosedTabReview", 26, () => VerifyReopenedSecondary(secondary, downloadOk));
+                }
                 if (Env("YNX_WINDOWS_QA_EDGE_COMPARE") == "1" && restored && records)
                 {
                     if (secondaryRetired)

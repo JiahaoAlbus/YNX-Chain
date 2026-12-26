@@ -17,7 +17,7 @@ namespace YNXBrowser.Windows;
 public partial class MainWindow : Window
 {
     record TabState(Guid Id, string Url, string Title, bool Private);
-    enum EngineState { Starting, Available, Failed, Deferred }
+    enum EngineState { Starting, Available, Failed, Deferred, LocalReview }
     sealed class RuntimeTab(TabState state)
     {
         public TabState State = state;
@@ -37,6 +37,10 @@ public partial class MainWindow : Window
         public string? WaitingTarget;
         public string? PickerProfile;
         public TabState? Recovery;
+        // A recovery record can outlive a failed/replaced document. Only the
+        // successful current navigation is eligible for a window-local undo.
+        public ulong? CompletedForReopen;
+        public Uri? ReviewAddress;
         public bool CanRecordNavigation = true, ExplicitNavigationRequested, NavigationCanRecord;
         public ulong? NavigationId;
         public long NavigationGeneration;
@@ -107,7 +111,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 14 · WebView2";
+        Title = "YNX Browser · Windows QA 15 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -421,7 +425,7 @@ public partial class MainWindow : Window
             Status = privacy ? "本机无痕 · 独立临时资料，仍使用普通网络" : "就绪"
         };
         var generation = lifecycleGeneration;
-        if (privacy) openingPrivate++;
+        if (privacy) { openingPrivate++; UpdateReopenItem(); }
         try
         {
             await Attach(runtime, () => !closedWindow && !clearing && generation == lifecycleGeneration);
@@ -436,7 +440,7 @@ public partial class MainWindow : Window
             Retire(runtime);
             throw;
         }
-        finally { if (privacy) openingPrivate--; }
+        finally { if (privacy) { openingPrivate--; UpdateReopenItem(); } }
         if (privacy && url == AddressPolicy.Blank && firstPrivateDraft != null)
         {
             runtime.Draft = firstPrivateDraft;
@@ -556,6 +560,7 @@ public partial class MainWindow : Window
         {
             if (!AddressPolicy.TryWeb(source, out page)) return false;
             tab.Saved = null;
+            tab.ReviewAddress = null;
         }
         tab.LivePage = page;
         tab.State = tab.State with { Url = source };
@@ -633,6 +638,7 @@ public partial class MainWindow : Window
                 e.Cancel = true;
                 return;
             }
+            runtime.CompletedForReopen = null;
             var requested = e.Uri;
             if (!AddressPolicy.CanOpen(requested))
             {
@@ -673,7 +679,7 @@ public partial class MainWindow : Window
         view.CoreWebView2.NavigationCompleted += (_, e) =>
         {
             var navigation = e.NavigationId;
-            runtime.PendingNavigationGenerations.Remove(navigation);
+            bool observed = runtime.PendingNavigationGenerations.Remove(navigation, out long startedGeneration);
             if (closedWindow || clearing || !all.Contains(runtime) || runtime.NavigationId != navigation ||
                 runtime.NavigationGeneration != lifecycleGeneration)
                 return;
@@ -695,6 +701,7 @@ public partial class MainWindow : Window
                 if (!runtime.State.Private)
                 {
                     runtime.Recovery = runtime.State;
+                    runtime.CompletedForReopen = observed && startedGeneration == lifecycleGeneration ? navigation : null;
                     pendingRestore.Remove(runtime.State.Id);
                     if (!recoveryOrder.Contains(runtime.State.Id))
                         recoveryOrder.Add(runtime.State.Id);
@@ -708,6 +715,7 @@ public partial class MainWindow : Window
         view.CoreWebView2.ProcessFailed += (_, _) =>
         {
             runtime.RendererStopped = true;
+            runtime.CompletedForReopen = null;
             if (closedWindow || !all.Contains(runtime)) return;
             CancelWaiting(runtime);
             runtime.NavigationId = null;
@@ -980,7 +988,8 @@ public partial class MainWindow : Window
     void Show(Guid id)
     {
         var item = all.First(x => x.State.Id == id);
-        if (active != item)
+        bool switched = active != item;
+        if (switched)
         {
             DismissTabFinder();
             item = SelectFromPicker(item);
@@ -1004,6 +1013,7 @@ public partial class MainWindow : Window
         Refresh();
         SelectEngine();
         Present(item);
+        if (switched && item.ReviewAddress != null && !clearing && !closedWindow) FocusAddress(this, new());
         if (start) item.Startup = StartLocalTab(item);
         else ResumeIfSelected(item);
     }
@@ -1016,6 +1026,7 @@ public partial class MainWindow : Window
         var pending = item.WaitingTarget != null ||
             (item.NavigationId is ulong id && item.PendingNavigationGenerations.TryGetValue(id, out var generation) &&
              generation == lifecycleGeneration);
+        if (item.ReviewAddress != null) ReviewOpenButton.IsEnabled = !pending;
         var next = pending ? StopButton : ReloadButton;
         var previous = pending ? ReloadButton : StopButton;
         if (next.Visibility == Visibility.Visible && previous.Visibility == Visibility.Collapsed) return;
@@ -1035,16 +1046,24 @@ public partial class MainWindow : Window
             item.View.Visibility = visible;
         var welcome = blank ? Visibility.Visible : Visibility.Collapsed;
         if (Welcome.Visibility != welcome) Welcome.Visibility = welcome;
+        bool review = blank && !item.State.Private && item.ReviewAddress != null;
+        if (review || ReviewOpenButton.Visibility != Visibility.Collapsed)
+        {
+            ReviewOpenButton.Tag = review ? item.State.Id : null;
+            ReviewOpenButton.Visibility = review ? Visibility.Visible : Visibility.Collapsed;
+            HomeSubmitButton.Visibility = review ? Visibility.Collapsed : Visibility.Visible;
+        }
         if (blank)
         {
             string hint = item.State.Private
                 ? "无痕仅隔离本机浏览资料，仍使用普通网络；此版本不提供 Tor 或 Nym。"
+                : review ? "刚关闭的普通网页。核对网址后按 Enter 或选择“打开网址”。不会重发原表单。"
                 : item.Saved != null ? "这是保存的网址。可按停止取消待加载页面，或按 Enter 主动打开。"
                 : "";
             if (WelcomeText.Text != hint) WelcomeText.Text = hint;
             WelcomeText.Visibility = hint.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
-        string site = item.LivePage?.IdnHost ?? (item.Saved != null ? "已保存的地址" : "新标签页");
+        string site = item.LivePage?.IdnHost ?? (review ? "待确认网址" : item.Saved != null ? "已保存的地址" : "新标签页");
         string identity = (item.State.Private ? "本机无痕（普通网络） · " : "普通网络 · ") + site;
         if (Identity.Text != identity) Identity.Text = identity;
         string mode = item.State.Private ? "无痕 · 普通网络" : "普通网络";
@@ -1052,7 +1071,7 @@ public partial class MainWindow : Window
         string status = Selection is null && item.OnceSearch is null
             ? UnknownSearch : item.Status;
         if (Security.Text != status) Security.Text = status;
-        string text = item.Draft ?? item.Saved?.Url ?? (blank ? "" : item.State.Url);
+        string text = item.Draft ?? item.ReviewAddress?.AbsoluteUri ?? item.Saved?.Url ?? (blank ? "" : item.State.Url);
         if (Address.Text != text)
         {
             updatingAddress = true;
@@ -1089,9 +1108,19 @@ public partial class MainWindow : Window
         if (active == null) return;
         CancelWaiting(active, keepOnce: true);
         focusGeneration++;
-        string original = active.Saved?.Url ?? (active.State.Url == AddressPolicy.Blank ? "" : active.State.Url);
+        // Editing a pending address retires its confirmation UI immediately.
+        // The edited text now belongs solely to this tab's normal draft.
+        bool editedReview = active.ReviewAddress is { } review && Address.Text != review.AbsoluteUri;
+        if (editedReview)
+        {
+            active.ReviewAddress = null;
+            if (active.Status == ReviewStatus) active.Status = "就绪";
+        }
+        string original = active.ReviewAddress?.AbsoluteUri ?? active.Saved?.Url ??
+            (active.State.Url == AddressPolicy.Blank ? "" : active.State.Url);
         active.Draft = Address.Text == original ? null : Address.Text;
-        if (active.State.Url == AddressPolicy.Blank) SyncHomeInput(Address.Text);
+        if (editedReview) { UpdateTitle(active); Present(active); }
+        else if (active.State.Url == AddressPolicy.Blank) SyncHomeInput(Address.Text);
     }
 
     void SetStatus(RuntimeTab item, string status)
@@ -1143,12 +1172,15 @@ public partial class MainWindow : Window
             }
         }
         finally { refreshing = false; }
+        UpdateReopenItem();
         RefreshTabFinder();
     }
     string TabTitle(RuntimeTab tab)
     {
         if (tab.State.Private && active?.State.Private != true)
             return tab.State.Url == AddressPolicy.Blank ? "无痕 · 新标签页" : "无痕标签页";
+        if (tab.ReviewAddress is { } review)
+            return active?.State.Private == true ? "普通标签页" : "待打开 · " + review.IdnHost;
         string title = tab.State.Url == AddressPolicy.Blank && tab.Saved == null ? "新标签页" : tab.State.Title;
         return tab.State.Private ? "无痕 · " + title : tab.Saved != null ? "已保存 · " + title : title;
     }
@@ -1399,8 +1431,19 @@ public partial class MainWindow : Window
         }
     }
 
+    bool FocusReviewedAddress()
+    {
+        if (closedWindow || clearing || FinderIsOpen || active is not { } tab || tab.ReviewAddress == null ||
+            tab.ExplicitNavigationRequested || onceMenu != null || CustomPanel.Visibility == Visibility.Visible ||
+            (!ReviewOpenButton.IsEnabled && tab.WaitingTarget == null)) return false;
+        if (tab.WaitingTarget != null) CancelWaiting(tab);
+        FocusAddress(this, new());
+        return true;
+    }
+
     void Back(object s, RoutedEventArgs e)
     {
+        if (FocusReviewedAddress()) return;
         CancelWaiting(active);
         if (active?.Engine == EngineState.Available && active.View.CanGoBack)
             ExplicitNavigation(active, active.View.GoBack);
@@ -1450,6 +1493,90 @@ public partial class MainWindow : Window
     async void NewTab(object s, RoutedEventArgs e) => await BlankTab(false);
     async void NewPrivate(object s, RoutedEventArgs e) => await BlankTab(true);
 
+    const int ReopenLimit = 10;
+    const string ReviewStatus = "待确认 · 尚未访问";
+    readonly List<Uri> closedPages = [];
+
+    void RememberClosedPage(RuntimeTab tab)
+    {
+        if (tab.State.Private || tab.Engine != EngineState.Available || tab.RendererStopped ||
+            tab.NavigationId is not ulong id || tab.CompletedForReopen != id ||
+            tab.NavigationGeneration != lifecycleGeneration || tab.PendingNavigationGenerations.ContainsKey(id) ||
+            tab.ExplicitNavigationRequested || tab.WaitingTarget != null ||
+            !ReferenceEquals(tab.Recovery, tab.State) || tab.LivePage is not { } page ||
+            page.AbsoluteUri != tab.State.Url || tab.TitleUrl != page.AbsoluteUri) return;
+
+        // Use the existing direct-address gate, including disguised .onion
+        // input. A closed page cannot become a query. Never retain a title,
+        // renderer, form, draft, engine choice or request body in this list.
+        if (!AddressPolicy.TryResolve(page.AbsoluteUri, null, out string target, out _) ||
+            target != page.AbsoluteUri) return;
+        if (closedPages.Count == ReopenLimit) closedPages.RemoveAt(0);
+        closedPages.Add(page);
+    }
+
+    string? ReopenUnavailable()
+    {
+        if (closedWindow || clearing || active == null || active.State.Private ||
+            openingPrivate != 0 || firstPrivateDraft != null)
+            return "请在普通标签页中恢复关闭的网页。";
+        return closedPages.Count == 0 ? "此窗口暂无可恢复的普通网页。" : null;
+    }
+
+    void UpdateReopenItem()
+    {
+        var reason = ReopenUnavailable();
+        ReopenItem.IsEnabled = reason == null;
+        ReopenItem.ToolTip = reason ?? "仅恢复本窗口的普通网址，确认后再访问。";
+    }
+
+    void ReopenClosedTab(object sender, RoutedEventArgs e)
+    {
+        if (closedWindow || clearing || FinderIsOpen) return;
+        if (ReopenUnavailable() is { } reason) { Security.Text = reason; return; }
+        if (onceMenu != null || CustomPanel.Visibility == Visibility.Visible || active?.WaitingTarget != null)
+        {
+            Security.Text = "请先完成或取消当前搜索选择、模板编辑或待打开的请求。";
+            return;
+        }
+
+        // NavigationCompleted does not identify GET vs POST. Start with a
+        // local editable address, outside pendingRestore and the disk snapshot.
+        // Even controller creation waits for an explicit user submission.
+        bool menu = sender is System.Windows.Controls.MenuItem;
+        if (menu) BrowserMenu.IsSubmenuOpen = false;
+        DiscardPicker();
+        var tab = new RuntimeTab(new(Guid.NewGuid(), AddressPolicy.Blank, "New tab", false))
+        {
+            Engine = EngineState.LocalReview, ReviewAddress = closedPages[^1], Status = ReviewStatus
+        };
+        closedPages.RemoveAt(closedPages.Count - 1);
+        all.Add(tab);
+        Show(tab.State.Id);
+        if (menu) _ = FocusAfterReopenMenu(tab, focusGeneration);
+    }
+
+    async Task FocusAfterReopenMenu(RuntimeTab owner, long focus)
+    {
+        // Closing a WPF menu can return focus to the previous tab's control.
+        await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Input);
+        if (IsActive && !closedWindow && !clearing && !FinderIsOpen && active == owner &&
+            focus == focusGeneration && owner.Engine == EngineState.LocalReview && owner.ReviewAddress != null &&
+            openingPrivate == 0 && onceMenu == null && CustomPanel.Visibility != Visibility.Visible &&
+            !ReferenceEquals(Keyboard.FocusedElement, Address) && !ReferenceEquals(Keyboard.FocusedElement, HomeInput))
+            FocusAddress(this, new());
+    }
+
+    async void OpenReviewedAddress(object sender, RoutedEventArgs e)
+    {
+        if (closedWindow || clearing || active is not { } tab || tab.State.Private ||
+            tab.ReviewAddress is not { } page || tab.Draft != null || tab.WaitingTarget != null ||
+            tab.ExplicitNavigationRequested || Address.Text != page.AbsoluteUri ||
+            !ReferenceEquals(sender, ReviewOpenButton) || ReviewOpenButton.Tag is not Guid id ||
+            tab.State.Id != id || !ReviewOpenButton.IsEnabled || !ReviewOpenButton.IsVisible) return;
+        await SubmitAddress();
+    }
+
     Task CloseActive() => CloseTabById(active?.State.Id);
 
     async void CloseTabAt(object sender, RoutedEventArgs e)
@@ -1467,6 +1594,7 @@ public partial class MainWindow : Window
         DiscardPicker();
         bool wasActive = active == tab;
         var index = all.IndexOf(tab);
+        RememberClosedPage(tab);
         CancelWaiting(tab);
         CancelPopups(tab);
         all.Remove(tab);
@@ -1674,19 +1802,19 @@ public partial class MainWindow : Window
     }
 
     const string VmGuideTitle = "Tor / Nym 独立虚拟机说明";
-    const string VmX64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa11-win-x64.zip";
-    const string VmArm64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa11-win-arm64.zip";
+    const string VmX64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa12-win-x64.zip";
+    const string VmArm64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa12-win-arm64.zip";
     const string VmX64First = "本机 Windows x64，请选择\n" + VmX64Archive
         + "\n以下仅供 ARM64 系统使用，不能混用\n" + VmArm64Archive;
     const string VmArm64First = "本机 Windows ARM64，请选择\n" + VmArm64Archive
         + "\n以下仅供 x64 系统使用，不能混用\n" + VmX64Archive;
-    const string VmUnsupported = "当前 Windows 系统架构不受 VM-QA11 支持。请停止操作，不要改用其他架构的包或绕过系统限制。";
+    const string VmUnsupported = "当前 Windows 系统架构不受 VM-QA12 支持。请停止操作，不要改用其他架构的包或绕过系统限制。";
     const string VmReadOnly = "\n\n只读说明。本窗口不会启动虚拟机，也不会传送网址、搜索词或个人资料。";
-    const string VmGuide = "\n请按发行方另行提供的 SHA-256 核对同次交付的 VM-QA11 完整包和原始镜像。"
+    const string VmGuide = "\n请按发行方另行提供的 SHA-256 核对同次交付的 VM-QA12 完整包和原始镜像。"
         + "\nPACKAGE.json 是文件清单，不能单独证明发布者身份。不要运行其他目录的同名程序。\n\n"
-        + "完整解压 ZIP 后，在该目录双击 YNXBrowser.VM.exe · 0.4.3-windows-vm-qa11\n"
-        + "新系统明确选择 81.28.1.1，首次导入原包\nYNX-Browser-Linux-Offline-81.28.1.1.tar\n"
-        + "已有 81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1 可按启动器清单明确选择复用，不必重导入或自动升级。\n"
+        + "完整解压 ZIP 后，在该目录双击 YNXBrowser.VM.exe · 0.4.3-windows-vm-qa12\n"
+        + "新系统明确选择 81.29.1.1，首次导入原包\nYNX-Browser-Linux-Offline-81.29.1.1.tar\n"
+        + "已有 81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1 可按启动器清单明确选择复用，不必重导入或自动升级。\n"
         + "需另备并核验 QEMU。TCG 软件模拟较慢，明确同意后再启动。\n\n"
         + "在来宾按 Ctrl+Alt+2 选择 Tor、Ctrl+Alt+3 选择 Nym，等待来宾实际验证。原生无痕仍使用普通网络。\n"
         + "结束时在来宾按 Ctrl+Alt+0 正常关机。缺少同版包或遇到系统拒绝时停止并联系发行方，不替换或绕过。";
@@ -1708,13 +1836,13 @@ public partial class MainWindow : Window
     {
         if (active == null)
         {
-            MessageBox.Show("尚未有已验证的活动标签页。\n\n此 Windows 版本不提供 Tor 或 Nym，也不会将未就绪的无痕模式当作普通连接使用。\n\n独立 VM-QA11 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");
+            MessageBox.Show("尚未有已验证的活动标签页。\n\n此 Windows 版本不提供 Tor 或 Nym，也不会将未就绪的无痕模式当作普通连接使用。\n\n独立 VM-QA12 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");
             return;
         }
         string explanation = active.State.Private
             ? "当前为无痕标签页。网站数据使用独立的临时本机资料，不写入普通历史、会话或书签。下载文件仍会保留。"
             : "当前为普通网络浏览。普通历史、书签和恢复记录保存在此 Windows QA 资料目录。";
-        MessageBox.Show(explanation + "\n\n此 Windows 原生版本未提供 Tor 或 Nym；无痕不隐藏 IP，也不等于代理线路。\n\nTor / Nym 请使用同次交付的独立 VM-QA11。浏览器菜单 → Tor / Nym 独立虚拟机说明（Ctrl+Shift+P）可查看文件名和步骤。", "当前浏览模式");
+        MessageBox.Show(explanation + "\n\n此 Windows 原生版本未提供 Tor 或 Nym；无痕不隐藏 IP，也不等于代理线路。\n\nTor / Nym 请使用同次交付的独立 VM-QA12。浏览器菜单 → Tor / Nym 独立虚拟机说明（Ctrl+Shift+P）可查看文件名和步骤。", "当前浏览模式");
     }
 
     void HomeEdited(object s, System.Windows.Controls.TextChangedEventArgs e)
@@ -1773,8 +1901,13 @@ public partial class MainWindow : Window
             return Task.CompletedTask;
         }
         ClaimEarlyInput();
+        var review = active?.ReviewAddress;
+        if (review != null && (active?.WaitingTarget != null || active?.ExplicitNavigationRequested == true ||
+                               Address.Text != review.AbsoluteUri || !ReviewOpenButton.IsEnabled))
+            return Task.CompletedTask;
         CancelWaiting(active, keepOnce: true);
-        if (!AddressPolicy.TryResolve(Address.Text, active?.OnceSearch ?? Selection, out var target, out var problem))
+        var provider = review == null ? active?.OnceSearch ?? Selection : null;
+        if (!AddressPolicy.TryResolve(Address.Text, provider, out var target, out var problem))
         {
             Security.Text = problem;
             return Task.CompletedTask;
@@ -1791,7 +1924,7 @@ public partial class MainWindow : Window
         {
             tab.WaitingTarget = target;
             SetStatus(tab, Waiting);
-            if (tab.Engine == EngineState.Failed)
+            if (tab.Engine is EngineState.Failed or EngineState.LocalReview)
             {
                 tab.Engine = EngineState.Starting;
                 return tab.Startup = StartLocalTab(tab);
@@ -1831,6 +1964,7 @@ public partial class MainWindow : Window
         recoverySnapshotReady = false;
         initialRecovery = null;
         removedRecovery = false;
+        closedPages.Clear();
         pendingRestore.Clear();
         recoveryOrder.Clear();
         all.RemoveAll(item => item.Engine == EngineState.Deferred);
@@ -1839,6 +1973,12 @@ public partial class MainWindow : Window
             CancelWaiting(item);
             CancelPopups(item);
             item.Recovery = null;
+            item.CompletedForReopen = null;
+            if (item.ReviewAddress != null)
+            {
+                item.ReviewAddress = null;
+                item.Status = item.Engine == EngineState.Starting ? Starting : "就绪";
+            }
             if (item.Saved != null)
             {
                 item.Saved = null;
@@ -1884,7 +2024,7 @@ public partial class MainWindow : Window
             if (!closedWindow)
                 Security.Text = incomplete ? "Recovery cleared, but some website data could not be cleared." : "Local browser state cleared. Downloaded files remain.";
         }
-        finally { clearing = false; }
+        finally { clearing = false; UpdateReopenItem(); }
     }
     sealed record TabFindHit(Guid Id, string Label)
     {
@@ -1895,6 +2035,7 @@ public partial class MainWindow : Window
 
     static string FindLabel(RuntimeTab tab)
     {
+        if (tab.ReviewAddress is { } review) return review.IdnHost;
         var page = tab.LivePage;
         string? title = page != null && tab.TitleUrl == page.AbsoluteUri ? tab.State.Title : null;
         if (page == null && tab.Saved is { } saved && AddressPolicy.TryWeb(saved.Url, out var stored))
@@ -2081,6 +2222,12 @@ public partial class MainWindow : Window
     void OnKeyDown(object s, KeyEventArgs e)
     {
         if (closedWindow || clearing) return;
+        if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.T)
+        {
+            e.Handled = true;
+            if (!e.IsRepeat) ReopenClosedTab(s, new());
+            return;
+        }
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.K)
         {
             e.Handled = true;
@@ -2093,6 +2240,12 @@ public partial class MainWindow : Window
         {
             e.Handled = true;
             CancelOnceSearch(s, new());
+            return;
+        }
+        if (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.Escape &&
+            !Engine.IsDropDownOpen && !Tabs.IsDropDownOpen && !BrowserMenu.IsSubmenuOpen && FocusReviewedAddress())
+        {
+            e.Handled = true;
             return;
         }
         if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.A)
@@ -2116,12 +2269,16 @@ public partial class MainWindow : Window
         if (e.Cancel) return;
         DismissTabFinder();
         closedWindow = true;
+        closedPages.Clear();
+        UpdateReopenItem();
         DiscardPicker();
         lifecycleGeneration++;
         DetachDownloadObservers();
         Save();
         foreach (var item in all)
         {
+            item.ReviewAddress = null;
+            item.CompletedForReopen = null;
             CancelWaiting(item);
             CancelPopups(item);
             Retire(item);

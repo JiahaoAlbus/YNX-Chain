@@ -238,6 +238,11 @@
             <MenuItem x:Name="BrowserMenu" AutomationProperties.AutomationId="MoreMenu" Header="···" Padding="10,5" AutomationProperties.Name="浏览器菜单" ToolTip="浏览器菜单">
               <MenuItem Header="新建标签页" Click="NewTab" InputGestureText="Ctrl+T"/>
               <MenuItem Header="新建无痕标签页" Click="NewPrivate" InputGestureText="Ctrl+Shift+N"/>
+              <MenuItem x:Name="ReopenItem" Header="恢复关闭的标签页" Click="ReopenClosedTab"
+                        InputGestureText="Ctrl+Shift+T" AutomationProperties.AcceleratorKey="Ctrl+Shift+T"
+                        AutomationProperties.AutomationId="ReopenClosedTab" AutomationProperties.Name="恢复关闭的普通标签页"
+                        AutomationProperties.HelpText="{Binding ToolTip, RelativeSource={RelativeSource Self}}"
+                        IsEnabled="False" ToolTipService.ShowOnDisabled="True" ToolTip="此窗口暂无可恢复的普通网页。"/>
               <MenuItem Header="查找标签页…" AutomationProperties.AutomationId="FindTabs" AutomationProperties.Name="查找标签页"
                         Click="FindTabs" InputGestureText="Ctrl+Shift+A"/>
                   <MenuItem Header="上一个标签页" AutomationProperties.AutomationId="PreviousTab" Click="PreviousTab" InputGestureText="Ctrl+Shift+Tab"/>
@@ -249,7 +254,7 @@
               <MenuItem Header="自定义搜索引擎…" AutomationProperties.AutomationId="CustomSearch" Click="EditCustom"/>
               <MenuItem Header="当前模式说明…" Click="ModeInformation"/>
               <MenuItem Header="Tor / Nym 独立虚拟机说明…" AutomationProperties.AutomationId="VmGuide" Click="ShowVmGuide"
-                        InputGestureText="Ctrl+Shift+P" AutomationProperties.HelpText="只读说明，按本机 Windows 架构提示 VM-QA11 文件。需另备 QEMU，不启动程序或传送网页。"/>
+                        InputGestureText="Ctrl+Shift+P" AutomationProperties.HelpText="只读说明，按本机 Windows 架构提示 VM-QA12 文件。需另备 QEMU，不启动程序或传送网页。"/>
               <Separator/>
               <MenuItem Header="Wallet" AutomationProperties.AutomationId="WalletBoundary" Click="WalletBoundary" x:Name="WalletItem"/>
               <MenuItem Header="页面 AI 信息" AutomationProperties.AutomationId="PageAi" Click="PageAi"/>
@@ -318,7 +323,11 @@
         <Border BorderBrush="#C9D6EB" BorderThickness="1" CornerRadius="30" Background="White" Padding="7">
           <DockPanel>
             <Path DockPanel.Dock="Left" Data="{StaticResource SearchIcon}" Stroke="#62799C" StrokeThickness="1.6" Width="20" Height="20" Stretch="Uniform" Margin="10,0,13,0"/>
-            <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="HomeSearchGo" Click="HomeGo" Width="42" Height="42" Style="{StaticResource PrimaryButton}" AutomationProperties.Name="搜索或打开网址" ToolTip="搜索或打开网址 · Enter"><Path Style="{StaticResource Glyph}" Data="{StaticResource ArrowIcon}"/></Button>
+            <Button DockPanel.Dock="Right" x:Name="ReviewOpenButton" Visibility="Collapsed" Height="42" Padding="14,6"
+                    Style="{StaticResource PrimaryButton}" AutomationProperties.AutomationId="OpenReviewedAddress"
+                    AutomationProperties.Name="打开待确认网址" Click="OpenReviewedAddress"
+                    ToolTip="重新访问上面的网址，不重发原表单 · Enter">打开网址</Button>
+            <Button DockPanel.Dock="Right" x:Name="HomeSubmitButton" AutomationProperties.AutomationId="HomeSearchGo" Click="HomeGo" Width="42" Height="42" Style="{StaticResource PrimaryButton}" AutomationProperties.Name="搜索或打开网址" ToolTip="搜索或打开网址 · Enter"><Path Style="{StaticResource Glyph}" Data="{StaticResource ArrowIcon}"/></Button>
             <Grid>
               <TextBox x:Name="HomeInput" AutomationProperties.AutomationId="HomeSearch" TextChanged="HomeEdited" KeyDown="HomeKey" GotFocus="RememberSearchField" BorderThickness="0" Background="Transparent" FontSize="17" Padding="0,9" VerticalContentAlignment="Center" AutomationProperties.Name="主页网址或搜索内容"/>
               <TextBlock Text="输入网址，或搜索你想了解的内容" Foreground="#53647B" FontSize="16" VerticalAlignment="Center" IsHitTestVisible="False">

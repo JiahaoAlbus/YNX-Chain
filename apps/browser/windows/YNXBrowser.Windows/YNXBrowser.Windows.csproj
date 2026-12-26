@@ -10,7 +10,7 @@
   </PropertyGroup>
   <PropertyGroup Condition="'$(YNXWindowsQA)' == 'true'">
     <DefineConstants>$(DefineConstants);YNX_WINDOWS_QA</DefineConstants>
-    <Version>0.4.3-windows-qa14</Version>
+    <Version>0.4.3-windows-qa15</Version>
     <Product>YNX Browser Windows QA</Product>
     <ApplicationId>com.ynxweb4.browser.windows.qa</ApplicationId>
   </PropertyGroup>

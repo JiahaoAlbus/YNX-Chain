@@ -36,7 +36,7 @@ internal struct NativeTaskConfig
 [SupportedOSPlatform("windows10.0.19041")]
 internal sealed class NativeSetupDialogs : ISetupDialogs
 {
-    const string Caption = "YNX Browser VM · Windows QA11";
+    const string Caption = "YNX Browser VM · Windows QA12";
     const int Continue = 200, Cancel = 2;
     const uint AllowCancel = 0x0008, Timer = 0x0800, Marquee = 0x0400, NoDefaultRadio = 0x4000;
     const uint ClickButton = 0x0400 + 102, ProgressMarquee = 0x0400 + 107, EnableButton = 0x0400 + 111;
@@ -79,12 +79,16 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
 
     static (int Button, int Radio) Dialog(string title, string content,
         IEnumerable<(int Id, string Text)> buttons, IEnumerable<(int Id, string Text)>? radios = null,
-        bool cancellable = true, TaskDialogCallback? callback = null)
+        bool cancellable = true, TaskDialogCallback? callback = null,
+        string? details = null, string caption = Caption)
     {
         using var choices = new Buttons(buttons);
         using var options = new Buttons(radios ?? []);
         var config = new NativeTaskConfig {
-            Size = checked((uint)Marshal.SizeOf<NativeTaskConfig>()), Title = Caption,
+            Size = checked((uint)Marshal.SizeOf<NativeTaskConfig>()), Title = caption,
+            Expanded = details,
+            ExpandedControl = details == null ? null : "收起详情",
+            CollapsedControl = details == null ? null : "查看详情",
             Instruction = title, Content = content, ButtonCount = choices.Count, Buttons = choices.Pointer,
             DefaultButton = cancellable ? Cancel : Continue, RadioCount = options.Count, Radios = options.Pointer,
             Flags = (cancellable ? AllowCancel : 0) | (options.Count > 0 ? NoDefaultRadio : 0) |
@@ -98,18 +102,26 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
 
     public string? ChooseRelease(IReadOnlyList<SetupChoice> choices)
     {
+        const int More = 201;
+        bool showAll = false;
         while (true)
         {
-            var selected = Dialog("选择本次使用的系统版本",
-                "仅显示本启动器已审核的原版发行号。请明确选择，不会自动升级或换到其他版本。\n\n" +
-                "各版本共用当前用户原有资料盘；已有会话请先在虚拟机内正常关机。",
-                [(Continue, "继续"), (Cancel, "退出")],
-                choices.Select((item, index) => (1000 + index, item.Release +
-                    (item.Installed ? " · 已导入，启动时重新核验" : " · 尚未导入"))));
+            var rows = ReleaseRow.ForPage(choices, showAll);
+            List<(int, string)> commands = [(Continue, "继续")];
+            if (showAll || rows.Length < choices.Count)
+                commands.Add((More, showAll ? "返回常用版本" : "所有版本…"));
+            commands.Add((Cancel, "退出"));
+            var selected = Dialog(showAll ? "所有版本" : "打开 YNX 浏览器",
+                "请选择版本。首次使用需导入匹配的离线包，已有资料会保留。",
+                commands, rows.Select(row => (row.Id, row.Choice.Release +
+                    (row.Choice.Installed ? "  ·  已导入" : "  ·  需要导入"))),
+                details: "各版本共用当前用户的资料盘。切换版本前，请先在虚拟机内正常关机。\n" +
+                    "每次启动都会重新核验文件，选择版本不会自动更新或连接隐私网络。",
+                caption: showAll ? Caption + " · 所有版本" : Caption);
+            if (selected.Button == More) { showAll = !showAll; continue; }
             if (selected.Button != Continue) return null;
-            int index = selected.Radio - 1000;
-            if (index >= 0 && index < choices.Count) return choices[index].Release;
-            Notice("请选择完整发行号", "尚未选定版本，没有导入或启动任何系统。");
+            if (ReleaseRow.Selected(rows, selected.Radio) is string version) return version;
+            Notice("请先选择一个版本", "没有导入文件或启动虚拟机。");
         }
     }
 
@@ -219,7 +231,7 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
 
     internal static bool Again(bool success, string message) => Dialog(
         success ? "虚拟机会话已结束" : "本次操作未完成",
-        message + "\n\n已产生的导入或会话材料会保留；不会因退出或重试而删除、重建资料盘。只有再次明确选择和同意后才会启动。",
+        message + "\n\n已导入文件和浏览资料会保留。再次启动前仍需选择版本并确认。",
         [(Continue, "返回版本选择"), (Cancel, "退出")]).Button == Continue;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]

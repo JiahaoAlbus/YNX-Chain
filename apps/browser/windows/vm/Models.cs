@@ -146,7 +146,7 @@ internal static class Guest
         var metadata = doc.RootElement;
         if (metadata.TryGetProperty("debSHA256", out _))
             Require((release.Version == "81.19" ||
-                     (release.Version == "81.21" || release.Version == "81.23" || release.Version == "81.24" || release.Version == "81.25" || release.Version == "81.27" || release.Version == "81.28") &&
+                     (release.Version == "81.21" || release.Version == "81.23" || release.Version == "81.24" || release.Version == "81.25" || release.Version == "81.27" || release.Version == "81.28" || release.Version == "81.29") &&
                      Hash(receipt) == release.BuildHash) &&
                     !metadata.TryGetProperty("guest", out _) &&
                     !metadata.TryGetProperty("launcher", out _) && !metadata.TryGetProperty("version", out _),

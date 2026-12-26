@@ -3,6 +3,24 @@ namespace YNXBrowser.VM;
 internal sealed record HostRuntime(string Bin, string Code, string Variables);
 internal sealed record SetupChoice(string Release, bool Installed);
 
+// Keep the original reviewed radio IDs, even in a filtered list. No row is
+// preselected and an ID from a hidden page cannot advance the setup flow.
+internal sealed record ReleaseRow(int Id, SetupChoice Choice)
+{
+    internal static ReleaseRow[] ForPage(IReadOnlyList<SetupChoice> choices, bool showAll)
+    {
+        var rows = choices.Select((item, index) => new ReleaseRow(checked(1000 + index), item));
+        if (showAll) return rows.Reverse().ToArray();
+        var current = GuestRelease.Default.Release;
+        return rows.Reverse().Where(row => row.Choice.Installed || row.Choice.Release == current)
+            .OrderByDescending(row => row.Choice.Release == current).Take(3)
+            .OrderByDescending(row => row.Choice.Installed).ToArray();
+    }
+
+    internal static string? Selected(IEnumerable<ReleaseRow> page, int id) =>
+        page.SingleOrDefault(row => row.Id == id)?.Choice.Release;
+}
+
 // Dialogs collect intent only. The compiled catalog and original install/open
 // operations remain the authority; no path or UI label can approve a release.
 internal interface ISetupDialogs

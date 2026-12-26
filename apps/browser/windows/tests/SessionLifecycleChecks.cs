@@ -98,10 +98,217 @@ static class Checks
         Assert(!request.Cancel, "an explicitly approved transfer was cancelled");
         return request.DownloadOperation;
     }
+    static bool Reopen(MainWindow window, bool repeat = false) =>
+        window.TestTabKey(Key.T, ModifierKeys.Control | ModifierKeys.Shift, repeat);
+
+    static async Task CheckReopening()
+    {
+        await Case("reopen-verified-page-requires-explicit-address-enter", async file =>
+        {
+            const string page = "https://qa.invalid/receipt?confirmation=42";
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            await w.TestOpen(page);
+            var old = w.TestTabId(1);
+            w.TestDraft("never copy this draft");
+            w.TestOnceOpen();
+            w.OnceOptions.Children.Single(b => Equals(b.Tag, "Yandex")).Press();
+            await w.TestCloseTab();
+            await w.TestCloseStale(old);
+            await w.TestWrites();
+            var history = Path.Combine(Path.GetDirectoryName(file)!, "history.jsonl");
+            var previous = File.ReadAllBytes(history);
+            Assert(w.TestClosedPages == 1 && w.ReopenItem.IsEnabled && Urls(file).Length == 0, "close not recorded exactly once");
+            w.TestDraft("current tab draft");
+            w.TestOnceOpen();
+            w.OnceOptions.Children.Single(b => Equals(b.Tag, "Google")).Press();
+            int controllers = TestHost.ControllerCalls;
+            Assert(Reopen(w) && w.TestCount == 2 && w.TestSelected == 1 && w.TestTabId(1) != old &&
+                w.TestAddressText == page && w.TestHomeText == page && w.TestOnceEngine == null &&
+                w.TestIdentity == "普通网络 · 待确认网址" && w.TestTitle(1) == "待打开 · qa.invalid" &&
+                w.ReviewOpenButton.IsVisible && !w.HomeSubmitButton.IsVisible && Keyboard.FocusedElement == w.Address,
+                "reopen did not present the confirmed address as a fresh local review");
+            Assert(w.TestTabKey(Key.L, ModifierKeys.Control) && w.TestTabKey(Key.Escape, ModifierKeys.None),
+                "review shortcut not handled");
+            w.TestReviewBack();
+            w.TestShow(0);
+            Assert(w.TestAddressText == "current tab draft" && w.TestOnceEngine == "Google", "source tab lost its draft or selection");
+            await w.TestSelect(1);
+            w.TestSave();
+            Assert(w.TestHomeText == page && TestHost.ControllerCalls == controllers &&
+                TestHost.NavigatedUrls.SequenceEqual(new[] {page}) && Urls(file).Length == 0 &&
+                File.ReadAllBytes(history).SequenceEqual(previous), "merely reviewing reloaded, replayed or persisted a page");
+            await w.TestAddress(1, page);
+            await w.TestWrites();
+            Assert(TestHost.ControllerCalls == controllers + 1 && TestHost.NavigatedUrls.SequenceEqual(new[] {page,page}) &&
+                Urls(file).Single() == page && !w.TestCore(1).Profile.IsInPrivateModeEnabled &&
+                !w.ReviewOpenButton.IsVisible && !w.ReopenItem.IsEnabled, "explicit Enter did not open exactly once");
+            w.TestClose();
+        });
+        await Case("reopen-bounded-lifo-with-empty-and-auto-repeat", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            for (int i = 0; i < 12; i++)
+            {
+                await w.TestOpen("https://qa.invalid/tab/" + i);
+                await w.TestCloseTab();
+            }
+            Assert(w.TestClosedPages == 10 && Reopen(w, repeat:true) && w.TestCount == 1 && w.TestClosedPages == 10,
+                "stack overflowed or held shortcut consumed a tab");
+            for (int i = 11; i >= 2; i--)
+            {
+                w.TestReopenMenu();
+                Assert(w.TestAddressText == "https://qa.invalid/tab/" + i, "wrong close order");
+                await w.TestCloseTab();
+            }
+            Assert(Reopen(w) && !w.ReopenItem.IsEnabled && w.TestStatus.Contains("暂无") &&
+                TestHost.NavigatedUrls.Count == 12 && w.TestCount == 1 && w.TestClosedPages == 0,
+                "empty command sent a request or a preview was pushed again");
+            w.TestClose();
+        });
+        await Case("reopen-private-boundary-and-background-close", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            await w.TestOpen("https://normal.invalid/path");
+            await w.TestOpen("https://private.invalid/path", true);
+            w.TestDraft("private draft");
+            await w.TestCloseIndex(1);
+            w.TestReopenMenu();
+            Assert(!w.ReopenItem.IsEnabled && Reopen(w) && w.TestCount == 2 && w.TestClosedPages == 1 &&
+                w.TestAddressText == "private draft" && !w.TestStatus.Contains("normal.invalid"),
+                "ordinary reopen entry exposed in private context");
+            await w.TestCloseTab();
+            Assert(w.TestClosedPages == 1 && Reopen(w) && w.TestAddressText == "https://normal.invalid/path",
+                "private page captured instead of the closed ordinary page");
+            await w.TestOpen(AddressPolicy.Blank, true);
+            await w.TestReviewButton();
+            Assert(!w.TestTitle(1).Contains("normal.invalid") && w.TestAddressText == "" &&
+                !w.ReviewOpenButton.IsVisible && TestHost.NavigatedUrls.Count == 2, "review leaked or sent into private tab");
+            w.TestClose();
+        });
+        foreach (string cause in new[] { "blank", "pending", "failed", "same-address-failed", "renderer", "onion", "encoded-onion" })
+        {
+            await Case("reopen-denies-" + cause, async file =>
+            {
+                const string page = "https://qa.invalid/known";
+                var w = new MainWindow(file);
+                await w.TestOpen(AddressPolicy.Blank);
+                await w.TestOpen(cause == "blank" ? AddressPolicy.Blank : page);
+                var core = w.TestCore(1);
+                if (cause == "renderer") core.FailRenderer();
+                else if (cause == "onion") core.Navigate("https://example.onion/");
+                else if (cause == "encoded-onion") core.Navigate("https://qa.invalid/?redirect=hidden%252eonion");
+                else if (cause == "blank") w.TestDraft("https://qa.invalid/not-committed");
+                else
+                {
+                    core.AutoComplete = false;
+                    core.Navigate(cause == "same-address-failed" ? page : "https://qa.invalid/unknown");
+                    if (cause != "pending") core.Complete(core.Latest, false);
+                }
+                int calls = TestHost.NavigatedUrls.Count;
+                await w.TestCloseTab();
+                core.Complete(core.Latest);
+                Assert(Reopen(w) && w.TestClosedPages == 0 && w.TestCount == 1 &&
+                    TestHost.NavigatedUrls.Count == calls, "unconfirmed or retired controller became a recoverable page");
+                w.TestClose();
+            });
+        }
+        await Case("reopen-edited-review-and-stale-button", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen("https://qa.invalid/first");
+            await w.TestCloseTab();
+            w.TestReopenMenu();
+            w.TestHomeDraft("revised draft");
+            await w.TestReviewButton();
+            w.TestShow(0);
+            await w.TestSelect(1);
+            Assert(w.TestAddressText == "revised draft" && w.TestHomeText == "revised draft" &&
+                w.HomeSubmitButton.IsVisible && !w.ReviewOpenButton.IsVisible && TestHost.NavigatedUrls.Count == 1,
+                "stale address confirmation submitted edited text");
+            await w.TestAddress(1, "https://qa.invalid/revised");
+            Assert(TestHost.NavigatedUrls.Last() == "https://qa.invalid/revised" && TestHost.NavigatedUrls.Count == 2,
+                "ordinary address editing stopped working");
+            w.TestClose();
+        });
+        foreach (string cause in new[] { "escape", "back", "switch", "stop", "clear", "close" })
+        {
+            await Case("reopen-confirmed-start-cancel-" + cause, async file =>
+            {
+                var w = new MainWindow(file);
+                await w.TestOpen(AddressPolicy.Blank);
+                await w.TestOpen("https://qa.invalid/first");
+                await w.TestCloseTab();
+                w.TestReopenMenu();
+                var gate = Gate();
+                TestHost.ControllerSteps.Enqueue(() => gate.Task);
+                int calls = TestHost.ControllerCalls;
+                var opening = w.TestReviewButton();
+                await Wait(() => TestHost.ControllerCalls == calls + 1);
+                await w.TestReviewButton();
+                switch (cause)
+                {
+                    case "escape": Assert(w.TestTabKey(Key.Escape, ModifierKeys.None), "Escape not handled"); break;
+                    case "back": w.TestReviewBack(); break;
+                    case "switch": w.TestShow(0); w.TestShow(1); break;
+                    case "stop": w.TestStop(); break;
+                    case "clear": await w.TestClear(); break;
+                    case "close": await w.TestCloseTab(); break;
+                }
+                gate.SetResult();
+                await opening;
+                Assert(TestHost.NavigatedUrls.Count == 1 && w.TestClosedPages == 0, "cancelled confirmation ran after startup");
+                if (cause == "escape")
+                {
+                    Assert(Keyboard.FocusedElement == w.Address && w.ReviewOpenButton.IsEnabled,
+                        "cancelled controller left the address unusable");
+                    await w.TestReviewButton();
+                    Assert(TestHost.NavigatedUrls.Count == 2 && !w.ReviewOpenButton.IsVisible,
+                        "fresh explicit click could not open the reviewed page");
+                }
+                if (cause == "clear") Assert(w.TestAddressText == "" && w.TestHomeText == "" && !w.ReviewOpenButton.IsVisible,
+                    "cleared preview survived a late controller");
+                w.TestClose();
+            });
+        }
+        await Case("reopen-clear-exit-and-relaunch", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            foreach (string suffix in new[] { "one", "two" })
+            {
+                await w.TestOpen("https://qa.invalid/" + suffix);
+                await w.TestCloseTab();
+            }
+            w.TestReopenMenu();
+            System.Windows.MessageBox.Next = System.Windows.MessageBoxResult.No;
+            await w.TestClear();
+            w.TestClose(cancel:true);
+            Assert(w.TestClosedPages == 1 && w.TestAddressText.EndsWith("/two"), "declined clear or exit discarded a review");
+            System.Windows.MessageBox.Next = System.Windows.MessageBoxResult.Yes;
+            await w.TestClear();
+            Assert(w.TestClosedPages == 0 && w.TestAddressText == "" && !w.ReopenItem.IsEnabled &&
+                !w.ReviewOpenButton.IsVisible && !File.Exists(file), "clear left a review or a recoverable entry");
+            await w.TestOpen("https://qa.invalid/fresh");
+            await w.TestCloseTab();
+            Assert(w.TestClosedPages == 1 && w.ReopenItem.IsEnabled, "fresh post-clear visit not eligible");
+            w.TestClose();
+            Assert(w.TestClosedPages == 0 && !w.ReopenItem.IsEnabled, "exit did not forget closed pages");
+            var next = new MainWindow(file);
+            await next.TestRestore();
+            Assert(Reopen(next) && next.TestCount == 1 && next.TestClosedPages == 0 && TestHost.NavigatedUrls.Count == 3,
+                "old window stack reached next session");
+            next.TestClose();
+        });
+    }
+
     static async Task Run()
     {
         root = Path.GetFullPath(Environment.GetCommandLineArgs()[1]);
         Directory.CreateDirectory(root);
+        await CheckReopening();
         await Case("window-tab-finder-privacy-filter-keyboard-and-dismissal", async file =>
         {
             var w = new MainWindow(file);
@@ -200,22 +407,22 @@ static class Checks
         });
         await Case("qa11-vm-guide-uses-the-system-architecture-and-rejects-unsupported-hosts", file =>
         {
-            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa11-win-x64.zip";
-            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa11-win-arm64.zip";
+            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa12-win-x64.zip";
+            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa12-win-arm64.zip";
             string x64 = MainWindow.TestVmGuideFor(Architecture.X64);
             string arm64 = MainWindow.TestVmGuideFor(Architecture.Arm64);
             Assert(x64.StartsWith("本机 Windows x64，请选择\n" + x64Zip + "\n以下仅供 ARM64 系统使用，不能混用\n" + arm64Zip + "\n", StringComparison.Ordinal)
                 && arm64.StartsWith("本机 Windows ARM64，请选择\n" + arm64Zip + "\n以下仅供 x64 系统使用，不能混用\n" + x64Zip + "\n", StringComparison.Ordinal),
                 "guide recommends an incompatible archive or omits the cross-architecture warning");
             foreach (string guide in new[] { x64, arm64 })
-                Assert(guide.Contains("YNX-Browser-Linux-Offline-81.28.1.1.tar") &&
-                    guide.Contains("已有 81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1") && guide.Contains("明确选择复用，不必重导入或自动升级") &&
+                Assert(guide.Contains("YNX-Browser-Linux-Offline-81.29.1.1.tar") &&
+                    guide.Contains("已有 81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1") && guide.Contains("明确选择复用，不必重导入或自动升级") &&
                     guide.Contains("另备并核验 QEMU") && guide.Contains("TCG 软件模拟较慢，明确同意后再启动") &&
                     guide.Contains("等待来宾实际验证") && guide.Contains("遇到系统拒绝时停止"), "guide omits a VM prerequisite");
             foreach (var architecture in new[] { Architecture.X86, Architecture.Arm, (Architecture)999 })
             {
                 string unavailable = MainWindow.TestVmGuideFor(architecture);
-                Assert(unavailable.Contains("不受 VM-QA11 支持") && unavailable.Contains("请停止操作") &&
+                Assert(unavailable.Contains("不受 VM-QA12 支持") && unavailable.Contains("请停止操作") &&
                     unavailable.Contains("不会启动虚拟机") && !unavailable.Contains(".zip") &&
                     !unavailable.Contains(".exe") && !unavailable.Contains(".tar"),
                     "unsupported host offers an executable or fallback");
@@ -233,9 +440,9 @@ static class Checks
             w.TestVmGuide();
             string text = System.Windows.MessageBox.LastText;
             Assert(text == MainWindow.TestVmGuideFor(RuntimeInformation.OSArchitecture) &&
-                text.Contains("0.4.3-windows-vm-qa11-win-x64.zip") &&
-                text.Contains("0.4.3-windows-vm-qa11-win-arm64.zip") &&
-                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa11") &&
+                text.Contains("0.4.3-windows-vm-qa12-win-x64.zip") &&
+                text.Contains("0.4.3-windows-vm-qa12-win-arm64.zip") &&
+                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa12") &&
                 text.Contains("81.23.1.1") && text.Contains("81.21.1.1") && text.Contains("81.20.1.1") && text.Contains("不会启动虚拟机") &&
                 text.Contains("不能单独证明发布者身份") && !text.Contains(w.TestHomeText),
                 "guide misrepresents identity/launch authority or includes the active query");

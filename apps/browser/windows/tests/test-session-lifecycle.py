@@ -65,6 +65,9 @@ has_home = 'async Task SubmitHome()' in source
 if has_home:
     adapted = adapted.replace('async void HomeKey(', 'async Task HomeKey(', 1)
     adapted = adapted.replace('async void Home(', 'async Task Home(', 1)
+has_reopen = 'async void OpenReviewedAddress(' in source
+if has_reopen:
+    adapted = adapted.replace('async void OpenReviewedAddress(', 'async Task OpenReviewedAddress(', 1)
 (project / 'MainWindow.cs').write_text(adapted)
 shutil.copy2(args.source.with_name('AddressPolicy.cs'), project / 'AddressPolicy.cs')
 for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs']:
@@ -110,11 +113,11 @@ public partial class MainWindow {
  public Task TestWrites()=>navigationWrites;
  public void TestHoldWriter(Task task) { if (!navigationWrites.IsCompleted) throw new InvalidOperationException(); navigationWrites=task; }
  public int TestCount=>all.Count;
- public bool TestTabKey(System.Windows.Input.Key key, System.Windows.Input.ModifierKeys modifiers) {
+ public bool TestTabKey(System.Windows.Input.Key key, System.Windows.Input.ModifierKeys modifiers, bool repeat=false) {
   var previous=System.Windows.Input.Keyboard.Modifiers;
   try {
    System.Windows.Input.Keyboard.Modifiers=modifiers;
-   var args=new System.Windows.Input.KeyEventArgs{Key=key};
+   var args=new System.Windows.Input.KeyEventArgs{Key=key,IsRepeat=repeat};
    OnKeyDown(this,args);return args.Handled;
   } finally {System.Windows.Input.Keyboard.Modifiers=previous;}
  }
@@ -174,6 +177,19 @@ public partial class MainWindow {
  public void TestOnceCancel()=>throw new System.NotSupportedException();
  public void TestOnceHomeFocus()=>throw new System.NotSupportedException();
  public void TestOnceTemplate(string value)=>throw new System.NotSupportedException();
+}
+"""
+ui_accessors += """public partial class MainWindow {
+ public void TestReopenMenu()=>ReopenClosedTab(ReopenItem,new());
+ public void TestReviewBack()=>Back(this,new());
+ public int TestClosedPages=>closedPages.Count;
+ public System.Threading.Tasks.Task TestReviewButton()=>TestHost.Track(OpenReviewedAddress(ReviewOpenButton,new()));
+}
+""" if has_reopen else """public partial class MainWindow {
+ public void TestReopenMenu()=>throw new System.NotSupportedException();
+ public void TestReviewBack()=>throw new System.NotSupportedException();
+ public int TestClosedPages=>0;
+ public System.Threading.Tasks.Task TestReviewButton()=>throw new System.NotSupportedException();
 }
 """
 (project / 'UiAccessors.cs').write_text(ui_accessors)
@@ -311,6 +327,17 @@ if xaml_path.is_file():
     ids = {node.get('AutomationProperties.AutomationId'): node for node in root.iter()
            if node.get('AutomationProperties.AutomationId')}
     checks = {
+        'reopen_owned_menu_and_keyboard': 'ReopenClosedTab' in ids and
+            ids['ReopenClosedTab'].get('Click') == 'ReopenClosedTab' and
+            ids['ReopenClosedTab'].get('InputGestureText') == 'Ctrl+Shift+T' and
+            ids['ReopenClosedTab'].get('AutomationProperties.AcceleratorKey') == 'Ctrl+Shift+T' and
+            ids['ReopenClosedTab'].get('IsEnabled') == 'False' and
+            ids['ReopenClosedTab'].get('ToolTipService.ShowOnDisabled') == 'True',
+        'review_uses_explicit_editor_and_button': 'OpenReviewedAddress' in ids and
+            ids['OpenReviewedAddress'].get('Click') == 'OpenReviewedAddress' and
+            ids['OpenReviewedAddress'].get('Visibility') == 'Collapsed' and
+            ids['OpenReviewedAddress'].get('AutomationProperties.Name') == '打开待确认网址' and
+            ids['HomeSearchGo'].get('Click') == 'HomeGo' and ids['Address'].get('KeyDown') == 'AddressKey',
         'single_once_search_button': len([n for n in root.iter() if n.get('Click') == 'OpenOnceSearch']) == 1 and
             'SearchOnce' in ids and ids['SearchOnce'].get('AutomationProperties.AcceleratorKey') == 'Ctrl+K' and
             ids['SearchOnce'].get('AutomationProperties.Name') == '仅这一次搜索' and
@@ -353,7 +380,8 @@ result = {'status': 'PASS' if code == 0 and observed and observed['status'] == '
           'engine': 'EXPLICIT_WEBVIEW2_AND_WPF_DOUBLES', 'fileIO': 'REAL_ISOLATED_BCL_FILES',
           'windowsRuntime': 'NOT_TESTED', 'eventSignatureAdaptations': ['ClearData async void to Task'] +
           (['AddressKey async void to Task'] if address_is_async else []) +
-          (['HomeKey and Home async void to Task'] if has_home else []), 'userProfileAccessed': False,
+          (['HomeKey and Home async void to Task'] if has_home else []) +
+          (['OpenReviewedAddress async void to Task'] if has_reopen else []), 'userProfileAccessed': False,
           'sdkEnvironment': {key: env[key] for key in ['DOTNET_CLI_HOME', 'DOTNET_GENERATE_ASPNET_CERTIFICATE',
                              'DOTNET_ADD_GLOBAL_TOOLS_TO_PATH', 'DOTNET_CLI_TELEMETRY_OPTOUT',
                              'DOTNET_MULTILEVEL_LOOKUP', 'NUGET_PACKAGES']},

@@ -24,7 +24,7 @@ spec.loader.exec_module(installed)
 kit = installed.kit
 
 ARCH = {"win-x64": "X64", "win-arm64": "Arm64"}
-FRAMES = installed.desktop_frames("81.28")
+FRAMES = installed.desktop_frames("81.29")
 PHASES = (*FRAMES, "sealed-prelaunch", "boot", "guest-poweroff", "process-exit")
 
 

@@ -87,6 +87,7 @@ namespace System.Windows.Controls
     public class Button : UIElement
     {
         public object? Tag, Content;
+        public bool IsEnabled = true;
         public event EventHandler<RoutedEventArgs>? Click;
         public void Press() => Click?.Invoke(this, new RoutedEventArgs());
         public Visibility Visibility;
@@ -354,7 +355,7 @@ namespace YNXBrowser.Windows
         public System.Collections.IList? ItemsSource { set { Items = value ?? new List<object>(); SelectedIndex = -1; } }
         public void ScrollIntoView(object item) { }
     }
-    public class FakeMenu { public bool IsSubmenuOpen; }
+    public class FakeMenu { public bool IsSubmenuOpen, IsEnabled; public string? ToolTip; }
     public class FakeContent
     {
         public List<Microsoft.Web.WebView2.Wpf.WebView2> Children = new();
@@ -373,7 +374,9 @@ namespace YNXBrowser.Windows
         public FakeText TabFindInput = new(), TabFindEmpty = new();
         public FakeTabs Tabs = new(), Engine = new(), TabStrip = new();
         public FakeContent ViewHost = new();
-        public FakeMenu BrowserMenu = new();
+        public FakeMenu BrowserMenu = new(), ReopenItem = new();
+        public System.Windows.Controls.Button HomeSubmitButton = new();
+        public System.Windows.Controls.Button ReviewOpenButton = new() { Visibility = System.Windows.Visibility.Collapsed };
         void InitializeComponent()
         {
         }
