@@ -45,5 +45,49 @@ CREATE VIEW ynx_review.first_publisher_current WITH (security_barrier=true) AS
  FROM ynx_review.authority a JOIN ynx_review.decision d USING(authority_ref,policy_revision)
  LEFT JOIN ynx_review.withdrawn_decision wd ON wd.revocation_ref=d.revocation_ref
  LEFT JOIN ynx_review.withdrawn_authority wa ON wa.authority_ref=a.authority_ref AND wa.policy_revision=a.policy_revision;
+-- Scope the read lease to the selected authority revision and decision.
+-- Only actual mutations to one of these two identities must serialize.
+CREATE FUNCTION ynx_review.serialize_change() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+ IF TG_OP='TRUNCATE' THEN
+    RAISE EXCEPTION 'review history must be retained';
+ END IF;
+ IF TG_TABLE_NAME IN ('withdrawn_decision','withdrawn_authority') AND TG_OP<>'INSERT' THEN
+    RAISE EXCEPTION 'withdrawal is permanent';
+ END IF;
+ IF TG_TABLE_NAME IN ('authority','withdrawn_authority') THEN
+    IF TG_OP<>'INSERT' THEN
+       PERFORM pg_advisory_xact_lock(1431193651,hashtext(jsonb_build_array(OLD.authority_ref,OLD.policy_revision)::text));
+    END IF;
+    IF TG_OP<>'DELETE' THEN
+       PERFORM pg_advisory_xact_lock(1431193651,hashtext(jsonb_build_array(NEW.authority_ref,NEW.policy_revision)::text));
+    END IF;
+ ELSE
+    IF TG_OP<>'INSERT' THEN
+       PERFORM pg_advisory_xact_lock(1431193652,hashtext(OLD.revocation_ref));
+    END IF;
+    IF TG_OP<>'DELETE' THEN
+       PERFORM pg_advisory_xact_lock(1431193652,hashtext(NEW.revocation_ref));
+    END IF;
+ END IF;
+ IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION ynx_review.serialize_change() FROM PUBLIC;
+DO $$
+DECLARE rel text;
+BEGIN
+ FOREACH rel IN ARRAY ARRAY['authority','decision','withdrawn_decision','withdrawn_authority'] LOOP
+   EXECUTE format('CREATE TRIGGER serialize_change BEFORE INSERT OR UPDATE OR DELETE ON ynx_review.%I FOR EACH ROW EXECUTE FUNCTION ynx_review.serialize_change()',rel);
+   EXECUTE format('CREATE TRIGGER retain_history BEFORE TRUNCATE ON ynx_review.%I FOR EACH STATEMENT EXECUTE FUNCTION ynx_review.serialize_change()',rel);
+ END LOOP;
+END $$;
+
+CREATE VIEW ynx_review.first_publisher_lease WITH (security_barrier=true) AS
+ SELECT decision_sha256,authority_ref,policy_revision,revocation_ref,
+   pg_catalog.pg_try_advisory_xact_lock_shared(1431193651,pg_catalog.hashtext(pg_catalog.jsonb_build_array(authority_ref,policy_revision)::text)) AS holds_authority,
+   pg_catalog.pg_try_advisory_xact_lock_shared(1431193652,pg_catalog.hashtext(revocation_ref)) AS holds_decision
+ FROM ynx_review.first_publisher_current WHERE approved AND NOT revoked;
 REVOKE ALL ON ALL TABLES IN SCHEMA ynx_review FROM PUBLIC;
 COMMIT;

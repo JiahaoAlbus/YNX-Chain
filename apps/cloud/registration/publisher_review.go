@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"strconv"
 	"time"
 
@@ -126,9 +127,79 @@ type firstCurrent struct {
 	until                                   int64
 }
 
+type firstLeaseKey struct{}
+type firstLease struct {
+	owner                                 *firstOwner
+	tx                                    *sql.Tx
+	digest, authority, policy, revocation string
+}
+
+// Enter the review transaction before R3 can reserve anything. Keep the
+// shared transaction locks through R3's COMMIT and final current check.
+// A fresh READ COMMITTED snapshot after acquisition closes the lookup gap.
+func installReviewed(ctx context.Context, h *publisherCustody) (result error) {
+	if h == nil || h.recoveryOnly || ctx == nil || ctx.Err() != nil || !approvalHex.MatchString(h.decisionPin.SHA256) {
+		return ErrDenied
+	}
+	owner, ok := h.owner.(*firstOwner)
+	if !ok || owner == nil || owner.recovery {
+		return ErrDenied
+	}
+	if _, bounded := ctx.Deadline(); !bounded {
+		return ErrDenied
+	}
+	if err := owner.checkAccess(ctx, h.db, false); err != nil {
+		return err
+	}
+	// Cancellation still stops the ledger operation. Keep the release
+	// transaction alive until the synchronous ledger call has returned.
+	conn, err := owner.review.Conn(ctx)
+	if err != nil {
+		return ErrUnknown
+	}
+	defer func() {
+		if e := conn.Close(); e != nil {
+			result = errors.Join(result, ErrUnknown, e)
+		}
+	}()
+	tx, err := conn.BeginTx(context.WithoutCancel(ctx), &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
+	if err != nil {
+		return ErrUnknown
+	}
+	defer func() {
+		if e := tx.Rollback(); e != nil {
+			result = errors.Join(result, ErrUnknown, e)
+		}
+	}()
+	lease := &firstLease{owner: owner, tx: tx, digest: h.decisionPin.SHA256}
+	var authority, decision bool
+	err = tx.QueryRowContext(ctx, `SELECT authority_ref,policy_revision,revocation_ref,holds_authority,holds_decision
+        FROM ynx_review.first_publisher_lease WHERE decision_sha256=$1
+        AND current_database()=$2 AND current_user::text=$3 AND current_user=session_user
+        AND current_setting('transaction_read_only')='on' AND NOT pg_is_in_recovery()`,
+		lease.digest, owner.reviewDB, owner.reader).Scan(&lease.authority, &lease.policy, &lease.revocation, &authority, &decision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrDenied
+	}
+	if err != nil || !authority || !decision {
+		return ErrUnknown
+	}
+	return h.installOnce(context.WithValue(ctx, firstLeaseKey{}, lease))
+}
+
 func (o *firstOwner) current(ctx context.Context, pin string) (firstCurrent, error) {
 	var c firstCurrent
-	rows, err := o.review.QueryContext(ctx, currentReview, pin, o.reviewDB, o.reader)
+	var rows *sql.Rows
+	var err error
+	lease, _ := ctx.Value(firstLeaseKey{}).(*firstLease)
+	if !o.recovery {
+		if lease == nil || lease.owner != o || lease.tx == nil || lease.digest != pin {
+			return c, ErrDenied
+		}
+		rows, err = lease.tx.QueryContext(ctx, currentReview, pin, o.reviewDB, o.reader)
+	} else {
+		rows, err = o.review.QueryContext(ctx, currentReview, pin, o.reviewDB, o.reader)
+	}
 	if err != nil {
 		return c, ErrUnknown
 	}
@@ -141,6 +212,9 @@ func (o *firstOwner) current(ctx context.Context, pin string) (firstCurrent, err
 	}
 	if rows.Scan(&c.authority, &c.decision, &c.revocation, &c.policy, &c.chain, &c.a, &c.b, &c.from, &c.height, &c.submitter, &c.until) != nil {
 		return c, ErrUnknown
+	}
+	if !o.recovery && (lease.authority != c.authority || lease.revocation != c.revocation || lease.policy != c.policy) {
+		return c, ErrDenied
 	}
 	if rows.Next() {
 		return c, ErrDenied

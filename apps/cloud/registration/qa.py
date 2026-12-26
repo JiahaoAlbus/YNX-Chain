@@ -60,7 +60,7 @@ try:
         ALTER ROLE public_reader SET default_transaction_read_only=on;
         """ + (here/'review.sql').read_text() + """
         GRANT USAGE ON SCHEMA ynx_review TO public_reader;
-        GRANT SELECT ON ynx_review.first_publisher_current TO public_reader;""")
+        GRANT SELECT ON ynx_review.first_publisher_current,ynx_review.first_publisher_lease TO public_reader;""")
     exercise('insert')
     sql('public_ledger',"""REVOKE INSERT ON public.auth_ide_deployment_v2_registered_currents FROM public_writer;
       REVOKE INSERT,UPDATE(phase) ON public.auth_ide_publisher_attempts FROM public_writer;
@@ -70,10 +70,11 @@ try:
     exercise('observe')
     sql('public_review',"UPDATE ynx_review.authority SET current_height=current_height+1")
     exercise('observe')
-    sql('public_review',"CREATE TABLE public.qa_restore AS SELECT pk_b FROM ynx_review.authority")
+    sql('public_review',"CREATE TABLE public.qa_restore AS SELECT authority_ref,policy_revision,pk_b FROM ynx_review.authority")
     sql('public_review',"UPDATE ynx_review.authority SET pk_b=decode(repeat('00',64),'hex')")
     exercise('changed')
-    sql('public_review','UPDATE ynx_review.authority SET pk_b=(SELECT pk_b FROM public.qa_restore)')
+    sql('public_review','UPDATE ynx_review.authority a SET pk_b=r.pk_b FROM public.qa_restore r WHERE (a.authority_ref,a.policy_revision)=(r.authority_ref,r.policy_revision)')
+    exercise('observe')
     sql('public_review','INSERT INTO ynx_review.withdrawn_decision SELECT revocation_ref FROM ynx_review.decision')
     exercise('revoked')
     observed = sql('public_ledger',"""SELECT phase,(SELECT count(*) FROM public.auth_ide_deployment_v2_registered_currents)

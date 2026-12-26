@@ -234,10 +234,89 @@ func TestFirstDecisionPG(t *testing.T) {
 	}
 	switch phase {
 	case "insert":
-		if err := h.installOnce(ctx); err != nil {
+		// Delay the real COMMIT after R3's last pre-commit validation.
+		ledgerAdmin := open(o.database, "postgres")
+		reviewer := open(o.reviewDB, "postgres")
+		_, err := ledgerAdmin.ExecContext(ctx, `
+        CREATE FUNCTION public.qa_wait() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN PERFORM pg_advisory_xact_lock(9067321); RETURN NEW; END $$;
+        CREATE CONSTRAINT TRIGGER qa_delay AFTER INSERT ON public.auth_ide_deployment_v2_registered_currents
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.qa_wait()`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gate, err := ledgerAdmin.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer gate.Rollback()
+		if _, err = gate.ExecContext(ctx, "SELECT pg_advisory_xact_lock(9067321)"); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- installReviewed(ctx, &h) }()
+		for {
+			var waiting bool
+			err = ledgerAdmin.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM pg_locks WHERE locktype='advisory' AND objid=9067321 AND NOT granted)`).Scan(&waiting)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if waiting {
+				break
+			}
+			select {
+			case e := <-done:
+				t.Fatalf("did not reach COMMIT: %v", e)
+			case <-time.After(25 * time.Millisecond):
+			}
+		}
+		change := func(q string) error {
+			tx, e := reviewer.BeginTx(ctx, nil)
+			if e != nil {
+				return e
+			}
+			defer tx.Rollback()
+			if _, e = tx.ExecContext(ctx, "SET LOCAL lock_timeout='250ms'"); e != nil {
+				return e
+			}
+			if _, e = tx.ExecContext(ctx, q); e != nil {
+				return e
+			}
+			return tx.Commit()
+		}
+		if e := change("INSERT INTO ynx_review.authority SELECT 'OTHER-public',policy_revision,purpose,chain_id,pk_a,pk_b,active_from,current_height,valid_until_ms FROM ynx_review.authority"); e != nil {
+			t.Fatal("unrelated reviewer blocked", e)
+		}
+		for _, q := range []string{
+			"INSERT INTO ynx_review.withdrawn_decision SELECT revocation_ref FROM ynx_review.decision",
+			"INSERT INTO ynx_review.withdrawn_authority SELECT authority_ref,policy_revision FROM ynx_review.authority",
+			"UPDATE ynx_review.authority SET current_height=current_height+1",
+		} {
+			e := change(q)
+			if e == nil {
+				if err = gate.Rollback(); err != nil {
+					t.Fatal(err)
+				}
+				result := <-done
+				var count int
+				if err = ledgerAdmin.QueryRowContext(ctx, "SELECT count(*) FROM public.auth_ide_deployment_v2_registered_currents").Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				t.Fatalf("review changed during COMMIT: ledger rows=%d, install result=%v", count, result)
+			}
+			var pg *pq.Error
+			if !errors.As(e, &pg) || pg.Code != "55P03" {
+				t.Fatalf("not serialized: %v", e)
+			}
+		}
+		if err = gate.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if err = <-done; err != nil {
 			t.Fatal("install", err)
 		}
-		if err := h.installOnce(ctx); !errors.Is(err, ErrConflict) {
+		t.Log("decision, authority and policy writes serialized through ledger COMMIT")
+		if err := installReviewed(ctx, &h); !errors.Is(err, ErrConflict) {
 			t.Fatal("reentry", err)
 		}
 	case "observe":
