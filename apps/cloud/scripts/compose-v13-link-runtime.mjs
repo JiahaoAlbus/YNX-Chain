@@ -21,7 +21,7 @@ const patches={
   "apps/cloud/cmd/ynx-cloudd/ide_protected_build_test.go": "f46bcce40af9e04a358d854ff8579617b3cc4bbd6875ae68129cd1068858f31e",
   "internal/cloud/ide_deployment_actual_inventory_v2_test.go": "38c6e9930cb29fd45b02e8f30f8851014e18270730a42ead902a8a7f78c1d1d2"
 };
-const manifestHash='9e6d82f366196f2b64d5320758c66f7a41ba1a0d9413101c4c953dea5602e927';
+const manifestHash='a0f8801bf07d09c771e302934be8b5df5361045fed84d1b9fdd265a96a376130';
 const hash=data=>createHash('sha256').update(data).digest('hex');
 async function checked(root,path,digest){
   const name=join(root,path);
@@ -31,9 +31,19 @@ async function checked(root,path,digest){
   if(hash(data)!==digest)throw Error('Input differs: '+path);
   return data;
 }
-const spec=JSON.parse(await checked(link,'COMPOSITE.json',manifestHash));
+const spec=JSON.parse(await checked(link,'PINS.json',manifestHash));
 const v13=JSON.parse(await checked(base,'P04-V13-SOURCE-MANIFEST.json',spec.v13Manifest));
-const changes=new Map(spec.delta.map(r=>[r.path,r]));
+const product=await checked(dirname(base),'input-sha256.txt',spec.productOverlay);
+const baseline=new Map(v13.files.map(f=>[f.relative,f.sha256]));
+for(const line of product.toString('utf8').trimEnd().split('\n')){
+  const [digest,path]=line.split('  ');
+  baseline.set(path,digest);
+}
+for(const [path,digest] of Object.entries(spec.unchanged)){
+  if(baseline.get(path)!==digest)throw Error('Unexpected supplier base: '+path);
+}
+const runtime=spec.files.filter(d=>d.group==='runtime');
+const changes=new Map(runtime.map(r=>[r.path,r]));
 const output=new Map();
 // The Go closure alone cannot run the V2 DATA constructor. Carry the
 // original bridge and its matching protocol runtime, never a fixture.
@@ -45,17 +55,13 @@ for(const {relative:path,sha256} of v13.files){
     output.set(path,await checked(base,path,sha256));
   }
 }
-for(const [path,digest] of Object.entries(spec.goClosure)){
-  const delta=changes.get(path);
-  if(delta&&!delta.beforeSHA256){
-    try {await lstat(join(base,path));throw Error('Unexpected new supplier file '+path)}
-    catch(e){if(e.code!=='ENOENT')throw e}
-    continue;
-  }
-  const old=await checked(base,path,delta?.beforeSHA256??digest);
-  // Retain the original tests. A public issuer and accompanying tests from
-  // the separate LINK QA bundle must never enter this release candidate.
-  output.set(path,delta?.kind==='runtime'?await checked(join(link,'runtime'),path,digest):old);
+for(const [path,digest] of baseline){
+  if(path.includes('/node_modules/')||!/[.](go|mod|sum|sql|c|h)$/.test(path))continue;
+  const old=await checked(base,path,digest),delta=changes.get(path);
+  if(delta&&delta.beforeSHA256!==digest)throw Error('LINK input changed: '+path);
+  // Only the three authenticated runtime file pins are selected. Keep the
+  // original tests, excluding all separate test issuer overlays.
+  output.set(path,delta?await checked(join(link,'runtime'),path,delta.sha256):old);
 }
 for(const [path,digest] of Object.entries(patches)){
   if(!output.has(path)){
@@ -64,7 +70,6 @@ for(const [path,digest] of Object.entries(patches)){
   }
   output.set(path,await checked(repo,path,digest));
 }
-const runtime=spec.delta.filter(d=>d.kind==='runtime');
 if(runtime.length!==3||runtime.some(d=>hash(output.get(d.path))!==d.sha256))throw Error('Incomplete LINK/Auth pair');
 await mkdir(out,{mode:0o700});
 const files={};
@@ -73,6 +78,6 @@ for(const [path,data] of output){
   await writeFile(join(out,path),data,{flag:'wx',mode:0o600});
   files[path]=hash(data);
 }
-const record={v13:spec.v13Manifest,linkDelivery:manifestHash,files,sourceOnly:true,registered:false,deployed:false};
+const record={v13:spec.v13Manifest,product:spec.productOverlay,linkDelivery:manifestHash,files,sourceOnly:true,registered:false,deployed:false};
 await writeFile(join(out,'V13-LINK-SOURCE.json'),JSON.stringify(record,null,2)+'\n',{flag:'wx',mode:0o600});
 console.log(JSON.stringify({files:output.size,runtime:runtime.map(d=>d.path),registered:false,deployed:false}));

@@ -74,8 +74,9 @@ is enrolled. Sending a deployment to probe enrollment is unsafe.
 ### Reproduce the V13 transport candidate
 
 Run the following from the Cloud checkout. The inputs are the reviewed V13
-source directory, the LINK handoff containing `COMPOSITE.json` (SHA-256
-`9e6d82f366196f2b64d5320758c66f7a41ba1a0d9413101c4c953dea5602e927`),
+source directory beside its original `input-sha256.txt`, the `V13-LINK`
+directory containing `PINS.json` (SHA-256
+`a0f8801bf07d09c771e302934be8b5df5361045fed84d1b9fdd265a96a376130`),
 and an unused directory outside the inputs. Use the same reviewed OpenSSL
 3.6 library configuration as the LINK handoff for a host build.
 
