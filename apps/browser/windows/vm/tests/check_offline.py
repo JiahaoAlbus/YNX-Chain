@@ -28,11 +28,8 @@ class Measured:
         return data
 
 
-def check(path, guest=None):
-    catalog = kit.manifest(kit.HERE / "supply.json", kit.SUPPLY_SHA)
-    releases = kit.reviewed_guests(catalog)
-    expected = kit.resolve_release(releases, guest)
-    pins = releases[expected]
+def measure(path, pins):
+    """Read only the four Windows inputs; also hash every byte of the original tar."""
     root = pins["archive"].removesuffix(".tar")
     selected = {
         "tools/release.json": "toolReleaseSHA256",
@@ -40,8 +37,9 @@ def check(path, guest=None):
         "payload/Browser.qcow2": "imageSHA256",
         "payload/EmptyProfiles.qcow2": "templateSHA256",
     }
-    sizes = {"tools/release.json": pins["releaseBytes"], "OFFLINE.json": pins["offlineManifestBytes"],
-             "payload/Browser.qcow2": pins["imageBytes"], "payload/EmptyProfiles.qcow2": pins["templateBytes"]}
+    size_keys = {"tools/release.json": "releaseBytes", "OFFLINE.json": "offlineManifestBytes",
+                 "payload/Browser.qcow2": "imageBytes", "payload/EmptyProfiles.qcow2": "templateBytes"}
+    sizes = {}
     kit.require(kit.plain(path).stat().st_size == pins["bytes"], "Unexpected package size.")
     seen, digests, records = set(), {}, {}
     with path.open("rb") as source:
@@ -54,7 +52,10 @@ def check(path, guest=None):
                 leaf = item.name.removeprefix(root + "/")
                 if leaf not in selected:
                     continue
-                kit.require(item.isfile() and item.size == sizes[leaf], "Invalid guest item.")
+                size_key = size_keys[leaf]
+                kit.require(item.isfile() and 0 < item.size < pins["bytes"] and
+                            (size_key not in pins or item.size == pins[size_key]), "Invalid guest item.")
+                sizes[size_key] = item.size
                 digest = hashlib.sha256()
                 with tar.extractfile(item) as stream:
                     if leaf.endswith(".json"):
@@ -69,7 +70,17 @@ def check(path, guest=None):
             pass
     kit.require(raw.bytes == pins["bytes"] and raw.sha.hexdigest() == pins["archiveSHA256"],
                 "Original tar digest mismatch.")
-    kit.require(digests == {key: pins[key] for key in selected.values()}, "Missing or changed guest inputs.")
+    kit.require(digests.keys() == set(selected.values()) and
+                all(digests[k] == pins[k] for k in digests), "Missing or changed guest inputs.")
+    return records, sizes, digests, len(seen)
+
+
+def check(path, guest=None):
+    catalog = kit.manifest(kit.HERE / "supply.json", kit.SUPPLY_SHA)
+    releases = kit.reviewed_guests(catalog)
+    expected = kit.resolve_release(releases, guest)
+    pins = releases[expected]
+    records, _, digests, count = measure(path, pins)
     release = json.loads(records["tools/release.json"])
     summary = json.loads(records["OFFLINE.json"])
     kit.require(release["guest"] == pins["guestVersion"] and release["version"] == summary["version"] == pins["version"] and
@@ -79,8 +90,8 @@ def check(path, guest=None):
                 release["profileSchema"] == 1 and release["guestArchitecture"] == "aarch64" and
                 summary["releaseSHA256"] == pins["toolReleaseSHA256"] and summary["personalProfilesIncluded"] is False,
                 "Guest release contract mismatch.")
-    return dict(archiveSHA256=raw.sha.hexdigest(), bytes=raw.bytes, guest=release["guest"],
-                guestRelease=expected, memberCount=len(seen), **digests, installed=False, guestStarted=False)
+    return dict(archiveSHA256=pins["archiveSHA256"], bytes=pins["bytes"], guest=release["guest"],
+                guestRelease=expected, memberCount=count, **digests, installed=False, guestStarted=False)
 
 
 if __name__ == "__main__":

@@ -25,7 +25,7 @@ MSYS2 核对 11.2.0-1 的两份搬运包摘要。主包提供模拟器与固件�
 
 ## 三套原始 tar 的成品验收
 
-使用已审核的原始 tar 即可，无需另装 Linux 或手工解包。离线安装和启动参见 [Windows 首次使用](README.md)。下表保留原三份本地 QA 材料。81.21.1.1、81.23.1.1 和新增 81.24.1.1 见下节。已有旧包的安装不会自动切换。
+使用已审核的原始 tar 即可，无需另装 Linux 或手工解包。离线安装和启动参见 [Windows 首次使用](README.md)。下表保留原三份本地 QA 材料。81.21.1.1、81.23.1.1、81.24.1.1 和本版 81.25.1.1 的记录见下节。已有旧包的安装不会自动切换。
 
 | 核对内容 | 81.19.1.1 | 81.19.1.3 | 81.20.1.1 |
 | --- | --- | --- | --- |
@@ -39,14 +39,14 @@ MSYS2 核对 11.2.0-1 的两份搬运包摘要。主包提供模拟器与固件�
 在原发行方本地工作目录可使用下列可选检查。它对同一份原始 tar 顺序只读一次，同时核对整包、两份磁盘和两个 JSON 文件，输出摘要，不复制镜像。仅用于可信原件。Windows 安装入口会自行复核，无需用户执行这一步。
 
 ```powershell
-python -I -B tests/check_offline.py --guest 81.24.1.1 'D:\YNX\YNX-Browser-Linux-Offline-81.24.1.1.tar'
+python -I -B tests/check_offline.py --guest 81.25.1.1 'D:\YNX\YNX-Browser-Linux-Offline-81.25.1.1.tar'
 ```
 
 在没有 Python 的普通用户电脑上，可直接从已批准并解开的启动器运行一次断网验收。下方目录要求全新，导入只发生在本次检查目录。保留源文件和原资料盘。启动器确认存在唯一配套 EDK2 时可省略固件路径，其他情况使用下文完整参数。
 
 ```powershell
-$bundle = 'D:\YNX\YNX-Browser-Linux-Offline-81.24.1.1.tar'
-.\YNXBrowser.VM.exe desktop --bundle $bundle --expect-release 81.24.1.1 --qemu-dir 'C:\Program Files\qemu' --allow-tcg --output 'D:\QA\desktop-8124'
+$bundle = 'D:\YNX\YNX-Browser-Linux-Offline-81.25.1.1.tar'
+.\YNXBrowser.VM.exe desktop --bundle $bundle --expect-release 81.25.1.1 --qemu-dir 'C:\Program Files\qemu' --allow-tcg --output 'D:\QA\desktop-8125'
 if ($LASTEXITCODE -ne 0) { throw '来宾桌面未验收，请保留检查目录' }
 ```
 
@@ -85,7 +85,7 @@ sourceBuildRecordSHA256 绑定封存的 image.json 全文，Linux release.json �
 
 QA7 的审核行与清单摘要原样保留；它不是 QA8 的当前清单摘要。切换仍只使用该版的原始记录和系统盘。
 
-## QA8 与 Linux 81.24.1.1
+## 历史 QA8 与 Linux 81.24.1.1
 
 本版新增 `YNX-Browser-Linux-Offline-81.24.1.1.tar`（794511360 字节），系统盘为 789708800 字节。空白模板仍为 4653056 字节、格式 v1；已有资料盘不重置、不复制身份、不回滚。原五个完整发行号和审核值保持。
 
@@ -108,6 +108,23 @@ python -I -B tests/check_catalog.py
 默认检查真实六行清单、旧五行不变、版本选择和篡改拒绝。`--source-only` 不等于核验磁盘正文或 Windows 运行。发行时沿用 `tests/check_prepare.py`、C# Checks、两架构 `prepare.py package` 和 `tests/installed.py --dialogs`。原生成脚本会发布 QA8 文件名，实际工作流版本名由构建负责人同步。
 
 六个 radio 选择项来自同一排序，无默认新版本。新系统只安装到 `media-81.24.1.1`，不覆盖旧介质。启动仍先持有同根 `Session.lock` 再打开 `Profiles-v1.qcow2`；任何版本的 `Active.json` 未解决时，切换版本也不能绕过。跨版本关闭／校验失败回归随原 C# Checks 执行。本次只做离线源码检查；没有将启动器编译、旧来宾或其他平台验收当作同版 Tor／Nym 浏览成功。
+
+## QA9 与 Linux 81.25.1.1
+
+审核原 tar 为 794388480 字节，系统盘为 789577728 字节。旧六版保留各自的介质目录，七版共用既有资料格式 v1。新归档的四项输入已按字节核对，Windows 来宾桌面和隐私路线仍须在同版实机验证。
+
+| 输入 | SHA-256 |
+|---|---|
+| Linux 原 tar | `3acefd6d43bb34193aaf2e3089c7275bd99895a4666cc08cb94565b6092252d1` |
+| tools/release.json | `ec9ec592c41b6e89ffada9aba26ed15626c9a150c6bab23e18674f81cf6cd838` |
+| OFFLINE.json | `3a2ccee1c0d2f7c32b8ccda69376c4f5659fcfaa9663ec2579a765da58cd5803` |
+| 封存 image.json | `ac304caf2718ba143ceffc2adc93d13cefccab4e30f3181552bbbe0495e9c297` |
+| 系统盘 | `e8bbb25237a74229b85144075bd930a2276ff8184e5b50bda2032cf82336cc40` |
+| 应用 deb | `8b57c41ee6f318e7ebf456b44ea3554c20de618b2ec36293fc32bc8b4c5770b3` |
+| 空资料模板 | `8fef20aeef87467e67b710fcbc3476300db4dbca6a7f742962e46b78497b1c9b` |
+| QA9 supply.json | `cdf545bd9adb9442ac510d61162ae7065f8f6287edd257afa39e564874199826` |
+
+供件复核可在本源码目录运行 `tests/measure_release.py`，指定原始包同目录的 `PACKAGE.json`、封存的 `image.json`、完整发行号和独立收到的 tar SHA-256。该脚本读取整包及记录，仅输出候选行。
 
 ## 准备命令
 

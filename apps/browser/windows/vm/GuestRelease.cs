@@ -7,7 +7,7 @@ namespace YNXBrowser.VM;
 // executable. Never read a catalog from an installation, media or an argument.
 internal sealed class GuestRelease
 {
-    const string CatalogDigest = "b6cfc62bfedec64ae9c33531122e9cd3fe2adc109da68c237366ca0744deb2f8";
+    const string CatalogDigest = "cdf545bd9adb9442ac510d61162ae7065f8f6287edd257afa39e564874199826";
     internal string Version { get; }
     internal string Release { get; }
     internal string Prefix => "YNX-Browser-Linux-Offline-" + Release;
@@ -40,7 +40,7 @@ internal sealed class GuestRelease
         Guest.Require(key == Release && (Version, Release) is
                       ("81.19", "81.19.1.1" or "81.19.1.3") or ("81.20", "81.20.1.1") or
                       ("81.21", "81.21.1.1") or ("81.23", "81.23.1.1") or
-                      ("81.24", "81.24.1.1") &&
+                      ("81.24", "81.24.1.1") or ("81.25", "81.25.1.1") &&
                       data.GetProperty("archive").GetString() == Name &&
                       data.GetProperty("guestArchitecture").GetString() == "aarch64" &&
                       data.GetProperty("profileSchema").GetInt32() == 1, "Incompatible reviewed guest.");
@@ -82,9 +82,10 @@ internal sealed class GuestRelease
             .Select(property => new GuestRelease(property.Name, property.Value))
             .OrderBy(x => x.Release, StringComparer.Ordinal).ToList();
         Guest.Require(root.GetProperty("schema").GetString() == "ynx-windows-vm-public-inputs-v3" &&
-                      items.Count == 6 && items[0].Release == "81.19.1.1" && items[1].Release == "81.19.1.3" &&
+                      items.Count == 7 && items[0].Release == "81.19.1.1" && items[1].Release == "81.19.1.3" &&
                       items[2].Release == "81.20.1.1" && items[3].Release == "81.21.1.1" &&
                       items[4].Release == "81.23.1.1" && items[5].Release == "81.24.1.1" &&
+                      items[6].Release == "81.25.1.1" &&
                       items[0].ArchiveHash == "e5c675caa032d602ab5c30058dccd22a0fbc7f71954fbb1b53d46284cbf07f73" &&
                       items[^1].Version == root.GetProperty("guest").GetString() &&
                       items.Select(item => item.ArchiveHash).Distinct().Count() == items.Count &&

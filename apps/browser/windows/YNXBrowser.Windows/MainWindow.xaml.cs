@@ -22,6 +22,7 @@ public partial class MainWindow : Window
     {
         public TabState State = state;
         public Uri? LivePage;
+        public string? TitleUrl;
         public WebView2? CreatedView;
         public WebView2 View => CreatedView ?? throw new InvalidOperationException("No attached WebView.");
         public Task Startup = Task.CompletedTask;
@@ -73,7 +74,7 @@ public partial class MainWindow : Window
     }
     readonly ObservableCollection<TabLabel> tabLabels = [];
     Guid? revealedTab;
-    bool titlesBound;
+    bool titlesBound, privateLabelsVisible;
     // Unopened records remain until a matching successful navigation replaces them.
     readonly Dictionary<Guid, TabState> pendingRestore = [];
     readonly List<Guid> recoveryOrder = [];
@@ -104,7 +105,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 11 · WebView2";
+        Title = "YNX Browser · Windows QA 12 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -517,6 +518,7 @@ public partial class MainWindow : Window
             var page = runtime.LivePage;
             string title = page == null ? (runtime.State.Private ? "Private tab" : "New tab") : view.CoreWebView2.DocumentTitle;
             if (string.IsNullOrWhiteSpace(title)) title = page!.IdnHost;
+            runtime.TitleUrl = success ? page?.AbsoluteUri : null;
             if (runtime.State.Title != title) runtime.State = runtime.State with { Title = title };
             SetStatus(runtime, !success ? "导航未完成，请核对网址后再重试。"
                 : page == null ? "就绪" : page.Scheme == "https"
@@ -811,6 +813,7 @@ public partial class MainWindow : Window
         var item = all.First(x => x.State.Id == id);
         if (active != item)
         {
+            DismissTabFinder();
             item = SelectFromPicker(item);
             focusGeneration++;
             CancelCustom(this, new());
@@ -918,8 +921,10 @@ public partial class MainWindow : Window
             }
             // Selection alone cannot change every title. Changes to one
             // loaded document are handled by UpdateTitle instead.
-            if (rebuild || tabTitles.Count != all.Count)
+            bool showPrivate = active?.State.Private == true;
+            if (rebuild || tabTitles.Count != all.Count || showPrivate != privateLabelsVisible)
             {
+                privateLabelsVisible = showPrivate;
                 while (tabTitles.Count > all.Count) tabTitles.RemoveAt(tabTitles.Count - 1);
                 while (tabLabels.Count > all.Count) tabLabels.RemoveAt(tabLabels.Count - 1);
                 for (int i = 0; i < all.Count; i++)
@@ -944,15 +949,19 @@ public partial class MainWindow : Window
             }
         }
         finally { refreshing = false; }
+        RefreshTabFinder();
     }
-    static string TabTitle(RuntimeTab tab)
+    string TabTitle(RuntimeTab tab)
     {
+        if (tab.State.Private && active?.State.Private != true)
+            return tab.State.Url == AddressPolicy.Blank ? "无痕 · 新标签页" : "无痕标签页";
         string title = tab.State.Url == AddressPolicy.Blank && tab.Saved == null ? "新标签页" : tab.State.Title;
         return tab.State.Private ? "无痕 · " + title : tab.Saved != null ? "已保存 · " + title : title;
     }
 
     void UpdateTitle(RuntimeTab tab)
     {
+        RefreshTabFinder();
         int index = all.IndexOf(tab);
         if (index < 0 || index >= tabTitles.Count) return;
         string title = TabTitle(tab);
@@ -1470,19 +1479,19 @@ public partial class MainWindow : Window
     }
 
     const string VmGuideTitle = "Tor / Nym 独立虚拟机说明";
-    const string VmX64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa8-win-x64.zip";
-    const string VmArm64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa8-win-arm64.zip";
+    const string VmX64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa9-win-x64.zip";
+    const string VmArm64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa9-win-arm64.zip";
     const string VmX64First = "本机 Windows x64，请选择\n" + VmX64Archive
         + "\n以下仅供 ARM64 系统使用，不能混用\n" + VmArm64Archive;
     const string VmArm64First = "本机 Windows ARM64，请选择\n" + VmArm64Archive
         + "\n以下仅供 x64 系统使用，不能混用\n" + VmX64Archive;
-    const string VmUnsupported = "当前 Windows 系统架构不受 VM-QA8 支持。请停止操作，不要改用其他架构的包或绕过系统限制。";
+    const string VmUnsupported = "当前 Windows 系统架构不受 VM-QA9 支持。请停止操作，不要改用其他架构的包或绕过系统限制。";
     const string VmReadOnly = "\n\n只读说明。本窗口不会启动虚拟机，也不会传送网址、搜索词或个人资料。";
-    const string VmGuide = "\n请按发行方另行提供的 SHA-256 核对同次交付的 VM-QA8 完整包和原始镜像。"
+    const string VmGuide = "\n请按发行方另行提供的 SHA-256 核对同次交付的 VM-QA9 完整包和原始镜像。"
         + "\nPACKAGE.json 是文件清单，不能单独证明发布者身份。不要运行其他目录的同名程序。\n\n"
-        + "完整解压 ZIP 后，在该目录双击 YNXBrowser.VM.exe · 0.4.3-windows-vm-qa8\n"
-        + "新系统明确选择 81.24.1.1，首次导入原包\nYNX-Browser-Linux-Offline-81.24.1.1.tar\n"
-        + "已有 81.23.1.1、81.21.1.1 或 81.20.1.1 可按启动器清单明确选择复用，不必重导入或自动升级。\n"
+        + "完整解压 ZIP 后，在该目录双击 YNXBrowser.VM.exe · 0.4.3-windows-vm-qa9\n"
+        + "新系统明确选择 81.25.1.1，首次导入原包\nYNX-Browser-Linux-Offline-81.25.1.1.tar\n"
+        + "已有 81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1 可按启动器清单明确选择复用，不必重导入或自动升级。\n"
         + "需另备并核验 QEMU。TCG 软件模拟较慢，明确同意后再启动。\n\n"
         + "在来宾按 Ctrl+Alt+2 选择 Tor、Ctrl+Alt+3 选择 Nym，等待来宾实际验证。原生无痕仍使用普通网络。\n"
         + "结束时在来宾按 Ctrl+Alt+0 正常关机。缺少同版包或遇到系统拒绝时停止并联系发行方，不替换或绕过。";
@@ -1504,13 +1513,13 @@ public partial class MainWindow : Window
     {
         if (active == null)
         {
-            MessageBox.Show("尚未有已验证的活动标签页。\n\n此 Windows 版本不提供 Tor 或 Nym，也不会将未就绪的无痕模式当作普通连接使用。\n\n独立 VM-QA8 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");
+            MessageBox.Show("尚未有已验证的活动标签页。\n\n此 Windows 版本不提供 Tor 或 Nym，也不会将未就绪的无痕模式当作普通连接使用。\n\n独立 VM-QA9 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");
             return;
         }
         string explanation = active.State.Private
             ? "当前为无痕标签页。网站数据使用独立的临时本机资料，不写入普通历史、会话或书签。下载文件仍会保留。"
             : "当前为普通网络浏览。普通历史、书签和恢复记录保存在此 Windows QA 资料目录。";
-        MessageBox.Show(explanation + "\n\n此 Windows 原生版本未提供 Tor 或 Nym；无痕不隐藏 IP，也不等于代理线路。\n\nTor / Nym 请使用同次交付的独立 VM-QA8。浏览器菜单 → Tor / Nym 独立虚拟机说明（Ctrl+Shift+P）可查看文件名和步骤。", "当前浏览模式");
+        MessageBox.Show(explanation + "\n\n此 Windows 原生版本未提供 Tor 或 Nym；无痕不隐藏 IP，也不等于代理线路。\n\nTor / Nym 请使用同次交付的独立 VM-QA9。浏览器菜单 → Tor / Nym 独立虚拟机说明（Ctrl+Shift+P）可查看文件名和步骤。", "当前浏览模式");
     }
 
     void HomeEdited(object s, System.Windows.Controls.TextChangedEventArgs e)
@@ -1605,6 +1614,7 @@ public partial class MainWindow : Window
     {
         if (closedWindow || clearing)
             return;
+        DismissTabFinder();
         DiscardPicker();
         CancelWaiting(active); // The confirmation dialog can pump pending UI callbacks.
         if (MessageBox.Show("Clear cookies, cache, normal recovery and site permissions? Downloaded files remain.", "Clear local data", MessageBoxButton.YesNo) != MessageBoxResult.Yes)
@@ -1672,6 +1682,151 @@ public partial class MainWindow : Window
         }
         finally { clearing = false; }
     }
+    sealed record TabFindHit(Guid Id, string Label)
+    {
+        public string AutomationId => "TabFind_" + Id.ToString("N");
+    }
+    Guid? finderOwner;
+    IInputElement? finderPreviousFocus;
+
+    static string FindLabel(RuntimeTab tab)
+    {
+        var page = tab.LivePage;
+        string? title = page != null && tab.TitleUrl == page.AbsoluteUri ? tab.State.Title : null;
+        if (page == null && tab.Saved is { } saved && AddressPolicy.TryWeb(saved.Url, out var stored))
+        {
+            page = stored;
+            title = saved.Title;
+        }
+        if (page == null) return "新标签页";
+        // Page titles sometimes echo a full URL or submitted search terms.
+        // Keep just the host for sensitive locations and URL-shaped titles.
+        string host = page.IdnHost;
+        if (page.Query.Length != 0 || page.Fragment.Length != 0 || page.UserInfo.Length != 0 ||
+            string.IsNullOrWhiteSpace(title) || title.Length > 256 || title.Contains("://", StringComparison.Ordinal) ||
+            title.IndexOfAny(['?', '#', '@']) >= 0 ||
+            title.Any(c => char.IsControl(c) || char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format))
+            return host;
+        title = title.Trim();
+        return title.Equals(host, StringComparison.OrdinalIgnoreCase) ? host : title + "  ·  " + host;
+    }
+
+    void FindTabs(object sender, RoutedEventArgs e)
+    {
+        if (closedWindow || clearing || active == null || !all.Contains(active)) return;
+        if (!TabFinder.IsOpen)
+        {
+            finderPreviousFocus = Keyboard.FocusedElement;
+            finderOwner = active.State.Id;
+            focusGeneration++;
+            TabFindInput.Text = "";
+            TabFinder.IsOpen = true;
+            RefreshTabFinder();
+        }
+        TabFindInput.Focus();
+        TabFindInput.SelectAll();
+    }
+
+    void RefreshTabFinder()
+    {
+        if (!TabFinder.IsOpen) return;
+        if (active == null || active.State.Id != finderOwner || closedWindow || clearing)
+        {
+            DismissTabFinder();
+            return;
+        }
+        string query = TabFindInput.Text.Trim();
+        var hits = all.Where(t => t.State.Private == active.State.Private)
+                      .Select(t => new TabFindHit(t.State.Id, FindLabel(t)))
+                      .Where(hit => hit.Label.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+        Guid? selected = (TabFindResults.SelectedItem as TabFindHit)?.Id;
+        TabFindResults.ItemsSource = hits;
+        int index = hits.FindIndex(hit => hit.Id == selected);
+        TabFindResults.SelectedIndex = index >= 0 ? index : hits.Count > 0 ? 0 : -1;
+        if (TabFindResults.SelectedItem is TabFindHit visible) TabFindResults.ScrollIntoView(visible);
+        TabFindEmpty.Visibility = hits.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    void TabFindEdited(object sender, System.Windows.Controls.TextChangedEventArgs e) => RefreshTabFinder();
+    void TabFinderOpened(object sender, EventArgs e) => TabFindInput.Focus();
+
+    void ForgetTabFinder()
+    {
+        finderOwner = null;
+        finderPreviousFocus = null;
+        TabFindInput.Clear();
+        TabFindResults.ItemsSource = null;
+    }
+
+    void DismissTabFinder()
+    {
+        if (!TabFinder.IsOpen) return;
+        TabFinder.IsOpen = false;
+        ForgetTabFinder();
+    }
+
+    void WindowDeactivated(object sender, EventArgs e) => DismissTabFinder();
+
+    void CancelTabFind(object sender, RoutedEventArgs e)
+    {
+        var original = finderPreviousFocus;
+        DismissTabFinder();
+        if (original is not UIElement { IsVisible: true } element || !element.Focus()) FocusTabContent();
+    }
+
+    void TabFinderClosed(object sender, EventArgs e)
+    {
+        if (!TabFinder.IsOpen) ForgetTabFinder();
+    }
+
+    void FocusTabContent()
+    {
+        if (active?.CreatedView is { IsVisible: true } view) view.Focus();
+        else if (active?.State.Url == AddressPolicy.Blank) HomeInput.Focus();
+        else Address.Focus();
+    }
+
+    void SwitchToFoundTab(Guid id)
+    {
+        if (!TabFinder.IsOpen || active == null || active.State.Id != finderOwner ||
+            closedWindow || clearing || !all.Any(t => t.State.Id == id && t.State.Private == active.State.Private) ||
+            !TabFindResults.Items.Cast<TabFindHit>().Any(hit => hit.Id == id)) return;
+        DismissTabFinder();
+        Show(id);
+        FocusTabContent();
+    }
+
+    void OpenTabFindResult(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: Guid id }) SwitchToFoundTab(id);
+    }
+
+    void TabFinderKey(object sender, KeyEventArgs e)
+    {
+        if (!TabFinder.IsOpen || Keyboard.Modifiers != ModifierKeys.None) return;
+        if (e.Key == Key.Escape)
+        {
+            CancelTabFind(sender, new());
+        }
+        else if (e.Key == Key.Enter)
+        {
+            if (e.OriginalSource is System.Windows.Controls.Button) return;
+            if (TabFindResults.SelectedItem is TabFindHit hit) SwitchToFoundTab(hit.Id);
+        }
+        else if (e.Key is Key.Up or Key.Down)
+        {
+            int count = TabFindResults.Items.Count;
+            if (count > 0)
+            {
+                int index = Math.Clamp(TabFindResults.SelectedIndex + (e.Key == Key.Up ? -1 : 1), 0, count - 1);
+                TabFindResults.SelectedIndex = index;
+                TabFindResults.ScrollIntoView(TabFindResults.Items[index]);
+            }
+        }
+        else return;
+        e.Handled = true;
+    }
+
     void MoveTab(int direction)
     {
         if (closedWindow || clearing || active == null || all.Count == 0) return;
@@ -1702,6 +1857,12 @@ public partial class MainWindow : Window
     void OnKeyDown(object s, KeyEventArgs e)
     {
         if (closedWindow || clearing) return;
+        if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.A)
+        {
+            FindTabs(s, new());
+            e.Handled = true;
+            return;
+        }
         if (SelectTabShortcut(e.Key, Keyboard.Modifiers)) { e.Handled = true; return; }
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.L) FocusAddress(s, new());
         else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.T) NewTab(s, new());
@@ -1715,6 +1876,7 @@ public partial class MainWindow : Window
     void OnClosing(object? s, System.ComponentModel.CancelEventArgs e)
     {
         if (e.Cancel) return;
+        DismissTabFinder();
         closedWindow = true;
         DiscardPicker();
         lifecycleGeneration++;

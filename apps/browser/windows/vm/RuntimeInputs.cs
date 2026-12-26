@@ -27,7 +27,19 @@ internal static class RuntimeInputs
         input.Position = 0;
     }
 
-    internal static (string Code, string Variables) FindPair(string bin, Func<string, bool> exists)
+    // Only examine the folder the user picked and its conventional bin child.
+    internal static string ToolDirectory(string selected, Func<string, bool> exists)
+    {
+        foreach (var folder in new[] { selected, Path.Combine(selected, "bin") })
+        {
+            if (exists(Path.Combine(folder, "qemu-system-aarch64.exe")) &&
+                exists(Path.Combine(folder, "qemu-img.exe"))) return folder;
+        }
+        throw new InvalidDataException("所选目录及其 bin 子目录均未找到完整的 QEMU 程序。" +
+            "请选择同时包含 qemu-system-aarch64.exe 和 qemu-img.exe 的本机安装目录。");
+    }
+
+    internal static IReadOnlyList<(string Code, string Variables)> FirmwarePairs(string bin, Func<string, bool> exists)
     {
         List<string> directories = [bin, Path.Combine(bin, "share"), Path.Combine(bin, "share", "qemu")];
         if (Same(Path.GetFileName(bin), "bin") && Path.GetDirectoryName(bin) is string prefix)
@@ -43,6 +55,12 @@ internal static class RuntimeInputs
                 if (exists(vars)) matches.Add((code, vars));
             }
         }
+        return matches;
+    }
+
+    internal static (string Code, string Variables) FindPair(string bin, Func<string, bool> exists)
+    {
+        var matches = FirmwarePairs(bin, exists);
         Guest.Require(matches.Count == 1,
             "Expected one matching EDK2 pair in this QEMU installation. Specify --firmware-code and --firmware-vars explicitly.");
         return matches[0];

@@ -101,6 +101,57 @@ static class Checks
     {
         root = Path.GetFullPath(Environment.GetCommandLineArgs()[1]);
         Directory.CreateDirectory(root);
+        await Case("window-tab-finder-privacy-filter-keyboard-and-dismissal", async file =>
+        {
+            var w = new MainWindow(file);
+            var ctrlShift = System.Windows.Input.ModifierKeys.Control | System.Windows.Input.ModifierKeys.Shift;
+            void Find() => Assert(w.TestTabKey(System.Windows.Input.Key.A, ctrlShift) && w.TabFinder.IsOpen, "finder shortcut did not open");
+            await w.TestOpen("https://first.invalid/a");
+            var first = w.TestCore(0);
+            first.DocumentTitle = "公开文档"; first.Complete(first.Latest);
+            await w.TestOpen("https://second.invalid/search?token=never-expose#fragment");
+            var second = w.TestCore(1);
+            second.DocumentTitle = "never-expose"; second.Complete(second.Latest);
+            await w.TestOpen("https://private.invalid/item", true);
+            var secret = w.TestCore(2);
+            secret.DocumentTitle = "PRIVATE TITLE"; secret.Complete(secret.Latest);
+            w.TestDraft("UNSENT PRIVATE");
+            Find();
+            Assert(w.TestHits().SequenceEqual(new[] { "PRIVATE TITLE  ·  private.invalid" }), "private scope leaked a draft or ordinary tab");
+            w.TestShow(0);
+            Assert(!w.TabFinder.IsOpen && w.TestHits().Length == 0 && w.TabFindInput.Text == "" &&
+                   !w.TestTitle(2).Contains("PRIVATE"), "private tab text remained visible from Standard");
+            w.TestDraft("UNSENT STANDARD");
+            w.Address.Focus();
+            int navigations = TestHost.NavigatedUrls.Count;
+            Find();
+            Assert(w.TestHits().SequenceEqual(new[] { "公开文档  ·  first.invalid", "second.invalid" }), "wrong name or host, or sensitive URL echoed");
+            w.TestFindText("never-expose");
+            Assert(w.TestHits().Length == 0 && w.TestFinderKey(System.Windows.Input.Key.Enter) &&
+                   w.TestSelected == 0 && w.TabFinder.IsOpen, "empty match must not activate a tab");
+            foreach (var value in new[] { "UNSENT", "PRIVATE TITLE", "private.invalid", "/search", "#fragment" })
+            {
+                w.TestFindText(value); Assert(w.TestHits().Length == 0, "finder indexed a private or address component");
+            }
+            w.TestFindText("FIRST.INVALID");
+            Assert(w.TestHits().Length == 1, "host matching is not case insensitive");
+            w.TestFindText("公开");
+            Assert(w.TestHits().Length == 1 && w.TestFinderKey(System.Windows.Input.Key.Escape) &&
+                   !w.TabFinder.IsOpen && ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, w.Address) &&
+                   w.TestAddressText == "UNSENT STANDARD", "Escape lost original focus, tab or draft");
+            Find();
+            Assert(w.TestFinderKey(System.Windows.Input.Key.Down) && w.TabFindResults.SelectedIndex == 1 &&
+                w.TestFinderKey(System.Windows.Input.Key.Up) && w.TabFindResults.SelectedIndex == 0 &&
+                w.TestFinderKey(System.Windows.Input.Key.Down) && w.TestFinderKey(System.Windows.Input.Key.Enter) &&
+                w.TestSelected == 1 && !w.TabFinder.IsOpen && w.TestHits().Length == 0 &&
+                TestHost.NavigatedUrls.Count == navigations, "local keyboard choice discarded or navigated a tab");
+            w.TestShow(0);
+            Assert(w.TestAddressText == "UNSENT STANDARD", "switching via the finder clobbered the original draft");
+            Find(); w.TestFindText("LOCAL FILTER ONLY"); w.TestClose(); await w.TestWrites();
+            string saved = File.ReadAllText(file);
+            Assert(!w.TabFinder.IsOpen && w.TestHits().Length == 0 && !saved.Contains("PRIVATE TITLE") &&
+                   !saved.Contains("private.invalid") && !saved.Contains("LOCAL FILTER ONLY") && !saved.Contains("UNSENT"), "private or transient data persisted");
+        });
         await Case("qa11-tab-shortcuts-wrap-select-and-preserve-drafts", async file =>
         {
             var w = new MainWindow(file);
@@ -147,22 +198,22 @@ static class Checks
         });
         await Case("qa11-vm-guide-uses-the-system-architecture-and-rejects-unsupported-hosts", file =>
         {
-            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa8-win-x64.zip";
-            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa8-win-arm64.zip";
+            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa9-win-x64.zip";
+            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa9-win-arm64.zip";
             string x64 = MainWindow.TestVmGuideFor(Architecture.X64);
             string arm64 = MainWindow.TestVmGuideFor(Architecture.Arm64);
             Assert(x64.StartsWith("本机 Windows x64，请选择\n" + x64Zip + "\n以下仅供 ARM64 系统使用，不能混用\n" + arm64Zip + "\n", StringComparison.Ordinal)
                 && arm64.StartsWith("本机 Windows ARM64，请选择\n" + arm64Zip + "\n以下仅供 x64 系统使用，不能混用\n" + x64Zip + "\n", StringComparison.Ordinal),
                 "guide recommends an incompatible archive or omits the cross-architecture warning");
             foreach (string guide in new[] { x64, arm64 })
-                Assert(guide.Contains("YNX-Browser-Linux-Offline-81.24.1.1.tar") &&
-                    guide.Contains("已有 81.23.1.1、81.21.1.1 或 81.20.1.1") && guide.Contains("明确选择复用，不必重导入或自动升级") &&
+                Assert(guide.Contains("YNX-Browser-Linux-Offline-81.25.1.1.tar") &&
+                    guide.Contains("已有 81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1") && guide.Contains("明确选择复用，不必重导入或自动升级") &&
                     guide.Contains("另备并核验 QEMU") && guide.Contains("TCG 软件模拟较慢，明确同意后再启动") &&
                     guide.Contains("等待来宾实际验证") && guide.Contains("遇到系统拒绝时停止"), "guide omits a VM prerequisite");
             foreach (var architecture in new[] { Architecture.X86, Architecture.Arm, (Architecture)999 })
             {
                 string unavailable = MainWindow.TestVmGuideFor(architecture);
-                Assert(unavailable.Contains("不受 VM-QA8 支持") && unavailable.Contains("请停止操作") &&
+                Assert(unavailable.Contains("不受 VM-QA9 支持") && unavailable.Contains("请停止操作") &&
                     unavailable.Contains("不会启动虚拟机") && !unavailable.Contains(".zip") &&
                     !unavailable.Contains(".exe") && !unavailable.Contains(".tar"),
                     "unsupported host offers an executable or fallback");
@@ -180,9 +231,9 @@ static class Checks
             w.TestVmGuide();
             string text = System.Windows.MessageBox.LastText;
             Assert(text == MainWindow.TestVmGuideFor(RuntimeInformation.OSArchitecture) &&
-                text.Contains("0.4.3-windows-vm-qa8-win-x64.zip") &&
-                text.Contains("0.4.3-windows-vm-qa8-win-arm64.zip") &&
-                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa8") &&
+                text.Contains("0.4.3-windows-vm-qa9-win-x64.zip") &&
+                text.Contains("0.4.3-windows-vm-qa9-win-arm64.zip") &&
+                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa9") &&
                 text.Contains("81.23.1.1") && text.Contains("81.21.1.1") && text.Contains("81.20.1.1") && text.Contains("不会启动虚拟机") &&
                 text.Contains("不能单独证明发布者身份") && !text.Contains(w.TestHomeText),
                 "guide misrepresents identity/launch authority or includes the active query");

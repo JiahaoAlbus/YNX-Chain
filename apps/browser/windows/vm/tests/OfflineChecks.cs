@@ -121,16 +121,17 @@ static partial class Checks
         }
         var fourth = GuestRelease.Named("81.21.1.1");
         var fifth = GuestRelease.Named("81.23.1.1");
-        var newest = GuestRelease.Named("81.24.1.1");
-        Assert(GuestRelease.Default == newest && GuestRelease.Named("81.24") == newest &&
-               newest.Version == "81.24" && newest.Template == baseRelease.Template &&
-               newest.TemplateBytes == baseRelease.TemplateBytes && newest.FolderName == "media-81.24.1.1",
+        var sixth = GuestRelease.Named("81.24.1.1");
+        var newest = GuestRelease.Named("81.25.1.1");
+        Assert(GuestRelease.Default == newest && GuestRelease.Named("81.25") == newest &&
+               newest.Version == "81.25" && newest.Template == baseRelease.Template &&
+               newest.TemplateBytes == baseRelease.TemplateBytes && newest.FolderName == "media-81.25.1.1",
                "new exact release retains the same profile seed with separate system media");
-        foreach (var old in new[] { baseRelease, repack, second, fourth, fifth })
+        foreach (var old in new[] { baseRelease, repack, second, fourth, fifth, sixth })
         {
             Assert(GuestRelease.SelectInstalled(old.Release, _ => true) == old &&
                    GuestRelease.SelectInstalled(null, selected => selected == old) == old,
-                   "all five old releases remain independently selectable without automatic replacement");
+                   "all six old releases remain independently selectable without automatic replacement");
             Refuse<InvalidDataException>(() => GuestRelease.SelectInstalled(newest.Release, selected => selected == old),
                                          "missing new media cannot fall back to an old installed system");
             Refuse<InvalidDataException>(() => GuestRelease.FromImage(old.Image, newest.Release), "old disk cannot be relabeled new");
@@ -165,7 +166,7 @@ static partial class Checks
                        "explicit expected archive selection " + release.Release);
         Assert(Options.Parse(["desktop", ..bundle, ..tools, "--expect-release", "81.20.1.1", "--output", "out"])
                .ExpectedRelease == "81.20.1.1", "check exact guest before any diagnostic boot");
-        foreach (var name in new[] { "81.20", "81.19", "81.21", "81.21.1.2", "81.23", "81.23.1.2", "81.24", "81.24.1.2", "" })
+        foreach (var name in new[] { "81.20", "81.19", "81.21", "81.21.1.2", "81.23", "81.23.1.2", "81.24", "81.24.1.2", "81.25", "81.25.1.2", "" })
             Refuse<InvalidDataException>(() => GuestRelease.Exact(name), "no ambiguous or unreviewed import");
         Assert(Options.Parse(["open", ..tools]).Run && Options.Parse(["open", ..tools, ..code]).Run,
                "open needs emulation consent and selected local tools");
@@ -196,6 +197,16 @@ static partial class Checks
         string qemu = Path.GetFullPath("Program Files/QEMU");
         string codeName = "edk2-aarch64-code.fd", varsName = "edk2-arm-vars.fd";
         var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string nested = Path.Combine(qemu, "bin");
+        files.Add(Path.Combine(qemu, "qemu-system-aarch64.exe"));
+        files.Add(Path.Combine(nested, "qemu-img.exe"));
+        Refuse<InvalidDataException>(() => RuntimeInputs.ToolDirectory(qemu, files.Contains),
+            "tools from different directories cannot form an installation");
+        files.Add(Path.Combine(nested, "qemu-system-aarch64.exe"));
+        Assert(RuntimeInputs.ToolDirectory(qemu, files.Contains) == nested, "selected installation root resolves its complete bin child");
+        files.Add(Path.Combine(qemu, "qemu-img.exe"));
+        Assert(RuntimeInputs.ToolDirectory(qemu, files.Contains) == qemu, "selected complete directory has precedence");
+        files.Clear();
         void Add(string path, string name = "edk2-arm-vars.fd")
         {
             files.Add(Path.Combine(path, codeName));
@@ -208,6 +219,8 @@ static partial class Checks
                match.Variables == Path.Combine(qemu, "share", varsName), "installer EDK2 layout");
         Add(qemu);
         Refuse<InvalidDataException>(() => RuntimeInputs.FindPair(qemu, files.Contains), "ambiguous EDK2");
+        Assert(RuntimeInputs.FirmwarePairs(qemu, files.Contains).Count == 2,
+               "GUI can request explicit selection when EDK2 is ambiguous");
         files.Clear();
         Add(Path.Combine(qemu, "share", "qemu"), "edk2-aarch64-vars.fd");
         Assert(RuntimeInputs.FindPair(Path.Combine(qemu, "bin"), files.Contains).Variables

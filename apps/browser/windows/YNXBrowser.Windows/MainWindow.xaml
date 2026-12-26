@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         AutomationProperties.AutomationId="YNXBrowserMain" Title="YNX Browser · WebView2"
         Width="1280" Height="840" MinWidth="880" MinHeight="580"
-        Closing="OnClosing" PreviewKeyDown="OnKeyDown" Background="White"
+        Closing="OnClosing" Deactivated="WindowDeactivated" PreviewKeyDown="OnKeyDown" Background="White"
         FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13" Foreground="#233247">
   <Window.Resources>
     <SolidColorBrush x:Key="KleinBlue" Color="#002FA7"/>
@@ -174,6 +174,46 @@
             <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="#002FA7"/></Trigger></ControlTemplate.Triggers>
           </ControlTemplate></ComboBox.Template>
         </ComboBox>
+        <Popup x:Name="TabFinder" PlacementTarget="{Binding ElementName=Tabs}" Placement="Bottom" HorizontalOffset="-264"
+               VerticalOffset="3" StaysOpen="False" AllowsTransparency="True" Opened="TabFinderOpened" Closed="TabFinderClosed">
+          <GroupBox Width="336" PreviewKeyDown="TabFinderKey" KeyboardNavigation.TabNavigation="Cycle"
+                    AutomationProperties.AutomationId="TabFindPanel" AutomationProperties.Name="查找标签页">
+            <GroupBox.Template><ControlTemplate TargetType="GroupBox">
+              <Border CornerRadius="8" BorderThickness="1" BorderBrush="{DynamicResource {x:Static SystemColors.ActiveBorderBrushKey}}"
+                      Background="{DynamicResource {x:Static SystemColors.WindowBrushKey}}" Padding="10"><ContentPresenter/></Border>
+            </ControlTemplate></GroupBox.Template>
+            <StackPanel>
+              <DockPanel Margin="2,0,0,6">
+                <Button DockPanel.Dock="Right" Click="CancelTabFind" Style="{StaticResource IconButton}"
+                        AutomationProperties.AutomationId="TabFindClose" AutomationProperties.Name="关闭标签页查找" ToolTip="关闭查找 · Esc">
+                  <Path Style="{StaticResource Glyph}" Data="{StaticResource CloseIcon}" Width="12" Height="12"/>
+                </Button>
+                <TextBlock Text="查找标签页" FontWeight="SemiBold" VerticalAlignment="Center"
+                           Foreground="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}"/>
+              </DockPanel>
+              <TextBox x:Name="TabFindInput" AutomationProperties.AutomationId="TabFindInput" AutomationProperties.Name="按标题或主机查找标签页"
+                       AutomationProperties.HelpText="仅查找当前模式的标签页。用上下键选择，Enter 切换，Esc 返回。"
+                       TextChanged="TabFindEdited" IsUndoEnabled="False" MaxLength="256" Padding="6,5"/>
+              <ListBox x:Name="TabFindResults" AutomationProperties.AutomationId="TabFindResults" AutomationProperties.Name="匹配的标签页"
+                       MaxHeight="262" BorderThickness="0" Margin="0,5,0,0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.ItemContainerStyle>
+                  <Style TargetType="ListBoxItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                    <Setter Property="AutomationProperties.Name" Value="{Binding Label}"/></Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate><DataTemplate>
+                  <Button Click="OpenTabFindResult" Tag="{Binding Id}" Focusable="False" HorizontalContentAlignment="Left"
+                          AutomationProperties.AutomationId="{Binding AutomationId}" AutomationProperties.Name="{Binding Label}"
+                          Padding="7,5" Style="{x:Null}" Background="Transparent" BorderThickness="0"
+                          Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ListBoxItem}}">
+                    <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis"/>
+                  </Button>
+                </DataTemplate></ListBox.ItemTemplate>
+              </ListBox>
+              <TextBlock x:Name="TabFindEmpty" AutomationProperties.AutomationId="TabFindEmpty" Text="没有匹配的标签页"
+                         Margin="6,8" Foreground="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}" Visibility="Collapsed"/>
+            </StackPanel>
+          </GroupBox>
+        </Popup>
       </Grid>
     </Border>
     <Border DockPanel.Dock="Top" Background="White" BorderBrush="#E5EAF2" BorderThickness="0,0,0,1">
@@ -196,6 +236,8 @@
             <MenuItem x:Name="BrowserMenu" AutomationProperties.AutomationId="MoreMenu" Header="···" Padding="10,5" AutomationProperties.Name="浏览器菜单" ToolTip="浏览器菜单">
               <MenuItem Header="新建标签页" Click="NewTab" InputGestureText="Ctrl+T"/>
               <MenuItem Header="新建无痕标签页" Click="NewPrivate" InputGestureText="Ctrl+Shift+N"/>
+              <MenuItem Header="查找标签页…" AutomationProperties.AutomationId="FindTabs" AutomationProperties.Name="查找标签页"
+                        Click="FindTabs" InputGestureText="Ctrl+Shift+A"/>
                   <MenuItem Header="上一个标签页" AutomationProperties.AutomationId="PreviousTab" Click="PreviousTab" InputGestureText="Ctrl+Shift+Tab"/>
                   <MenuItem Header="下一个标签页" AutomationProperties.AutomationId="NextTab" Click="NextTab" InputGestureText="Ctrl+Tab"/>
               <Separator/>
@@ -205,7 +247,7 @@
               <MenuItem Header="自定义搜索引擎…" AutomationProperties.AutomationId="CustomSearch" Click="EditCustom"/>
               <MenuItem Header="当前模式说明…" Click="ModeInformation"/>
               <MenuItem Header="Tor / Nym 独立虚拟机说明…" AutomationProperties.AutomationId="VmGuide" Click="ShowVmGuide"
-                        InputGestureText="Ctrl+Shift+P" AutomationProperties.HelpText="只读说明，按本机 Windows 架构提示 VM-QA8 文件。需另备 QEMU，不启动程序或传送网页。"/>
+                        InputGestureText="Ctrl+Shift+P" AutomationProperties.HelpText="只读说明，按本机 Windows 架构提示 VM-QA9 文件。需另备 QEMU，不启动程序或传送网页。"/>
               <Separator/>
               <MenuItem Header="Wallet" AutomationProperties.AutomationId="WalletBoundary" Click="WalletBoundary" x:Name="WalletItem"/>
               <MenuItem Header="页面 AI 信息" AutomationProperties.AutomationId="PageAi" Click="PageAi"/>

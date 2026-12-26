@@ -624,6 +624,64 @@ sealed partial class Probe
         return close;
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern IntPtr GetWindow(IntPtr handle, uint relationship);
+
+    A? TabFinderPanel()
+    {
+        var embedded = Control("TabFindPanel");
+        if (embedded != null) return embedded;
+        // A WPF Popup may have a separate HWND. Consider only visible popups
+        // directly owned by this exact validated top-level window on its UI thread.
+        var popups = new System.Collections.Generic.List<IntPtr>();
+        uint thread = GetWindowThreadProcessId(main, out uint pid);
+        Require(thread != 0 && pid == app!.Id, "FinderOwnerLost");
+        EnumThreadWindows(thread, (window, _) => {
+            if (IsWindowVisible(window) && GetWindow(window, 4) == main &&
+                GetWindowThreadProcessId(window, out uint owner) != 0 && owner == pid) popups.Add(window);
+            return true;
+        }, IntPtr.Zero);
+        foreach (var window in popups)
+        {
+            var panel = A.FromHandle(window).FindFirst(TreeScope.Subtree, new AndCondition(
+                new PropertyCondition(A.ProcessIdProperty, app!.Id),
+                new PropertyCondition(A.ControlTypeProperty, ControlType.Group),
+                new PropertyCondition(A.AutomationIdProperty, "TabFindPanel")));
+            if (panel != null && Name(panel) == "查找标签页") return panel;
+        }
+        return null;
+    }
+
+    void FindOwnedLocalTab(A original, A background, string draft)
+    {
+        Pattern<ExpandCollapsePattern>(Field("MoreMenu"), ExpandCollapsePattern.Pattern).Expand();
+        Pattern<InvokePattern>(Field("FindTabs"), InvokePattern.Pattern).Invoke();
+        A? panel = null;
+        Wait(() => (panel = TabFinderPanel()) != null, "TabFinderUnavailable", 4000);
+        A FinderField(string id) => panel!.FindFirst(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(A.AutomationIdProperty, id), new PropertyCondition(A.ProcessIdProperty, app!.Id)))
+            ?? throw new Rejected("MissingFinderControl_" + id);
+        var editor = FinderField("TabFindInput");
+        var value = Pattern<ValuePattern>(editor, ValuePattern.Pattern);
+        Wait(() => editor.Current.HasKeyboardFocus && value.Current.Value == "", "TabFinderFocusUnavailable", 2500);
+        value.SetValue(draft);
+        Wait(() => !FinderField("TabFindEmpty").Current.IsOffscreen &&
+            Descendants(FinderField("TabFindResults"), ControlType.ListItem).Length == 0, "UnsentDraftSearchable", 2000);
+        value.SetValue("新标签页");
+        string target = background.Current.AutomationId;
+        string resultId = "TabFind_" + target["Tab_".Length..];
+        A? result = null;
+        Wait(() => (result = Descendants(FinderField("TabFindResults"), ControlType.Button)
+            .SingleOrDefault(x => x.Current.ProcessId == app!.Id && x.Current.AutomationId == resultId && Name(x) == "新标签页")) != null,
+            "OwnedTabResultUnavailable", 3000);
+        Pattern<InvokePattern>(result!, InvokePattern.Pattern).Invoke();
+        Wait(() => Pattern<SelectionPattern>(Field("TabStrip"), SelectionPattern.Pattern).Current.GetSelection()
+            .Single().Current.AutomationId == target && Address() == "", "FinderDidNotActivateSelectedTab", 3000);
+        Pattern<SelectionItemPattern>(original, SelectionItemPattern.Pattern).Select();
+        Wait(() => Address() == draft, "FinderDiscardedOriginalTabDraft", 3000);
+        Metric("ownedLocalTabSearchAndSwitch", true);
+    }
+
     void VerifyTabStripControls()
     {
         var strip = Field("TabStrip");
@@ -646,6 +704,7 @@ sealed partial class Probe
         Wait(() => Address() == localDraft &&
             Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == localDraft,
             "LocalTabDraftNotAccepted", 4000);
+        FindOwnedLocalTab(selected, background, localDraft);
         // Exercise the real menu actions on owned local tabs without issuing a request.
         foreach (string command in new[] { "NextTab", "PreviousTab" })
         {

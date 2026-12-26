@@ -65,6 +65,16 @@ def main():
     mixed_8124 = deepcopy(dist)
     mixed_8124["releases"]["81.24.1.1"]["imageSHA256"] = releases["81.23.1.1"]["imageSHA256"]
     rejected(lambda: kit.reviewed_guests(mixed_8124))
+    require(kit.resolve_release(releases, "81.25") == kit.resolve_release(releases, "81.25.1.1") == "81.25.1.1",
+            "81.25 must resolve only its exact reviewed original release.")
+    rejected(lambda: kit.resolve_release(releases, "81.25.1.2"))
+    missing_8125 = deepcopy(dist)
+    del missing_8125["releases"]["81.25.1.1"]
+    missing_8125["guest"] = "81.24"
+    rejected(lambda: kit.reviewed_guests(missing_8125))
+    mixed_8125 = deepcopy(dist)
+    mixed_8125["releases"]["81.25.1.1"]["imageSHA256"] = releases["81.24.1.1"]["imageSHA256"]
+    rejected(lambda: kit.reviewed_guests(mixed_8125))
     missing_newest = deepcopy(dist)
     del missing_newest["releases"]["81.23.1.1"]
     missing_newest["guest"] = "81.21"

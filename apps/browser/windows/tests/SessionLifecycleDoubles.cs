@@ -11,6 +11,11 @@ namespace System.Windows
         public bool Handled;
     }
     public enum Visibility { Visible, Hidden, Collapsed }
+    public class UIElement : Input.IInputElement
+    {
+        public virtual bool IsVisible => true;
+        public virtual bool Focus() { Input.Keyboard.FocusedElement = this; return true; }
+    }
     public class Window
     {
         public event EventHandler<RoutedEventArgs>? Loaded;
@@ -49,20 +54,22 @@ namespace System.Windows.Input
 {
     public enum Key
     {
-        Enter, L, T, N, W, P, Tab, D1, D2, D3, D4, D5, D6, D7, D8, D9
+        Enter, L, T, N, W, P, Tab, D1, D2, D3, D4, D5, D6, D7, D8, D9, A, Up, Down, Escape
     }
     [Flags]
     public enum ModifierKeys
     {
         None = 0, Control = 1, Shift = 2
     }
+    public interface IInputElement { }
     public static class Keyboard
     {
         public static ModifierKeys Modifiers;
+        public static IInputElement? FocusedElement;
     }
     public class KeyEventArgs : EventArgs
     {
-        public Key Key; public bool Handled;
+        public Key Key; public bool Handled; public object? OriginalSource;
     }
 }
 namespace System.Windows.Automation
@@ -257,12 +264,13 @@ namespace Microsoft.Web.WebView2.Core
 }
 namespace Microsoft.Web.WebView2.Wpf
 {
-    public class WebView2 : IDisposable
+    public class WebView2 : System.Windows.UIElement, IDisposable
     {
         public Microsoft.Web.WebView2.Core.CoreWebView2 CoreWebView2 = null!;
         public Uri? Source => CoreWebView2.CurrentUri;
         public bool CanGoBack = true, CanGoForward = true;
         public System.Windows.Visibility Visibility;
+        public override bool IsVisible => Visibility == System.Windows.Visibility.Visible;
         public async Task EnsureCoreWebView2Async(Microsoft.Web.WebView2.Core.CoreWebView2Environment environment,
             Microsoft.Web.WebView2.Core.CoreWebView2ControllerOptions? options = null)
         {
@@ -290,16 +298,14 @@ namespace Microsoft.Web.WebView2.Wpf
 }
 namespace YNXBrowser.Windows
 {
-    public class FakeText
+    public class FakeText : System.Windows.UIElement
     {
         public System.Windows.Visibility Visibility;
         string text = "";
         public int Writes, FocusCalls;
         public string Text { get => text; set { text = value; Writes++; } }
-        public void Focus()
-        {
-            FocusCalls++;
-        }
+        public override bool Focus() { FocusCalls++; return base.Focus(); }
+        public void Clear() => Text = "";
         public void SelectAll()
         {
         }
@@ -313,6 +319,15 @@ namespace YNXBrowser.Windows
         public int ScrollRequests;
         public void ScrollIntoView(object item) { ScrollRequests++; }
     }
+    public class FakePopup { public bool IsOpen; }
+    public class FakeFindResults
+    {
+        public System.Collections.IList Items = new List<object>();
+        public int SelectedIndex = -1;
+        public object? SelectedItem => SelectedIndex >= 0 && SelectedIndex < Items.Count ? Items[SelectedIndex] : null;
+        public System.Collections.IList? ItemsSource { set { Items = value ?? new List<object>(); SelectedIndex = -1; } }
+        public void ScrollIntoView(object item) { }
+    }
     public class FakeMenu { public bool IsSubmenuOpen; }
     public class FakeContent
     {
@@ -321,6 +336,9 @@ namespace YNXBrowser.Windows
     public partial class MainWindow
     {
         public FakeText Security = new(), Address = new(), WelcomeText = new(), Identity = new(), TemplateInput = new(), CustomPanel = new(), Welcome = new(), HomeInput = new(), ModeLabel = new();
+        public FakePopup TabFinder = new();
+        public FakeFindResults TabFindResults = new();
+        public FakeText TabFindInput = new(), TabFindEmpty = new();
         public FakeTabs Tabs = new(), Engine = new(), TabStrip = new();
         public FakeContent ViewHost = new();
         public FakeMenu BrowserMenu = new();

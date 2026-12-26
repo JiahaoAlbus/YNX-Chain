@@ -75,6 +75,31 @@ internal static class Setup
         return RuntimeInputs.FindPair(bin, path => Storage.Present(path));
     }
 
+    internal static string CheckedToolDirectory(string selected)
+    {
+        string root = Storage.Local(selected, true);
+        Guest.Require(root.Length > 3 && !root.Contains(';'), "请选择本地固定磁盘上的 QEMU 安装目录。");
+        string bin = RuntimeInputs.ToolDirectory(root, path => Storage.Present(path));
+        foreach (var leaf in new[] { "qemu-system-aarch64.exe", "qemu-img.exe" })
+        {
+            using var file = Storage.Input(Path.Combine(bin, leaf));
+            try { RuntimeInputs.NativeTool(file, RuntimeInformation.OSArchitecture); }
+            catch (Exception error) when (error is BadImageFormatException or InvalidDataException)
+            {
+                throw new InvalidDataException($"{leaf} 不是适用于本机 {RuntimeInformation.OSArchitecture} 的 Windows 控制台程序。");
+            }
+        }
+        return bin;
+    }
+
+    internal static HostRuntime CheckedRuntime(string bin, string codePath, string varsPath)
+    {
+        using var code = Storage.Input(codePath);
+        using var variables = Storage.Input(varsPath);
+        RuntimeInputs.Firmware(bin, code.Name, variables.Name, code.Length, variables.Length);
+        return new HostRuntime(bin, code.Name, variables.Name);
+    }
+
     static string? ReadPath(string label, string? suggested = null)
     {
         Console.WriteLine(label);
@@ -90,7 +115,7 @@ internal static class Setup
     internal static Options? Interactive()
     {
         RuntimeInputs.NativeArchitecture();
-        Console.WriteLine("YNX Browser VM · Windows QA8 · Debian ARM64");
+        Console.WriteLine("YNX Browser VM · Windows QA9 · Debian ARM64");
         if (RuntimeInformation.OSArchitecture == Architecture.Arm64)
             Console.WriteLine("Windows 11 ARM64 为实验性支持，需要原生 ARM64 工具。");
         Console.WriteLine("本窗口可安装本地离线包或启动虚拟机。输入 0 退出。");

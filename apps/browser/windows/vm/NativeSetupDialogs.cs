@@ -36,7 +36,7 @@ internal struct NativeTaskConfig
 [SupportedOSPlatform("windows10.0.19041")]
 internal sealed class NativeSetupDialogs : ISetupDialogs
 {
-    const string Caption = "YNX Browser VM · Windows QA8";
+    const string Caption = "YNX Browser VM · Windows QA9";
     const int Continue = 200, Cancel = 2;
     const uint AllowCancel = 0x0008, Timer = 0x0800, Marquee = 0x0400, NoDefaultRadio = 0x4000;
     const uint ClickButton = 0x0400 + 102, ProgressMarquee = 0x0400 + 107, EnableButton = 0x0400 + 111;
@@ -113,8 +113,26 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
         }
     }
 
-    public string? ChooseArchive(GuestRelease pin) =>
-        Pick("选择 " + pin.Release + " 原始离线包（不要解压）", false, "原始离线包", "*.tar", pin.Name);
+    public string? ChooseArchive(GuestRelease pin)
+    {
+        string nearby = Path.Combine(AppContext.BaseDirectory, pin.Name);
+        bool available;
+        try { available = Storage.Present(nearby); }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            // An unavailable optional suggestion must not prevent choosing a separate local archive.
+            available = false;
+        }
+        if (available)
+        {
+            const int browse = 201;
+            int choice = Dialog("找到与所选版本同名的离线包", nearby +
+                "\n\n继续后可核对预期摘要并决定是否导入。",
+                [(Continue, "选择此文件"), (browse, "浏览其他位置…"), (Cancel, "取消")]).Button;
+            if (choice != browse) return choice == Continue ? nearby : null;
+        }
+        return Pick("选择 " + pin.Release + " 原始离线包（不要解压）", false, "原始离线包", "*.tar", pin.Name, "选择原包");
+    }
 
     public bool ConfirmImport(GuestRelease pin, string path) => Dialog("导入 " + pin.Release + "？",
         "原始文件：\n" + path + "\n\n预期整包 SHA-256：\n" + pin.ArchiveHash +
@@ -158,10 +176,39 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
         Notice("已导入 " + pin.Release, "接下来可选择 QEMU。取消后仅退出启动器，已核验的系统与原资料会保留。");
     }
 
-    public string? ChooseQemu() => Pick("选择已核实的 QEMU 程序目录", true, "", "", null);
+    public HostRuntime? ChooseRuntime()
+    {
+        string? selected = Pick("选择已核实的 QEMU 安装目录或 bin 目录", true, "", "", null, "使用此 QEMU 目录");
+        if (selected == null) return null;
+        string bin = Setup.CheckedToolDirectory(selected);
+        var matches = RuntimeInputs.FirmwarePairs(bin, path => Storage.Present(path));
+        const int manual = 201;
+        if (matches.Count == 1)
+        {
+            var pair = matches[0];
+            int choice = Dialog("选择 ARM64 启动固件", "在所选 QEMU 安装中找到一对 EDK2 文件：\n\n" +
+                pair.Code + "\n" + pair.Variables,
+                [(Continue, "使用这对固件"), (manual, "手动选择其他两份固件…"), (Cancel, "取消")]).Button;
+            if (choice == Continue) return Setup.CheckedRuntime(bin, pair.Code, pair.Variables);
+            if (choice != manual) return null;
+        }
+        else
+        {
+            string reason = matches.Count == 0 ? "该安装中未找到标准 EDK2 配对。" :
+                $"该安装中有 {matches.Count} 对标准 EDK2，需明确选择一对。";
+            if (Dialog("选择 ARM64 启动固件", reason +
+                "\n\n可选择同一安装的 EDK2，或按 SUPPLY.md 准备的 AAVMF。请依次选择同目录中各 64 MiB 的 CODE 与 VARS 文件。",
+                [(manual, "选择 CODE 和 VARS…"), (Cancel, "取消")]).Button != manual) return null;
+        }
+        string? code = Pick("选择 ARM64 固件 CODE 文件", false, "固件文件", "*.fd", null, "选择 CODE");
+        if (code == null) return null;
+        string? variables = Pick("选择与 CODE 同目录配对的 VARS 文件", false, "固件文件", "*.fd", null, "选择 VARS");
+        return variables == null ? null : Setup.CheckedRuntime(bin, code, variables);
+    }
 
-    public bool ConfirmStart(GuestRelease pin, string bin) => Dialog("打开 " + pin.Release + "？",
-        "本机 QEMU 目录：\n" + bin + "\n\n这是 ARM64 TCG 软件模拟，可能明显较慢，不会自动降级到其他执行方式。" +
+    public bool ConfirmStart(GuestRelease pin, HostRuntime runtime) => Dialog("打开 " + pin.Release + "？",
+        "本机 QEMU 目录：\n" + runtime.Bin + "\n固件 CODE：\n" + runtime.Code + "\n固件 VARS：\n" +
+        runtime.Variables + "\n\n这是 ARM64 TCG 软件模拟，可能明显较慢，不会自动降级到其他执行方式。" +
         "\n本程序不下载、安装或批准 QEMU；请先核实它及固件来源。所有原校验仍会执行。" +
         "\n\n启动后请保留启动器控制台。在来宾按 Ctrl+Alt+0 选择关闭虚拟机，等待资料盘检查完成。" +
         "\n来宾内的 Tor/Nym 仍须独立连接并通过验证，本机提示不代表隐私连接成功。",
@@ -211,7 +258,7 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
         void GetDisplayName(uint kind, out nint text);
     }
 
-    static string? Pick(string title, bool folder, string filterName, string pattern, string? suggested)
+    static string? Pick(string title, bool folder, string filterName, string pattern, string? suggested, string confirmLabel)
     {
         object? created = null;
         IShellItem? item = null;
@@ -223,7 +270,7 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
             uint flags = 0x40 | 0x800 | 0x8 | 0x100000 | 0x02000000 | (folder ? 0x20u : 0x1000u);
             dialog.SetOptions(flags);
             dialog.SetTitle(title);
-            dialog.SetOkButtonLabel(folder ? "使用此 QEMU 目录" : "选择原包");
+            dialog.SetOkButtonLabel(confirmLabel);
             if (!folder)
             {
                 dialog.SetFileTypes(1, [new Filter { Name = filterName, Pattern = pattern }]);

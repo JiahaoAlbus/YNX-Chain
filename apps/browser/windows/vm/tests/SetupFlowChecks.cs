@@ -5,7 +5,9 @@ static partial class Checks
 {
     sealed class SetupDialogs : ISetupDialogs
     {
-        internal string? Release = "81.24.1.1", Archive = @"D:\资料, 原包\81.24.1.1.tar", Qemu = @"C:\Program Files\QEMU, 本机";
+        internal string? Release = "81.25.1.1", Archive = @"D:\资料, 原包\81.25.1.1.tar", Qemu = @"C:\Program Files\QEMU, 本机";
+        internal string Code = @"D:\审核的固件\AAVMF_CODE.fd", Variables = @"D:\审核的固件\AAVMF_VARS.fd";
+        internal HostRuntime? ConsentedRuntime;
         internal bool ImportAccepted = true, StartAccepted = true;
         internal int Archives, Imports, Folders, Consents;
         internal IReadOnlyList<SetupChoice>? Choices;
@@ -13,8 +15,13 @@ static partial class Checks
         public string? ChooseArchive(GuestRelease release) { Archives++; return Archive; }
         public bool ConfirmImport(GuestRelease release, string archive) => ImportAccepted;
         public void Import(GuestRelease release, Action install) { Imports++; install(); }
-        public string? ChooseQemu() { Folders++; return Qemu; }
-        public bool ConfirmStart(GuestRelease release, string qemu) { Consents++; return StartAccepted; }
+        public HostRuntime? ChooseRuntime() { Folders++; return Qemu == null ? null : new(Qemu, Code, Variables); }
+        public bool ConfirmStart(GuestRelease release, HostRuntime runtime)
+        {
+            Consents++;
+            ConsentedRuntime = runtime;
+            return StartAccepted;
+        }
     }
 
     static void SetupFlowChecks()
@@ -24,7 +31,7 @@ static partial class Checks
                Marshal.OffsetOf<NativeTaskConfig>(nameof(NativeTaskConfig.Callback)).ToInt32() == 140 &&
                Marshal.OffsetOf<NativeTaskButton>(nameof(NativeTaskButton.Text)).ToInt32() == 4,
                "official 64-bit TaskDialog packed ABI, no native call");
-        var latest = GuestRelease.Exact("81.24.1.1")!;
+        var latest = GuestRelease.Exact("81.25.1.1")!;
         var installed = new HashSet<string>();
         var ui = new SetupDialogs();
         int imports = 0;
@@ -39,11 +46,14 @@ static partial class Checks
         var first = SetupFlow.Prepare(ui, Present, Install, phases.Add)!;
         Assert(phases.SequenceEqual(new[] { "graphical version selection", "original archive selection",
             "original archive import consent", "offline archive verification and import",
-            "local QEMU directory selection", "explicit TCG consent" }), "GUI reports the actual failing stage without recording paths");
+            "local QEMU and firmware selection", "explicit TCG consent" }), "GUI reports the actual failing stage without recording paths");
         Assert(first.Mode == Operation.Open && first.GuestVersion == latest.Release && first.Run &&
                first.QemuRoot == ui.Qemu && first.Record == null && first.Bundle == null &&
                ui.Imports == 1 && ui.Consents == 1 && imports == 1,
                "first GUI intent imports once then uses normal explicit Open/TCG options without shell path changes");
+        Assert(first.Code == ui.Code && first.Variables == ui.Variables &&
+               ui.ConsentedRuntime == new HostRuntime(first.QemuRoot!, first.Code!, first.Variables!),
+               "exact runtime including explicitly selected approved AAVMF paths is displayed and passed to Open");
         Assert(ui.Choices!.Select(choice => choice.Release).SequenceEqual(GuestRelease.All.Select(pin => pin.Release)) &&
                !ui.Choices!.Any(choice => choice.Installed), "only compiled approved exact releases enter chooser");
         var again = SetupFlow.Prepare(ui, Present, Install)!;
@@ -63,11 +73,12 @@ static partial class Checks
             var state = new HashSet<string>();
             var result = SetupFlow.Prepare(stop, pin => state.Contains(pin.Release), (path, pin) => { writes++; state.Add(pin.Release); });
             Assert(result == null, "explicit cancel at " + stage + " never yields a launch request");
+            Assert(stop.Consents == (stage == "tcg" ? 1 : 0), "no launch prompt for an incomplete selection: " + stage);
             Assert(writes == (stage is "folder" or "tcg" ? 1 : 0), "cancel preserves already authorized import only at " + stage);
         }
         foreach (string unknown in new[] {
             "", "81.19", "latest", "81.20.1.2", "81.21", "81.21.1.2", "../81.21.1.1",
-            "81.23", "81.23.1.2", "../81.23.1.1", "81.24", "81.24.1.2", "../81.24.1.1"
+            "81.23", "81.23.1.2", "../81.23.1.1", "81.24", "81.24.1.2", "../81.24.1.1", "81.25", "81.25.1.2", "../81.25.1.1"
         })
         {
             var bad = new SetupDialogs { Release = unknown };
@@ -75,7 +86,7 @@ static partial class Checks
                 throw new InvalidOperationException("unexpected write")), "GUI cannot add/shorten a release authority");
             Assert(bad.Archives == 0 && bad.Folders == 0 && bad.Consents == 0, "unknown release stops before file selection or launch consent");
         }
-        foreach (string release in new[] { "81.19.1.1", "81.19.1.3", "81.20.1.1", "81.21.1.1", "81.23.1.1" })
+        foreach (string release in new[] { "81.19.1.1", "81.19.1.3", "81.20.1.1", "81.21.1.1", "81.23.1.1", "81.24.1.1" })
         {
             var old = new SetupDialogs { Release = release };
             var chosen = SetupFlow.Prepare(old, _ => true, (_, _) => throw new Exception("no reimport"))!;

@@ -1,5 +1,6 @@
 namespace YNXBrowser.VM;
 
+internal sealed record HostRuntime(string Bin, string Code, string Variables);
 internal sealed record SetupChoice(string Release, bool Installed);
 
 // Dialogs collect intent only. The compiled catalog and original install/open
@@ -10,8 +11,8 @@ internal interface ISetupDialogs
     string? ChooseArchive(GuestRelease release);
     bool ConfirmImport(GuestRelease release, string archive);
     void Import(GuestRelease release, Action install);
-    string? ChooseQemu();
-    bool ConfirmStart(GuestRelease release, string qemu);
+    HostRuntime? ChooseRuntime();
+    bool ConfirmStart(GuestRelease release, HostRuntime runtime);
 }
 
 internal static class SetupFlow
@@ -37,12 +38,13 @@ internal static class SetupFlow
             ui.Import(selected, () => install(archive, selected));
             Guest.Require(present(selected), "Import did not publish the selected media. Nothing was started.");
         }
-        phase?.Invoke("local QEMU directory selection");
-        string? bin = ui.ChooseQemu();
-        if (bin == null) return null;
+        phase?.Invoke("local QEMU and firmware selection");
+        var runtime = ui.ChooseRuntime();
+        if (runtime == null) return null;
         phase?.Invoke("explicit TCG consent");
-        if (!ui.ConfirmStart(selected, bin)) return null;
+        if (!ui.ConfirmStart(selected, runtime)) return null;
         // Same parser and exact release selection as the audited CLI. No shell.
-        return Options.Parse(["open", "--guest", selected.Release, "--qemu-dir", bin, "--allow-tcg"]);
+        return Options.Parse(["open", "--guest", selected.Release, "--qemu-dir", runtime.Bin,
+                              "--firmware-code", runtime.Code, "--firmware-vars", runtime.Variables, "--allow-tcg"]);
     }
 }

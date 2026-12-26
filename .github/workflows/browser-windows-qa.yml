@@ -75,6 +75,8 @@ jobs:
           New-Item -ItemType Directory -Path $stage | Out-Null
           python -I -B "$vm/tests/check_catalog.py"
           if ($LASTEXITCODE -ne 0) { throw 'VM guest catalog mismatch' }
+          python -I -B "$vm/tests/check_host_proof.py"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows runtime pinning and offline proof controls failed' }
           python -I -B "$vm/tests/check_prepare.py" "$stage/preparation" "$root/feed" $env:TARGET_RID
           if ($LASTEXITCODE -ne 0) { throw 'Windows VM local input checks failed' }
           dotnet build "$vm/tests/Checks.csproj" -c Release --configfile "$root/NuGet.Config" --disable-build-servers -m:1 -nr:false -p:UseAppHost=false

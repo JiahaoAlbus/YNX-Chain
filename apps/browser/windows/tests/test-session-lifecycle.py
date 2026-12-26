@@ -218,6 +218,27 @@ public partial class MainWindow {
 }
 """
 (project / 'InlineTabAccessors.cs').write_text(inline_accessors)
+finder_accessors = """
+using System.Linq;
+using System.Windows.Input;
+namespace YNXBrowser.Windows;
+public partial class MainWindow {
+ public void TestFindText(string text){TabFindInput.Text=text;TabFindEdited(this,new());}
+ public string[] TestHits()=>TabFindResults.Items.Cast<TabFindHit>().Select(hit=>hit.Label).ToArray();
+ public bool TestFinderKey(Key key){var args=new KeyEventArgs{Key=key};TabFinderKey(this,args);return args.Handled;}
+}
+""" if 'void FindTabs(object sender,' in source else """
+using System;
+using System.Windows.Input;
+namespace YNXBrowser.Windows;
+public partial class MainWindow {
+ public void TestFindText(string text)=>throw new NotSupportedException();
+ public string[] TestHits()=>throw new NotSupportedException();
+ public bool TestFinderKey(Key key)=>throw new NotSupportedException();
+}
+"""
+(project / 'FinderAccessors.cs').write_text(finder_accessors)
+
 
 (project / 'Lifecycle.csproj').write_text('''<Project Sdk="Microsoft.NET.Sdk">
  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><UseSharedCompilation>false</UseSharedCompilation><NuGetAudit>false</NuGetAudit></PropertyGroup>
@@ -304,7 +325,7 @@ result = {'status': 'PASS' if code == 0 and observed and observed['status'] == '
                              'DOTNET_ADD_GLOBAL_TOOLS_TO_PATH', 'DOTNET_CLI_TELEMETRY_OPTOUT',
                              'DOTNET_MULTILEVEL_LOOKUP', 'NUGET_PACKAGES']},
           'harnessSHA256': {name: hashlib.sha256((project / name).read_bytes()).hexdigest()
-                           for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs', 'TestAccessors.cs', 'UiAccessors.cs', 'AddressPolicy.cs', 'InlineTabAccessors.cs', 'VmGuideAccessors.cs']}}
+                           for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs', 'TestAccessors.cs', 'UiAccessors.cs', 'AddressPolicy.cs', 'InlineTabAccessors.cs', 'VmGuideAccessors.cs', 'FinderAccessors.cs']}}
 (out / 'RESULT.json').write_text(json.dumps(result, indent=2) + '\n')
 print(json.dumps(result, indent=2))
 raise SystemExit(0 if result['status'] == 'PASS' else 1)

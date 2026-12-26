@@ -88,3 +88,7 @@ Close buttons are real item-content Buttons, not ComboBox chrome. The probe now 
 ## QA11 标签操作
 
 原 `test-session-lifecycle.py --output <新目录>` 默认包含两项 QA11 处理器回归，使用真实 MainWindow 方法与显式 WPF/WebView2 替身：10 标签前后循环、Ctrl+1/8/9、中文草稿、组合键不抢占、关窗拒绝及无痕不落恢复档。它不是 Windows 运行证据。原 native-ui 默认的 ownedNewTabPreview 在自有空白页中以 UIA 调用 NextTab/PreviousTab，核实际选中项和草稿保留，随后执行原后台关闭检查。Windows 实际物理快捷键与 WebView2 获焦时的行为需同版实机验收。
+
+## QA12 标签查找
+
+本版查找快捷键是 Ctrl+Shift+A。生命周期测试覆盖标题、主机匹配、筛选不触发导航、私密范围、草稿保留、上下键、Enter、Esc 和关闭时清空。Windows UIA 探针 `qa12-finder-1` 在原窗口菜单打开查找，通过 `TabFindInput` 和结果按钮切换自有空白标签并核对原草稿。成功回读对应 `ownedLocalTabSearchAndSwitch`。两目标架构的实际运行取决于同版 Windows 包。
