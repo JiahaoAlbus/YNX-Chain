@@ -5,6 +5,12 @@ the six-file Auth delivery. Pass absolute paths and a new output directory.
 The composer uses the pinned 49719bcc5 Git object for the historical main.go.
 Three arguments reproduce the 542-file source. Four select the 546-file
 transport predecessor. Five assemble the 554-file integrated candidate.
+An optional sixth argument selects the Auth R1 recovery directory with
+SOURCE_INDEX.json digest 926d14d5debbd8c39cca955906b370017395422ad1e332b339791649e374edc1.
+That successor checks the complete 554-file predecessor manifest before
+replacing the three runtime files and adding two tests in a new tree.
+Its read path requires the existing verified request holder. It cannot
+mint a holder on a cache miss or replay an original operation.
 
 ```sh
 node apps/cloud/scripts/compose-v13-link-runtime.mjs \
@@ -52,6 +58,28 @@ CGO_ENABLED=1 GOWORK=off go test -race -mod=readonly -overlay="$QA_OVERLAY" \
 The local test listener supplies a fixed unapproved POST over mutual TLS.
 The consumer uses a denying counter to observe entry into Principal. Never
 include these test flags or the overlay in a product binary.
+
+## Review intake for the original candidate
+
+The request tool checks the exact initial development bundle, Auth and
+LINK deliveries, SDK verifier and TLS inventories, IDE caller and sample.
+The original application stays bound to the 554-file build. Submit changes
+as separate attachments. Keep the independently selected project manifest,
+reviewer credentials, signing operations and execution approvals outside
+this intake. The tool never posts a deployment or accepts a decision.
+
+```sh
+node apps/cloud/scripts/v13-release-review.mjs prepare "$NEW_REQUEST" \
+  "$BUNDLE" "$AUTH_DIRECTORY" "$LINK_BINARY" "$TLS_R1" "$IDE_DEVELOPER" \
+  "$SDK_E11_ARCHIVE" "$INVENTORY_V2_ARTIFACT"
+node apps/cloud/scripts/v13-release-review.mjs verify "$NEW_REQUEST" \
+  "$BUNDLE" "$AUTH_DIRECTORY" "$LINK_BINARY" "$TLS_R1" "$IDE_DEVELOPER" \
+  "$SDK_E11_ARCHIVE" "$INVENTORY_V2_ARTIFACT"
+```
+
+Run from the Cloud checkout. Both modes check source bytes against the
+same pinned inputs. Preparation creates the file exclusively. Verification
+only reads it. A matching digest or intake receipt conveys no approval.
 
 Release requires both original TLS selections, the V4 receiver, the V5 root,
 the SDK and native E11 profiles, a current authorized project and publisher,

@@ -6,13 +6,14 @@ import {lstat,readFile,realpath,mkdir,writeFile} from 'node:fs/promises';
 import {isAbsolute,dirname,basename,join,relative,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-const [original,delivery,dest,binaryDelivery,authDelivery,...extra]=process.argv.slice(2);
-if(extra.length||![original,delivery,dest].every(x=>x&&isAbsolute(x))||[binaryDelivery,authDelivery].some(x=>x!==undefined&&!isAbsolute(x)))throw Error('Expected absolute V13_SOURCE LINK_DIRECTORY NEW_OUTPUT [BINARY_LINK_DIRECTORY [AUTH_DIRECTORY]]');
+const [original,delivery,dest,binaryDelivery,authDelivery,recoveryDelivery,...extra]=process.argv.slice(2);
+if(extra.length||![original,delivery,dest].every(x=>x&&isAbsolute(x))||[binaryDelivery,authDelivery,recoveryDelivery].some(x=>x!==undefined&&!isAbsolute(x)))throw Error('Expected absolute V13_SOURCE LINK_DIRECTORY NEW_OUTPUT [BINARY_LINK_DIRECTORY [AUTH_DIRECTORY [AUTH_RECOVERY_DIRECTORY]]]');
+const recovery=recoveryDelivery===undefined?null:await realpath(recoveryDelivery);
 const auth=authDelivery===undefined?null:await realpath(authDelivery);
 const binary=binaryDelivery===undefined?null:await realpath(binaryDelivery);
 const [base,link,repo,parent]=await Promise.all([original,delivery,fileURLToPath(new URL('../../../',import.meta.url)),dirname(dest)].map(x=>realpath(x)));
 const out=join(parent,basename(dest));
-for(const root of [base,link,repo,binary,auth].filter(Boolean)){
+for(const root of [base,link,repo,binary,auth,recovery].filter(Boolean)){
   const r=relative(root,out);
   if(!r.startsWith('..'+sep))throw Error('Use fresh output outside every input');
 }
@@ -132,6 +133,25 @@ if(auth){
     if(!cloud)selected.add(path);
   }
 }
+const recoveryBase='c7fe2e138d05eeaae925eb36e87f79dae4a70dc6e06d1f358b45bd0eb229af44';
+const recoveryIndex='926d14d5debbd8c39cca955906b370017395422ad1e332b339791649e374edc1';
+if(recovery){
+  const predecessor={...sourceRecord(),binaryTransportDelivery:binaryPin,authIntegrationBase:binaryBase};
+  if(hash(JSON.stringify(predecessor,null,2)+'\n')!==recoveryBase)throw Error('Unexpected V13 recovery predecessor');
+  // Never follow external paths embedded in the supplier index.
+  await checked(recovery,'SOURCE_INDEX.json',recoveryIndex);
+  const changes={
+    "internal/developerauthority/deployment_v2_source.go": "7f8a3c7e5c5fb7d7d68b89443bd5b3d467d9fa2176d1128082e62f8e2b41252f",
+    "internal/developerauthority/deployment_v2_recovery.go": "6c655182f8efebb4698d5e1f4d22febefc79a788192295a154bc92ea2427e8fe",
+    "internal/developerauthority/cloud_v13_recovery_test.go": "049b4b63528acc2098ce987f4fdd3f85b451873d0f6601d6ba590fd9e32bd797",
+    "internal/developerauthority/cloud_v13_registry.go": "d78b70bf4e8486c603f9009a3f1abe80da334fdb1560ce7c8eae100f5edb01db",
+    "internal/developerauthority/cloud_v13_selection_test.go": "d1a50756027ecb29fac73d895bbc8c81b77ddf8fb3d1cde6dc23e4725726edc7"
+  };
+  for(const [path,pin] of Object.entries(changes)){
+    output.set(path,await checked(recovery,path,pin));
+    if(!path.endsWith('_test.go'))selected.add(path);
+  }
+}
 await mkdir(out,{mode:0o700});
 for(const [path,data] of output){
   await mkdir(dirname(join(out,path)),{recursive:true,mode:0o700});
@@ -140,5 +160,6 @@ for(const [path,data] of output){
 const record=sourceRecord();
 if(binary)record.binaryTransportDelivery=binaryPin;
 if(auth)record.authIntegrationBase=binaryBase;
+if(recovery)Object.assign(record,{recoveryBase,recoveryIndex});
 await writeFile(join(out,'V13-LINK-SOURCE.json'),JSON.stringify(record,null,2)+'\n',{flag:'wx',mode:0o600});
 console.log(JSON.stringify({files:output.size,runtime:[...selected],binaryTransport:!!binary,authPreflight:!!auth,registered:false,deployed:false}));
