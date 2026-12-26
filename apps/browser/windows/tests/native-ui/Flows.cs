@@ -726,12 +726,12 @@ sealed partial class Probe
         var picker = Pattern<ExpandCollapsePattern>(Field("Tabs"), ExpandCollapsePattern.Pattern);
         Require(picker.Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "AllTabsPickerNotCollapsed");
         var newTab = Field("NewTab").Current.BoundingRectangle;
-        var address = Field("Address").Current.BoundingRectangle;
+        var addressBounds = Field("Address").Current.BoundingRectangle;
         var mode = Field("Mode").Current.BoundingRectangle;
         var reload = Field("Reload").Current.BoundingRectangle;
-        Require(!newTab.IsEmpty && !address.IsEmpty && !mode.IsEmpty && !reload.IsEmpty &&
-                mode.Bottom <= address.Top && newTab.Right <= mode.Left &&
-                reload.Right <= address.Left && reload.Top < address.Bottom,
+        Require(!newTab.IsEmpty && !addressBounds.IsEmpty && !mode.IsEmpty && !reload.IsEmpty &&
+                mode.Bottom <= addressBounds.Top && newTab.Right <= mode.Left &&
+                reload.Right <= addressBounds.Left && reload.Top < addressBounds.Bottom,
                 "BrowserChromeControlsNotSeparated");
         _ = TabClose(selected, true);
         var background = entries.First(x => x.Current.AutomationId != selectedId);
