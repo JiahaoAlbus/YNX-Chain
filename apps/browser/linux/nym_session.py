@@ -748,6 +748,22 @@ class Diagnostics:
                     reason = code
                     break
         self.terminal_reason = self.terminal_reason or reason
+    @staticmethod
+    def directory_transport_reason(phase, bits):
+        # These are reqwest's fixed error predicates, not a TCP reset, TLS or
+        # certificate diagnosis. Ambiguous combinations keep the generic cause.
+        if bits == (True, True, False, False):
+            return 'directory_connect_timeout'
+        if bits == (False, True, False, False):
+            return 'directory_connect_failed'
+        return {
+            ('AwaitHeaders', (True, False, False, False)): 'directory_request_timeout',
+            ('Body', (True, False, True, False)): 'directory_body_read_timeout',
+            ('Body', (True, False, False, False)): 'directory_body_read_timeout',
+            ('Body', (False, False, True, False)): 'directory_body_read_failed',
+            ('Body', (False, False, False, True)): 'directory_decode_failed',
+        }.get((phase, bits), 'directory_transport')
+
     def take_freshness(self):
         result, self.freshness_pending = self.freshness_pending, None
         return result
@@ -790,15 +806,16 @@ class Diagnostics:
                     self.emitted += 1
             if failure and not retry and self.first_failure is None:
                 self.first_failure = item
-                self.reason = {
+                reason = {
                     'BodyIdleTimedOut': 'directory_body_idle_timeout',
                     'StepTimedOut': 'directory_step_timeout', 'PolicyExpired': 'directory_policy_expired',
                     'Status': 'directory_http_status', 'BodyLimit': 'directory_body_limit',
                     'Json': 'directory_json_invalid', 'ClientBuild': 'directory_client_build',
                     'RequestBuild': 'directory_request_build',
                 }.get(failure, 'directory_transport')
-                if item['failure'] == 'Transport:timeout=true,connect=true,body=false,decode=false':
-                    self.reason = 'directory_connect_timeout'
+                if failure.startswith('Transport '):
+                    reason = self.directory_transport_reason(phase, tuple(v == 'true' for _, v in flags))
+                self.reason = self.reason or reason
             return
         # These are fixed upstream errors. Only their static codes leave this class.
         for literal, reason in self.selection_codes.items():

@@ -949,6 +949,206 @@ class InteractionCompletionTests(unittest.TestCase):
         self.assertEqual(calls, ['revoke', 'reconnect'])
 
 
+class StandardFirstPageTests(unittest.TestCase):
+    url = 'https://example.org/results?q=owned'
+
+    def opening(self, initial='GET', response='GET', matched=True, committed=False, private=False):
+        from unittest.mock import Mock
+        b = ControlTests().browser()
+        b.private, b.route = private, 'tor' if private else 'standard'
+        b.controller.ready = lambda: True
+        b.store = None
+        b.Gtk, b.W, b.search = Mock(), Mock(), Mock()
+        b.search.allows.side_effect = lambda uri: uri == self.url
+        b._tabs_changed, b._sync, b._notice = Mock(), Mock(), Mock()
+        b._button = lambda text, action, *args: Mock(action=action)
+        view = Mock()
+        view.get_uri.return_value = self.url
+        view.is_loading.return_value = True
+        view.get_title.return_value = 'Example'
+        view.get_mapped.return_value = True
+        tab = ui.Tab(None, Widget(), Widget(), view=view, home=False, committed=committed,
+                     spinner=Mock(), loading_label=Widget(), error_label=Widget(), retry_button=Widget(),
+                     request_methods={self.url: 'GET'}, pending_method=initial, pending_url=self.url,
+                     response_method=response, response_url=self.url if matched else '', response_status=200)
+        tab.first_host = Mock()
+        b.tabs = [tab]
+        b._load_changed(view, b.W.LoadEvent.COMMITTED, tab)
+        return b, tab, view
+
+    @staticmethod
+    def paint(view, reply='{"available":true,"painted":true}'):
+        value = view.evaluate_javascript_finish.return_value
+        value.is_string.return_value = True
+        value.to_string.return_value = reply
+        view.evaluate_javascript.call_args.args[-2](view, object())
+
+    def test_commit_keeps_live_webview_and_progress_until_paint(self):
+        b, tab, view = self.opening()
+        self.assertEqual(tab.stack.visible, 'web')
+        tab.first_host.pack_start.assert_called_once()
+        first = tab.first
+        self.assertEqual(view.evaluate_javascript.call_args.args[:3],
+                         (ui.PAINT_BOOLEAN_SCRIPT, -1, ui.PAINT_WORLD))
+        b._update_first(tab, first.since + 137)
+        self.assertIn('137 秒', first.label.set_text.call_args.args[0])
+        self.assertNotIn('owned', first.label.set_text.call_args.args[0])
+        view.evaluate_javascript.assert_called_once()
+        self.paint(view, '{"available":true,"painted":false}')
+        self.assertIs(tab.first, first)
+        b._update_first(tab, first.since + 138)
+        self.paint(view)
+        self.assertIsNone(tab.first)
+        first.row.destroy.assert_called_once()
+        self.assertTrue(view.is_loading())
+        view.stop_loading.assert_not_called()
+        view.load_uri.assert_not_called()
+
+    def test_escape_race_keeps_manual_get_only_and_retry_is_single_use(self):
+        b, tab, view = self.opening()
+        first = tab.first
+        def stopped():
+            view.is_loading.return_value = False
+            b._load_changed(view, b.W.LoadEvent.FINISHED, tab)
+        view.stop_loading.side_effect = stopped
+        b.reload_stop()
+        self.paint(view)
+        self.assertTrue(tab.stopped)
+        self.assertIs(tab.first, first)
+        self.assertFalse(tab.safe_restore)
+        self.assertEqual(tab.stack.visible, 'web')
+        self.assertIn('已停止', first.label.set_text.call_args.args[0])
+        first.retry.set_visible.assert_called_with(True)
+        view.load_uri.assert_not_called()
+        first.retry.action()
+        first.retry.action()
+        view.load_uri.assert_called_once_with(self.url)
+        self.assertIsNone(tab.first)
+        view.is_loading.return_value = True
+        b._load_changed(view, b.W.LoadEvent.STARTED, tab)
+        tab.response_method, tab.response_url = 'GET', self.url
+        b._load_changed(view, b.W.LoadEvent.COMMITTED, tab)
+        self.assertIsNotNone(tab.first)
+        self.assertIsNot(tab.first, first)
+        view.get_snapshot.assert_not_called()
+
+    def test_retry_has_a_loading_surface_and_can_be_stopped_before_commit(self):
+        b, tab, view = self.opening()
+        error = types.SimpleNamespace(matches=lambda *_: False, message='offline')
+        b._load_failed(view, None, self.url, error, tab)
+        self.assertTrue(tab.retry_button.is_visible)
+        self.assertFalse(b._can_return(tab))
+        b.retry(tab)
+        b._load_changed(view, b.W.LoadEvent.STARTED, tab)
+        self.assertEqual(tab.stack.visible, 'loading')
+        self.assertIsNone(tab.first)
+        view.get_snapshot.assert_not_called()
+        b.reload_stop()
+        self.assertEqual(tab.stack.visible, 'home')
+        self.assertFalse(tab.safe_restore)
+        view.load_uri.assert_called_once_with(self.url)
+        b._load_changed(view, b.W.LoadEvent.FINISHED, tab)
+        self.assertEqual(tab.stack.visible, 'home')
+
+    def test_stale_completion_and_background_tab_cannot_retire_new_hint(self):
+        b, tab, view = self.opening()
+        first = tab.first
+        old = view.evaluate_javascript.call_args.args[-2]
+        first.stop.action()
+        view.is_loading.return_value = False
+        first.retry.action()
+        view.is_loading.return_value = True
+        b._load_changed(view, b.W.LoadEvent.STARTED, tab)
+        tab.response_method, tab.response_url = 'GET', self.url
+        b._load_changed(view, b.W.LoadEvent.COMMITTED, tab)
+        current = tab.first
+        b.tabs.insert(0, ui.Tab(None, Widget(), Widget()))
+        self.paint(view)
+        b._update_first(tab, current.since + 15)
+        self.assertEqual(view.evaluate_javascript.call_count, 2)
+        b.tabs.pop(0)
+        old(view, object())
+        self.assertIs(tab.first, current)
+        b._update_first(tab, current.since + 16)
+        self.paint(view)
+        self.assertIsNone(tab.first)
+
+    def test_stop_never_replays_a_form_unknown_or_unmatched_get(self):
+        for args in [('POST', 'GET', True), ('GET', 'POST', True), ('GET', '', True), ('GET', 'GET', False)]:
+            with self.subTest(args=args):
+                b, tab, view = self.opening(*args)
+                first = tab.first
+                first.stop.action()
+                view.stop_loading.assert_called_once()
+                view.is_loading.return_value = False
+                first.retry.set_visible.assert_called_with(False)
+                first.retry.action()
+                b.reload_stop()
+                view.reload.assert_not_called()
+                view.load_uri.assert_not_called()
+                first.home.action()
+                self.assertTrue(tab.home)
+                self.assertEqual(tab.stack.visible, 'home')
+                self.assertIsNone(tab.first)
+
+    def test_inactive_changed_or_late_buttons_cannot_navigate(self):
+        b, tab, view = self.opening()
+        first = tab.first
+        view.is_loading.return_value = False
+        first.stop.action()
+        view.reload.assert_not_called()
+        view.is_loading.return_value = True
+        b.reload_stop()
+        view.is_loading.return_value = False
+        b.tabs = []
+        first.retry.action()
+        b.tabs = [tab]
+        tab.editing, tab.draft = True, 'keep'
+        first.retry.action()
+        self.assertEqual(tab.draft, 'keep')
+        tab.editing = False
+        view.get_uri.return_value = 'https://example.org/replaced'
+        first.retry.action()
+        view.load_uri.assert_not_called()
+        b._uri(tab)
+        self.assertIsNone(tab.first)
+
+    def test_unsupported_timing_and_late_paint_do_not_hide_real_errors(self):
+        b, tab, view = self.opening()
+        first = tab.first
+        self.paint(view, '{"available":false,"painted":false}')
+        b._update_first(tab, first.since + 30)
+        view.evaluate_javascript.assert_called_once()
+        self.assertIs(tab.first, first)
+        view.is_loading.return_value = False
+        b._load_changed(view, b.W.LoadEvent.FINISHED, tab)
+        self.assertIsNone(tab.first)
+        self.assertEqual(tab.stack.visible, 'web')
+        b, tab, view = self.opening()
+        b._tls_failed(view, self.url, None, None, tab)
+        self.paint(view)
+        self.assertIsNone(tab.first)
+        self.assertEqual(tab.stack.visible, 'error')
+        self.assertFalse(tab.retry_button.is_visible)
+        view.load_uri.assert_not_called()
+
+    def test_frame_action_cannot_authorize_post_commit_retry(self):
+        for method, allowed in [('POST', False), ('GET', True)]:
+            b, tab, view = self.opening(response=method)
+            error = types.SimpleNamespace(matches=lambda *_: False, message='offline')
+            b._load_failed(view, None, self.url, error, tab)
+            self.assertEqual(tab.stack.visible, 'error')
+            self.assertEqual(tab.retry_button.is_visible, allowed)
+            self.assertIsNone(tab.first)
+            view.load_uri.assert_not_called()
+
+    def test_no_first_page_bar_for_prior_page_or_private_mode(self):
+        for args in [{'committed': True}, {'private': True}]:
+            b, tab, view = self.opening(**args)
+            tab.first_host.pack_start.assert_not_called()
+            view.evaluate_javascript.assert_not_called()
+
+
 class PageStatusTests(unittest.TestCase):
     def setup_browser(self):
         browser = ControlTests().browser()
@@ -1070,6 +1270,57 @@ class UsabilityTests(unittest.TestCase):
         browser.current = lambda: None
         browser._leave_error(tab)
         self.assertEqual(called, ['home', 'back'])
+
+    def test_route_panel_uses_only_the_visible_offer_and_current_tab(self):
+        from unittest.mock import Mock
+        browser = ControlTests().browser()
+        browser.tabs = [ui.Tab(None, Widget(), Widget())]
+        browser.route = 'nym'
+        tab = browser.current()
+        picker = browser._picker = Mock(spec=['destroy'])
+        browser.reply_offer = object()
+        browser.reconnect_button = Mock()
+        browser.reconnect_button.get_visible.return_value = True
+        browser._reconnect = Mock()
+        browser._retry_from_panel(picker, tab, None)
+        browser._retry_from_panel(picker, object(), browser.reply_offer)
+        browser._retry_from_panel(object(), tab, browser.reply_offer)
+        browser.reconnect_button.get_visible.return_value = False
+        browser._retry_from_panel(picker, tab, browser.reply_offer)
+        browser._reconnect.assert_not_called()
+        browser.reconnect_button.get_visible.return_value = True
+        browser._retry_from_panel(picker, tab, browser.reply_offer)
+        browser._retry_from_panel(picker, tab, browser.reply_offer)
+        browser._reconnect.assert_called_once()
+        picker.destroy.assert_called_once()
+
+    def test_route_panel_discards_late_interface_readback(self):
+        from unittest.mock import Mock
+        browser = ControlTests().browser()
+        view = Mock()
+        tab = ui.Tab(None, Widget(), Widget(), view=view, committed=True, url='https://example.org/')
+        browser.tabs = [tab]
+        picker = browser._picker = Mock()
+        browser.controller.connection_details = Mock(return_value=(3, True))
+        extra = Widget()
+        browser._read_route_detail(picker, tab, extra, True)
+        self.assertIn('没有可核对', extra.text)
+        browser.controller.connection_details.assert_not_called()
+        browser.controller.ready = lambda: True
+        browser._read_route_detail(picker, tab, extra, False)
+        view.evaluate_javascript.assert_not_called()
+        browser._read_route_detail(picker, tab, extra, True)
+        self.assertIn('3 个 TCP', extra.text)
+        done = view.evaluate_javascript.call_args.args[-2]
+        browser._read_route_detail(picker, tab, extra, False)
+        done(view, None)
+        self.assertEqual(extra.text, '')
+        browser._read_route_detail(picker, tab, extra, True)
+        done = view.evaluate_javascript.call_args.args[-2]
+        tab.url = 'https://example.org/another'
+        done(view, None)
+        picker.destroy.assert_called_once()
+        self.assertIsNone(browser._picker)
 
     def test_connection_details_inspect_only_booleans(self):
         self.assertEqual(ui.shortcut_action('I', control=True, shift=True), 'connection')

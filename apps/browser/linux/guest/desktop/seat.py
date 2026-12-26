@@ -479,6 +479,21 @@ def _close_windows(selector):
     initial = _window_services(deadline)
     if any(s[0] == "deactivating" for s in initial.values()):
         raise ShutdownBlocked("waiting")
+    try:
+        return _check_and_close(selector, initial, deadline)
+    except (TimeoutError, subprocess.TimeoutExpired):
+        # A slow VM may miss a read-only IPC reply after the last window
+        # has quit. Recheck on a fresh channel only if *no* window could
+        # have received a close. Never extend the original deadline, repeat
+        # a close command, start a service, or assume a timeout meant success.
+        if any(s[0] == "active" for s in initial.values()):
+            raise
+        if _window_services(deadline) != initial:
+            raise ShutdownBlocked("changed")
+        return _check_and_close(selector, initial, deadline)
+
+
+def _check_and_close(selector, initial, deadline):
     if selector is None or selector.channel is None:
         # A host without supported compositor IPC must still be able to
         # power off after all windows have been closed manually. A second
@@ -532,12 +547,19 @@ def _close_windows(selector):
 def _request_poweroff(selector):
     try:
         _close_windows(selector)
+    except ShutdownBlocked as error:
+        return error.args[0]
+    except (TimeoutError, subprocess.TimeoutExpired):
+        return "busy"
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.SubprocessError):
+        return "unknown"
+    try:
         p = subprocess.run(["/usr/bin/systemctl", "poweroff", "--no-ask-password"], check=False,
                            timeout=5, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return "requested" if p.returncode == 0 else "refused"
-    except ShutdownBlocked as error:
-        return error.args[0]
-    except (OSError, ValueError, KeyError, TypeError, RecursionError, subprocess.SubprocessError):
+    except (TimeoutError, subprocess.TimeoutExpired):
+        return "power_unconfirmed"
+    except (OSError, subprocess.SubprocessError):
         return "unknown"
 
 
@@ -569,6 +591,10 @@ def _confirm_poweroff(_button, window, note, Gtk, GLib, selector):
                 note.set_text("浏览器未正常退出。已暂停关机，请核对保存的资料后再确认。")
             elif result == "refused":
                 note.set_text("系统未接受关机请求。请保留当前会话并检查系统权限。")
+            elif result == "busy":
+                note.set_text("窗口状态检查超时。请确认已保存，稍后再关机。")
+            elif result == "power_unconfirmed":
+                note.set_text("关机请求尚未确认。请等待系统响应，勿重复操作。")
             else:
                 note.set_text("无法确认窗口或关机状态。请核对当前会话后重试。")
         return False

@@ -2352,5 +2352,98 @@ class RolloverRecoveryControls(unittest.TestCase):
             for worker in child.threads:
                 worker.join(timeout=1)
 
+class DirectoryTransportControls(unittest.TestCase):
+    temporary = ControllerControls.temporary
+    child_reader = ControllerControls.child_reader
+    process_reader = TerminalControls.process_reader
+
+    @staticmethod
+    def frame(phase='AwaitHeaders', flags=(False, True, False, False), retry=False):
+        bits = ', '.join(key + ': ' + str(value).lower() for key, value in
+                         zip(('timeout', 'connect', 'body', 'decode'), flags))
+        status, size = ('Some(200)', 123) if phase == 'Body' else ('None', 0)
+        raw = (f'directory endpoint=basic page=Some(0) phase={phase} elapsed_ms=8 '
+               f'status={status} body_bytes={size} failure=Transport {{ {bits} }}')
+        return raw.encode('ascii') + (b' event=retry' if retry else b'')
+
+    def test_exact_vendor_transport_bits_distinguish_supported_failures(self):
+        for phase, bits, reason in [
+                ('AwaitHeaders', (True, True, False, False), 'directory_connect_timeout'),
+                ('AwaitHeaders', (False, True, False, False), 'directory_connect_failed'),
+                ('AwaitHeaders', (True, False, False, False), 'directory_request_timeout'),
+                ('Body', (True, False, True, False), 'directory_body_read_timeout'),
+                ('Body', (True, False, False, False), 'directory_body_read_timeout'),
+                ('Body', (False, False, True, False), 'directory_body_read_failed'),
+                ('Body', (False, False, False, True), 'directory_decode_failed')]:
+            with self.subTest(phase=phase, bits=bits):
+                value = nym.Diagnostics()
+                value.line(self.frame(phase, bits))
+                self.assertEqual(value.reason, reason)
+                self.assertEqual(value.first_failure['phase'], phase)
+                self.assertTrue(reason.startswith('directory_'))
+
+    def test_unknown_or_conflicting_bits_do_not_infer_tcp_tls_reset_or_certificate(self):
+        for phase, bits in [
+                ('AwaitHeaders', (False, False, False, False)),
+                ('Body', (False, False, False, False)),
+                ('AwaitHeaders', (False, False, True, False)),
+                ('Body', (False, True, True, False)),
+                ('Body', (True, False, False, True))]:
+            with self.subTest(phase=phase, bits=bits):
+                value = nym.Diagnostics()
+                value.line(self.frame(phase, bits))
+                self.assertEqual(value.reason, 'directory_transport')
+                self.assertNotIn('reset', value.reason)
+                self.assertNotIn('tls', value.reason)
+
+    def test_transport_cannot_replace_existing_typed_first_cause(self):
+        for first, reason in [(b'An error occurred: Directory epoch rollover', 'directory_rollover'),
+                              (b'Error: numeric-connect-timeout', 'gateway_tcp_timeout')]:
+            with self.subTest(reason=reason):
+                value = nym.Diagnostics()
+                value.line(first)
+                value.line(self.frame())
+                self.assertEqual(value.reason, reason)
+                self.assertIsNotNone(value.first_failure)
+
+    def test_retry_observation_is_not_terminal_and_later_failure_is_sticky(self):
+        value = nym.Diagnostics()
+        value.line(self.frame(retry=True))
+        self.assertIsNone(value.reason)
+        self.assertIsNone(value.first_failure)
+        value.line(self.frame('Body', (False, False, True, False)))
+        self.assertEqual(value.reason, 'directory_body_read_failed')
+        value.line(self.frame('Body', (True, False, True, False)))
+        self.assertEqual(value.reason, 'directory_body_read_failed')
+
+    def test_actual_owned_reader_exit_and_deadline_use_typed_cause_after_dual_eof(self):
+        line = self.frame() + b'\n'
+        program = 'import os; os.write(2, ' + repr(line) + '); raise SystemExit(1)'
+        child = self.process_reader(program)
+        session = nym.Session(self.temporary(), 60)
+        session.child = child
+        session.check = mock.Mock()
+        child.process.wait(timeout=2)
+        code, _ = session.finish_child(child, 'directory', time.monotonic() + 2)
+        self.assertEqual(code, 1)
+        self.assertTrue(all(child.eof))
+        self.assertEqual(session.exit_reason(child, 'directory', code), 'directory_connect_failed')
+        self.assertEqual(session.directory_deadline_reason('directory_total_timeout'), 'directory_connect_failed')
+        self.assertTrue(session.terminal_result['reaped'])
+        self.assertNotIn('URL', nym.encoded(child.diagnostics.take()).decode())
+
+    def test_cancel_and_partial_unknown_frames_do_not_gain_classification_or_retry(self):
+        child = self.child_reader()
+        child.line(1, self.frame(), False)
+        self.assertIsNone(child.diagnostics.reason)
+        child.line(1, b'DATA private detail only', True)
+        self.assertIsNone(child.diagnostics.reason)
+        session = nym.Session(self.temporary(), 60)
+        session.child = child
+        session.cancelled.set()
+        with self.assertRaises(nym.Cancelled):
+            session.check(time.monotonic() + 2, timeout_reason='directory_total_timeout')
+
+
 if __name__ == '__main__':
     unittest.main()

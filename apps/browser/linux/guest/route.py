@@ -35,6 +35,17 @@ BIND = ("127.0.0.1", 19050)
 STALE = 4.0
 _NETNS_COOKIE = getattr(socket, "SO_NETNS_COOKIE", 71)
 LABEL = {"standard": "Standard", "tor": "Tor", "nym": "Nym", "chain": "Nym＋Tor"}
+# Keep the cause separate from advice. After an uncertain shutdown the
+# original reason may still be shown but reconnecting must not be suggested.
+DIRECTORY_FAILURES = {
+    "directory_transport": ("与 Nym 节点目录的连接中断", "请稍后重试。"),
+    "directory_connect_timeout": ("连接 Nym 节点目录超时", "请检查网络后重试。"),
+    "directory_connect_failed": ("未能连上 Nym 节点目录", "请检查网络，稍后重新连接。"),
+    "directory_request_timeout": ("等待 Nym 节点目录回应超时", "请稍后重新连接。"),
+    "directory_body_read_timeout": ("Nym 已回应，读取节点列表超时", "请稍后重新连接。"),
+    "directory_body_read_failed": ("Nym 已回应，但节点列表没能读完", "请重新连接。"),
+    "directory_decode_failed": ("无法解码本次 Nym 节点列表", "请稍后重新连接。"),
+}
 REASON = {
     "cancelled": "已取消连接",
     "bootstrap_timeout": "连接超时，网络可能无法访问入口节点",
@@ -82,8 +93,7 @@ REASON = {
     "control_limit": "Tor 返回的状态数据超出限制，已停止连接。",
     "gateway": "无法连接到网关",
     "directory": "无法获取可用网关",
-    "directory_transport": "与 Nym 节点目录的连接中断，请稍后重试",
-    "directory_connect_timeout": "连接 Nym 节点目录超时，请检查网络后重试",
+    **{reason: cause + "。" + action for reason, (cause, action) in DIRECTORY_FAILURES.items()},
     "directory_rollover": "Nym 节点正在换期，请在名单更新后重新连接",
     "directory_rollover_wait_timeout": "Nym 节点列表还未更新，本次连接已停止。请稍后重新连接。",
     "directory_timestamp": "无法核实 Nym 节点的更新时间，请稍后重试",
@@ -136,11 +146,24 @@ REASON = {
     "isolation": "浏览器网络隔离未生效，已停止请求",
     "unavailable": "网络服务未就绪，请重试",
 }
+def first_stop_summary(mode, reason):
+    """Only send specific, non-identifying failures, never an upstream message.
+
+    A cleanup failure takes priority. Do not suggest reconnecting in a window
+    whose previous child could not be reaped.
+    """
+    if reason in ("transport_unresponsive", "host_link_lost", "network_changed", "policy_expired"):
+        return REASON[reason]
+    if mode in ("nym", "uplink") and isinstance(reason, str) and reason in DIRECTORY_FAILURES:
+        return DIRECTORY_FAILURES[reason][0]
+    return None
+
+
 # The authenticated broker supplies only a fixed, non-identifying code.
 HOST_DETAIL = {
     "host_notifications_starting": "尚未收到连续的宿主状态通知。请稍候再重新连接",
     "host_reported_unavailable": "宿主报告网络暂不可用。恢复网络后请重新连接",
-    "host_generation_changed": "宿主网络状态已变化，原连接已停止。请重新连接",
+    "host_generation_changed": "主机已更新连接状态。原连接已停止，请重新连接",
     "host_state_changed": "原连接的网络保护已失效，网页访问已暂停。请重新连接",
     "host_sequence_gap": "宿主状态通知不连续，连接已停止。稳定后请重新连接",
     "host_clock_gap": "宿主状态通知的时间间隔异常，连接已停止。请重新连接",
@@ -655,9 +678,9 @@ class Controller:
             return LABEL[self.mode] + " · 正在验证 HTTPS 连接"
         reason = self.message.get("reason", "")
         if reason == "cleanup_unknown":
-            first = self.message.get("first_stop")
-            if first in ("transport_unresponsive", "host_link_lost", "network_changed", "policy_expired"):
-                return REASON[first] + "。上次连接尚未确认退出，请关闭此窗口后重新打开。"
+            first = first_stop_summary(self.mode, self.message.get("first_stop"))
+            if first:
+                return first.rstrip("。") + "。上次连接尚未确认退出，请关闭此窗口后重新打开。"
         if self.mode == "nym" and reason == "policy_expired":
             return "本次 Nym 会话已到期，联网已停止。请重新连接以核对最新节点目录。"
         if self.mode in ("tor", "chain") and reason in ("bootstrap_timeout", "bridge_bootstrap_timeout"):

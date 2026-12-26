@@ -56,6 +56,20 @@
 .ynx-picker .found-tab.active-match { color: #002fa7; background: #e8f0ff; border-radius: 7px; }
 .ynx-picker .found-tab.active-match .result-title { font-weight: 600; }
 .ynx-picker .result-title { font-size: 14px; }
+.route-panel { padding: 6px 8px; }
+.route-panel .route-heading { font-size: 16px; font-weight: 600; color: #122443; }
+.route-panel .route-state { font-size: 13px; font-weight: 600; color: #304966; }
+.route-panel .route-note { font-size: 14px; color: #374d68; padding: 4px 0; }
+.route-panel .route-readback { padding: 6px 8px; font-size: 13px; color: #455872; }
+.route-panel expander { padding: 3px 0; color: #355075; }
+.route-panel button.route-done, .route-panel button.route-retry {
+  margin-top: 5px; padding: 4px 14px; min-height: 24px; border-radius: 7px;
+  border: none; box-shadow: none; text-shadow: none; font-size: 13px;
+}
+.route-panel button.route-done { background: #edf1f7; color: #233959; }
+.route-panel button.route-done:hover { background: #e2eaf5; }
+.route-panel button.route-retry { background: #002fa7; color: #fff; }
+.route-panel button.route-retry:hover { background: #00278a; }
 .address-shell .engine-button { background: #fff; }
 .address-shell .engine-button:hover { background: #e2eafa; }
 .connection-group { margin: 0 0 4px 3px; }

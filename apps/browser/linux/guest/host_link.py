@@ -23,6 +23,7 @@ FAULTS = frozenset({
     "host_generation_changed", "host_sequence_gap", "host_clock_gap", "host_guest_gap",
     "host_clock_mismatch", "host_notification_timeout", "host_channel_closed", "host_channel_error",
 })
+_TIMED_LOSSES = frozenset({"host_clock_gap", "host_guest_gap", "host_clock_mismatch"})
 RECORD = re.compile(rb"([0-9a-f]{32}) ([1-9]\d{0,18})\n")
 
 
@@ -68,7 +69,12 @@ class LinkState:
                 if self.key is not None:
                     self.reason = None
                 return self.key
-            if oldgen != generation:
+            # Linux also rotates the generation after a stalled sampling
+            # interval. Consecutive frames expose that gap directly. Retire
+            # the same key either way, without inferring an interface change.
+            if oldseq + 1 == seq and increment > MAX_GAP:
+                self.reason = "host_clock_gap"
+            elif oldgen != generation:
                 self.reason = "host_generation_changed"
             elif oldseq + 1 != seq:
                 self.reason = "host_sequence_gap"
@@ -188,7 +194,7 @@ def _record_revocation(reason, written, *, timing=None):
         if select.select([], [2], [], 0)[1]:
             flag = "true" if written else "false"
             extra = ""
-            if (reason in ("host_guest_gap", "host_clock_mismatch")
+            if (reason in _TIMED_LOSSES
                     and isinstance(timing, tuple) and len(timing) == 3
                     and all(type(n) is int and 0 <= n <= 60000 for n in timing)):
                 extra = (f',"host_interval_ms":{timing[0]},"guest_interval_ms":{timing[1]}'
@@ -252,7 +258,7 @@ def monitor(fd):
                     token = state.ingest(frame, now)
                     if live and token is None and first_loss is None:
                         first_loss = state.reason
-                        if first_loss in ("host_guest_gap", "host_clock_mismatch"):
+                        if first_loss in _TIMED_LOSSES:
                             # Compare the sending and receiving intervals of
                             # the first loss. Later queued frames share now.
                             # Never export raw clocks, keys or frame contents.

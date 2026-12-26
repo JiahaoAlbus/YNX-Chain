@@ -133,6 +133,51 @@ class RouteFeedback(unittest.TestCase):
             b.emit()
             self.assertEqual(self.packets[-1]["first_stop"], "transport_unresponsive")
 
+    def test_directory_failure_text_keeps_first_stage_and_stays_closed(self):
+        c = object.__new__(route.Controller)
+        c._requested_stop = c._connected = False
+        c.mode = "nym"
+        stages = {
+            "directory_connect_failed": "未能连上",
+            "directory_request_timeout": "等待",
+            "directory_body_read_timeout": "读取节点列表超时",
+            "directory_body_read_failed": "没能读完",
+            "directory_decode_failed": "解码",
+            "directory_connect_timeout": "连接 Nym 节点目录超时",
+            "directory_transport": "连接中断",
+        }
+        for reason, visible in stages.items():
+            with self.subTest(reason=reason):
+                c.message = dict(state="blocked", reason=reason)
+                self.assertIn(visible, c._stage())
+                self.assertNotIn("已连接", c._stage())
+                c.message.update(reason="cleanup_unknown", first_stop=reason)
+                self.assertIn(visible, c._stage())
+                self.assertIn("确认退出", c._stage())
+                self.assertFalse(c._connected)
+
+    def test_first_stop_is_specific_to_the_directory_and_never_offers_retry_during_cleanup(self):
+        for mode, code, expected in [
+            ("nym", "directory_connect_failed", True),
+            ("uplink", "directory_body_read_failed", True),
+            ("nym", "directory_failure_from_an_arbitrary_provider", False),
+            ("standard", "directory_connect_failed", False),
+            ("tor", "directory_connect_failed", False),
+        ]:
+            with self.subTest(mode=mode, code=code):
+                b = self.open(mode)
+                b.stop(code)
+                b.stop("cancelled")
+                b.reason, b.state = "cleanup_unknown", "blocked"
+                b.emit()
+                self.assertEqual(self.packets[-1].get("first_stop"), code if expected else None)
+                c = object.__new__(route.Controller)
+                c._requested_stop = c._connected = False
+                c.mode, c.message = mode, self.packets[-1]
+                self.assertNotIn("请重新连接", c._stage())
+                self.assertIn("关闭", c._stage())
+                b.relay.stop.assert_called_once()
+
     def test_user_status_distinguishes_expiry_from_connection_failure(self):
         c = object.__new__(route.Controller)
         c._requested_stop = False

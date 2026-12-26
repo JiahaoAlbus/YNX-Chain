@@ -380,6 +380,24 @@ class PreviousPage:
     empty_handoff: bool = False
 
 
+@dataclass(eq=False)
+class FirstPage:
+    """An inline Standard loading hint. It never gates display of the WebView."""
+    view: object
+    uri: str
+    can_retry: bool
+    since: float
+    row: object
+    label: object
+    spinner: object
+    stop: object = None
+    retry: object = None
+    home: object = None
+    checking: bool = False
+    supported: bool = True
+    seconds: int = -1
+
+
 def paint_boolean_result(value):
     data = json.loads(value)
     if (not isinstance(data, dict) or set(data) != {'available', 'painted'}
@@ -644,6 +662,9 @@ class Tab:
     awaiting_title: bool = False
     reconnect: object = None
     reconnect_offer: object = NO_RECONNECT_ACTION
+    first_host: object = None
+    first: FirstPage | None = None
+    first_retry: bool = False
 
 
 class Browser:
@@ -1193,8 +1214,14 @@ class Browser:
         label.set_max_width_chars(22)
         label.set_width_chars(14)
         page = G.Overlay()
-        page.add(stack)
         tab = Tab(page, stack, label, request_methods={})
+        if self.private:
+            page.add(stack)
+        else:
+            # Allocate real space above the live page, never over its controls.
+            tab.first_host = G.Box(orientation=G.Orientation.VERTICAL)
+            tab.first_host.pack_end(stack, True, True, 0)
+            page.add(tab.first_host)
         stack.add_named(self._home_page(tab), 'home')
         loading = G.Box(orientation=G.Orientation.VERTICAL, spacing=13)
         loading.set_halign(G.Align.CENTER)
@@ -1516,6 +1543,8 @@ class Browser:
                 tab.temporary_engine = None
             if kind == 'local':
                 tab.restore_target = ''
+                self._release_first(tab)
+                tab.first_retry = False
                 self._discard_opening(tab)
                 view = self._view(tab)
                 if view is None:
@@ -1948,6 +1977,9 @@ class Browser:
         tab.restore_target = ''
         self._drop_private_wait(tab)
         self._release_prior(tab)
+        tab.first_retry = bool((tab.first and tab.stopped and tab.first.uri == url)
+                               or (tab.failed and tab.first_retry and tab.pending_url == url))
+        self._release_first(tab)
         tab.lost_route = False
         self._discard_opening(tab)
         view = None if self.private else self._view(tab)
@@ -1965,8 +1997,9 @@ class Browser:
         tab.editing = False
         # The old document stays visible until the new main frame commits.
         # A pending navigation is never itself a history item.
-        tab.stack.set_visible_child_name('web' if tab.committed else 'loading')
-        if not tab.committed and tab.spinner is not None:
+        keep_document = tab.committed and not tab.first_retry
+        tab.stack.set_visible_child_name('web' if keep_document else 'loading')
+        if not keep_document and tab.spinner is not None:
             tab.loading_label.set_text('正在打开 ' + display_site_label(urlsplit(url).hostname or '网页') + '…')
             tab.spinner.start()
         self.notice_until = 0
@@ -2406,6 +2439,103 @@ class Browser:
         except Exception:
             self._release_prior(tab, prior)
 
+    @staticmethod
+    def _release_first(tab):
+        first, tab.first = tab.first, None
+        if first is not None:
+            first.row.destroy()
+
+    def _first_current(self, tab, first):
+        return (not self.private and tab.first is first and tab in self.tabs and self.current() is tab
+                and not self.revoking and not self.destroying and not tab.lost_route and self._ready()
+                and tab.view is first.view and not tab.home and not tab.failed and tab.committed
+                and tab.url == first.uri == first.view.get_uri())
+
+    def _retry_first(self, tab, first):
+        if not self._first_current(tab, first) or not tab.stopped:
+            return
+        if not first.can_retry or first.view.is_loading() or tab.editing:
+            self._notice('请在地址栏确认要打开的网址', tab)
+            return
+        # A deliberate new GET, never WebKit reload of an unknown request.
+        self._load(tab, first.uri)
+
+    def _show_first(self, tab, view):
+        G = self.Gtk
+        row = G.Box(orientation=G.Orientation.HORIZONTAL, spacing=8)
+        row.get_style_context().add_class('render-hint')
+        label = G.Label(xalign=0)
+        label.set_ellipsize(3)
+        label.set_max_width_chars(48)
+        label.set_text('已收到网页，正在加载…')
+        first = tab.first = FirstPage(view, tab.url,
+            tab.pending_method == 'GET' and tab.safe_restore and tab.committed_response_url == tab.url,
+            time.monotonic(), row, label, G.Spinner())
+
+        def stop(*_):
+            if self._first_current(tab, first) and not tab.stopped and view.is_loading():
+                self.reload_stop()
+
+        def home(*_):
+            if self._first_current(tab, first) and tab.stopped:
+                self.show_home()
+
+        first.stop = self._button('停止', stop, '停止加载此页 (Esc)')
+        first.retry = self._button('重试', lambda *_: self._retry_first(tab, first))
+        first.home = self._button('返回新标签页', home)
+        row.pack_start(first.spinner, False, False, 0)
+        row.pack_start(label, True, True, 0)
+        for button in (first.stop, first.retry, first.home):
+            row.pack_start(button, False, False, 0)
+        tab.first_host.pack_start(row, False, False, 0)
+        row.show_all()
+        for child in (first.spinner, first.stop, first.retry, first.home):
+            child.set_no_show_all(True)
+        first.retry.set_visible(False)
+        first.home.set_visible(False)
+        first.spinner.start()
+        self._update_first(tab, first.since)
+
+    def _update_first(self, tab, now):
+        first = tab.first
+        if first is None or tab.stopped or not self._first_current(tab, first):
+            return
+        elapsed = max(0, int(now - first.since))
+        if elapsed == first.seconds:
+            return
+        first.seconds = elapsed
+        first.label.set_text(f'已收到网页，正在加载 · {elapsed} 秒')
+        view = first.view
+        if first.checking or not first.supported or not view.get_mapped() or not view.is_loading():
+            return
+        # Reuse the existing UI tick and isolated boolean-only signal. No DOM
+        # data or progress guess. An unsupported API leaves ordinary load UI.
+        def completed(sender, result, *_):
+            first.checking = False
+            try:
+                value = sender.evaluate_javascript_finish(result)
+                if sender is not first.view or tab.stopped or not self._first_current(tab, first):
+                    return
+                if not value.is_string():
+                    raise ValueError('Unexpected presentation value')
+                info = paint_boolean_result(value.to_string())
+                if info['painted']:
+                    self._release_first(tab)
+                else:
+                    first.supported = info['available']
+            except Exception:
+                first.supported = False
+
+        try:
+            if not view.get_settings().get_property('enable-javascript'):
+                first.supported = False
+                return
+            first.checking = True
+            view.evaluate_javascript(PAINT_BOOLEAN_SCRIPT, -1, PAINT_WORLD,
+                                     'ynx-local-presentation', None, completed, None)
+        except Exception:
+            first.checking = first.supported = False
+
     def _load_changed(self, view, event, tab):
         if tab not in self.tabs or view is not tab.view or not self._available():
             view.stop_loading()
@@ -2422,7 +2552,9 @@ class Browser:
             tab.started_ticket = tab.navigation_ticket
             tab.stopped = False
             tab.failed = False
-            self._begin_prior(tab, view)
+            self._release_first(tab)
+            if not tab.first_retry:
+                self._begin_prior(tab, view)
             self._start_inplace_wait(tab, view)
             tab.response_method = ''
             tab.response_url = ''
@@ -2435,10 +2567,17 @@ class Browser:
         elif event == W.LoadEvent.COMMITTED:
             self._drop_private_wait(tab, view=view)
             self._commit_prior(tab, view)
+            initial = (not self.private and tab.first_host is not None and not tab.internal
+                       and tab.prior is None and (not tab.committed or tab.first_retry))
+            tab.first_retry = False
             self._commit_document(view, tab)
+            if initial and tab.committed and tab.first is None:
+                self._show_first(tab, view)
         elif event == W.LoadEvent.FINISHED and not tab.failed and not tab.stopped:
             if not view.is_loading():
                 self._drop_private_wait(tab, view=view)
+                self._release_first(tab)
+                tab.first_retry = False
             if tab.prior:
                 if tab.prior.committed:
                     tab.prior.finished_at = time.monotonic()
@@ -2471,6 +2610,8 @@ class Browser:
         if tab in self.tabs and tab.view and tab.committed and not tab.view.is_loading() and not tab.failed:
             uri = tab.view.get_uri() or ''
             if web_address(uri):
+                if tab.first and uri != tab.first.uri:
+                    self._release_first(tab)
                 tab.url = uri
                 self._tabs_changed()
                 self._persist()
@@ -2489,6 +2630,8 @@ class Browser:
 
     @staticmethod
     def _can_return(tab):
+        if tab.failed and tab.first_retry:
+            return False
         return bool(tab.view and (tab.committed or tab.internal or tab.view.can_go_back()))
 
     def _leave_error(self, tab):
@@ -2512,6 +2655,12 @@ class Browser:
             return
         self._drop_private_wait(tab)
         self._release_prior(tab)
+        if tab.first is not None:
+            # A response alone does not give us a previous page to return to.
+            tab.first_retry = True
+            tab.safe_restore = False
+            self._release_first(tab)
+            self._persist()
         self._discard_opening(tab)
         tab.failed, tab.home = True, False
         tab.message = message
@@ -2547,7 +2696,10 @@ class Browser:
         # An in-place request's method comes only from its matched main
         # response. A later iframe action with the same URI is not authority.
         wait = tab.private_wait
-        if wait is None or wait.opening is not None:
+        if tab.first is not None:
+            first = tab.first
+            tab.pending_method = 'GET' if first.can_retry and uri == first.uri == view.get_uri() else ''
+        elif wait is None or wait.opening is not None:
             tab.pending_method = tab.request_methods.get(uri, '')
         self._error(tab, '网页加载失败：' + error.message,
                     retry=tab.pending_method == 'GET')
@@ -2573,6 +2725,8 @@ class Browser:
             tab.restore_target = ''
             tab.lost_route = False
             self._release_prior(tab)
+            self._release_first(tab)
+            tab.first_retry = False
             if tab.opening or tab.private_wait is not None:
                 self.reload_stop()
             tab.home = True
@@ -2586,6 +2740,9 @@ class Browser:
             return
         if tab.opening or tab.private_wait is not None:
             self.reload_stop()
+            return
+        if tab.failed and tab.first_retry:
+            self.show_home()
             return
         if (tab.home or tab.failed) and (tab.committed or tab.internal):
             tab.home = tab.failed = False
@@ -2613,6 +2770,9 @@ class Browser:
         if not tab or not tab.view or tab.home or not self._available():
             return
         self._release_prior(tab)
+        if tab.first is not None and tab.stopped:
+            self._retry_first(tab, tab.first)
+            return
         if tab.opening or tab.private_wait is not None or tab.view.is_loading():
             self._drop_private_wait(tab)
             tab.stopped = True
@@ -2624,8 +2784,19 @@ class Browser:
             tab.failed = False
             if tab.spinner is not None:
                 tab.spinner.stop()
-            tab.home = not tab.committed and not tab.internal
+            tab.home = tab.first_retry or (not tab.committed and not tab.internal)
             tab.stack.set_visible_child_name('home' if tab.home else 'web')
+            tab.first_retry = False
+            if tab.first is not None:
+                first = tab.first
+                first.spinner.stop()
+                first.spinner.set_visible(False)
+                first.stop.set_visible(False)
+                first.retry.set_visible(first.can_retry)
+                first.home.set_visible(True)
+                first.label.set_text('已停止加载，未自动重试')
+                tab.safe_restore = False
+                self._persist()
             self._notice('已停止加载；已发出的请求无法撤回')
         elif tab.failed:
             self.retry(tab)
@@ -2776,39 +2947,126 @@ class Browser:
         self.address.select_region(0, -1)
 
     def _show_connection(self, *_):
+        """Use the same anchored controls as the tab and search pickers."""
+        if self.destroying:
+            return
         G = self.Gtk
-        dialog = G.MessageDialog(transient_for=self.window, modal=True, destroy_with_parent=True,
-            message_type=G.MessageType.INFO, buttons=G.ButtonsType.CLOSE,
-            text=route_name(self.route) + ' · 连接详情')
-        self.dialogs.add(dialog)
-        def dispose(sender, *_):
-            self.dialogs.discard(sender)
-            sender.destroy()
-        dialog.connect('response', dispose)
-        dialog.connect('destroy', lambda sender: self.dialogs.discard(sender))
-        try:
-            status = self.controller.status()
-            details = self.controller.connection_details()
-        except (AttributeError, OSError, ValueError):
-            status, details = '当前无法读取连接状态', None
-        lines = [status]
+        self._poll(shell_only=True)
+        picker, root = self._open_picker(self.route_badge, '连接详情', 328)
+        root.get_style_context().add_class('route-panel')
         tab = self.current()
+        ready, offer = self._ready(), self.reply_offer
+        header = G.Box(orientation=G.Orientation.HORIZONTAL, spacing=8)
+        header.pack_start(self._chrome_image('globe', 15, 'blue'), False, False, 0)
+        name = G.Label(label=route_name(self.route), xalign=0)
+        name.get_style_context().add_class('route-heading')
+        header.pack_start(name, True, True, 0)
+        state = G.Label(xalign=1)
+        state.get_style_context().add_class('route-state')
+        header.pack_end(state, False, False, 0)
+        root.pack_start(header, False, False, 0)
+
+        def paragraph(css):
+            item = G.Label(xalign=0)
+            item.set_line_wrap(True)
+            item.set_line_wrap_mode(2)
+            item.set_width_chars(1)
+            item.set_max_width_chars(40)
+            item.set_hexpand(True)
+            item.get_style_context().add_class(css)
+            return item
+
+        note = paragraph('route-note')
+        root.pack_start(note, False, False, 0)
+        root.pack_start(G.Separator(), False, False, 3)
+        detail = G.Expander(label='技术详情')
+        detail.get_accessible().set_name('查看此窗口连接与网页接口')
+        root.pack_start(detail, False, False, 0)
+        extra = paragraph('route-readback')
+        scroller = self._picker_scroller(175)
+        scroller.add(extra)
+        detail.add(scroller)
+        # This consent and button label belong to exactly the offer on screen.
+        allow_retry = self.reconnect_button.get_visible() and not ready
+        actions = G.Box(orientation=G.Orientation.HORIZONTAL, spacing=8)
+        root.pack_start(actions, False, False, 0)
+        close = self._button('完成', lambda *_: self._dismiss_route_panel(picker))
+        close.get_style_context().add_class('route-done')
+        if allow_retry:
+            retry = self._button(self.reconnect_button.get_label(),
+                lambda *_: self._retry_from_panel(picker, tab, offer),
+                self.reconnect_button.get_tooltip_text())
+            retry.get_style_context().add_class('route-retry')
+            actions.pack_end(retry, False, False, 0)
+        actions.pack_end(close, False, False, 0)
+
+        def refresh(summary, now_ready):
+            if self._picker is not picker:
+                return
+            if (now_ready != ready or self.current() is not tab or self.reply_offer != offer
+                    or allow_retry != (self.reconnect_button.get_visible() and not now_ready)):
+                self._close_picker()
+                return
+            short = self.route_badge.get_label()
+            text = summary.removeprefix(route_name(self.route) + ' · ' + short).removeprefix(' · ')
+            if not text:
+                text = ('使用普通网络浏览，历史记录保存在本机。' if not self.private else
+                        '此窗口使用独立会话。关闭后不会保存浏览历史，已下载的文件会保留。')
+            if state.get_text() != short:
+                state.set_text(short)
+            if note.get_text() != text:
+                note.set_text(text)
+        picker.route_changed = refresh
+        # No page script or network activity when opening the ordinary panel.
+        # The optional disclosure reads the pre-existing isolated-world booleans.
+        detail.connect('notify::expanded', lambda widget, *_:
+            self._read_route_detail(picker, tab, extra, widget.get_expanded()))
+        picker.show_all()
+        refresh(self._route_summary, ready)
+        if self._picker is picker:
+            close.grab_focus()
+
+    def _dismiss_route_panel(self, picker):
+        if self._picker is picker:
+            self._close_picker()
+            self.route_badge.grab_focus()
+
+    def _retry_from_panel(self, picker, tab, offer):
+        if (self.destroying or self._picker is not picker or self.current() is not tab
+                or offer != self.reply_offer or not self.reconnect_button.get_visible()):
+            return
+        self._close_picker()
+        self._reconnect()
+
+    def _read_route_detail(self, picker, tab, extra, expanded):
+        if self.destroying or self._picker is not picker:
+            return
+        read = picker.route_read = object()
+        extra.set_text('')
+        if not expanded or tab is not self.current():
+            return
+        ready = self._ready()
+        try:
+            details = self.controller.connection_details() if ready else None
+        except (AttributeError, OSError, ValueError):
+            details = None
+        if details is None:
+            extra.set_text('当前没有可核对的转发记录。' + (
+                '暂时无法读取统计信息。' if ready else '连接建立后，再展开此处查看。'))
+            return
+        count, local = details
+        lines = [f'此窗口已转发 {count} 个 TCP 连接，不含连通性检查。',
+                 '页面网络接口仅有本机回环。' if local else '未确认页面网络隔离。',
+                 '域名交由所选线路解析。' if self.private else '域名由普通网络解析。']
         view = tab.view if tab else None
-        if details is not None:
-            count, local = details
-            lines.append(f'本次窗口转发了 {count} 个 TCP 连接（不含连通性检查）')
-            lines.append('页面网络接口仅有本机回环' if local else '未确认页面网络隔离')
-            lines.append('域名交由所选线路解析' if self.private else '域名由普通网络解析')
-        inspect = (details is not None and view is not None and not tab.internal
-                   and tab.committed and not tab.opening and web_address(tab.url))
+        inspect = (view is not None and not tab.internal and tab.committed
+                   and not tab.opening and web_address(tab.url))
         if inspect:
             settings = view.get_settings()
             lines.append('WebRTC 引擎开关' + ('已开启' if settings.get_property('enable-webrtc') else '已关闭'))
         def display(surface):
-            dialog.format_secondary_text('\n'.join([*lines, surface,
-                '仅显示打开详情时的状态，不代表所有流量均已验证。']))
+            extra.set_text('\n'.join([*lines, surface, '以上为展开时的状态，不能证明所有流量均已验证。']))
         display('正在读取此页的 WebRTC 接口…' if inspect else '打开网页后可查看 WebRTC 接口状态。')
-        dialog.show_all()
         if not inspect:
             return
         starting_url = tab.url
@@ -2818,18 +3076,18 @@ class Browser:
                 label = rtc_surface_description(data.to_string() if data.is_string() else '')
             except Exception:
                 label = '此页的 WebRTC 接口状态未知'
-            if dialog not in self.dialogs or self.destroying:
+            if self._picker is not picker or self.destroying or picker.route_read is not read:
                 return
             if (self.current() is not tab or tab.view is not sender or starting_url != tab.url
                     or tab.opening or not self._ready()):
-                dispose(dialog)
+                self._close_picker()
                 return
             display(label)
         try:
             view.evaluate_javascript(RTC_SURFACE_SCRIPT, -1, 'ynx-network-readback-v1',
                                      'ynx-local-interface-check', None, finish, None)
         except Exception:
-            if dialog in self.dialogs:
+            if self._picker is picker and picker.route_read is read:
                 display('此页的 WebRTC 接口状态未知')
 
     def _show_shortcuts(self, *_):
@@ -3400,6 +3658,9 @@ class Browser:
         disconnect = getattr(self, 'disconnect_button', None)
         if disconnect is not None:
             disconnect.set_visible(self.private and ready)
+        refresh = getattr(getattr(self, '_picker', None), 'route_changed', None)
+        if refresh:
+            refresh(summary, ready and offered and not paused)
         if not ready and (self.context is not None or any(tab.private_wait is not None for tab in self.tabs)):
             self._revoke()
         elif ready and self.context is not None:
@@ -3412,6 +3673,8 @@ class Browser:
                     self._error(tab, note + '请手动重试。')
                 elif tab.private_wait is not None:
                     self._check_private_wait(tab, tab.private_wait, now)
+                if tab.first is not None:
+                    self._update_first(tab, now)
                 if tab.opening and tab.opening.presentation is not None:
                     self._request_private_paint(tab, tab.view, tab.opening, now)
         elif ready and self.context is None and not shell_only:
@@ -3454,6 +3717,8 @@ class Browser:
         self._retire_download_views(0, shutdown=True, revoke=True)
         for tab in list(self.tabs):
             self._release_prior(tab)
+            self._release_first(tab)
+            tab.first_retry = False
             self._discard_opening(tab, revoke=True)
             if tab.view is not None:
                 tab.view.stop_loading()
@@ -3494,6 +3759,8 @@ class Browser:
             self._close_picker()
         self._drop_private_wait(tab)
         self._release_prior(tab)
+        self._release_first(tab)
+        tab.first_retry = False
         self._discard_opening(tab)
         index = self.tabs.index(tab)
         active = self.current()
@@ -3837,6 +4104,7 @@ class Browser:
         self._retire_download_views(0, shutdown=True)
         for tab in self.tabs:
             self._release_prior(tab)
+            self._release_first(tab)
             self._discard_opening(tab)
             if tab.view:
                 tab.view.stop_loading()

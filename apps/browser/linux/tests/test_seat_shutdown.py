@@ -227,12 +227,51 @@ class Shutdown(unittest.TestCase):
             dialog.set_default_response.assert_called_once_with(gtk.ResponseType.CANCEL)
         dialog.run.return_value = gtk.ResponseType.OK
         glib.idle_add.side_effect = lambda callback, *args: callback(*args)
-        for result in ("waiting", "failed", "unknown", "refused"):
+        for result in ("waiting", "failed", "unknown", "refused", "busy", "power_unconfirmed"):
             button.reset_mock()
             with patch.object(seat, "_request_poweroff", return_value=result), \
                     patch("threading.Thread", side_effect=lambda target, daemon: NS(start=target)):
                 seat._confirm_poweroff(button, Mock(), note, gtk, glib, Mock())
             self.assertEqual([call.args for call in button.set_sensitive.call_args_list], [(False,), (True,)])
+
+    def test_idle_display_read_timeout_rechecks_same_sessions_once(self):
+        # A stalled TCG compositor can miss one read-only request. Both
+        # snapshots and a fresh display read remain mandatory.
+        class Busy(Channel):
+            timed_out = False
+            def recv(self, size):
+                if not self.timed_out:
+                    self.timed_out = True
+                    raise TimeoutError
+                return super().recv(size)
+        channel = Busy([tree(), tree(), tree()])
+        self.assertEqual(self.exercise([show(standard="done")], channel), "requested")
+        self.assertEqual(channel.sent, [])
+        self.assertEqual(len(self.queries), 3)
+        changed = Busy([tree(), tree(), tree()])
+        self.assertEqual(self.exercise([show(), show(tor="active")], changed), "changed")
+        self.assertEqual(changed.sent, [])
+        self.assertEqual(self.power, 0)
+        busy = Channel([tree(), tree()])
+        busy.recv = Mock(side_effect=TimeoutError)
+        self.assertEqual(self.exercise([show()], busy), "busy")
+        self.assertEqual(len(self.queries), 2)
+        self.assertEqual(self.power, 0)
+
+    def test_ambiguous_close_or_poweroff_never_replayed(self):
+        class NoReply(Channel):
+            def recv(self, size):
+                if self.sent:
+                    raise TimeoutError
+                return super().recv(size)
+        channel = NoReply([tree("standard")])
+        self.assertEqual(self.exercise([show(standard="active")], channel), "busy")
+        self.assertEqual(len(channel.sent), 1)
+        self.assertEqual(self.power, 0)
+        with patch.object(seat, "_close_windows"), patch.object(
+                seat.subprocess, "run", side_effect=seat.subprocess.TimeoutExpired(OFF, 5)) as request:
+            self.assertEqual(seat._request_poweroff(None), "power_unconfirmed")
+            self.assertEqual(request.call_count, 1)
 
 
 if __name__ == "__main__":

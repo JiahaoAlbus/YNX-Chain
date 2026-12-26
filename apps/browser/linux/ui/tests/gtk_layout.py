@@ -113,6 +113,18 @@ def check(folder):
         def named(name):
             return next(item for item in children(ui._picker)
                         if isinstance(item, Gtk.Button) and item.get_accessible().get_name() == name)
+        ui.route_badge.clicked()
+        wait(lambda: ui._picker is not None and ui._picker.get_mapped())
+        assert not ui.dialogs
+        disclosure = next(item for item in children(ui._picker) if isinstance(item, Gtk.Expander))
+        assert not disclosure.get_expanded()
+        capture(folder / 'connection-panel.png')
+        disclosure.set_expanded(True)
+        wait(lambda: any(isinstance(item, Gtk.Label) and '可核对的转发记录' in item.get_text()
+                         for item in children(ui._picker)))
+        capture(folder / 'connection-detail.png')
+        named('完成').clicked()
+        wait(lambda: ui._picker is None)
         ui.engine.clicked()
         wait(lambda: ui._picker is not None and ui._picker.get_mapped())
         assert len([item for item in children(ui._picker) if isinstance(item, Gtk.CheckButton)]) == 1

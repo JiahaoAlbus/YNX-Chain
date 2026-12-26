@@ -128,6 +128,32 @@ class LinkDiagnostics(unittest.TestCase):
                                           batch_frames=2)])
             self.assertFalse(path.exists())
 
+    def test_late_host_tick_and_generation_change_do_not_imply_a_route_change(self):
+        frames = [b"YNX1 1 7 4000 1\n", b"YNX1 2 7 4400 1\n",
+                  b"YNX1 3 8 14722 1\nYNX1 4 8 15122 1\n", b""]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'state'
+            events = []
+            def record(fd, raw):
+                self.assertFalse(path.exists())
+                events.append(json.loads(raw))
+                return len(raw)
+            with patch.object(host_link, 'STATE', path), \
+                 patch.object(host_link.select, 'select', side_effect=lambda r,w,*_: (r,w,[])), \
+                 patch.object(host_link, 'clock', side_effect=[8, 8.4, 18.8]), \
+                 patch.object(host_link.os, 'read', side_effect=frames), \
+                 patch.object(host_link.os, 'write', side_effect=record):
+                host_link.monitor(7)
+            self.assertEqual(events, [dict(event='host_link_revoked', reason='host_clock_gap',
+                                           note_written=True, host_interval_ms=10322,
+                                           guest_interval_ms=10400, batch_frames=2)])
+            self.assertFalse(path.exists())
+        # Missing frames cannot tell us the interval between two host sends.
+        link, _ = self.established()
+        self.assertIsNone(link.ingest(b"YNX1 6 2 8900 1", 14))
+        self.assertEqual(link.reason, 'host_generation_changed')
+        self.assertIsNone(link.key)
+
     def test_optional_reason_never_grants_or_extends_state(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "state"

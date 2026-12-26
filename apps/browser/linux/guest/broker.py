@@ -20,7 +20,7 @@ from guest import host_link
 from guest.chain import Coupling
 from guest.proxy import (CLIENT_TIMEOUT, CONNECT_CAUSES, CONNECT_PHASES,
                          MAX_CONNECT_MS, PORTS, Relay, verify_https)
-from guest.route import BIND, MODES, activated_socket, network_path, peer, cookie, uptime, tor_bootstrap_hint
+from guest.route import BIND, MODES, activated_socket, network_path, peer, cookie, uptime, tor_bootstrap_hint, first_stop_summary
 
 
 def session_options(mode, transport, base=BASE):
@@ -359,8 +359,7 @@ class Broker:
                 remaining, limiter = self.nym_lease
                 if remaining <= 60:
                     packet["expiring"] = limiter
-        if self.reason == "cleanup_unknown" and self.first_stop in (
-                "transport_unresponsive", "host_link_lost", "network_changed", "policy_expired"):
+        if self.reason == "cleanup_unknown" and first_stop_summary(self.mode, self.first_stop):
             packet["first_stop"] = self.first_stop
         if self.mode == "nym":
             if self.state == "blocked" and self.reply_ticket is not None and not self.unsafe:
