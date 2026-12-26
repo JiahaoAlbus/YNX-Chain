@@ -3,18 +3,18 @@ import hashlib
 import json
 from pathlib import Path
 
-VERSION = "81.27.1.1"
-GUEST = "81.27"
+VERSION = "81.28.1.1"
+GUEST = "81.28"
 PACKAGE = "ynx-browser-vm-qa"
 DEB_VERSION = VERSION + "-1"
 ARCHIVE_ROOT = "YNX-Browser-Linux-Offline-" + VERSION
-ARCHIVE_BYTES = 794849280
-ARCHIVE_SHA256 = "43f27ae9a16a4178db8501df280870a2793b03742e8958c88c7062830321e532"
-MANIFEST_SHA256 = "1d51143fddcd0ca74b9053e13068410999b6d022e050d0f93210f81260eb2f2c"
-RELEASE_SHA256 = "fbedef7f3b8760bc8df2dbb03354bc00c7766c0429b659d2e5938be42385d5d9"
-BUILD_SHA256 = "f362d812acdef2edf4fb094099199f52d3bd8460711526a991fc41b141db5ee5"
-DEB_SHA256 = "2a32c7e668a0e9bf3e0ca8e0881f7bfdb200aa7e6d06413936ee758a48ee18e1"
-IMAGE_SHA256 = "b863cbe83c39824d3ec21b8f198e11b4fe6a20eac93fdebb0f5d947b328f361c"
+ARCHIVE_BYTES = 795310080
+ARCHIVE_SHA256 = "f91f9f374313ef8e71654f0f54409fe3dd2c224960a189ec4eff04fedd828d8b"
+MANIFEST_SHA256 = "83dd62831143b0d95b00d19787570b982ee924543e09dfb38e665ad05d83b88d"
+RELEASE_SHA256 = "9a22993d844df74daf37fa4ccacdc030c70b26bd27e6e234596c0ec7e0930e48"
+BUILD_SHA256 = "a9c0db2f347f7bf6ef630314afe954c6072b37cedc9fa5874e05fc807a2bdccb"
+DEB_SHA256 = "d1d50644c6073aeef3d13e9c96ef2971df6578517cb154f49a7c8172aaece572"
+IMAGE_SHA256 = "797bc4c3b2a4d7a7c7f8e2af7b774ec09199b9faa18d7a63cbde6c3f511dc003"
 TEMPLATE_SHA256 = "8fef20aeef87467e67b710fcbc3476300db4dbca6a7f742962e46b78497b1c9b"
 # Older packages identify legitimate upgrade sources only. Their launchers
 # are never imported into the menu process.
@@ -27,9 +27,10 @@ APPROVED = {
     "81.24.1.1": "951bfb80ac16a76be99585050286ecfb57a7cc86b2e49518b3ab37bb25a6d59a",
     "81.25.1.1": "ec9ec592c41b6e89ffada9aba26ed15626c9a150c6bab23e18674f81cf6cd838",
     "81.26.1.1": "098809768fd32f141dc3dba259a9366222cc220ec29ad85228e0120235179287",
+    "81.27.1.1": "fbedef7f3b8760bc8df2dbb03354bc00c7766c0429b659d2e5938be42385d5d9",
     VERSION: RELEASE_SHA256,
 }
-DISKS = {"payload/Browser.qcow2": (790036480, IMAGE_SHA256),
+DISKS = {"payload/Browser.qcow2": (790495232, IMAGE_SHA256),
          "payload/EmptyProfiles.qcow2": (4653056, TEMPLATE_SHA256)}
 TOOLS = ("launcher.py", "host_pulse.py", "common.py", "README.md")
 SUPPORT = ("tests/test_linux_host.py", "tests/fixtures/host_link.py", "package.py")
