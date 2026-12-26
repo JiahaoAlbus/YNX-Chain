@@ -54,10 +54,20 @@ at initial Source/configuration, LINK TLS acquisition, V4 receiver acquisition
 or V2 authority attachment. Never include the underlying lease or configuration
 error in operator output.
 
-The V13 dependencies select three independent original releases. The Auth
-server TLS lease uses `reviewedServerReleases`. Developer authority uses
-`originalFiniteGETReceiverReleases` with the same listener. The binary HTTP
-service uses `binaryRootReleasesV5` when receiving the actual V5 request.
+V13 has three services and at least four independent selection points.
+All four are empty in the original source and the pinned LINK candidate.
+
+| Original service | Selector | Required binding |
+| --- | --- | --- |
+| Auth TLS qualification | `internal/authservertls/qualification.go` · `reviewedTLSAuthorities` | Exactly one independently admitted Source for the server |
+| Auth TLS lease | `internal/authservertls/lease.go` · `reviewedServerReleases` | The same qualified resource, origin, certificate, SPKI, authority and validity window |
+| Developer authority | `internal/developerauthority/original_finite_get_principal.go` · `originalFiniteGETReceiverReleases` | The live LINK listener, project, device and resource authority for the original GET |
+| Binary HTTP service | `binary-source/principal_v5.go` · `binaryRootReleasesV5` | The original developer device, session binding, approved profile and capture store |
+
+Auth calls `AcquireOriginalServerTLSQualification` before opening the
+lease. A missing first selection returns `ErrSourceNotSupplied`. The lease
+must then match that same original qualification through `matchResource`.
+The V5 selection occurs when receiving the actual binary HTTP request.
 The build check neither opens a second capture store nor proves any release
 is enrolled. Sending a deployment to probe enrollment is unsafe.
 
