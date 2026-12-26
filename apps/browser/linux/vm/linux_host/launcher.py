@@ -435,6 +435,11 @@ def launch(root, qemu, qemu_img, code, variables, allow_tcg):
                 result = {'version': record['version'], 'exitCode': child.returncode,
                           'shutdownRequested': sent, 'forced': False,
                           'session': str(scratch), 'profilePreserved': True}
+                # The optional field belongs to this completed launch only.
+                # Existing status files and older launchers need no migration.
+                summary = getattr(pulse, 'summary', None)
+                if callable(summary):
+                    result['hostPulse'] = summary()
                 atomic_json(root / 'last-session.json', result)
                 return result
         finally:

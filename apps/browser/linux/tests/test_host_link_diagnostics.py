@@ -41,6 +41,63 @@ class LinkDiagnostics(unittest.TestCase):
                 self.assertIsNone(link.key)
                 self.assertEqual(link.reason, reason)
 
+    def test_expired_file_cannot_be_renewed_by_the_next_frame(self):
+        # The file stores whole milliseconds. An exact two-second gap or
+        # rounding at that boundary must not bring an expired key back.
+        for prior in (11.0, 11.0009):
+            link = host_link.LinkState()
+            link.ingest(b"YNX1 1 1 1000 1", prior - 1)
+            key = link.ingest(b"YNX1 2 1 2000 1", prior)
+            self.assertIsNotNone(key)
+            with tempfile.TemporaryDirectory() as tmp:
+                file = Path(tmp) / "state"
+                host_link.publish(file, key, prior)
+                self.assertEqual(host_link.snapshot_status(file, 13), (None, "host_state_expired"))
+            self.assertIsNone(link.ingest(b"YNX1 3 1 3400 1", 13))
+            self.assertEqual(link.reason, "host_guest_gap")
+            self.assertIsNone(link.ingest(b"YNX1 4 1 3800 1", 13))
+            fresh = link.ingest(b"YNX1 5 1 4200 1", 13.4)
+            self.assertIsNotNone(fresh)
+            self.assertNotEqual(key, fresh)
+
+    def test_gap_reports_first_intervals_after_revocation_and_never_replays_batch(self):
+        frames = [b"YNX1 91 8 93100 1\n", b"YNX1 92 8 93500 1\n",
+                  b"YNX1 93 8 93900 1\nYNX1 94 8 94300 1\n", b"YNX1 95 8 94700 1\n", b""]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state"
+            seen = []
+            events = []
+
+            def select_ready(rd, wr, _err, timeout):
+                if wr:
+                    self.assertFalse(path.exists())
+                    return [], wr, []
+                seen.append(path.read_bytes().split()[0] if path.exists() else None)
+                return rd, [], []
+
+            def record(fd, raw):
+                self.assertEqual(fd, 2)
+                self.assertFalse(path.exists())
+                events.append(json.loads(raw))
+                return len(raw)
+
+            with patch.object(host_link, "STATE", path), \
+                 patch.object(host_link.select, "select", side_effect=select_ready), \
+                 patch.object(host_link, "clock", side_effect=[8, 8.4, 10.8, 11.2]), \
+                 patch.object(host_link.os, "read", side_effect=frames), \
+                 patch.object(host_link.os, "write", side_effect=record):
+                host_link.monitor(7)
+            self.assertIsNotNone(seen[2])
+            self.assertIsNone(seen[3])
+            self.assertIsNotNone(seen[4])
+            self.assertNotEqual(seen[2], seen[4])
+            self.assertEqual(events, [{"event": "host_link_revoked", "reason": "host_guest_gap",
+                                       "note_written": True, "host_interval_ms": 400,
+                                       "guest_interval_ms": 2400, "batch_frames": 2},
+                                      {"event": "host_link_revoked", "reason": "host_channel_closed",
+                                       "note_written": True}])
+            self.assertFalse(path.exists())
+
     def test_new_generation_requires_live_samples_and_a_new_key(self):
         link, old = self.established()
         self.assertIsNone(link.ingest(b"YNX1 3 2 1800 1", 10.8))

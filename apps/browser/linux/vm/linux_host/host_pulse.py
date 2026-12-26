@@ -10,6 +10,15 @@ import struct
 import time
 
 INTERVAL = 0.4
+MAX_GAP = 2.0
+MAX_DRIFT = 0.15
+_COUNTERS = ('sent', 'offline', 'generationChanges', 'hostGaps', 'clockShifts',
+             'interruptedSamples', 'netlinkErrors', 'routeErrors', 'fifoUnavailable',
+             'linkChanges', 'addressChanges', 'routeChanges', 'ruleChanges',
+             'otherChanges', 'maxIntervalMs')
+# Classify only the first revoking notification in a bounded batch.
+_NOTICE_KIND = {16: 'linkChanges', 17: 'linkChanges', 20: 'addressChanges', 21: 'addressChanges',
+                24: 'routeChanges', 25: 'routeChanges', 32: 'ruleChanges', 33: 'ruleChanges'}
 # Linux rtnetlink: link, IPv4/IPv6 addresses and routes, and rule changes.
 GROUPS = 1 | 0x10 | 0x40 | 0x100 | 0x400 | 0x80 | 0x40000
 RTM_NEWADDR, RTM_GETADDR = 20, 22
@@ -118,6 +127,28 @@ def _renewed(records, payload):
     return True
 
 
+def _clocks():
+    # A scheduling pause between these two unlike clocks can look like
+    # suspend on one frame and the opposite shift on the next.
+    left = time.monotonic()
+    boot = time.clock_gettime(time.CLOCK_BOOTTIME)
+    right = time.monotonic()
+    return (boot, right), 0 <= right - left <= MAX_DRIFT
+
+
+def _clock_fault(previous, current, *, within=False):
+    if previous is None:
+        return None
+    elapsed = current[0] - previous[0]
+    awake = current[1] - previous[1]
+    if (elapsed < 0 or (not within and elapsed == 0) or awake < 0
+            or abs(elapsed - awake) > MAX_DRIFT):
+        return 'clockShifts'
+    if elapsed >= MAX_GAP:
+        return 'hostGaps'
+    return None
+
+
 class PulseState:
     def __init__(self):
         self.serial = 0
@@ -126,11 +157,7 @@ class PulseState:
         self.previous_online = None
 
     def frame(self, boot, mono, online, changed=False):
-        previous = self.previous
-        delayed = previous is not None and (
-            boot <= previous[0] or mono < previous[1]
-            or boot - previous[0] > 2.0
-            or abs((boot - previous[0]) - (mono - previous[1])) > 0.15)
+        delayed = _clock_fault(self.previous, (boot, mono))
         if changed or delayed or (self.previous_online is not None and online != self.previous_online):
             self.generation += 1
         self.previous = boot, mono
@@ -195,6 +222,9 @@ class HostPulse:
         self.next_time = 0.0
         self.force_change = False
         self.leases = None
+        self._last_sent = None
+        self._counts = dict.fromkeys(_COUNTERS, 0)
+        self._change_kind = 'otherChanges'
         for suffix in ('.in', '.out'):
             os.mkfifo(str(self.base) + suffix, 0o600)
         self._subscribe()
@@ -233,6 +263,8 @@ class HostPulse:
                     if not (not changed and address == (0, RTMGRP_IPV6_IFADDR)
                             and (kind, mode, seq, pid) == (RTM_NEWADDR, 0, 0, 0)
                             and _renewed(self.leases, body)):
+                        if not changed:
+                            self._change_kind = _NOTICE_KIND.get(kind, 'otherChanges')
                         changed = True
             raise OSError('Network notifications overflowed')
         except OSError:
@@ -241,20 +273,39 @@ class HostPulse:
             self.leases = None
             return True, False
 
+    def _count(self, key):
+        self._counts[key] = min(65535, self._counts[key] + 1)
+
+    def summary(self):
+        # Aggregate after the child exits. No raw clocks, paths, events,
+        # interfaces, network identities or values from earlier sessions.
+        return {key: self._counts[key] for key in _COUNTERS}
+
     def tick(self):
-        boot = time.clock_gettime(time.CLOCK_BOOTTIME)
-        mono = time.monotonic()
-        if boot < self.next_time:
+        start, steady = _clocks()
+        previous = self.state.previous
+        # A short suspend can end before the 400 ms interval. Revoke
+        # immediately on a clock discontinuity, but never busy-retry a FIFO.
+        initial_fault = _clock_fault(previous, start, within=True) if steady else 'clockShifts'
+        if start[0] < self.next_time and (self.force_change or not initial_fault):
             return
-        self.next_time = boot + INTERVAL
-        changed, observed = self._changed()
+        self.next_time = start[0] + INTERVAL
+
+        # Drain the subscribed queue *after* reading the route. Otherwise a
+        # change during a slow lookup is missed until the following heartbeat.
+        route_error = False
         try:
-            online = observed and route_online()
+            online = self.netlink is not None and route_online()
         except (OSError, ValueError):
+            self._count('routeErrors')
+            route_error = True
             online = False
-            changed = True
-        frame = self.state.frame(boot, mono, online, changed or self.force_change)
-        self.force_change = False
+        changed, observed = self._changed()
+        if not observed:
+            self._count('netlinkErrors')
+        elif changed:
+            self._count(self._change_kind)
+
         try:
             if self.fd is None:
                 self.fd = os.open(str(self.base) + '.in', os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -262,13 +313,43 @@ class HostPulse:
                 if (not stat.S_ISFIFO(info.st_mode) or info.st_uid != os.getuid()
                         or info.st_mode & 0o077 or info.st_nlink != 1):
                     raise OSError('Unexpected host-pulse FIFO')
+
+            # A suspend or scheduling stall can occur inside the observation
+            # itself. Recheck both clocks immediately before dispatch. Never
+            # send a pre-suspend online sample or catch up a backlog of ticks.
+            end, stable = _clocks()
+            self.next_time = end[0] + INTERVAL
+            interrupted = (_clock_fault(start, end, within=True)
+                           if steady and stable else 'clockShifts')
+            fault = interrupted or _clock_fault(previous, end) or initial_fault
+            if fault:
+                self._count(fault)
+                self.leases = None
+            if interrupted:
+                self._count('interruptedSamples')
+            # A pre-change route result cannot be the first positive
+            # sample of a new generation. Wait for two clean live samples.
+            online = online and observed and not changed and not interrupted
+            frame = self.state.frame(*end, online, changed or route_error or self.force_change or bool(fault))
             if os.write(self.fd, frame) != len(frame):
                 raise OSError('Incomplete host pulse')
+            self.force_change = False
+            self._count('sent')
+            if not online:
+                self._count('offline')
+            if self._last_sent is not None:
+                last, generation = self._last_sent
+                if self.state.generation != generation:
+                    self._count('generationChanges')
+                gap = min(60000, round((end[0] - last) * 1000))
+                self._counts['maxIntervalMs'] = max(self._counts['maxIntervalMs'], gap)
+            self._last_sent = end[0], self.state.generation
         except OSError as error:
             if self.fd is not None:
                 os.close(self.fd)
                 self.fd = None
             self.force_change = True
+            self._count('fifoUnavailable')
             if error.errno not in (errno.ENXIO, errno.EPIPE, errno.EAGAIN, None):
                 raise
 

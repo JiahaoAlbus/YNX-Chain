@@ -17,6 +17,7 @@ from pathlib import Path
 import tempfile
 import threading
 import time
+import unicodedata
 from urllib.parse import urlsplit
 
 BLUE = '#002FA7'
@@ -60,6 +61,8 @@ SHORTCUTS = (
     ('Ctrl+Q', '退出窗口 / Quit'), ('Alt+← / Alt+→', '后退 / 前进 · Back / Forward'),
     ('Ctrl+R', '刷新 / Reload'), ('Esc', '停止加载 / Stop'),
     ('Ctrl+Tab / Ctrl+Shift+Tab', '切换标签 / Switch tab'),
+    ('Ctrl+Shift+A', '查找打开的标签 / Search tabs'),
+    ('Ctrl+K', '选择搜索引擎 / Search engine'),
     ('Ctrl+D', '收藏当前普通页 / Bookmark'),
     ('Ctrl+J', '下载记录 / Downloads'),
     ('Ctrl+Shift+I', '连接详情 / Connection details'),
@@ -131,6 +134,8 @@ def friendly_error(message, subject='网页'):
     if 'tls' in lower or 'ssl handshake' in lower:
         return '无法建立安全连接，已停止加载。可稍后重试。'
     if 'socks' in lower:
+        if 'ruleset' in lower or 'rule set' in lower:
+            return '代理策略阻止了访问。请检查网址、端口和当前网络的地址解析。'
         if 'not allowed' in lower or 'denied' in lower:
             return '代理拒绝了这次连接，请检查目标地址和端口。'
         if 'unreachable' in lower or 'not reachable' in lower:
@@ -165,18 +170,45 @@ def shortcut_action(key, control=False, shift=False, alt=False, super_key=False)
         if key in ('Tab', 'ISO_Left_Tab'):
             return 'previous-tab' if shift or key == 'ISO_Left_Tab' else 'next-tab'
         if shift:
-            return {'t': 'reopen', 'i': 'connection'}.get(key.lower())
+            return {'t': 'reopen', 'i': 'connection', 'a': 'find-tab'}.get(key.lower())
         if key in '12345678' and len(key) == 1:
             return 'tab-' + key
         if key == '9':
             return 'last-tab'
         return {'l': 'address', 't': 'new', 'w': 'close', 'q': 'quit', 'r': 'reload',
-                'd': 'bookmark', 'j': 'downloads'}.get(key.lower())
+                'd': 'bookmark', 'j': 'downloads', 'k': 'engines'}.get(key.lower())
     if alt and not shift:
         return {'Left': 'back', 'Right': 'forward'}.get(key)
     if not control and not alt and not shift and key == 'Escape':
         return 'stop'
     return None
+
+
+def tab_summary(tab):
+    """This window only. Never look up favicons, read drafts or reveal URL parameters."""
+    if tab.home:
+        return '新标签页', ''
+    if tab.internal:
+        return 'YNX Search', '本机文档'
+    raw = tab.url or tab.restore_target or ''
+    try:
+        host = urlsplit(raw).hostname if web_address(raw) else ''
+    except ValueError:
+        host = ''
+    host = host or ''
+    # Titles are controlled by the page. Keep them on a single line. The
+    # host appears separately and cannot be overwritten by bidi controls.
+    title = ' '.join(''.join(c for c in (tab.title or '')[:256]
+                             if c.isspace() or unicodedata.category(c) not in ('Cf', 'Cc')).split())
+    if title == raw or title.startswith(('https://', 'http://')):
+        title = ''
+    return title or host or '网页', host
+
+
+def tab_matches(summary, query):
+    terms = unicodedata.normalize('NFKC', query).casefold().split()
+    haystack = unicodedata.normalize('NFKC', ' '.join(summary)).casefold()
+    return all(word in haystack for word in terms)
 
 
 def rtc_surface_description(value):
@@ -533,6 +565,7 @@ class Tab:
     url: str = ''
     title: str = '新标签页'
     draft: str = ''
+    temporary_engine: str | None = None
     editing: bool = False
     home: bool = True
     committed: bool = False
@@ -588,7 +621,7 @@ class Browser:
         self.disconnect_issue = ''
         self.response_timeouts = 0
         self.library = None
-        self.temporary_engine = None
+        self._picker = None
         self.notice_tab = None
         self.notice_message = ''
         self.notice_until = 0
@@ -760,13 +793,20 @@ class Browser:
         top.pack_start(self.tab_scroll, False, False, 0)
         top.pack_start(self._icon_button('list-add-symbolic', lambda *_: self.new_tab(), '新建标签 Ctrl+T'), False, False, 2)
         top.pack_start(G.Box(), True, True, 0)
+        self.tab_selector = self._button('1', self._find_tab, '查找打开的标签 Ctrl+Shift+A')
+        self.tab_selector.get_style_context().add_class('tab-selector')
+        self.tab_selector.set_image(self._chrome_image('chevron-down', 13, 'muted'))
+        self.tab_selector.set_image_position(G.PositionType.RIGHT)
+        self.tab_selector.set_always_show_image(True)
+        self.tab_selector.get_accessible().set_name('查找打开的标签')
+        top.pack_start(self.tab_selector, False, False, 3)
         self.route_badge = self._button('连接详情', self._show_connection, '连接详情 Ctrl+Shift+I')
         self.route_badge.get_style_context().add_class('route-badge')
         self.route_badge.set_image(self._chrome_image('globe', 15, 'blue'))
         self.route_badge.set_always_show_image(True)
         top.pack_end(self.route_badge, False, False, 2)
         root.pack_start(top, False, False, 0)
-        self.window.connect('size-allocate', lambda _, allocation: self.tab_scroll.set_max_content_width(max(170, allocation.width - 244)))
+        self.window.connect('size-allocate', lambda _, allocation: self.tab_scroll.set_max_content_width(max(170, allocation.width - 310)))
         toolbar = G.Box(spacing=3)
         toolbar.get_style_context().add_class('toolbar')
         root.pack_start(toolbar, False, False, 0)
@@ -796,7 +836,7 @@ class Browser:
         self.engine.set_image(self._chrome_image('chevron-down', 13, 'muted'))
         self.engine.set_image_position(G.PositionType.RIGHT)
         self.engine.set_always_show_image(True)
-        self.engine.set_tooltip_text('选择搜索引擎，不会切换浏览模式')
+        self.engine.set_tooltip_text('选择搜索引擎 Ctrl+K')
         address_shell.pack_end(self.engine, False, False, 0)
         self.mode = G.ComboBoxText()
         self.mode.get_style_context().add_class('mode-combo')
@@ -1320,10 +1360,21 @@ class Browser:
         # before even resolving the input and never queues text for reconnection.
         editable = not (self.destroying or self.revoking)
         self.address.set_sensitive(editable)
-        engine = self.search.engines().get(self.temporary_engine or self.search.default(), '搜索')
+        selector = getattr(self, 'tab_selector', None)
+        if selector is not None and selector.get_label() != str(len(self.tabs)):
+            selector.set_label(str(len(self.tabs)))
+        engine = self.search.engines().get(tab.temporary_engine or self.search.default(), '搜索')
         if getattr(self, 'engine_label', None) != engine:
             self.engine.set_label(engine)
             self.engine_label = engine
+        if hasattr(self.engine, 'get_accessible'):
+            hint = ('仅本次 · ' if tab.temporary_engine else '默认 · ') + engine + '  Ctrl+K'
+            if getattr(self, '_engine_hint', None) != hint:
+                self._engine_hint = hint
+                self.engine.get_accessible().set_name('选择搜索引擎，' + hint)
+                self.engine.set_tooltip_text(hint)
+            style = self.engine.get_style_context()
+            (style.add_class if tab.temporary_engine else style.remove_class)('temporary')
         if tab.home_field is not None:
             tab.home_field.set_sensitive(editable)
             if getattr(tab, 'home_engine', None) is not None:
@@ -1373,11 +1424,12 @@ class Browser:
             self._notice('未发送请求。连接就绪后，请再按回车。')
             return
         try:
-            kind, value = self.search.resolve(text, engine_id or self.temporary_engine)
-            self.temporary_engine = None
+            kind, value = self.search.resolve(text, engine_id or tab.temporary_engine)
             if kind in ('error', 'onion'):
                 self._notice(value)
                 return
+            if engine_id is None:
+                tab.temporary_engine = None
             if kind == 'local':
                 tab.restore_target = ''
                 self._discard_opening(tab)
@@ -2585,6 +2637,7 @@ class Browser:
 
     def _menu(self, button):
         rows = [('新标签  Ctrl+T', lambda *_: self.new_tab()),
+                ('查找打开的标签  Ctrl+Shift+A', self._find_tab),
                 ('重开关闭标签  Ctrl+Shift+T', lambda *_: self.reopen_closed_tab()),
                 ('地址栏  Ctrl+L', self._focus_address),
                 ('后退  Alt+←', lambda *_: self.go_back()),
@@ -2592,7 +2645,9 @@ class Browser:
                 ('刷新 / 停止  Ctrl+R / Esc', lambda *_: self.reload_stop()),
                 ('书签', lambda *_: self._show_library('bookmarks')),
                 ('下载记录  Ctrl+J', self._toggle_downloads),
-                ('历史记录', lambda *_: self._show_library('history')), ('自定义搜索引擎', self._custom_search),
+                ('历史记录', lambda *_: self._show_library('history')),
+                ('搜索引擎  Ctrl+K', lambda *_: self._engine_menu(self.engine)),
+                ('自定义搜索引擎', self._custom_search),
                 ('连接详情  Ctrl+Shift+I', self._show_connection),
                 ('快捷键 / Shortcuts', self._show_shortcuts),
                 ('返回模式选择页  Ctrl+Alt+0（系统快捷键）', None),
@@ -2672,24 +2727,221 @@ class Browser:
         self.dialogs.discard(dialog)
         dialog.destroy()
 
+    def _close_picker(self):
+        picker = getattr(self, '_picker', None)
+        if picker is not None:
+            self._picker = None
+            picker.destroy()
+
+    def _open_picker(self, anchor, name, width):
+        self._close_picker()
+        G = self.Gtk
+        picker = self._picker = G.Popover.new(anchor)
+        picker.set_position(G.PositionType.BOTTOM)
+        picker.get_accessible().set_name(name)
+        picker.get_style_context().add_class('ynx-picker')
+        root = G.Box(orientation=G.Orientation.VERTICAL, spacing=5)
+        root.set_size_request(width, -1)
+        root.set_border_width(8)
+        picker.add(root)
+        def retire(widget):
+            if self._picker is widget:
+                self._picker = None
+        picker.connect('destroy', retire)
+        picker.connect('closed', lambda widget: widget.destroy() if self._picker is widget else None)
+        return picker, root
+
+    def _picker_scroller(self, height):
+        G = self.Gtk
+        scroller = G.ScrolledWindow()
+        scroller.set_policy(G.PolicyType.NEVER, G.PolicyType.AUTOMATIC)
+        scroller.set_min_content_height(42)
+        scroller.set_max_content_height(max(100, min(height, self.window.get_allocated_height() - 248)))
+        scroller.set_propagate_natural_height(True)
+        return scroller
+
+    def _find_tab(self, *_):
+        # No server, history or cross-window search. A row holds its tab object,
+        # not an index that can be reassigned by a closing page.
+        if self.destroying or not self.tabs:
+            return
+        G = self.Gtk
+        picker, root = self._open_picker(self.tab_selector, '查找打开的标签', 332)
+        title = G.Label(label='查找标签页', xalign=0)
+        title.get_style_context().add_class('picker-heading')
+        root.pack_start(title, False, False, 0)
+        entry = G.SearchEntry()
+        entry.set_placeholder_text('按标题或网站查找标签')
+        entry.get_accessible().set_name('在本窗口查找标签')
+        entry.set_max_length(256)
+        entry.set_input_hints(G.InputHints.NO_SPELLCHECK | G.InputHints.NO_EMOJI)
+        root.pack_start(entry, False, False, 0)
+        scroller = self._picker_scroller(350)
+        root.pack_start(scroller, True, True, 0)
+        rows = G.ListBox()
+        rows.set_selection_mode(G.SelectionMode.SINGLE)
+        rows.get_accessible().set_name('本窗口中的标签')
+        scroller.add(rows)
+        empty = G.Label(label='这个窗口没有匹配的标签')
+        empty.set_margin_top(10)
+        empty.get_style_context().add_class('muted')
+        root.pack_start(empty, False, False, 0)
+        for number, tab in enumerate(self.tabs, 1):
+            item = G.ListBoxRow()
+            item.tab = tab
+            item.summary = tab_summary(tab)
+            title, host = item.summary
+            body = G.Box(spacing=9)
+            body.get_style_context().add_class('found-tab')
+            ordinal = G.Label(label=str(number))
+            ordinal.set_width_chars(2)
+            ordinal.get_style_context().add_class('ordinal')
+            body.pack_start(ordinal, False, False, 0)
+            details = G.Box(orientation=G.Orientation.VERTICAL)
+            body.pack_start(details, True, True, 0)
+            for value, style in [(title, 'result-title'), (host if host != title else '', 'result-host')]:
+                if value:
+                    label = G.Label(label=value, xalign=0)
+                    label.set_ellipsize(3)
+                    label.set_max_width_chars(25)
+                    label.get_style_context().add_class(style)
+                    details.pack_start(label, False, False, 0)
+            if tab is self.current():
+                here = G.Label(label='当前')
+                here.get_style_context().add_class('here')
+                body.pack_end(here, False, False, 0)
+            item.add(body)
+            rows.add(item)
+        def highlight(_, selected):
+            # GTK themes may hide selection while focus stays in SearchEntry.
+            for row in rows.get_children():
+                style = row.get_child().get_style_context()
+                (style.add_class if row is selected else style.remove_class)('active-match')
+        def filter_rows(*_):
+            query = entry.get_text()
+            first = None
+            for row in rows.get_children():
+                visible = row.tab in self.tabs and tab_matches(row.summary, query)
+                row.set_visible(visible)
+                if visible and first is None:
+                    first = row
+            rows.select_row(first)
+            empty.set_visible(first is None)
+            scroller.set_visible(first is not None)
+            scroller.get_vadjustment().set_value(0)
+        def choose(_list, row):
+            if self._picker is not picker or row is None or not row.get_visible():
+                return
+            chosen = row.tab
+            self._close_picker()
+            if chosen in self.tabs and not self.destroying:
+                self._select_tab(chosen)
+                if chosen.editing or chosen.home:
+                    self.address.grab_focus()
+                elif chosen.view is not None:
+                    chosen.view.grab_focus()
+        def move(_, event):
+            key = self.Gdk.keyval_name(event.keyval)
+            if key not in ('Down', 'Up'):
+                return False
+            items = [r for r in rows.get_children() if r.get_visible()]
+            if items:
+                active = rows.get_selected_row()
+                index = items.index(active) if active in items else 0
+                row = items[(index + (1 if key == 'Down' else -1)) % len(items)]
+                rows.select_row(row)
+                alloc = row.get_allocation()
+                scroller.get_vadjustment().clamp_page(alloc.y, alloc.y + alloc.height)
+            return True
+        rows.connect('row-selected', highlight)
+        rows.connect('row-activated', choose)
+        entry.connect('activate', lambda *_: choose(rows, rows.get_selected_row()))
+        entry.connect('changed', filter_rows)
+        entry.connect('key-press-event', move)
+        entry.connect('stop-search', lambda *_: self._close_picker())
+        picker.show_all()
+        filter_rows()
+        entry.grab_focus()
+
     def _engine_menu(self, button):
-        rows = []
         tab = self.current()
+        if tab is None or self.destroying:
+            return
+        G = self.Gtk
         field = tab.home_field if tab and tab.home and button is tab.home_engine else None
+        picker, root = self._open_picker(button, '选择搜索引擎', 282)
+        title = G.Label(label='选择本次搜索引擎', xalign=0)
+        title.get_style_context().add_class('picker-heading')
+        root.pack_start(title, False, False, 0)
+        remember = G.CheckButton(label='将所选引擎设为' + route_name(self.route) + '模式默认')
+        remember.get_style_context().add_class('picker-option')
+        remember.connect('toggled', lambda check: title.set_text(
+            '选择默认搜索引擎' if check.get_active() else '选择本次搜索引擎'))
+        root.pack_start(remember, False, False, 0)
+        root.pack_start(G.Separator(), False, False, 1)
+        scroller = self._picker_scroller(375)
+        root.pack_start(scroller, True, True, 0)
+        rows = G.Box(orientation=G.Orientation.VERTICAL, spacing=1)
+        scroller.add(rows)
+        selected = tab.temporary_engine or self.search.default()
+        def choose(_, key):
+            if self._picker is not picker:
+                return
+            persist = remember.get_active()
+            self._close_picker()
+            if self.destroying or self.current() is not tab:
+                return
+            if persist:
+                self._default_engine(key)
+                (field if field is not None and tab.home else self.address).grab_focus()
+            else:
+                self._temporary(key, field if tab.home else None)
+        focus = None
         for key, name in self.search.engines().items():
-            rows.append(('本次使用：' + name, lambda _, k=key: self._temporary(k, field)))
-            rows.append(('设为默认：' + name, lambda _, k=key: self._default_engine(k)))
-        self._popup_menu(button, rows)
+            row = G.Button()
+            row.set_relief(G.ReliefStyle.NONE)
+            row.get_style_context().add_class('engine-choice')
+            body = G.Box(spacing=8)
+            text = G.Label(label=name, xalign=0)
+            text.set_max_width_chars(24)
+            text.set_ellipsize(3)
+            body.pack_start(text, True, True, 0)
+            desc = name
+            if key == self.search.default():
+                default = G.Label(label='默认')
+                default.get_style_context().add_class('result-host')
+                body.pack_start(default, False, False, 0)
+                desc += '，默认'
+            if key == selected:
+                row.get_style_context().add_class('chosen')
+                desc += '，已选'
+                focus = row
+            body.pack_end(G.Label(label='✓' if key == selected else '  '), False, False, 0)
+            row.add(body)
+            row.get_accessible().set_name(desc)
+            row.connect('clicked', choose, key)
+            rows.pack_start(row, False, False, 0)
+        picker.show_all()
+        if focus is not None:
+            focus.grab_focus()
 
     def _temporary(self, key, field=None):
-        self.temporary_engine = key
+        tab = self.current()
+        if tab is None or key not in self.search.engines():
+            return
+        tab.temporary_engine = key
         self._sync()
         (field if field is not None else self.address).grab_focus()
 
     def _default_engine(self, key):
         try:
             self.search.set_default(key)
+            tab = self.current()
+            if tab is not None:
+                tab.temporary_engine = None
             self._sync()
+        except OSError:
+            self._notice('无法保存默认引擎，请检查剩余空间及目录权限。原设置已保留。')
         except ValueError as error:
             self._notice(str(error))
 
@@ -2808,6 +3060,37 @@ class Browser:
         except Exception as error:
             self._notice('重连失败：' + str(error))
 
+    def _show_route_loss(self, tab, connecting):
+        # The interrupted request remains sealed in memory. Only presentation
+        # changes here. A new context and an explicit user action are required.
+        if not tab.lost_route or not tab.failed:
+            return
+        if connecting:
+            headline = '正在重新连接 ' + route_name(self.route)
+            message = '网页已暂停。连接恢复后，由你决定是否重新打开。'
+        else:
+            headline = '连接已中断'
+            message = self._interrupted_message(tab)
+        if tab.message == message:
+            return
+        if getattr(self, 'notice_tab', None) is tab and getattr(self, 'notice_message', '') == tab.message:
+            self.notice_until = 0
+        if self.private:
+            tab.title = headline if connecting else '私密连接已停止'
+            tab.label.set_text(tab.title)
+            tab.label.set_tooltip_text(tab.title)
+        tab.message = message
+        if tab.error_headline is not None:
+            tab.error_headline.set_text(headline)
+        tab.error_label.set_text(message)
+        tab.error_label.set_tooltip_text(message)
+
+    @staticmethod
+    def _interrupted_message(tab):
+        retry = tab.pending_method == 'GET' and bool(tab.pending_url)
+        return ('连接已中断，当前窗口已停止联网。' +
+                ('重新连接后，点「重试」打开原网页。' if retry else '重新连接后，请返回来源页再次提交。'))
+
     def _reconnected_tab(self, tab):
         # The old WebView was destroyed. A fresh route permits an explicit
         # safe retry only, never a replay of the interrupted request.
@@ -2819,6 +3102,7 @@ class Browser:
         if self.private:
             tab.title = '连接已恢复'
             tab.label.set_text(tab.title)
+            tab.label.set_tooltip_text(tab.title)
         tab.message = ('连接已恢复。点「重试」重新打开网页。' if allowed else
                        '连接已恢复。请重新输入网址或搜索词，之前的操作未重发。')
         if getattr(tab, 'error_headline', None) is not None:
@@ -2918,12 +3202,17 @@ class Browser:
                 self._notice('无法创建浏览上下文：' + str(error))
             if not self.private:
                 self.GLib.idle_add(self._warm_standard_view)
+        if not ready:
+            for tab in self.tabs:
+                if getattr(tab, 'lost_route', False):
+                    self._show_route_loss(tab, connecting and offered and not paused)
         self._sync()
         return True
 
     def _revoke(self):
         if self.revoking:
             return
+        self._close_picker()
         self.response_timeouts = 0
         if (self.context is None and not self.download_views and not self.downloads and not self.dialogs and
                 all(t.view is None and t.opening is None for t in self.tabs)):
@@ -2953,6 +3242,7 @@ class Browser:
             if self.private:
                 tab.url = tab.draft = ''
                 tab.title = '私密连接已停止'
+                tab.label.set_tooltip_text(tab.title)
                 tab.safe_restore = tab.editing = False
                 self.closed_tabs.clear()
             tab.label.set_text(tab.title[:22])
@@ -2961,10 +3251,8 @@ class Browser:
             tab.restore_target = ''
             tab.committed = False
             tab.request_methods.clear()
-            message = '连接已中断，当前窗口已停止联网。'
-            message += '重新连接后，点「重试」打开原网页。' if candidate else '重新连接后，请返回来源页再次提交。'
             tab.lost_route = True
-            self._error(tab, message, retry=False)
+            self._error(tab, self._interrupted_message(tab), retry=False)
         if self.context is not None and self.context_signal is not None:
             self.context.disconnect(self.context_signal)
         self.context_signal = None
@@ -2975,6 +3263,7 @@ class Browser:
     def close_tab(self, tab):
         if tab not in self.tabs:
             return
+        self._close_picker()
         self._drop_private_wait(tab)
         self._release_prior(tab)
         self._discard_opening(tab)
@@ -3231,8 +3520,20 @@ class Browser:
             shift=bool(event.state & modifiers.SHIFT_MASK),
             alt=bool(event.state & modifiers.MOD1_MASK),
             super_key=bool(event.state & (modifiers.SUPER_MASK | modifiers.META_MASK)))
+        if getattr(self, '_picker', None) is not None:
+            if key == 'Escape':
+                self._close_picker()
+                return True
+            if action:
+                self._close_picker()
         if action == 'connection':
             self._show_connection()
+        elif action == 'find-tab':
+            self._find_tab()
+        elif action == 'engines':
+            tab = self.current()
+            self._engine_menu(tab.home_engine if tab and tab.home and tab.home_field is not None
+                              and tab.home_field.has_focus() else self.engine)
         elif action == 'address':
             self.address.grab_focus()
             self.address.select_region(0, -1)
@@ -3274,6 +3575,7 @@ class Browser:
     def _close(self, *_):
         if self.destroying:
             return False
+        self._close_picker()
         self._persist()
         if self.store and self.store.writable:
             try:

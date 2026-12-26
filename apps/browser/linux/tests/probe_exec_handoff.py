@@ -1,0 +1,77 @@
+#!/usr/bin/python3
+"""One harmless ELF snapshot using the launch flags of the Nym controller.
+
+Linux ARM64 only. No Nym, supply/config/profile, approval, networking or retry.
+It is an OS exec/procfs observation, never Nym acceptance or a route test.
+"""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def main():
+    if len(sys.argv) != 1 or not sys.platform.startswith('linux'):
+        print(json.dumps(dict(probe='YNX_EXEC_FD_SINGLE_SNAPSHOT_1', status='unsupported', nymRuntimeVerified=False)))
+        return 2
+    source = Path(__file__).resolve().parents[1] / 'nym_session.py'
+    spec = importlib.util.spec_from_file_location('nym_identity_probe_source', source)
+    code = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(code)
+    fd = None
+    child = None
+    result = dict(probe='YNX_EXEC_FD_SINGLE_SNAPSHOT_1', snapshots=0,
+                  status='unavailable', nymRuntimeVerified=False, cleanupConfirmed=False)
+    try:
+        # Fixed public OS utility only, never a caller-selected executable.
+        fd = os.open('/usr/bin/sleep', os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+        expected = os.fstat(fd)
+        head = os.pread(fd, 64, 0)
+        if (not stat.S_ISREG(expected.st_mode) or expected.st_uid != 0
+                or expected.st_mode & (0o022 | stat.S_ISUID | stat.S_ISGID)
+                or head[:6] != b'\x7fELF\x02\x01' or len(head) != 64
+                or struct.unpack_from('<H', head, 18)[0] != 183):
+            raise ValueError('unsupported-public-ELF')
+        with tempfile.TemporaryDirectory(prefix='ynx-exec-snapshot-') as root:
+            started = time.monotonic()
+            child = subprocess.Popen(['/usr/bin/sleep', '2'], executable='/proc/self/fd/' + str(fd),
+                pass_fds=(fd,), env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}, cwd=root,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                close_fds=True, umask=0o077, start_new_session=False, bufsize=0)
+            birth = code.process_birth(child.pid)
+            # Exactly one child-exe snapshot. Never wait/re-read until it matches.
+            observed = (Path('/proc') / str(child.pid) / 'exe').stat()
+            result['snapshots'] = 1
+            result['status'] = ('matched' if (observed.st_dev, observed.st_ino) ==
+                                (expected.st_dev, expected.st_ino) else 'mismatched')
+            result['execIdentity'] = code.exec_identity_observation(child, expected, fd, observed,
+                                                                    birth, started, 'unknown')
+    except (OSError, ValueError, IndexError) as error:
+        result['failureClass'] = type(error).__name__  # No paths, raw errors or identity values.
+    finally:
+        if child is not None:
+            forced = False
+            if child.poll() is None:
+                child.terminate()
+            try:
+                out, err = child.communicate(timeout=2)
+            except subprocess.TimeoutExpired:
+                forced = True
+                child.kill()
+                out, err = child.communicate(timeout=2)
+            result['cleanupConfirmed'] = child.returncode is not None and not forced
+            result['stdoutEmpty'], result['stderrEmpty'] = not out, not err
+        if fd is not None:
+            os.close(fd)
+    print(json.dumps(result, sort_keys=True))
+    return 0 if result['status'] == 'matched' and result['cleanupConfirmed'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

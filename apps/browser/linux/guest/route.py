@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import array
+import errno
 import json
 import math
 import os
@@ -40,6 +41,7 @@ REASON = {
     "transport_unresponsive": "网络客户端已停止响应，已中断连接",
     "transport_unavailable": "此安装包缺少对应的网络客户端",
     "listener_lost": "本地连接已中断",
+    "listener_busy": "本地连接端口仍被占用，未启动新连接。请稍候再点重新连接。",
     "listener_changed": "本地连接已变更",
     "network_changed": "网络发生变化，请重新连接",
     "host_link_lost": "宿主连接状态已中断。请确认宿主网络稳定后重新连接",
@@ -341,23 +343,30 @@ class Controller:
             if (not stat.S_ISSOCK(meta.st_mode) or meta.st_mode & 0o077
                     or meta.st_uid != os.getuid()):
                 raise PermissionError("untrusted channel path")
-            ch.connect(path)
-            # Peer is PID 1 because the listening socket was created by systemd.
-            if peer(ch)[:2] != (1, 0):
-                raise PermissionError("invalid activator")
-            self.last = uptime()
+            # A retiring broker can still hold the isolated listener. Reserve
+            # the same port before asking systemd for a new instance, or a
+            # failed bind leaves a closed request in the activation backlog.
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
                 listener.bind(BIND)
+                ch.connect(path)
+                # systemd created the control socket. Verify the peer before
+                # listening or transferring a descriptor to it.
+                if peer(ch)[:2] != (1, 0):
+                    raise PermissionError("invalid activator")
+                self.last = uptime()
                 listener.listen(64)
-                ch.sendmsg([b"attach:" + self.mode.encode("ascii")],
-                           [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [listener.fileno()]))])
+                packet = b"attach:" + self.mode.encode("ascii")
+                rights = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [listener.fileno()]))]
+                if ch.sendmsg([packet], rights) != len(packet):
+                    raise BrokenPipeError()
             ch.setblocking(False)
             self.channel = ch
             if self.window is not None:
                 self._watch_channel()
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
             ch.close()
-            self._block("unavailable")
+            busy = isinstance(exc, OSError) and exc.errno == errno.EADDRINUSE
+            self._block("listener_busy" if busy else "unavailable")
 
     def _poll(self):
         if self.channel is None:

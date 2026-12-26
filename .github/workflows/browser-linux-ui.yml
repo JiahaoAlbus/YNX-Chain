@@ -16,6 +16,7 @@ on:
       - 'apps/browser/linux/tests/test_startup_responsiveness.py'
       - 'apps/browser/linux/tests/test_live_route_feedback.py'
       - 'apps/browser/linux/tests/test_nym_session.py'
+      - 'apps/browser/linux/tests/test_nym_exec_identity.py'
       - 'apps/browser/linux/tests/test_route_shutdown.py'
       - 'apps/browser/linux/tests/test_tor*.py'
       - 'apps/browser/linux/tor_session.py'
@@ -44,6 +45,9 @@ jobs:
             /usr/bin/python3 -IB -m unittest discover -s tests -p "$suite.py"
           done
           /usr/bin/python3 -IB -m unittest discover -s debian/tests -p 'test_debian.py'
+          /usr/bin/python3 -IB tests/test_linux_host.py -v HostPulseRecoveryTests HostPulseTests RenewalTests \
+            FilesystemTests.test_current_summary_replaces_only_the_owned_finished_session_record \
+            FilesystemTests.test_real_owned_process_launch_transaction_without_qemu_or_gui
       - name: Install system GTK and WebKit dependencies
         run: |
           sudo apt-get update -q
@@ -52,7 +56,8 @@ jobs:
         working-directory: apps/browser/linux
         run: |
           for test in test_guest_events test_live_route_feedback test_route_shutdown test_tor_checkpoint_watchdog test_tor_bootstrap_feedback \
-                      test_tor_session test_host_chain test_host_link_diagnostics test_proxy_failures test_startup_responsiveness test_seat_return test_seat_shutdown; do
+                      test_tor_session test_tor_reopen test_tor_boot_public_cache test_nym_exec_identity \
+                      test_host_chain test_host_link_diagnostics test_proxy_failures test_startup_responsiveness test_seat_return test_seat_shutdown; do
             /usr/bin/python3 -IB -m unittest discover -s tests -p "$test.py" -v
           done
           /usr/bin/python3 -IB -m unittest discover -s tests -p test_nym_session.py -k RuntimeLeaseControls -k RuntimeSummaryControls -k DirectoryWindowControls -k Rollover -v

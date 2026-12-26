@@ -16,7 +16,7 @@ from search.engines import Search
 
 
 def check(folder):
-    from gtk_smoke import ControllerFixture
+    from ui.tests.gtk_smoke import ControllerFixture
     import gi
     gi.require_version('Gtk', '3.0')
     gi.require_version('Gdk', '3.0')
@@ -105,6 +105,53 @@ def check(folder):
         assert first.home and ui.search.default() == 'bing'
         assert first.home_engine.get_label() == ui.engine.get_label() == 'Bing'
         assert ui.route_label.get_visible() == only_controls and ui.route_badge.get_visible()
+        def children(parent):
+            if isinstance(parent, Gtk.Container):
+                for item in parent.get_children():
+                    yield item
+                    yield from children(item)
+        def named(name):
+            return next(item for item in children(ui._picker)
+                        if isinstance(item, Gtk.Button) and item.get_accessible().get_name() == name)
+        ui.engine.clicked()
+        wait(lambda: ui._picker is not None and ui._picker.get_mapped())
+        assert len([item for item in children(ui._picker) if isinstance(item, Gtk.CheckButton)]) == 1
+        capture(folder / 'engine-picker.png')
+        preference = next(item for item in children(ui._picker) if isinstance(item, Gtk.CheckButton))
+        preference.set_active(True)
+        assert any(isinstance(c, Gtk.Label) and c.get_text() == '选择默认搜索引擎' for c in children(ui._picker))
+        preference.set_active(False)
+        named('Google').clicked()
+        assert ui._picker is None and first.temporary_engine == 'google' and ui.search.default() == 'bing'
+        extra = ui.new_tab()
+        assert extra.temporary_engine is None and ui.engine.get_label() == 'Bing'
+        ui.tab_selector.clicked()
+        wait(lambda: ui._picker is not None and ui._picker.get_mapped())
+        field = next(item for item in children(ui._picker) if isinstance(item, Gtk.SearchEntry))
+        rows = next(item for item in children(ui._picker) if isinstance(item, Gtk.ListBox))
+        field.set_text('missing.example')
+        assert rows.get_selected_row() is None and not any(row.get_visible() for row in rows.get_children())
+        field.emit('activate')
+        assert ui._picker and ui.current() is extra
+        field.set_text('标签')
+        assert len([r for r in rows.get_children() if r.get_visible()]) == 2
+        def press(symbol):
+            event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+            event.keyval = symbol
+            event.state = Gdk.ModifierType(0)
+            event.window = field.get_window()
+            assert field.emit('key-press-event', event)
+            chosen = rows.get_selected_row()
+            assert [r for r in rows.get_children() if
+                    r.get_child().get_style_context().has_class('active-match')] == [chosen]
+            return chosen.tab
+        assert press(Gdk.KEY_Down) is extra
+        assert press(Gdk.KEY_Up) is first
+        field.emit('activate')
+        assert ui._picker is None and ui.current() is first and ui.engine.get_label() == 'Google'
+        ui.close_tab(extra)
+        first.temporary_engine = None
+        ui._sync()
         if only_controls:
             first.home_field.set_text('中文 + & / ?')
             first.home_field.emit('activate')
@@ -135,7 +182,7 @@ def check(folder):
         wait(lambda: first.internal and not first.view.is_loading()
              and first.view.get_title() == 'YNX Search · 本机文档', 60)
         assert not ui.star_button.get_sensitive()
-        assert ui.temporary_engine is None and ui.search.default() == 'bing'
+        assert first.temporary_engine is None and ui.search.default() == 'bing'
         assert 'library/sqlite3.html' in ui.search.resolve('sqlite3', 'local')[1]
         capture(folder / 'local-results.png', results=True)
         second = ui.new_tab()
@@ -147,6 +194,10 @@ def check(folder):
         assert ui.address.get_allocated_width() >= 115
         assert ui.mode.get_mapped()
         capture(folder / 'two-tabs.png')
+        ui.tab_selector.clicked()
+        wait(lambda: ui._picker is not None and ui._picker.get_mapped())
+        capture(folder / 'tab-picker.png')
+        ui._close_picker()
         ui.close_tab(second)
         assert ui.current() is first
         if failures:

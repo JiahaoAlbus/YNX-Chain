@@ -498,5 +498,76 @@ class LoopbackFailures(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.peer_closed.is_set())
 
 
+class StandardDeadlineControls(unittest.IsolatedAsyncioTestCase):
+    async def exchange(self, elapsed, *, delay_in_identity=False):
+        rd, peer = asyncio.StreamReader(), asyncio.StreamReader()
+        rd.feed_data(request())
+        rd.feed_eof()
+        peer.feed_eof()
+        wr, upstream = writer(), writer()
+        loop = asyncio.get_running_loop()
+        instant = [loop.time()]
+        connected = [False]
+        def identity():
+            if connected[0] and delay_in_identity:
+                instant[0] += elapsed
+            return True
+        async def complete(*args):
+            connected[0] = True
+            if not delay_in_identity:
+                instant[0] += elapsed
+            return peer, upstream
+        relay = proxy.Relay("standard", lambda: True, identity)
+        with patch.object(loop, "time", side_effect=lambda: instant[0]), \
+                patch.object(proxy, "standard", side_effect=complete):
+            await relay.run(rd, wr, relay.generation)
+        upstream.close.assert_called_once()
+        self.assertFalse(relay.tasks)
+        return sent(wr), relay
+
+    async def test_late_buffered_connect_never_acknowledges_success(self):
+        for overrun in (0, 1):
+            with self.subTest(overrun=overrun):
+                wire, relay = await self.exchange(proxy.CLIENT_TIMEOUT["standard"] + overrun)
+                self.assertEqual(wire, b"\x05\x00" + b"\x05\x01\x00\x01" + bytes(6))
+                self.assertEqual((relay.total, relay.rejected), (0, 1))
+
+    async def test_identity_return_cannot_extend_standard_deadline(self):
+        wire, relay = await self.exchange(proxy.CLIENT_TIMEOUT["standard"], delay_in_identity=True)
+        self.assertEqual(wire, b"\x05\x00" + b"\x05\x01\x00\x01" + bytes(6))
+        self.assertEqual((relay.total, relay.rejected), (0, 1))
+
+    async def test_in_budget_standard_success_is_unchanged(self):
+        wire, relay = await self.exchange(proxy.CLIENT_TIMEOUT["standard"] - 0.001)
+        self.assertEqual(wire, b"\x05\x00" + proxy._OK)
+        self.assertEqual((relay.total, relay.rejected), (1, 0))
+
+    async def test_reserved_answers_are_never_dialled_or_resolved_again(self):
+        public = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", 443))
+        reserved = [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.1", 443)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 443)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("224.0.0.1", 443)),
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", 443, 0, 0)),
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::ffff:1.1.1.1", 443, 0, 0)),
+        ]
+        for answers in ([*reserved, public], [public, *reserved]):
+            with self.subTest(public_first=answers[0] is public):
+                connection = (asyncio.StreamReader(), writer())
+                with patch.object(proxy, "resolve_public", new_callable=AsyncMock, return_value=answers) as lookup, \
+                        patch.object(asyncio, "open_connection", new_callable=AsyncMock, return_value=connection) as connect:
+                    self.assertIs(await proxy.standard("fixture.invalid", 443), connection)
+                lookup.assert_awaited_once_with("fixture.invalid", 443)
+                connect.assert_awaited_once_with("1.1.1.1", 443, family=socket.AF_INET, flags=socket.AI_NUMERICHOST)
+                connection[1].close.assert_not_called()
+        with patch.object(proxy, "resolve_public", new_callable=AsyncMock, return_value=reserved), \
+                patch.object(asyncio, "open_connection", new_callable=AsyncMock) as connect:
+            with self.assertRaises(proxy.SocksFailure) as caught:
+                await proxy.standard("fixture.invalid", 443)
+            self.assertEqual((caught.exception.rep, caught.exception.category), (2, "local_policy"))
+            connect.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

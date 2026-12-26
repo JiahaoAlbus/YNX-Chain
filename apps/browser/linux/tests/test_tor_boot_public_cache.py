@@ -78,8 +78,12 @@ class LifecycleTests(unittest.TestCase):
         with patch.object(tor, 'private_tmpfs', return_value=True), \
              patch.object(tor, 'TOR_ROOT', retry.root, create=True), \
              patch.object(tor, 'BOOT_PUBLIC_ROOT', shared, create=True), \
-             patch.object(tor, 'boot_public_binding', return_value=BINDING, create=True):
+             patch.object(tor, 'boot_public_binding', return_value=BINDING, create=True), \
+             patch.object(tor, 'public_documents', wraps=tor.public_documents) as validate:
             self.assertEqual(retry.supervise(), 1)
+        # Do not read, hash and filter the same seed again between locking
+        # the boot-only directory and preparing this one new Tor process.
+        self.assertEqual(validate.call_count, 1)
         self.assertEqual(seen, [True], 'closing the service must not discard the selected public seed')
         self.assertEqual(retry_launch.call_count, 1)
         retry.connect.assert_called_once()
@@ -123,6 +127,48 @@ class CacheFileTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(self.file.stat().st_mode), 0o600)
             self.assertEqual(self.file.stat().st_nlink, 1)
             self.assertTrue(self.bound().load())
+
+    def test_cancel_during_public_scan_stops_before_launch_and_releases_locks(self):
+        with patch.object(tor, 'boot_public_binding', return_value=BINDING):
+            self.save()
+        before = self.file.read_bytes()
+        retry, _, launch, _, _, events, untouched = cases.LifecycleTests.fixture(self)
+        retry.reuse_public_directory = True
+        scanned = []
+        hash_body = tor._public_hash
+
+        def interrupt(data, check):
+            if data.startswith(b'onion-key\n'):
+                scanned.append(len(data))
+                retry.cancelled.set()
+            return hash_body(data, check)
+
+        with patch.object(tor, 'private_tmpfs', return_value=True), \
+             patch.object(tor, 'TOR_ROOT', retry.root), \
+             patch.object(tor, 'BOOT_PUBLIC_ROOT', self.root), \
+             patch.object(tor, 'boot_public_binding', return_value=BINDING), \
+             patch.object(tor, '_public_hash', side_effect=interrupt):
+            self.assertEqual(retry.supervise(), 0)
+        self.assertEqual(len(scanned), 1)
+        self.assertEqual(events, [('stopped', {'reason': 'cancelled'})])
+        launch.assert_not_called()
+        self.assertFalse(retry.directory.exists())
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertEqual(untouched.read_text(), 'retain')
+        self.assertIsNone(retry.public_lock)
+
+    def test_binding_change_during_seed_copy_cannot_install_stale_input(self):
+        with patch.object(tor, 'boot_public_binding', return_value=BINDING):
+            self.save()
+        before = self.file.read_bytes()
+        stage = self.root / 's-copy'
+        stage.mkdir(mode=0o700)
+        cursor = self.bound()
+        with patch.object(tor, 'boot_public_binding', side_effect=[BINDING, b'c' * 32]):
+            cursor.install(stage)
+        self.assertFalse(cursor.seeded)
+        self.assertEqual(list(stage.iterdir()), [])
+        self.assertEqual(self.file.read_bytes(), before)
 
     def test_previous_boot_or_configuration_is_not_loaded_or_overwritten(self):
         with patch.object(tor, 'boot_public_binding', return_value=BINDING):

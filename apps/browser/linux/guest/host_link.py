@@ -54,8 +54,12 @@ class LinkState:
             oldseq, oldgen, old_ms, oldtime = previous
             gap = now - oldtime
             increment = (host_ms - old_ms) / 1000
+            # The broker rejects age >= MAX_GAP using the whole-millisecond
+            # timestamp in the file. A frame at that boundary cannot extend
+            # an expired key, even when the reader missed the gap.
+            timely = 0 <= gap and now - int(oldtime * 1000) / 1000 < MAX_GAP
             if (oldgen == generation and oldseq + 1 == seq
-                    and 0 < increment <= MAX_GAP and 0 <= gap <= MAX_GAP
+                    and 0 < increment <= MAX_GAP and timely
                     and abs(increment - gap) <= 1.0):
                 # A queue of pre-suspend frames drained in one read cannot
                 # grant a new connection. Require two live spaced samples.
@@ -70,7 +74,7 @@ class LinkState:
                 self.reason = "host_sequence_gap"
             elif not 0 < increment <= MAX_GAP:
                 self.reason = "host_clock_gap"
-            elif not 0 <= gap <= MAX_GAP:
+            elif not timely:
                 self.reason = "host_guest_gap"
             else:
                 self.reason = "host_clock_mismatch"
@@ -174,7 +178,7 @@ def failure_reason(path=STATE, now=None):
     return failure
 
 
-def _record_revocation(reason, written):
+def _record_revocation(reason, written, *, timing=None):
     # Only after unlink. A broker may have observed the gap before the note
     # was committed, or the service may lose its /run directory on restart.
     # One bounded local journal event per lost key. Never log a frame or key.
@@ -183,8 +187,13 @@ def _record_revocation(reason, written):
     with suppress(OSError, ValueError):
         if select.select([], [2], [], 0)[1]:
             flag = "true" if written else "false"
+            extra = ""
+            if (reason == "host_guest_gap" and isinstance(timing, tuple) and len(timing) == 3
+                    and all(type(n) is int and 0 <= n <= 60000 for n in timing)):
+                extra = (f',"host_interval_ms":{timing[0]},"guest_interval_ms":{timing[1]}'
+                         f',"batch_frames":{timing[2]}')
             os.write(2, ('{"event":"host_link_revoked","reason":"' + reason +
-                         '","note_written":' + flag + '}\n').encode("ascii"))
+                         '","note_written":' + flag + extra + '}\n').encode("ascii"))
 
 
 def required():
@@ -200,13 +209,20 @@ def monitor(fd):
     data = b""
     live = False
 
-    def commit(token, now, reason):
+    def commit(token, now, reason, gap=None):
         nonlocal live
         written = publish(STATE, token, now, reason)
         revoked = live and token is None
         live = token is not None
         if revoked:
-            _record_revocation(reason, written)
+            if gap is None:
+                _record_revocation(reason, written)
+            else:
+                # Derive bounded intervals only after revoking the lease.
+                previous, current, count = gap
+                timing = (current[2] - previous[2],
+                          min(60000, round(1000 * (current[3] - previous[3]))), count)
+                _record_revocation(reason, written, timing=timing)
 
     commit(None, 0, state.reason)
     final_reason = "host_channel_closed"
@@ -229,12 +245,18 @@ def monitor(fd):
                 now = clock()
                 # A single read can contain multiple notices. Consume every
                 # frame as before, but retain the cause that revoked a live key.
-                first_loss = None
+                first_loss = gap = None
                 for frame in frames:
+                    previous = state.previous
                     token = state.ingest(frame, now)
                     if live and token is None and first_loss is None:
                         first_loss = state.reason
-                commit(token, now, first_loss or state.reason)
+                        if first_loss == "host_guest_gap":
+                            # Compare the sending and receiving intervals of
+                            # the first loss. Later queued frames share now.
+                            # Never export raw clocks, keys or frame contents.
+                            gap = (previous, state.previous, len(frames))
+                commit(token, now, first_loss or state.reason, gap)
     except ValueError:
         final_reason = "host_notification_invalid"
         raise

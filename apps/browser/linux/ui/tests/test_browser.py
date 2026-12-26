@@ -535,7 +535,6 @@ class ControlTests(unittest.TestCase):
         browser.back = browser.forward = browser.reload = browser.engine = Widget()
         browser.reload.set_label = lambda *_: None
         browser.engine.set_label = lambda *_: None
-        browser.temporary_engine = None
         browser.search = types.SimpleNamespace(engines=lambda: {'fixture': 'Fixture'}, default=lambda: 'fixture')
         tab = ui.Tab(None, None, None, editing=True, draft='中文输入草稿')
         browser.current = lambda: tab
@@ -586,6 +585,49 @@ class ControlTests(unittest.TestCase):
 
 
 class InteractionCompletionTests(unittest.TestCase):
+    def test_window_picker_uses_only_display_metadata_and_normalizes_search(self):
+        first = ui.Tab(None, None, None, home=False, title='ＹＮＸ 搜索 \u202e项目',
+                       url='https://EXAMPLE.org/a?private=yes', draft='pending draft')
+        self.assertEqual(ui.tab_summary(first), ('ＹＮＸ 搜索 项目', 'example.org'))
+        self.assertTrue(ui.tab_matches(ui.tab_summary(first), 'ynx 搜索 EXAMPLE'))
+        self.assertFalse(ui.tab_matches(ui.tab_summary(first), 'private'))
+        self.assertFalse(ui.tab_matches(ui.tab_summary(first), 'draft'))
+        first.title = first.url
+        self.assertEqual(ui.tab_summary(first), ('example.org', 'example.org'))
+        first.internal = True
+        self.assertEqual(ui.tab_summary(first), ('YNX Search', '本机文档'))
+        first.home = True
+        self.assertEqual(ui.tab_summary(first), ('新标签页', ''))
+        self.assertEqual(ui.shortcut_action('A', control=True, shift=True), 'find-tab')
+        self.assertEqual(ui.shortcut_action('k', control=True), 'engines')
+        self.assertIsNone(ui.shortcut_action('k', control=True, alt=True))
+
+    def test_engine_choice_stays_with_its_tab_and_unaccepted_text(self):
+        b = ui.Browser.__new__(ui.Browser)
+        first, second = [ui.Tab(None, None, None) for _ in range(2)]
+        b.current = lambda: first
+        b.private, b.route = True, 'nym'
+        b.address = types.SimpleNamespace(grab_focus=lambda: None)
+        b._sync = lambda: None
+        b._notice = lambda text: None
+        b._available = lambda: True
+        log = []
+        b.search = types.SimpleNamespace(
+            engines=lambda: {'google': 'Google', 'bing': 'Bing'},
+            set_default=lambda key: log.append(('default', key)),
+            resolve=lambda text, key: (log.append((text, key)) or ('onion', '未发送')))
+        b._temporary('google')
+        b.current = lambda: second
+        b.submit('private.onion')
+        b.current = lambda: first
+        b.submit('private.onion')
+        self.assertEqual(log, [('private.onion', None), ('private.onion', 'google')])
+        self.assertEqual(first.temporary_engine, 'google')
+        self.assertIsNone(second.temporary_engine)
+        b._default_engine('bing')
+        self.assertEqual(log[-1], ('default', 'bing'))
+        self.assertIsNone(first.temporary_engine)
+
     def test_shortcuts_and_vm_reserved_combinations(self):
         cases = [
             ('l', True, False, False, 'address'), ('L', True, False, False, 'address'),
@@ -769,6 +811,51 @@ class InteractionCompletionTests(unittest.TestCase):
         tab.pending_method = 'POST'
         browser.retry(tab)
         self.assertEqual(len(loads), 1)
+
+    def test_reconnecting_updates_revoked_tabs_without_enabling_network_or_replaying(self):
+        for route in ('tor', 'nym'):
+            browser = ControlTests().browser()
+            browser.route = route
+            browser.search = types.SimpleNamespace(allows=lambda _: True)
+            browser._sync = lambda: None
+            browser.dialogs, browser.context_signal = set(), None
+            browser.route_label, browser.cancel_button, browser.reconnect_button = Widget(), Widget(), Widget()
+            state = dict(ready=False, connecting=False, retry=True)
+            browser.controller = types.SimpleNamespace(ready=lambda: state['ready'],
+                status=lambda: '正在验证 HTTPS', is_connecting=lambda: state['connecting'],
+                can_retry=lambda: state['retry'])
+            calls = []
+            browser._load = lambda *args: calls.append(args)
+            browser._make_context = lambda: setattr(browser, 'context', object())
+            browser.tabs = [ui.Tab(None, Widget(), Widget(), url='https://example.org/' + kind,
+                                   home=False, committed=True, safe_restore=kind == 'get',
+                                   error_label=Widget(), error_headline=Widget(), retry_button=Widget(),
+                                   request_methods={}) for kind in ('get', 'post')]
+            get, post = browser.tabs
+            browser._poll()
+            self.assertIsNone(browser.context)
+            self.assertTrue(get.lost_route)
+            state.update(connecting=True, retry=False)
+            browser._poll()
+            for tab in browser.tabs:
+                self.assertIn('正在重新连接', tab.error_headline.text)
+                self.assertIn(ui.route_name(route), tab.error_headline.text)
+                self.assertNotIn('已中断', tab.error_label.text)
+                self.assertFalse(tab.retry_button.sensitive)
+                self.assertNotIn('example', tab.title)
+            self.assertEqual(browser._page_status(get), '此网页 · ' + get.error_label.text)
+            state.update(connecting=False, retry=True)
+            browser._poll()
+            self.assertEqual(get.error_headline.text, '连接已中断')
+            self.assertIn('重新连接', get.error_label.text)
+            self.assertFalse(get.retry_button.sensitive)
+            state.update(ready=True, retry=False)
+            browser._poll()
+            self.assertTrue(get.retry_button.sensitive)
+            self.assertFalse(post.retry_button.sensitive)
+            self.assertEqual(calls, [])
+            browser.retry(get)
+            self.assertEqual(calls, [(get, 'https://example.org/get')])
 
     def test_nym_retired_reply_store_requires_shown_action_no_auto_replay(self):
         browser = ControlTests().browser()
@@ -1083,6 +1170,8 @@ class UsabilityTests(unittest.TestCase):
         self.assertNotIn('证书', ui.friendly_error('Error performing TLS handshake'))
         self.assertIn('证书', ui.friendly_error('TLS certificate validation failed'))
         self.assertNotIn('SOCKS', ui.friendly_error('私密网页加载失败：SOCKSv5 proxy server failure'))
+        self.assertIn('策略', ui.friendly_error('SOCKSv5 proxy connection not allowed by ruleset'))
+        self.assertNotIn('超时', ui.friendly_error('SOCKS5 connection denied by ruleset'))
         self.assertNotIn('Connection closed', ui.friendly_error('Connection closed unexpectedly'))
         self.assertNotIn('g-io-error', ui.friendly_error('私密网页加载失败：g-io-error-quark: other'))
 

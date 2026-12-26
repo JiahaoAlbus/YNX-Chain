@@ -345,7 +345,14 @@ class FilesystemTests(unittest.TestCase):
                 child.communicate(timeout=3)
 
     def test_real_owned_process_launch_transaction_without_qemu_or_gui(self):
+        self.owned_launch(with_summary=False)
+
+    def test_current_summary_replaces_only_the_owned_finished_session_record(self):
+        self.owned_launch(with_summary=True)
+
+    def owned_launch(self, *, with_summary):
         self.install()
+        common.atomic_json(self.state / 'last-session.json', {'hostPulse': {'old': 'discard-this-legacy-value'}})
         fake_img = self.root / 'fake-qemu-img'
         fake_vm = self.root / 'fake-qemu'
         fake_img.write_text('#!' + sys.executable + '\nimport os,sys\n'
@@ -371,6 +378,8 @@ class FilesystemTests(unittest.TestCase):
                 self.ticks += 1
             def close(self):
                 self.closed = True
+        if with_summary:
+            OwnPulse.summary = lambda pulse: {'sent': pulse.ticks}
         # This owned fake process creates no UNIX socket. Only its macOS external QA path
         # bypasses the length gate; the real gate has a separate strict regression.
         with mock.patch.object(launcher, 'HostPulse', OwnPulse), \
@@ -388,7 +397,14 @@ class FilesystemTests(unittest.TestCase):
         self.assertFalse((self.state / 'active.json').exists())
         self.assertEqual((self.state / 'Profiles-v1.qcow2').read_bytes(), self.template.read_bytes())
         self.assertTrue((Path(result['session']) / 'qemu-stderr.log').is_file())
-        self.assertEqual(common.read_json(self.state / 'last-session.json')['exitCode'], 0)
+        saved = common.read_json(self.state / 'last-session.json')
+        self.assertEqual(saved['exitCode'], 0)
+        self.assertEqual(saved, result)
+        self.assertNotIn('discard-this-legacy-value', json.dumps(saved))
+        if with_summary:
+            self.assertEqual(saved['hostPulse'], {'sent': pulses[0].ticks})
+        else:
+            self.assertNotIn('hostPulse', saved)
         with common.gate(self.state):
             pass
 
@@ -534,6 +550,184 @@ class HostPulseTests(unittest.TestCase):
         pulse.netlink = None
         with mock.patch.object(pulse, '_subscribe'):
             self.assertEqual(pulse._changed(), (True, False))
+
+
+class HostPulseRecoveryTests(unittest.TestCase):
+    """Real private FIFO and consumer parser, simulated clocks and kernel notices."""
+    def setUp(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory(dir=TEST_ROOT))) / 'state'
+        with mock.patch.object(host_pulse.HostPulse, '_subscribe'):
+            self.sender = host_pulse.HostPulse(base)
+        self.reader = os.open(str(base) + '.in', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        self.addCleanup(os.close, self.reader)
+        self.addCleanup(self.sender.close)
+        self.sender.netlink = mock.Mock()
+        self.sender.leases = {}
+        self.pending = []
+        self.sender.netlink.recvmsg.side_effect = lambda _: self.pending.pop(0)
+        self.enterContext(mock.patch.object(host_pulse.select, 'select', side_effect=lambda *args: (
+            [self.sender.netlink] if self.pending else [], [], [])))
+        self.enterContext(mock.patch.object(host_pulse, '_snapshot', return_value={}))
+        self.route = self.enterContext(mock.patch.object(host_pulse, 'route_online', return_value=True))
+        self.boot = self.awake = 100.
+        self.clock = self.enterContext(mock.patch.object(host_pulse, 'time'))
+        self.clock.clock_gettime.side_effect = lambda _: self.boot
+        self.clock.monotonic.side_effect = lambda: self.awake
+        self.guest = guest.LinkState()
+
+    def advance(self, elapsed, awake=None):
+        self.boot += elapsed
+        self.awake += elapsed if awake is None else awake
+
+    def send(self):
+        self.sender.tick()
+        frame = os.read(self.reader, 512)
+        self.assertRegex(frame, rb'^YNX1 [0-9]+ [0-9]+ [0-9]+ [01]\n$')
+        return frame.rstrip(b'\n')
+
+    def live(self):
+        self.assertIsNone(self.guest.ingest(self.send(), 2.0))
+        self.advance(.41)
+        old = self.guest.ingest(self.send(), 2.41)
+        self.assertIsNotNone(old)
+        self.advance(.41)
+        return old
+
+    def test_suspend_inside_scan_invalidates_now_without_catch_up_or_replay(self):
+        old = self.live()
+        def suspend():
+            self.advance(8., .02)
+            return True
+        self.route.side_effect = suspend
+        frame = self.send()
+        # The emulated guest itself has barely advanced while paused.
+        self.assertIsNone(self.guest.ingest(frame, 2.82))
+        self.assertTrue(frame.endswith(b' 0'))
+        self.route.side_effect = None
+        self.advance(.05)
+        self.sender.tick()
+        with self.assertRaises(BlockingIOError):
+            os.read(self.reader, 512)
+        self.advance(.37)
+        self.assertIsNone(self.guest.ingest(self.send(), 3.24))
+        self.advance(.41)
+        fresh = self.guest.ingest(self.send(), 3.65)
+        self.assertIsNotNone(fresh)
+        self.assertNotEqual(old, fresh)
+        counts = self.sender.summary()
+        self.assertEqual((counts['sent'], counts['offline'], counts['interruptedSamples']), (5, 1, 1))
+        self.assertEqual(counts['clockShifts'], 1)
+
+    def test_blocked_local_probe_must_not_send_an_expired_observation(self):
+        self.live()
+        def stall():
+            self.advance(2.)
+            return True
+        self.route.side_effect = stall
+        self.assertTrue(self.send().endswith(b' 0'))
+        counts = self.sender.summary()
+        self.assertEqual((counts['hostGaps'], counts['clockShifts']), (1, 0))
+        self.assertEqual(counts['maxIntervalMs'], 2410)
+
+    def test_change_delivered_during_route_lookup_retires_old_generation(self):
+        self.live()
+        def changed():
+            self.pending.append((struct.pack('=IHHII', 16, 24, 0, 0, 0), [], 0, (0, 64)))
+            return True
+        self.route.side_effect = changed
+        self.assertIsNone(self.guest.ingest(self.send(), 2.82))
+        self.assertEqual(self.pending, [])
+        self.assertEqual(self.sender.summary()['routeChanges'], 1)
+        self.route.side_effect = None
+        self.advance(.41)
+        # The route result sampled before the change cannot count as the
+        # first live observation of the new network.
+        self.assertIsNone(self.guest.ingest(self.send(), 3.23))
+        self.advance(.41)
+        self.assertIsNotNone(self.guest.ingest(self.send(), 3.64))
+
+    def test_damaged_clock_pair_cannot_issue_online_then_stagger_the_next_frame(self):
+        self.live()
+        def preempted(_):
+            value = self.boot
+            self.advance(.20)
+            self.clock.clock_gettime.side_effect = lambda _: self.boot
+            return value
+        self.clock.clock_gettime.side_effect = preempted
+        frame = self.send()
+        self.assertTrue(frame.endswith(b' 0'))
+        self.assertIsNone(self.guest.ingest(frame, 3.02))
+        self.advance(.41)
+        self.assertIsNone(self.guest.ingest(self.send(), 3.43))
+        self.advance(.41)
+        self.assertIsNotNone(self.guest.ingest(self.send(), 3.84))
+        self.assertEqual(self.sender.summary()['interruptedSamples'], 1)
+
+    def test_local_failure_and_recovery_do_not_retain_live_authority(self):
+        self.live()
+        self.route.side_effect = OSError('untrusted detail')
+        self.assertIsNone(self.guest.ingest(self.send(), 2.82))
+        self.route.side_effect = None
+        self.advance(.41)
+        self.assertIsNone(self.guest.ingest(self.send(), 3.23))
+        self.advance(.41)
+        self.assertIsNotNone(self.guest.ingest(self.send(), 3.64))
+        counts = self.sender.summary()
+        self.assertEqual(counts['routeErrors'], 1)
+        self.assertTrue(all(type(n) is int and 0 <= n <= 65535 for n in counts.values()))
+        self.assertNotIn('untrusted detail', json.dumps(counts))
+
+    def test_no_fifo_reader_closes_only_this_writer_and_next_generation_is_new(self):
+        self.live()
+        with mock.patch.object(host_pulse.os, 'write', side_effect=BrokenPipeError(32, 'closed')):
+            self.sender.tick()
+        self.assertIsNone(self.sender.fd)
+        self.advance(.41)
+        self.assertIsNone(self.guest.ingest(self.send(), 3.23))
+        self.assertEqual(self.sender.summary()['fifoUnavailable'], 1)
+
+    def test_short_suspend_is_detected_before_the_next_regular_tick(self):
+        self.assertIsNone(self.guest.ingest(self.send(), 2.0))
+        self.advance(.41)
+        self.assertIsNotNone(self.guest.ingest(self.send(), 2.41))
+        self.advance(.23, .01)
+        self.assertIsNone(self.guest.ingest(self.send(), 2.42))
+        self.assertEqual(self.sender.summary()['clockShifts'], 1)
+
+    def test_healthy_early_poll_does_not_send_or_forge_a_generation_change(self):
+        token = self.live()
+        self.assertEqual(self.guest.ingest(self.send(), 2.82), token)
+        self.advance(.05)
+        self.sender.tick()
+        with self.assertRaises(BlockingIOError):
+            os.read(self.reader, 512)
+        self.assertEqual(self.sender.summary()['generationChanges'], 0)
+        self.assertEqual(self.sender.summary()['sent'], 3)
+
+    def test_counters_are_bounded_and_have_no_event_or_previous_session_data(self):
+        self.live()
+        self.sender._counts['sent'] = 65535
+        self.sender._counts['unrelated'] = 'must-not-escape'
+        self.advance(100.)
+        self.send()
+        counts = self.sender.summary()
+        self.assertEqual(counts['sent'], 65535)
+        self.assertEqual(counts['maxIntervalMs'], 60000)
+        self.assertEqual(set(counts), {
+            'sent', 'offline', 'generationChanges', 'hostGaps', 'clockShifts',
+            'interruptedSamples', 'netlinkErrors', 'routeErrors', 'fifoUnavailable',
+            'linkChanges', 'addressChanges', 'routeChanges', 'ruleChanges',
+            'otherChanges', 'maxIntervalMs'})
+        with mock.patch.object(host_pulse.HostPulse, '_subscribe'):
+            another = host_pulse.HostPulse(self.sender.base.with_name('another'))
+        self.addCleanup(another.close)
+        self.assertFalse(any(another.summary().values()))
+
+    def test_host_gap_at_exact_expiry_changes_generation_without_contacting_a_route(self):
+        state = host_pulse.PulseState()
+        state.frame(10, 10, True)
+        state.frame(12, 12, True)
+        self.assertEqual(state.generation, 2)
 
 
 class RenewalTests(unittest.TestCase):

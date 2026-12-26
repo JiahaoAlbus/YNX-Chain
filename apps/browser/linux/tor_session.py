@@ -532,31 +532,40 @@ def boot_public_binding() -> bytes | None:
         return None
 
 
-def open_boot_public(binding: bytes | None):
-    """Optional locked public-only tmpfs; no mkdir, chmod or foreign cleanup."""
+def _unlimited():
+    pass
+
+
+def open_boot_public(binding: bytes | None, *, install_to: Path | None = None, check=_unlimited):
+    """Lock the optional public-only tmpfs, never create or repair its root."""
     if binding is None or boot_public_binding() != binding:
         return None
     fd = None
     try:
-        fd = lock_runtime(BOOT_PUBLIC_ROOT)
+        try:
+            fd = lock_runtime(BOOT_PUBLIC_ROOT)
+        except Blocked:
+            return None
         if os.fstat(fd).st_gid != os.getegid() or not private_tmpfs(BOOT_PUBLIC_ROOT, fd):
             return None
         public = PublicDirectory(BOOT_PUBLIC_ROOT, fd, binding=binding)
-        public.load()
+        # install() already performs the full validation. Do not read, hash
+        # and select the same consensus and every descriptor a second time
+        # during a CPU-heavy emulated reconnect.
+        if install_to is None:
+            public.load(check=check)
+        else:
+            public.install(install_to, check=check)
         if not public.writable:
             return None
         result = public, fd
         fd = None
         return result
-    except (OSError, Blocked, ValueError):
+    except (OSError, ValueError):
         return None
     finally:
         if fd is not None:
             os.close(fd)
-
-
-def _unlimited():
-    pass
 
 
 def read_public(parent: int, name: str, limit: int, *, check=_unlimited) -> tuple[bytes, os.stat_result]:
@@ -750,8 +759,8 @@ class PublicDirectory:
                 pass
             return None
 
-    def install(self, directory: Path) -> None:
-        docs = self.load()
+    def install(self, directory: Path, *, check=_unlimited) -> None:
+        docs = self.load(check=check)
         if docs is None:
             return
         try:
@@ -759,17 +768,31 @@ class PublicDirectory:
                 cache = Path(stage) / "cache"
                 cache.mkdir(mode=0o700)
                 for name, raw in zip(PUBLIC_FILES, docs):
+                    check()
                     if name == MICRODESCS:
                         # microdesc_cache_reload() can prune unannotated bodies
                         # before updating their dates. Match Tor's own
                         # update_microdescs_from_networkstatus(): every selected
                         # digest was listed at this public consensus valid-after.
-                        listed = docs[0].split(b"\nvalid-after ", 1)[1][:19]
-                        line = b"@last-listed " + listed + b"\nonion-key\n"
-                        raw = re.sub(rb"(?m)^onion-key\n", lambda _: line, raw)
+                        times = _TIMES.search(docs[0])
+                        if times is None or not raw.startswith(b"onion-key\n"):
+                            return
+                        line = b"@last-listed " + times[1] + b"\n"
+                        # A literal prefix permits a fast scan. Look ahead so
+                        # adjacent headers cannot consume each other's newline.
+                        raw = re.sub(rb"\nonion-key(?=\n)", b"\n" + line + b"onion-key", raw)
                     with (cache / name).open("xb") as stream:
                         os.fchmod(stream.fileno(), 0o600)
-                        stream.write(raw)
+                        if name == MICRODESCS:
+                            stream.write(line)
+                        view = memoryview(raw)
+                        for offset in range(0, len(view), PUBLIC_IO_BLOCK):
+                            check()
+                            stream.write(view[offset:offset + PUBLIC_IO_BLOCK])
+                check()
+                if (not self.unchanged()
+                        or self.binding is not None and boot_public_binding() != self.binding):
+                    return
                 cache.rename(directory / "cache")
                 self.seeded = True
         except OSError:
@@ -1522,12 +1545,26 @@ class Session:
         self.check(until)
         self.directory = Path(tempfile.mkdtemp(dir=self.root, prefix="s-"))
         if self.reuse_public_directory and private_tmpfs(self.root, self.lock):
-            retained = open_boot_public(binding)
+            # A revoked host link can stop the supervisor during the seed
+            # scan. Notice cancellation even inside a descriptor loop, and
+            # bound owner polls without a syscall per descriptor.
+            next_owner_check = 0.0
+
+            def check_seed():
+                nonlocal next_owner_check
+                if self.cancelled.is_set():
+                    raise Cancelled
+                now = time.monotonic()
+                if now >= next_owner_check or now >= until:
+                    self.check(until)
+                    next_owner_check = now + 0.1
+
+            retained = open_boot_public(binding, install_to=self.directory, check=check_seed)
             if retained is not None:
                 self.public, self.public_lock = retained
             else:
                 self.public = PublicDirectory(self.root, self.lock)
-            self.public.install(self.directory)
+                self.public.install(self.directory, check=check_seed)
         self.check(until)
         try:
             seeded = bool(self.public and self.public.seeded)

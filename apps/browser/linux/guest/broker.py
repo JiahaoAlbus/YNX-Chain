@@ -108,6 +108,26 @@ def log(event, **fields):
                      separators=(",", ":")), flush=True)
 
 
+def log_exec_mismatch(mode, message):
+    """Record only bounded equality facts, after revoking access. Never log paths or IDs."""
+    if (mode not in ("nym", "uplink") or message.get("state") != "blocked"
+            or message.get("reason") != "backend_executable_mismatch"):
+        return
+    report = message.get("execIdentity")
+    bits = {"sameDevice", "sameInode", "sourceFDMatches", "procFDMatches",
+            "observedIsController", "procSelfPIDMatches", "childBirthMatches"}
+    if (type(report) is not dict or set(report) != bits | {"stage", "childState", "launchElapsedMs"}
+            or type(report["sameDevice"]) is not bool or type(report["sameInode"]) is not bool
+            or (report["sameDevice"] and report["sameInode"])
+            or any(report[key] is not None and type(report[key]) is not bool for key in bits)
+            or report["stage"] not in ("directory", "initializing", "gateway_list", "gateway_add",
+                                       "gateway_switch", "runtime", "unknown")
+            or report["childState"] not in ("not_reaped", "reaped", "unknown")
+            or type(report["launchElapsedMs"]) is not int or not 0 <= report["launchElapsedMs"] < 2**31):
+        return
+    log("exec_identity", mode=mode, **report)
+
+
 def directory_progress(record):
     """Keep only finite, public stage data from the verified directory reader."""
     if not isinstance(record, dict):
@@ -638,6 +658,8 @@ class Broker:
                     reason = str(msg.get("reason") or "transport_exit")
                     self.stop(reason if reason.isascii() and reason.replace("_", "").isalnum()
                               and len(reason) < 62 else "transport_exit")
+                    if self.transport == "nym":
+                        log_exec_mismatch(self.mode, msg)
                     return
                 if state in ("starting", "bootstrapping") and self.state not in ("ready", "checking"):
                     phase = msg.get("phase")

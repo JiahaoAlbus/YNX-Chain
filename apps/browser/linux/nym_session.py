@@ -891,6 +891,55 @@ def write_runtime_summary(raw, fd=2):
         if owned is not None:
             os.close(owned)
 
+
+EXEC_STAGES = frozenset(('directory', 'initializing', 'gateway_list', 'gateway_add',
+                         'gateway_switch', 'runtime', 'unknown'))
+EXEC_IDENTITY_BOOL_FIELDS = frozenset(('sameDevice', 'sameInode', 'sourceFDMatches',
+    'procFDMatches', 'observedIsController', 'procSelfPIDMatches', 'childBirthMatches'))
+
+
+def exec_stage(argv, startup):
+    if startup is not None:
+        return 'runtime'
+    names = {'ynx-reviewed-directory': 'directory', 'init': 'initializing',
+             'list-gateways': 'gateway_list', 'add-gateway': 'gateway_add',
+             'switch-gateway': 'gateway_switch'}
+    return next((names[arg] for arg in argv[1:] if type(arg) is str and arg in names), 'unknown')
+
+
+def exec_identity_observation(process, expected, source_fd, observed, birth, started, stage):
+    """Diagnostic equality only. Never re-read child exe or authorize a process."""
+    fields = ('st_dev', 'st_ino', 'st_uid', 'st_mode', 'st_nlink', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
+    def same_file(read):
+        try:
+            actual = read()
+            return all(getattr(actual, key) == getattr(expected, key) for key in fields)
+        except (OSError, ValueError, AttributeError):
+            return None
+    try:
+        parent = Path('/proc/self/exe').stat()
+        is_parent = (observed.st_dev, observed.st_ino) == (parent.st_dev, parent.st_ino)
+    except (OSError, ValueError):
+        is_parent = None
+    try:
+        self_pid = int(Path('/proc/self/stat').read_text('ascii').split(' ', 1)[0]) == os.getpid()
+    except (OSError, ValueError, UnicodeError):
+        self_pid = None
+    try:
+        same_birth = process_birth(process.pid) == birth
+    except (OSError, ValueError, Blocked, IndexError):
+        same_birth = None
+    try:
+        state = 'not_reaped' if process.poll() is None else 'reaped'
+    except (OSError, ValueError):
+        state = 'unknown'
+    return dict(stage=stage, sameDevice=observed.st_dev == expected.st_dev,
+        sameInode=observed.st_ino == expected.st_ino,
+        sourceFDMatches=same_file(lambda: os.fstat(source_fd)),
+        procFDMatches=same_file(lambda: Path('/proc/self/fd/' + str(source_fd)).stat()),
+        observedIsController=is_parent, procSelfPIDMatches=self_pid, childBirthMatches=same_birth,
+        childState=state, launchElapsedMs=min(2**31-1, max(0, int(1000*(time.monotonic()-started)))))
+
 class Child:
     """One original Popen, independent bounded streams, no exported SDK log."""
     def __init__(self, owner, argv, limit, startup=None):
@@ -906,6 +955,8 @@ class Child:
         self.counts = [0, 0]
         self.lock = threading.Lock()
         self.threads = []
+        self.exec_identity = None
+        launch_started = time.monotonic()
         self.process = subprocess.Popen(argv, executable='/proc/self/fd/' + str(owner.supply.fd),
             pass_fds=(owner.supply.fd,), env=owner.environment, cwd=owner.root,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -934,6 +985,11 @@ class Child:
                     raise Blocked('runtime_exited_before_identity')
             else:
                 if (actual.st_dev, actual.st_ino) != (owner.supply.stat.st_dev, owner.supply.stat.st_ino):
+                    try:
+                        self.exec_identity = exec_identity_observation(self.process, owner.supply.stat,
+                            owner.supply.fd, actual, self.birth, launch_started, exec_stage(argv, startup))
+                    except Exception:
+                        pass  # Optional diagnostics can never replace this original refusal.
                     raise Blocked('backend_executable_mismatch')
         finally:
             # A rejected launch also needs both streams drained and joined.
@@ -1203,7 +1259,7 @@ class RuntimeLease:
         return dict(remainingSeconds=self.remaining, limiter=self.limiter, renewable=False)
 
 
-def emit(state, pid, progress, reason='', phase='', directory=None, port=PORT, terminal=None, freshness=None, lease=None, directory_retry=None):
+def emit(state, pid, progress, reason='', phase='', directory=None, port=PORT, terminal=None, freshness=None, lease=None, directory_retry=None, exec_identity=None):
     require_port(port)
     value = dict(state=state, pid=pid, progress=progress, reason=reason)
     if phase:
@@ -1236,6 +1292,20 @@ def emit(state, pid, progress, reason='', phase='', directory=None, port=PORT, t
                 or directory_retry['previousReason'] not in ('directory_rollover', 'directory_epoch_time_mismatch', 'directory_stale')):
             raise Blocked('directory_retry_metadata')
         value['directoryRetry'] = directory_retry
+    if exec_identity is not None:
+        if (state != 'blocked' or reason != 'backend_executable_mismatch'
+                or type(exec_identity) is not dict
+                or set(exec_identity) != EXEC_IDENTITY_BOOL_FIELDS | {'stage', 'childState', 'launchElapsedMs'}
+                or type(exec_identity['sameDevice']) is not bool or type(exec_identity['sameInode']) is not bool
+                or any(exec_identity[key] is not None and type(exec_identity[key]) is not bool
+                       for key in EXEC_IDENTITY_BOOL_FIELDS)
+                or type(exec_identity['stage']) is not str or exec_identity['stage'] not in EXEC_STAGES
+                or type(exec_identity['childState']) is not str
+                or exec_identity['childState'] not in ('not_reaped', 'reaped', 'unknown')
+                or type(exec_identity['launchElapsedMs']) is not int
+                or not 0 <= exec_identity['launchElapsedMs'] <= 2**31-1):
+            raise Blocked('exec_identity_metadata')
+        value['execIdentity'] = exec_identity
     if state in ['ready', 'heartbeat']:
         value.update(host=HOST, port=port, remoteDNS=True)
     raw = encoded(value) + b'\n'
@@ -1475,11 +1545,15 @@ class Session:
     def notify(self, state, reason='', phase=''):
         lease = (self.runtime_lease.notice() if self.ready and state in ('ready', 'heartbeat')
                  and self.runtime_lease is not None else None)
+        extra = {'lease': lease} if lease is not None else {}
+        if state == 'blocked' and reason == 'backend_executable_mismatch' and self.child is not None:
+            observed = getattr(self.child, 'exec_identity', None)
+            if observed is not None:
+                extra['exec_identity'] = observed
         emit(state, self.child.process.pid if self.child else None, 100 if state in ('ready', 'heartbeat') else 0, reason, phase,
              self.last_directory if state == 'blocked' else None, self.port,
              self.terminal_result if state == 'blocked' else None,
-             self.last_freshness if state == 'blocked' else None,
-             **({'lease': lease} if lease is not None else {}))
+             self.last_freshness if state == 'blocked' else None, **extra)
     def check(self, deadline, *, timeout_reason=None, directory_wall_end=None):
         if self.cancelled.is_set():
             raise Cancelled

@@ -1,10 +1,11 @@
 """Presence and lifetime of a route are decided by the broker, never by UI hints."""
+import asyncio
 import json
 from pathlib import Path
 import socket
 import sys
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from guest import broker, route
@@ -32,13 +33,48 @@ class RouteFeedback(unittest.TestCase):
         return len(data)
 
     def open(self, mode):
-        b = broker.Broker(mode, self.channel)
+        b = broker.Broker(mode, self.channel, ("bridge.example.org", 443) if mode == "uplink" else None)
         b.child = 51
         b.identity = Mock(return_value=True)
         b.state = "ready"
         b.relay.stop = Mock()
         b.last_transport = 100
         return b
+
+    def test_exec_diagnostics_preserve_rejection_before_logging(self):
+        record = dict(stage="directory", sameDevice=True, sameInode=False,
+                      sourceFDMatches=True, procFDMatches=None, observedIsController=False,
+                      procSelfPIDMatches=True, childBirthMatches=True,
+                      childState="not_reaped", launchElapsedMs=46)
+        message = dict(state="blocked", reason="backend_executable_mismatch", execIdentity=record)
+        for mode in ("nym", "uplink"):
+            with self.subTest(mode=mode):
+                b = self.open(mode)
+                b.supervisor = Mock()
+                b.supervisor.stdout.readline = AsyncMock(return_value=json.dumps(message).encode() + b"\n")
+                def checked(event, **fields):
+                    if event == "exec_identity":
+                        self.assertTrue(b.end.is_set())
+                        b.relay.stop.assert_called_once()
+                self.log.reset_mock()
+                self.log.side_effect = checked
+                asyncio.run(b.watch())
+                self.assertEqual((b.state, b.reason), ("stopping", "backend_executable_mismatch"))
+                self.log.assert_any_call("exec_identity", mode=mode, **record)
+                b.supervisor.stdout.readline.assert_awaited_once()
+                self.log.side_effect = None
+        self.log.reset_mock()
+        for invalid in (None, [], {}, dict(record, sameInode=True), dict(record, sameDevice=1),
+                        dict(record, procFDMatches="path"), dict(record, childBirthMatches=0),
+                        dict(record, stage="unexpected"), dict(record, childState={"field": 1}),
+                        dict(record, launchElapsedMs=-1), dict(record, launchElapsedMs=True),
+                        dict(record, launchElapsedMs=2**31), dict(record, token="private")):
+            broker.log_exec_mismatch("nym", dict(message, execIdentity=invalid))
+        broker.log_exec_mismatch("standard", message)
+        broker.log_exec_mismatch("tor", message)
+        broker.log_exec_mismatch("nym", dict(message, state="stopped"))
+        broker.log_exec_mismatch("nym", dict(message, reason="another"))
+        self.log.assert_not_called()
 
     def test_lease_data_rejects_malformed_or_extended_estimates(self):
         for packet in ({}, hint(3601), hint(-1), hint(False), hint(50.0), hint(0, "unknown"),

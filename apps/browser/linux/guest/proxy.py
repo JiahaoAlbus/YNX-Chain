@@ -384,6 +384,7 @@ class Relay:
         tasks = []
         active = False
         attempt = report = None
+        standard_deadline = None
         stage = "client"
         def allowed():
             return generation == self.generation and self._ready()
@@ -398,7 +399,8 @@ class Relay:
                 return
             stage = "connect"
             if self.mode == "standard":
-                async with asyncio.timeout(CLIENT_TIMEOUT[self.mode]):
+                standard_deadline = asyncio.get_running_loop().time() + CLIENT_TIMEOUT[self.mode]
+                async with asyncio.timeout_at(standard_deadline):
                     r, upstream = await standard(host, port)
             elif self.mode in PORTS:
                 attempt = _PrivateConnect(CLIENT_TIMEOUT[self.mode])
@@ -410,6 +412,10 @@ class Relay:
                 return
             if attempt is not None:
                 attempt.check()
+            # A buffered connect or synchronous identity check may return after
+            # the budget without yielding to asyncio's timeout callback.
+            if standard_deadline is not None and asyncio.get_running_loop().time() >= standard_deadline:
+                raise TimeoutError
             active = True
             self.total += 1
             wr.write(_OK)
