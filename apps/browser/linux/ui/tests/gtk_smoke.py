@@ -164,12 +164,20 @@ def main():
             assert not browser.cancel_button.get_visible()
             assert not browser.downloads
             if mode != 'standard':
-                browser.reconnect_button.clicked()
+                lost = browser.current()
+                assert lost.failed and lost.lost_route and lost.reconnect.get_visible()
+                assert lost.reconnect.get_sensitive() and not lost.retry_button.get_visible()
+                if mode == 'tor':
+                    browser.reconnect_button.clicked()
+                else:
+                    lost.reconnect.clicked()
+                    assert not lost.reconnect.get_visible()
                 assert not browser.user_disconnected and browser.context is None
                 controller.is_ready = True
                 browser._poll()
                 assert browser.context is not None and browser.disconnect_button.get_visible()
                 assert not browser.reconnect_button.get_visible()
+                assert not lost.reconnect.get_visible() and not lost.retry_button.get_visible()
                 assert all(tab.view is None for tab in browser.tabs)
             rows.append({'mode': mode, 'lateContextDenied': True, 'localHTMLLoaded': True,
                          'sameContext': True, 'webRTCDisabled': True, 'TLSFail': True,

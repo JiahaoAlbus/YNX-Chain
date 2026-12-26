@@ -940,9 +940,66 @@ def exec_identity_observation(process, expected, source_fd, observed, birth, sta
         observedIsController=is_parent, procSelfPIDMatches=self_pid, childBirthMatches=same_birth,
         childState=state, launchElapsedMs=min(2**31-1, max(0, int(1000*(time.monotonic()-started)))))
 
+
+EXEC_HANDOFF_SECONDS = 0.25
+
+
+def confirm_exec_handoff(process, expected, source_fd, birth, first, observation,
+                         check, cancelled, started):
+    """Confirm only a bound controller-to-approved-image transition, never another image."""
+    required = {'sameDevice': True, 'sameInode': False, 'sourceFDMatches': True,
+                'procFDMatches': True, 'observedIsController': True,
+                'procSelfPIDMatches': True, 'childBirthMatches': True,
+                'childState': 'not_reaped'}
+    failure = 'backend_executable_mismatch'
+    if (not callable(check) or cancelled is None or type(observation) is not dict
+            or first.st_dev != expected.st_dev or first.st_ino == expected.st_ino
+            or any(type(observation.get(key)) is not type(value) or observation[key] != value
+                   for key, value in required.items())):
+        raise Blocked(failure)
+    end = started + EXEC_HANDOFF_SECONDS
+    fields = ('st_dev', 'st_ino', 'st_uid', 'st_mode', 'st_nlink', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
+    controller = (first.st_dev, first.st_ino)
+    approved = (expected.st_dev, expected.st_ino)
+    def bound():
+        check()  # Original caller's cancellation, owner, source, resource and policy deadline.
+        if cancelled.is_set():
+            raise Cancelled
+        if time.monotonic() >= end or process.poll() is not None:
+            raise Blocked(failure)
+        if (birth[:2] != (os.getpid(), os.getpgrp()) or process_birth(process.pid) != birth
+                or int(Path('/proc/self/stat').read_text('ascii').split(' ', 1)[0]) != os.getpid()):
+            raise Blocked(failure)
+        for current in (os.fstat(source_fd), Path('/proc/self/fd/' + str(source_fd)).stat()):
+            if any(getattr(current, key) != getattr(expected, key) for key in fields):
+                raise Blocked(failure)
+        current = Path('/proc/self/exe').stat()
+        if (current.st_dev, current.st_ino) != controller:
+            raise Blocked(failure)
+        if process_birth(process.pid) != birth or process.poll() is not None:
+            raise Blocked(failure)
+        if cancelled.is_set():
+            raise Cancelled
+        if time.monotonic() >= end:
+            raise Blocked(failure)
+    try:
+        while True:
+            bound()
+            current = (Path('/proc') / str(process.pid) / 'exe').stat()
+            image = (current.st_dev, current.st_ino)
+            if image == approved:
+                bound()  # No late, cancelled or rebound success, even after a matching snapshot.
+                return
+            if image != controller:
+                raise Blocked(failure)
+            if cancelled.wait(min(.005, max(0, end - time.monotonic()))):
+                raise Cancelled
+    except (OSError, ValueError, IndexError, AttributeError):
+        raise Blocked(failure) from None
+
 class Child:
     """One original Popen, independent bounded streams, no exported SDK log."""
-    def __init__(self, owner, argv, limit, startup=None):
+    def __init__(self, owner, argv, limit, startup=None, identity_check=None):
         self.owner = owner
         self.limit = limit
         self.startup = startup
@@ -990,7 +1047,10 @@ class Child:
                             owner.supply.fd, actual, self.birth, launch_started, exec_stage(argv, startup))
                     except Exception:
                         pass  # Optional diagnostics can never replace this original refusal.
-                    raise Blocked('backend_executable_mismatch')
+                    if self.exec_identity is None:
+                        raise Blocked('backend_executable_mismatch')
+                    confirm_exec_handoff(self.process, owner.supply.stat, owner.supply.fd, self.birth,
+                        actual, self.exec_identity, identity_check, getattr(owner, 'cancelled', None), launch_started)
         finally:
             # A rejected launch also needs both streams drained and joined.
             # Otherwise normal exit is misreported as uncertain cleanup.
@@ -1663,7 +1723,13 @@ class Session:
             deadline = min(until, policy_end)
         self.supply.require_current()
         self.terminal_result = None
-        child = Child(self, [str(BINARY), *prefix, *arguments], limit)
+        def identity_check():
+            self.check(deadline, timeout_reason=timeout_reason,
+                       directory_wall_end=wall_end if phase == 'directory' else None)
+            if wall_end is not None and time.time() >= wall_end:
+                raise Blocked(self.directory_deadline_reason('directory_policy_expired')
+                              if phase == 'directory' else 'policy_expired')
+        child = Child(self, [str(BINARY), *prefix, *arguments], limit, None, identity_check)
         self.notify('bootstrapping', phase=phase)
         while child.process.poll() is None:
             self.observations(child)
@@ -2130,7 +2196,11 @@ class Session:
         if os.environ.get('YNX_RUNTIME_DIAGNOSTICS') == '1':
             self.environment['YNX_RUNTIME_DIAGNOSTICS'] = '1'
         self.terminal_result = None
-        child = Child(self, [str(BINARY), *prefix, *args], 1024**2, startup)
+        def identity_check():
+            self.check(min(until, policy_end))
+            if time.time() >= wall_end:
+                raise Blocked('policy_expired')
+        child = Child(self, [str(BINARY), *prefix, *args], 1024**2, startup, identity_check)
         self.notify('bootstrapping', 'connecting', 'gateway')
         listener = None
         while True:

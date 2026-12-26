@@ -854,7 +854,11 @@ class CommandTests(unittest.TestCase):
         argv = launcher.command('/usr/bin/qemu-system-aarch64', 'kvm', 'host',
                                 '/code', '/vars', '/overlay', '/profile', '/pulse', '/control')
         text = ' '.join(argv)
-        self.assertIn('virtio-blk-pci,drive=system,addr=0x07,bootindex=1', argv)
+        self.assertEqual(argv.count('iothread,id=ynxstorage,poll-max-ns=0'), 1)
+        self.assertIn('virtio-blk-pci,drive=system,addr=0x07,bootindex=1,iothread=ynxstorage', argv)
+        self.assertIn('virtio-blk-pci,drive=profiles,serial=YNXPROFILES1,iothread=ynxstorage', argv)
+        self.assertEqual(sum('iothread=' in arg for arg in argv), 2)
+        self.assertIn('virtio-serial-pci,id=ynxbus', argv)
         self.assertEqual(text.count('bootindex='), 1)
         self.assertIn('serial=YNXPROFILES1', text)
         self.assertIn('org.ynx.browser.link', text)

@@ -91,6 +91,9 @@ def route_choices(controller):
     return choices
 
 
+NO_RECONNECT_ACTION = object()
+
+
 def route_name(route):
     return 'Nym＋Tor' if route == 'chain' else ROUTES.get(route, str(route))
 
@@ -128,7 +131,7 @@ def display_site_label(host):
     return host
 
 
-def friendly_error(message, subject='网页'):
+def friendly_error(message, subject='网页', *, route=None):
     """A short explanation; the untouched underlying diagnostic stays in the tooltip."""
     text = str(message or '')
     lower = text.lower()
@@ -156,6 +159,10 @@ def friendly_error(message, subject='网页'):
         return '无法建立安全连接，已停止加载。可稍后重试。'
     if 'socks' in lower:
         if 'ruleset' in lower or 'rule set' in lower:
+            # This is REP 02 from the Standard relay, not an HTTP 403. Do
+            # not infer a DNS result from a private backend's refusal.
+            if route == 'standard':
+                return '普通模式仅允许访问公网地址。本机代理已拦截这次连接，请检查网址及当前网络的 DNS 设置。'
             return '代理策略阻止了访问。请检查网址、端口和当前网络的地址解析。'
         if 'not allowed' in lower or 'denied' in lower:
             return '代理拒绝了这次连接，请检查目标地址和端口。'
@@ -635,6 +642,8 @@ class Tab:
     error_return: object = None
     error_headline: object = None
     awaiting_title: bool = False
+    reconnect: object = None
+    reconnect_offer: object = NO_RECONNECT_ACTION
 
 
 class Browser:
@@ -1214,6 +1223,14 @@ class Browser:
         tab.retry_button.get_style_context().add_class('retry')
         tab.retry_button.set_halign(G.Align.CENTER)
         errorbox.pack_start(tab.retry_button, False, False, 0)
+        # Reconnecting the route and retrying the page are distinct gestures.
+        # Do not repurpose the page's Retry button while the route is down.
+        tab.reconnect = self._button('重新连接', lambda *_: self._reconnect_from_error(tab))
+        tab.reconnect.set_no_show_all(True)
+        tab.reconnect.set_sensitive(False)
+        tab.reconnect.get_style_context().add_class('retry')
+        tab.reconnect.set_halign(G.Align.CENTER)
+        errorbox.pack_start(tab.reconnect, False, False, 0)
         tab.error_return = self._button('返回上一页', lambda *_: self._leave_error(tab))
         tab.error_return.set_halign(G.Align.CENTER)
         tab.error_return.get_style_context().add_class('error-back')
@@ -1292,7 +1309,7 @@ class Browser:
         if tab.home:
             return ''
         if tab.failed:
-            return '此网页 · ' + friendly_error(tab.message)
+            return '此网页 · ' + friendly_error(tab.message, route=self.route)
         if tab.opening and tab.opening.presentation and tab.opening.presentation.committed:
             return ('正在等待新页面显示；上一页不可操作。' if tab.opening.previous is not None else '正在等待页面内容显示。') + '可停止或手动显示新页。'
         wait = tab.private_wait
@@ -2483,7 +2500,8 @@ class Browser:
             self.show_home()
 
     def _error_actions(self, tab, retry):
-        usable = bool(retry and tab.pending_method == 'GET' and tab.pending_url)
+        self._show_reconnect(tab, False)
+        usable = bool(not tab.lost_route and retry and tab.pending_method == 'GET' and tab.pending_url)
         tab.retry_button.set_sensitive(usable)
         tab.retry_button.set_visible(usable)
         if getattr(tab, 'error_return', None) is not None:
@@ -2501,13 +2519,14 @@ class Browser:
             tab.spinner.stop()
         if getattr(tab, 'error_headline', None) is not None:
             tab.error_headline.set_text('连接已中断' if tab.lost_route else '暂时无法打开此页面')
-        tab.error_label.set_text(friendly_error(message))
+        readable = friendly_error(message, route=self.route)
+        tab.error_label.set_text(readable)
         tab.error_label.set_tooltip_text(str(message))
         self._error_actions(tab, retry)
         tab.stack.set_visible_child_name('error')
         self._tabs_changed()
         if self.current() is tab:
-            self._notice(friendly_error(message), tab)
+            self._notice(readable, tab)
             self._sync()
 
     def _load_failed(self, view, event, uri, error, tab):
@@ -3230,6 +3249,33 @@ class Browser:
         except Exception as error:
             self._notice('重连失败：' + str(error))
 
+    def _show_reconnect(self, tab, enabled):
+        button = getattr(tab, 'reconnect', None)
+        if button is None:
+            return
+        if enabled:
+            offer = getattr(self, 'reply_offer', None)
+            action = '新会话重连' if offer is not None else '重新连接'
+            if tab.reconnect_offer != offer:
+                button.set_label(action)
+                button.set_tooltip_text(
+                    '使用新的回复存储连接 Nym。先前的请求不会重发。' if offer is not None
+                    else '仅恢复当前窗口的网络。网页需手动重试。')
+                tab.reconnect_offer = offer
+        else:
+            tab.reconnect_offer = NO_RECONNECT_ACTION
+        button.set_sensitive(enabled)
+        button.set_visible(enabled)
+
+    def _reconnect_from_error(self, tab):
+        if (self.destroying or tab not in self.tabs or tab is not self.current()
+                or not tab.lost_route or not tab.failed or tab.home
+                or tab.reconnect_offer is NO_RECONNECT_ACTION
+                or tab.reconnect_offer != getattr(self, 'reply_offer', None)):
+            return
+        self._show_reconnect(tab, False)
+        self._reconnect()
+
     def _show_route_loss(self, tab, connecting):
         # The interrupted request remains sealed in memory. Only presentation
         # changes here. A new context and an explicit user action are required.
@@ -3325,8 +3371,12 @@ class Browser:
         self.reply_offer = ticket
         summary = connection_status(self.route, ready, connecting and not paused and offered,
                                     retryable and not connecting and offered, text)
-        self.route_label.set_text(summary)
-        self.route_label.set_tooltip_text(summary)
+        if getattr(self, '_route_summary', None) != summary:
+            self._route_summary = summary
+            self.route_label.set_text(summary)
+            # The line already wraps fully. Avoid a second floating copy
+            # under the mouse during bootstrap, especially as seconds tick.
+            self.route_label.set_tooltip_text(None if connecting and not ready else summary)
         badge = getattr(self, 'route_badge', None)
         if badge is not None:
             live = ready and offered and not paused
@@ -3381,6 +3431,8 @@ class Browser:
             for tab in self.tabs:
                 if getattr(tab, 'lost_route', False):
                     self._show_route_loss(tab, connecting and offered and not paused)
+                    self._show_reconnect(tab, bool(offered and retryable and not connecting
+                                                   and tab.failed and not tab.home))
         self._sync()
         return True
 
@@ -3642,7 +3694,7 @@ class Browser:
         if state:
             state['failed'] = True
             self._dismiss_chooser(state)
-            state['label'].set_text('已取消下载' if state['cancelled'] else friendly_error(error.message, '下载'))
+            state['label'].set_text('已取消下载' if state['cancelled'] else friendly_error(error.message, '下载', route=self.route))
             state['label'].set_tooltip_text(str(error.message))
 
     def _download_finished(self, download):
@@ -3679,7 +3731,7 @@ class Browser:
                     except (OSError, ValueError):
                         self._notice('文件已保存，未能写入下载记录')
         except (OSError, ValueError) as error:
-            state['label'].set_text(friendly_error(str(error), '下载'))
+            state['label'].set_text(friendly_error(str(error), '下载', route=self.route))
             state['label'].set_tooltip_text(str(error))
         finally:
             self._clean_stage(state)

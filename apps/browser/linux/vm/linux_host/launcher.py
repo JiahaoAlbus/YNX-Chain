@@ -310,12 +310,16 @@ def command(qemu, accel, cpu, code, nvram, overlay, profile, pulse, qmp):
             '-m', '2460', '-smp', '3', '-no-reboot',
             '-drive', 'if=pflash,format=raw,readonly=on,file=' + drive(code),
             '-drive', 'if=pflash,format=raw,file=' + drive(nvram),
+            # Keep qcow2 activity off the main loop that services the host
+            # link, QMP and GTK. One sleeping loop owns both block devices.
+            # The serial port and the watchdog keep their original deadlines.
+            '-object', 'iothread,id=ynxstorage,poll-max-ns=0',
             '-drive', 'if=none,id=system,format=qcow2,file=' + drive(overlay),
             # Preserve the old automatic disk's slot. Leaving it unassigned
             # shifts the GPU onto the NIC's fixed slot 04 before boot.
-            '-device', 'virtio-blk-pci,drive=system,addr=0x07,bootindex=1',
+            '-device', 'virtio-blk-pci,drive=system,addr=0x07,bootindex=1,iothread=ynxstorage',
             '-drive', 'if=none,id=profiles,format=qcow2,file=' + drive(profile),
-            '-device', 'virtio-blk-pci,drive=profiles,serial=YNXPROFILES1',
+            '-device', 'virtio-blk-pci,drive=profiles,serial=YNXPROFILES1,iothread=ynxstorage',
             '-device', 'virtio-rng-pci', '-device', 'virtio-gpu-pci,xres=1440,yres=900',
             '-device', 'qemu-xhci,addr=0x06', '-device', 'usb-kbd', '-device', 'usb-tablet',
             '-netdev', 'user,id=usernet,ipv4=on,ipv6=on',

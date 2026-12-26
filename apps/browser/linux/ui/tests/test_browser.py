@@ -783,6 +783,55 @@ class InteractionCompletionTests(unittest.TestCase):
         self.assertFalse(post.retry_button.sensitive)
         self.assertIn('未重发', post.message)
 
+    def test_lost_page_offers_route_reconnect_before_a_separate_get_retry(self):
+        browser = ControlTests().browser()
+        browser.route = 'nym'
+        browser.context = None
+        browser.route_label = Widget()
+        browser.cancel_button, browser.reconnect_button = Widget(), Widget()
+        state = dict(ready=False, connecting=False, retry=True, ticket=17)
+        calls = []
+        browser.controller = types.SimpleNamespace(
+            ready=lambda: state['ready'], status=lambda: '线路暂不可用',
+            is_connecting=lambda: state['connecting'], can_retry=lambda: state['retry'],
+            new_reply_offer=lambda: state['ticket'], reconnect=lambda **kw: calls.append(kw))
+        browser.search = types.SimpleNamespace(allows=lambda _: True)
+        browser._sync = lambda: None
+        browser._tabs_changed = lambda: None
+        browser._revoke = lambda: None
+        browser._make_context = lambda: setattr(browser, 'context', object())
+        browser._load = lambda *args: calls.append(args)
+        page = ui.Tab(None, Widget(), Widget(), home=False, failed=True, lost_route=True,
+                      pending_url='https://example.org/stop', pending_method='GET',
+                      error_label=Widget(), retry_button=Widget(), reconnect=Widget())
+        browser.tabs = [page]
+        browser._error_actions(page, True)
+        browser._poll()
+        self.assertTrue(page.reconnect.is_visible)
+        self.assertFalse(page.retry_button.is_visible)
+        self.assertEqual(page.reconnect.text, '新会话重连')
+        browser.reply_offer = 18
+        browser._reconnect_from_error(page)
+        self.assertEqual(calls, [])
+        browser.reply_offer = 17
+        browser._reconnect_from_error(page)
+        browser._reconnect_from_error(page)
+        self.assertEqual(calls, [{'new_reply':17}])
+        self.assertFalse(page.reconnect.is_visible)
+        state.update(retry=False, connecting=True, ticket=None)
+        browser._poll()
+        self.assertIsNone(browser.route_label.tooltip)
+        self.assertFalse(page.reconnect.is_visible)
+        state.update(ready=True, connecting=False)
+        browser._poll()
+        self.assertFalse(page.lost_route)
+        self.assertFalse(page.reconnect.is_visible)
+        self.assertTrue(page.retry_button.is_visible)
+        browser._reconnect_from_error(page)
+        self.assertEqual(calls, [{'new_reply':17}])
+        browser.retry(page)
+        self.assertEqual(calls[-1], (page, page.pending_url))
+
     def test_poll_shows_only_actionable_connection_controls_without_replay(self):
         browser = ControlTests().browser()
         state = {'ready': True, 'connecting': False, 'retry': False}
@@ -1190,6 +1239,10 @@ class UsabilityTests(unittest.TestCase):
         self.assertIn('证书', ui.friendly_error('TLS certificate validation failed'))
         self.assertNotIn('SOCKS', ui.friendly_error('私密网页加载失败：SOCKSv5 proxy server failure'))
         self.assertIn('策略', ui.friendly_error('SOCKSv5 proxy connection not allowed by ruleset'))
+        self.assertNotIn('公网地址', ui.friendly_error(original, route='nym'))
+        self.assertNotIn('公网地址', ui.friendly_error(original, route='tor'))
+        self.assertNotIn('公网地址', ui.friendly_error('HTTP 403', route='standard'))
+        self.assertIn('公网地址', ui.friendly_error(original, route='standard'))
         self.assertNotIn('超时', ui.friendly_error('SOCKS5 connection denied by ruleset'))
         self.assertNotIn('Connection closed', ui.friendly_error('Connection closed unexpectedly'))
         self.assertNotIn('g-io-error', ui.friendly_error('私密网页加载失败：g-io-error-quark: other'))
