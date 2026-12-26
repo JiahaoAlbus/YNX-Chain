@@ -6,7 +6,8 @@ REVOKE ALL ON SCHEMA ynx_review FROM PUBLIC;
 CREATE TABLE ynx_review.authority (
     authority_ref text NOT NULL,
     policy_revision text NOT NULL,
-    purpose text NOT NULL CHECK(purpose='ide-publisher-first-registration/v1'),
+    purpose text NOT NULL CHECK(purpose IN ('ide-publisher-first-registration/v1',
+        'ide-e11-signer-installation/v1','ide-e11-native-release/v1')),
     chain_id bytea NOT NULL CHECK(octet_length(chain_id)=32),
     pk_a bytea NOT NULL CHECK(octet_length(pk_a)=2592),
     pk_b bytea NOT NULL CHECK(octet_length(pk_b)=64),
@@ -85,7 +86,7 @@ BEGIN
 END $$;
 
 CREATE VIEW ynx_review.first_publisher_lease WITH (security_barrier=true) AS
- SELECT decision_sha256,authority_ref,policy_revision,revocation_ref,
+ SELECT decision_sha256,authority_ref,policy_revision,revocation_ref,purpose,
    pg_catalog.pg_try_advisory_xact_lock_shared(1431193651,pg_catalog.hashtext(pg_catalog.jsonb_build_array(authority_ref,policy_revision)::text)) AS holds_authority,
    pg_catalog.pg_try_advisory_xact_lock_shared(1431193652,pg_catalog.hashtext(revocation_ref)) AS holds_decision
  FROM ynx_review.first_publisher_current WHERE approved AND NOT revoked;

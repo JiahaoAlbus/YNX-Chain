@@ -284,11 +284,11 @@ func TestFirstDecisionPG(t *testing.T) {
 			}
 			return tx.Commit()
 		}
-		if e := change("INSERT INTO ynx_review.authority SELECT 'OTHER-public',policy_revision,purpose,chain_id,pk_a,pk_b,active_from,current_height,valid_until_ms FROM ynx_review.authority"); e != nil {
+		if e := change("INSERT INTO ynx_review.authority SELECT 'OTHER-public',policy_revision,purpose,chain_id,pk_a,pk_b,active_from,current_height,valid_until_ms FROM ynx_review.authority WHERE authority_ref='PUBLIC-reviewer'"); e != nil {
 			t.Fatal("unrelated reviewer blocked", e)
 		}
 		for _, q := range []string{
-			"INSERT INTO ynx_review.withdrawn_decision SELECT revocation_ref FROM ynx_review.decision",
+			"INSERT INTO ynx_review.withdrawn_decision SELECT revocation_ref FROM ynx_review.decision WHERE authority_ref='PUBLIC-reviewer'",
 			"INSERT INTO ynx_review.withdrawn_authority SELECT authority_ref,policy_revision FROM ynx_review.authority",
 			"UPDATE ynx_review.authority SET current_height=current_height+1",
 		} {

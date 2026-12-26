@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 
-src, auth, schema, out = map(Path, sys.argv[1:])
+src, auth, schema, out, sdk = map(Path, sys.argv[1:])
 here = Path(__file__).resolve().parent
 def pin(path, expected):
     if sha256(path.read_bytes()).hexdigest() != expected:
@@ -21,18 +21,28 @@ for name, digest in [
     path = auth/package/name
     pin(path,digest)
     files[str(src/package/name)] = str(path)
-for name in ['publisher_review.go','publisher_review_test.go']:
+for name in ['review_common.go','publisher_review.go','publisher_review_test.go','installer_review.go','installer_review_test.go']:
     files[str(src/package/name)] = str(here/name)
 overlay = out/'overlay.json'
 overlay.write_text(json.dumps({'Replace':files},indent=2))
-tags = 'cloud_auth_v2,cloud_http_v5,cloud_auth_finite_get,cloud_link_finite_get,securelink_openssl,securelink_reviewed_server_tls,ide_ledger_custodian,ide_publisher_review'
+tags = 'cloud_auth_v2,cloud_http_v5,cloud_auth_finite_get,cloud_link_finite_get,securelink_openssl,securelink_reviewed_server_tls,ide_ledger_custodian,ide_publisher_review,ide_installer_review'
 def run(*args, **kw):
     return subprocess.run(args,check=kw.pop("check",True),cwd=src,**kw)
 def output(*args):
     return run(*args,stdout=subprocess.PIPE,text=True).stdout.strip()
 exe = out/'review.test'
+for item, digest in [
+    ('registration.cpp','79f2444498d245b41beb18f66db86f0dc522c6f6995bdf7aa874f6800e54e017'),
+    ('decision.hpp','02c479bddebfae580560d93963d074ac087ed1df095cf4e1b22e390fbf15b227'),
+    ('protected-host.hpp','5b8dfa3bf8cde220fc98f3d19b03926d40a7cf4db00996d78cac2b094d584fb6'),
+    ('registration.hpp','1a79be1b4d34aac0752cca3ecdc0152b14d1e988e4861947f0c42b284fe7299b'),
+    ('reservation.hpp','9889f1dcfddb6d21010fa255f57da8edab414ad439501d5762ae87b907031501')]:
+    pin(sdk/item,digest)
+run('/usr/bin/clang++','-std=c++17','-Wall','-Wextra','-Werror','-I',sdk,
+    here/'qa/frame.cpp',sdk/'registration.cpp','-o',out/'frame')
+os.environ['YNX_REVIEW_SDK_FRAME']=output(out/'frame')
 run('go','test','-c','-mod=readonly','-p','2','-race','-overlay',overlay,'-tags',tags,'-o',exe,'./'+package)
-run(exe,'-test.v','-test.run','^TestFirstDecisionSignatures$')
+run(exe,'-test.v','-test.run','^(TestFirstDecisionSignatures|TestSDKFrame)$')
 
 if not output('docker','context','inspect','--format','{{.Endpoints.docker.Host}}').startswith('unix://') or any(os.getenv(k) for k in ['DOCKER_HOST','DOCKER_CONTEXT']):
     raise RuntimeError('local Docker context required')
@@ -61,6 +71,7 @@ try:
         """ + (here/'review.sql').read_text() + """
         GRANT USAGE ON SCHEMA ynx_review TO public_reader;
         GRANT SELECT ON ynx_review.first_publisher_current,ynx_review.first_publisher_lease TO public_reader;""")
+    run(exe,'-test.v','-test.run','^TestInstallDecisionsPG$',env={**os.environ,'YNX_REVIEW_QA_CONTAINER':cid})
     exercise('insert')
     sql('public_ledger',"""REVOKE INSERT ON public.auth_ide_deployment_v2_registered_currents FROM public_writer;
       REVOKE INSERT,UPDATE(phase) ON public.auth_ide_publisher_attempts FROM public_writer;
@@ -75,7 +86,7 @@ try:
     exercise('changed')
     sql('public_review','UPDATE ynx_review.authority a SET pk_b=r.pk_b FROM public.qa_restore r WHERE (a.authority_ref,a.policy_revision)=(r.authority_ref,r.policy_revision)')
     exercise('observe')
-    sql('public_review','INSERT INTO ynx_review.withdrawn_decision SELECT revocation_ref FROM ynx_review.decision')
+    sql('public_review','INSERT INTO ynx_review.withdrawn_decision SELECT revocation_ref FROM ynx_review.decision ON CONFLICT DO NOTHING')
     exercise('revoked')
     observed = sql('public_ledger',"""SELECT phase,(SELECT count(*) FROM public.auth_ide_deployment_v2_registered_currents)
         FROM public.auth_ide_publisher_attempts""")
