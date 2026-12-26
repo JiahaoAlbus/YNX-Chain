@@ -107,6 +107,27 @@ class LinkDiagnostics(unittest.TestCase):
         self.assertNotEqual(old, new)
         self.assertIsNone(link.reason)
 
+    def test_mismatch_revokes_before_recording_bounded_intervals(self):
+        frames = [b"YNX1 1 2 5000 1\n", b"YNX1 2 2 5400 1\n",
+                  b"YNX1 3 2 5800 1\nYNX1 4 2 6200 1\n", b""]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'state'
+            events = []
+            def record(fd, raw):
+                self.assertFalse(path.exists())
+                events.append(json.loads(raw))
+                return len(raw)
+            with patch.object(host_link, 'STATE', path), \
+                 patch.object(host_link.select, 'select', side_effect=lambda r,w,*_: (r,w,[])), \
+                 patch.object(host_link, 'clock', side_effect=[8, 8.4, 10.0]), \
+                 patch.object(host_link.os, 'read', side_effect=frames), \
+                 patch.object(host_link.os, 'write', side_effect=record):
+                host_link.monitor(7)
+            self.assertEqual(events, [dict(event='host_link_revoked', reason='host_clock_mismatch',
+                                          note_written=True, host_interval_ms=400, guest_interval_ms=1600,
+                                          batch_frames=2)])
+            self.assertFalse(path.exists())
+
     def test_optional_reason_never_grants_or_extends_state(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "state"

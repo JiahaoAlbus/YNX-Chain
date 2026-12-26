@@ -5,7 +5,7 @@ import sys
 import tempfile
 from types import SimpleNamespace as NS
 from unittest import TestCase, main
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from ui.browser import Browser, Tab, same_private_target, PAINT_BOOLEAN_SCRIPT, PAINT_WORLD
@@ -151,6 +151,49 @@ class NavigationTests(TestCase):
                     view.load_html.assert_not_called()
                     view.destroy.assert_called_once_with()
 
+    def test_cold_renderer_has_no_get_until_local_commit(self):
+        for route in ('tor', 'nym', 'chain'):
+            with self.subTest(route=route), patch('ui.browser.time.monotonic', return_value=100) as clock:
+                b, t, prior, created = self.session(route, existing=False)
+                b._load(t, self.url)
+                view, = created
+                opening = t.opening
+                self.assertEqual(opening.expires, 0)
+                self.assertFalse(opening.timed_out(116))
+                clock.return_value = 121
+                b._load_changed(view, 2, t)
+                self.assertEqual(opening.expires, 136)
+                clock.return_value = 131
+                b._load_changed(view, 2, t)
+                self.assertEqual(opening.expires, 136)
+                req = policy(self.url)
+                b._policy(view, req, 1, t)
+                req.use.assert_called_once()
+                self.assertTrue(opening.admitted)
+                self.assertFalse(opening.timed_out(200))
+                self.assert_private_get(view, self.url)
+
+    def test_unprepared_and_expired_local_documents_cannot_start_network(self):
+        for event in ('early', 'late', 'stopped'):
+            with self.subTest(event=event), patch('ui.browser.time.monotonic', return_value=100) as clock:
+                b, t, prior, created = self.session()
+                b._load(t, self.url)
+                view, = created
+                opening = t.opening
+                self.assertTrue(opening.timed_out(145))
+                if event == 'stopped':
+                    b.reload_stop()
+                if event != 'early':
+                    clock.return_value = 145 if event == 'late' else 109
+                    b._load_changed(view, 2, t)
+                request = policy(self.url)
+                b._policy(view, request, 1, t)
+                request.ignore.assert_called_once()
+                request.use.assert_not_called()
+                self.assertFalse(opening.admitted)
+                self.assertEqual(opening.expires, 0)
+                self.assertIs(t.view, prior)
+
     def test_success_keeps_prior_until_real_response(self):
         for route in ('tor', 'nym', 'chain'):
             b, t, prior, created = self.session(route)
@@ -208,6 +251,7 @@ class NavigationTests(TestCase):
         b, t, prior, created = self.session()
         b._load(t, self.url)
         candidate, = created
+        b._load_changed(candidate, 2, t)
         b._policy(candidate, policy(self.url), 1, t)
         candidate.get_uri.return_value = self.url
         b._policy(candidate, policy(self.url), 3, t)
@@ -227,6 +271,7 @@ class NavigationTests(TestCase):
         b, t, prior, created = self.session()
         b._load(t, self.url)
         candidate, = created
+        b._load_changed(candidate, 2, t)
         b._policy(candidate, policy(self.url), 1, t)
         candidate.get_uri.return_value = self.url
         b._policy(candidate, policy(self.url), 3, t)
@@ -263,6 +308,7 @@ class NavigationTests(TestCase):
             b, t, prior, created = self.session()
             b._load(t, self.url)
             view, = created
+            b._load_changed(view, 2, t)
             if case == 'lost':
                 b._ready.return_value = False
             if case in ('duplicate', 'redirect_to_local'):
@@ -311,6 +357,7 @@ class NavigationTests(TestCase):
             b, t, prior, created = self.session()
             b._load(t, self.url)
             view, = created
+            b._load_changed(view, 2, t)
             b._policy(view, policy(self.url), 1, t)
             if kind == 'download':
                 response = policy(self.url, download=True)

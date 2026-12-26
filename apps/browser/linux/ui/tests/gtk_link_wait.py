@@ -28,9 +28,12 @@ DOC = b"""<!doctype html><title>Starting page</title>
 <h1>Controlled document</h1>
 <a id="stop" href="/cancelled">stop</a>
 <a id="stall" href="/late">timeout</a>
-<a id="final" href="/jump">jump</a>"""
+<a id="final" href="/jump">jump</a>
+<a id="middle" href="/middle">intermediate</a>"""
 events = []
 faults = []
+first_snapshot = threading.Event()
+finish_jump = threading.Event()
 tick = time.monotonic
 origin = tick()
 
@@ -89,7 +92,8 @@ class Proxy(socketserver.StreamRequestHandler):
             return
         line = first + self.rfile.readline(1499)
         method, path, _ = line.decode('ascii').strip().split()
-        assert method == 'GET' and path in ('/source', '/cancelled', '/late', '/jump', '/final', '/favicon.ico')
+        assert method == 'GET' and path in ('/source', '/cancelled', '/late', '/jump', '/final', '/favicon.ico',
+                                            '/middle', '/visible')
         for _ in range(90):
             field = self.rfile.readline(4096)
             if field == b'\r\n':
@@ -111,6 +115,15 @@ class Proxy(socketserver.StreamRequestHandler):
             code = b'302 Found\r\nLocation: /final'
         content = DOC if path == '/source' else (
             b'<!doctype html><title>Arrived</title><p>Arrived</p>' if path == '/final' else b'')
+        if path == '/middle':
+            assert first_snapshot.wait(12)
+            # A page with nonzero layout but no visible content may forward
+            # via script. A sized empty body is not proof of a displayed site.
+            content = (b'<!doctype html><style>body {min-height:100vh}</style>'
+                       b'<script>setTimeout(()=>location.replace("/visible"),1600)</script><body></body>')
+        elif path == '/visible':
+            assert finish_jump.wait(12)
+            content = b'<!doctype html><title>Destination</title><p>A visible destination.</p>'
         self.wfile.write(b'HTTP/1.1 ' + code + b'\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: '
                          + str(len(content)).encode('ascii') + b'\r\n\r\n' + content)
 
@@ -179,6 +192,28 @@ def run(mode, timeout):
     assert observed('request', '/late') == int(timeout) and observed('request', '/cancelled') == 1
     assert observed('request', '/jump') == observed('request', '/final') == 1
     note('redirect_ok', mode=mode, late_peer_closed=observed('peer_closed', '/late'))
+    browser._load(tab, SOURCE)
+    until(lambda: tab.committed and not tab.opening and tab.view.get_title() == 'Starting page')
+    view = tab.view
+    click('middle')
+    try:
+        until(lambda: observed('request', '/middle') and tab.prior and tab.prior.surface is not None)
+        original = tab.prior
+        first_snapshot.set()
+        until(lambda: observed('request', '/visible') and tab.private_wait is not None)
+        # Let late paint callbacks and snapshot completion run while the final
+        # request is in flight. They must not expose the blank redirect document.
+        frame = []
+        GLib.timeout_add(360, lambda: frame.append(True))
+        until(lambda: frame)
+        note('intermediate', same=tab.prior is original, cover=bool(tab.prior and tab.prior.cover))
+        assert tab.prior is original and original.cover and not view.get_sensitive()
+    finally:
+        first_snapshot.set()
+        finish_jump.set()
+    until(lambda: view.get_title() == 'Destination' and tab.prior is None and view.get_sensitive())
+    assert observed('request', '/middle') == observed('request', '/visible') == 1
+    note('intermediate_released', mode=mode)
     browser.window.close()
     until(lambda: browser.destroying)
     if faults:

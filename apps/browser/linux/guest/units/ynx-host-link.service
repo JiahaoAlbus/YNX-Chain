@@ -5,6 +5,9 @@ ConditionPathExists=/etc/ynx-browser/host-link-required
 
 [Service]
 DynamicUser=yes
+# Give this small, normally sleeping reader a fair slice when the guest is
+# rendering a page under emulation. The expiry checks stay in effect.
+CPUWeight=400
 RuntimeDirectory=ynx-host-link
 RuntimeDirectoryMode=0755
 UMask=0077

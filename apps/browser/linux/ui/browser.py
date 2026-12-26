@@ -46,8 +46,13 @@ PAINT_BOOLEAN_SCRIPT = """(function(){try{return JSON.stringify({
 # both frames in a single Promise, with no state on the document or window.
 PRIOR_DISPLAY_SCRIPT = """const report=""" + PAINT_BOOLEAN_SCRIPT + """;
  const info=JSON.parse(report);
- if(info.painted || !info.available || typeof requestAnimationFrame!=='function')return report;
  const doc=document;
+ // An empty, script-driven forwarding page can finish and have nonzero
+ // layout before a second navigation. Never read text, URLs or form data.
+ if(!info.painted && doc.body && !doc.body.hasChildNodes?.() &&
+    (doc.scripts?.length || doc.head?.querySelector('meta[http-equiv="refresh" i]')))
+   return 'empty-handoff';
+ if(info.painted || !info.available || typeof requestAnimationFrame!=='function')return report;
  const visible=()=>document===doc && !doc.hidden && doc.readyState!=='loading' &&
    doc.body && doc.body.offsetWidth>0 && doc.body.offsetHeight>0;
  if(!visible())return report;
@@ -104,7 +109,23 @@ def connection_status(route, ready, connecting, retryable, detail=''):
     detail = str(detail or '').strip()
     if detail == summary or (route == 'standard' and ready and detail == '普通网络'):
         return summary
+    # The controller prefixes phase and progress events with the route. Do
+    # not strip warnings about *another* route or edit the diagnostic itself.
+    prefix = route_name(route) + ' · '
+    if detail.startswith(prefix):
+        detail = detail[len(prefix):]
+    if detail == state:
+        return summary
     return summary + (' · ' + detail if detail else '')
+
+
+def display_site_label(host):
+    """Use only for transient loading labels, never for trust or navigation."""
+    if host.endswith('.onion'):
+        from search.engines import ONION
+        if host == ONION:
+            return 'DuckDuckGo · onion'
+    return host
 
 
 def friendly_error(message, subject='网页'):
@@ -280,6 +301,23 @@ class PrivateNavigation:
     admitted: bool = False
     handoff_complete: bool = False
     presentation: object = None
+    local_deadline: float | None = None
+
+    def local_ready(self, now):
+        # A cold WebContent process (especially on software emulation) can
+        # take longer to start than the entire GET handoff. A fresh local
+        # document can arm the one-shot handoff once, never after expiry.
+        if self.local_deadline is None:
+            return False
+        if now >= self.local_deadline:
+            return False
+        self.local_deadline = None
+        self.expires = now + 15
+        return True
+
+    def timed_out(self, now):
+        deadline = self.local_deadline if self.local_deadline is not None else self.expires
+        return not self.admitted and now >= deadline
 
 
 @dataclass(eq=False)
@@ -332,6 +370,7 @@ class PreviousPage:
     since: float = 0
     finished_at: float = 0
     was_sensitive: bool = True
+    empty_handoff: bool = False
 
 
 def paint_boolean_result(value):
@@ -1679,11 +1718,13 @@ class Browser:
             first = opening.previous is None and not presentation.committed
             presentation.hint.set_halign(align.CENTER if first else align.START)
             presentation.hint.set_valign(align.CENTER if first else align.END)
-        host = urlsplit(tab.pending_url or opening.target).hostname or '目标网站'
+        host = display_site_label(urlsplit(tab.pending_url or opening.target).hostname or '目标网站')
         wait = tab.private_wait
         if (not presentation.committed and wait is not None and wait.warned
                 and wait.opening is opening and wait.view is tab.view):
             text = self._private_wait_message(wait)
+        elif opening.local_deadline is not None:
+            text = '正在准备浏览器页面…'
         elif not presentation.committed:
             text = '正在打开 ' + host + '…'
         elif presentation.finished:
@@ -1859,7 +1900,9 @@ class Browser:
         state = previous.get_session_state() if current is not None else None
         if current is not None and state is None:
             raise ValueError('无法保留现有页面历史，未发送请求')
-        tab.opening = PrivateNavigation(url, previous, time.monotonic() + 15)
+        # No remote navigation is eligible before the local, scriptless
+        # document commits. A new context after reconnection starts cold too.
+        tab.opening = PrivateNavigation(url, previous, 0, local_deadline=time.monotonic() + 45)
         tab.view = None
         try:
             view = self._view(tab)
@@ -1907,7 +1950,7 @@ class Browser:
         # A pending navigation is never itself a history item.
         tab.stack.set_visible_child_name('web' if tab.committed else 'loading')
         if not tab.committed and tab.spinner is not None:
-            tab.loading_label.set_text('正在打开 ' + (urlsplit(url).hostname or '网页') + '…')
+            tab.loading_label.set_text('正在打开 ' + display_site_label(urlsplit(url).hostname or '网页') + '…')
             tab.spinner.start()
         self.notice_until = 0
         if self.private:
@@ -2013,7 +2056,8 @@ class Browser:
                 return True
             headers = request.get_http_headers()
             expected = (action.is_redirect() if opening.admitted
-                        else same_private_target(uri, opening.target) and time.monotonic() < opening.expires)
+                        else opening.local_deadline is None and same_private_target(uri, opening.target)
+                        and time.monotonic() < opening.expires)
             if (not expected or request.get_http_method() != 'GET'
                     or not web_address(uri) or not self.search.allows(uri)
                     or headers and headers.get_one('Referer')):
@@ -2071,7 +2115,7 @@ class Browser:
                 tab.opening = PrivateNavigation(uri, None, time.monotonic() + 15, admitted=True, handoff_complete=True)
                 self._mount_private_presentation(tab, tab.view, tab.opening)
                 self._start_private_wait(tab, tab.view, tab.opening)
-            tab.loading_label.set_text('正在打开 ' + (urlsplit(uri).hostname or '网页') + '…')
+            tab.loading_label.set_text('正在打开 ' + display_site_label(urlsplit(uri).hostname or '网页') + '…')
             self._sync()
         return tab.view if tab else None
 
@@ -2134,6 +2178,11 @@ class Browser:
                 return
             uri = view.get_uri() or ''
             if uri in ('', 'about:blank') and not opening.admitted:
+                if opening.local_deadline is not None:
+                    if not opening.local_ready(time.monotonic()):
+                        self._error(tab, '浏览器页面启动超时。请手动重试。')
+                        return
+                    self._presentation_hint(tab, opening, presentation)
                 return
             if (not opening.admitted or tab.response_method != 'GET'
                     or not web_address(uri) or not self.search.allows(uri)):
@@ -2201,7 +2250,7 @@ class Browser:
                 # An intermediate redirect document can itself navigate. Invalidate
                 # its paint callback without replacing the last visible content.
                 prior.revision += 1
-                prior.polling = prior.committed = False
+                prior.polling = prior.committed = prior.empty_handoff = False
                 prior.finished_at = 0
                 return
             self._release_prior(tab)
@@ -2257,7 +2306,8 @@ class Browser:
         prior.banner.set_halign(G.Align.CENTER)
         prior.banner.set_valign(G.Align.START)
         prior.banner.set_margin_top(8)
-        label = G.Label(label='正在打开新页，暂时保留 ' + prior.origin + ' 的预览')
+        label = G.Label(label='正在打开新页　·　上页预览　' + display_site_label(prior.origin))
+        label.set_tooltip_text('上一页　' + prior.origin)
         label.set_max_width_chars(58)
         label.set_ellipsize(3)
         prior.banner.pack_start(label, False, False, 0)
@@ -2275,7 +2325,7 @@ class Browser:
                 return False
             now = time.monotonic()
             if (now - prior.since >= 40 or
-                    prior.finished_at and now - prior.finished_at >= 1.0):
+                    prior.finished_at and not prior.empty_handoff and now - prior.finished_at >= 1.0):
                 # Drop a visual cover on a genuinely empty/unresponsive document.
                 # This never declares navigation, TLS, or painting successful.
                 self._release_prior(tab, prior)
@@ -2300,6 +2350,9 @@ class Browser:
                     self._release_prior(tab, prior)
                     return
                 raw = value.to_string()
+                prior.empty_handoff = raw == 'empty-handoff'
+                if prior.empty_handoff:
+                    return
                 if raw == 'layout-ready':
                     self._release_prior(tab, prior)
                     return
@@ -3303,8 +3356,10 @@ class Browser:
             now = time.monotonic()
             self._retire_download_views(now)
             for tab in list(self.tabs):
-                if tab.opening and not tab.opening.admitted and now >= tab.opening.expires:
-                    self._error(tab, '本地导航没有启动。请手动重试。')
+                if tab.opening and tab.opening.timed_out(now):
+                    note = ('浏览器页面启动超时。' if tab.opening.local_deadline is not None
+                            else '网页请求没有启动。')
+                    self._error(tab, note + '请手动重试。')
                 elif tab.private_wait is not None:
                     self._check_private_wait(tab, tab.private_wait, now)
                 if tab.opening and tab.opening.presentation is not None:

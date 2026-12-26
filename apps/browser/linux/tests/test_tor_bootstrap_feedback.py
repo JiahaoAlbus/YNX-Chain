@@ -374,6 +374,15 @@ class FeedbackContract(unittest.TestCase):
             controller.message = {'state': 'blocked', 'reason': 'control_private-key-data'}
             self.assertNotIn('private', controller._stage())
 
+    def test_seeded_start_is_not_yet_a_circuit(self):
+        controller = route.Controller.__new__(route.Controller)
+        controller._connected = controller._requested_stop = False
+        controller.message = {'state': 'starting', 'phase': 'local_directory'}
+        for mode in ('tor', 'nym', 'chain'):
+            controller.mode = mode
+            self.assertEqual('本机缓存' in controller._stage(), mode == 'tor')
+            self.assertNotIn('已连接', controller._stage())
+
     def test_bounded_hint_and_user_text_never_confer_a_route(self):
         good = {"phase_seconds": 40, "severity": "warn", "problem": "timeout", "recommendation": "warn", "count": 10}
         self.assertEqual(route.tor_bootstrap_hint(good), good)

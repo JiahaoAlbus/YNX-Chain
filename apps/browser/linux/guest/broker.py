@@ -682,8 +682,14 @@ class Broker:
                     allowed_phases = (("initializing", "bridge", "relay", "handshake", "directory",
                                        "consensus", "certificates", "descriptors", "circuit")
                                       if self.transport == "tor" else ("gateway", "directory", "initializing", "checking_gateway"))
+                    public_phase = phase if phase in allowed_phases else ""
+                    # Informational only. A seeded directory does not establish
+                    # control ownership, a circuit, or a usable search provider.
+                    if (self.mode == "tor" and self.transport == "tor" and state == "starting"
+                            and msg.get("directorySeeded") is True):
+                        public_phase = "local_directory"
                     self.mark(state, progress=max(0, min(100, int(msg.get("progress", 0)))),
-                              phase=phase if phase in allowed_phases else "")
+                              phase=public_phase)
                     continue
                 if (state != "ready" or self.state in ("ready", "checking")
                         or msg["host"] != "127.0.0.1" or msg["port"] != PORTS[self.mode]

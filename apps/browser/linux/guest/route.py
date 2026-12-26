@@ -67,7 +67,7 @@ REASON = {
     "bridge_tls_trust": "系统信任列表不符合网桥要求，未建立连接",
     "bridge_bootstrap_timeout": "网桥连接超时。请稍后重试或检查已配置的网桥。",
     "tor_control": "Tor 未能建立控制连接",
-    "control_startup_timeout": "本机 Tor 还没有准备好，请稍后重新连接。",
+    "control_startup_timeout": "本机 Tor 启动超时，尚未开放网页访问。可重新连接。",
     "control_auth_timeout": "本机 Tor 身份验证超时，未发出网页请求。请重新连接。",
     "control_identity_timeout": "未能及时确认本机 Tor 进程，已停止连接。请重试。",
     "control_enable_timeout": "未能确认 Tor 已启用网络，已停止连接。请重试。",
@@ -141,7 +141,7 @@ HOST_DETAIL = {
     "host_notifications_starting": "尚未收到连续的宿主状态通知。请稍候再重新连接",
     "host_reported_unavailable": "宿主报告网络暂不可用。恢复网络后请重新连接",
     "host_generation_changed": "宿主网络状态已变化，原连接已停止。请重新连接",
-    "host_state_changed": "宿主网络状态已变化，原连接已停止。请重新连接",
+    "host_state_changed": "原连接的网络保护已失效，网页访问已暂停。请重新连接",
     "host_sequence_gap": "宿主状态通知不连续，连接已停止。稳定后请重新连接",
     "host_clock_gap": "宿主状态通知的时间间隔异常，连接已停止。请重新连接",
     "host_guest_gap": "虚拟机未及时处理宿主状态通知，连接已停止。请重新连接",
@@ -620,6 +620,8 @@ class Controller:
         if self._requested_stop and state != "blocked":
             return "正在停止连接…"
         if state == "starting":
+            if self.mode == "tor" and self.message.get("phase") == "local_directory":
+                return "正在用本机缓存的节点目录启动 Tor"
             return "正在启动 " + LABEL[self.mode]
         if state == "bootstrapping":
             pct = int(self.message.get("progress", 0))

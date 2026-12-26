@@ -415,6 +415,28 @@ class ControlTests(unittest.TestCase):
             wire = MemoryControl(reply)
             with self.assertRaises(tor.Blocked):
                 tor.Control(wire).wait_for_protocol(time.monotonic() + 20, lambda: None)
+
+    def test_local_seed_wait_only_affects_pre_auth_and_never_retries(self):
+        for seed, delay, absolute, expected in (
+                (True, 19, 520, None), (False, 19, 520, 'control_startup_timeout'),
+                (1, 19, 520, 'control_startup_timeout'), (True, 19, 114, 'control_startup_timeout'),
+                (True, 32, 520, 'control_startup_timeout'), (True, 0, 520, 'owner_closed')):
+            wire = MemoryControl(PROTOCOL_INFO[:12], TimeoutError(), PROTOCOL_INFO[12:])
+            current = [100.]
+            def check():
+                if wire.requests and current[0] == 100:
+                    if not delay:
+                        raise tor.Blocked('owner_closed')
+                    current[0] += delay
+            with self.subTest(seed=seed, delay=delay, absolute=absolute), \
+                 patch.object(tor.time, 'monotonic', side_effect=lambda: current[0]):
+                control = tor.Control(wire)
+                if expected:
+                    with self.assertRaisesRegex(tor.Blocked, expected):
+                        control.wait_for_protocol(absolute, check, seeded=seed)
+                else:
+                    control.wait_for_protocol(absolute, check, seeded=seed)
+                self.assertEqual(wire.requests, [b'PROTOCOLINFO 1\r\n'])
             self.assertEqual(wire.requests, [b"PROTOCOLINFO 1\r\n"])
 
 

@@ -188,7 +188,8 @@ def _record_revocation(reason, written, *, timing=None):
         if select.select([], [2], [], 0)[1]:
             flag = "true" if written else "false"
             extra = ""
-            if (reason == "host_guest_gap" and isinstance(timing, tuple) and len(timing) == 3
+            if (reason in ("host_guest_gap", "host_clock_mismatch")
+                    and isinstance(timing, tuple) and len(timing) == 3
                     and all(type(n) is int and 0 <= n <= 60000 for n in timing)):
                 extra = (f',"host_interval_ms":{timing[0]},"guest_interval_ms":{timing[1]}'
                          f',"batch_frames":{timing[2]}')
@@ -251,7 +252,7 @@ def monitor(fd):
                     token = state.ingest(frame, now)
                     if live and token is None and first_loss is None:
                         first_loss = state.reason
-                        if first_loss == "host_guest_gap":
+                        if first_loss in ("host_guest_gap", "host_clock_mismatch"):
                             # Compare the sending and receiving intervals of
                             # the first loss. Later queued frames share now.
                             # Never export raw clocks, keys or frame contents.

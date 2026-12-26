@@ -63,6 +63,11 @@ COLD_AUTH_SECONDS = 8.0
 # PROTOCOLINFO is a one-shot readiness check, never authority to use Tor.
 # The parent, cancellation, bootstrap, AUTH and live traffic budgets still apply.
 COLD_PROTOCOL_SECONDS = 18.0
+# A validated directory restored for this boot adds synchronous parsing
+# before Tor services its control socket under emulation. Only this one
+# pre-auth exchange can use the extra time, still inside the absolute
+# bootstrap deadline and with DisableNetwork set.
+SEEDED_PROTOCOL_SECONDS = 32.0
 # Tor can start processing network data between two GETINFO observations.
 # This bound is for a pinned listener before the first circuit only. It
 # never extends a live lease, an ownership check or the bootstrap deadline.
@@ -1152,10 +1157,11 @@ class Control:
         remaining()
         return lines[:-2]
 
-    def wait_for_protocol(self, deadline: float, check) -> None:
+    def wait_for_protocol(self, deadline: float, check, *, seeded: bool = False) -> None:
         """Read the pinned local controller once, before sending the cookie."""
         check()
-        until = min(deadline, time.monotonic() + COLD_PROTOCOL_SECONDS)
+        budget = SEEDED_PROTOCOL_SECONDS if seeded is True else COLD_PROTOCOL_SECONDS
+        until = min(deadline, time.monotonic() + budget)
         try:
             lines = self._exchange(b"PROTOCOLINFO 1", until, check)
         except Blocked as exc:
@@ -1509,7 +1515,8 @@ class Session:
                 self.check(until)
             # The same Unix peer must be present on both sides of readiness.
             # There is no second connection or automatic replay on failure.
-            control.wait_for_protocol(until, before_enable)
+            seeded = self.public is not None and self.public.seeded is True
+            control.wait_for_protocol(until, before_enable, seeded=seeded)
             check_peer(sock, self.child.pid)
             control.authorize(self.child.pid, cookie, until, before_enable,
                               self.bridge_options, via_nym=self.via_nym)

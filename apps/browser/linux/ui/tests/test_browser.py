@@ -278,6 +278,11 @@ class ControlTests(unittest.TestCase):
                 world.document.readyState='interactive';world.document.body.offsetHeight=0;await wait(run());
                 assert.equal(frames.length,0);
                 world.document=doc();
+                world.document.body.hasChildNodes = () => false;
+                world.document.scripts = {length:1};
+                assert.equal(run(), 'empty-handoff');
+                assert.equal(frames.length,0);
+                world.document.body.hasChildNodes = () => true;
                 const a=run();assert.equal(frames.length,1);
                 frame();world.document.hidden=true;frame();await wait(a);
                 assert.equal(frames.length,0);
@@ -1048,6 +1053,20 @@ class UsabilityTests(unittest.TestCase):
     def test_ready_label_includes_mode_only_once(self):
         self.assertEqual(ui.connection_status('nym',True,False,False,'Nym · 已连接'),'Nym · 已连接')
         self.assertEqual(ui.connection_status('standard',True,False,False,'普通网络'),'普通 · 已连接')
+        self.assertEqual(ui.connection_status('tor', False, True, False, 'Tor · 正在验证 HTTPS 连接 · 45 秒'),
+                         'Tor · 正在连接 · 可取消 · 正在验证 HTTPS 连接 · 45 秒')
+        self.assertIn('Nym · ', ui.connection_status('tor', False, False, False, 'Nym · 独立连接已停止'))
+
+    def test_preview_alias_is_exact_and_not_a_navigation_rule(self):
+        from unittest.mock import patch
+        with patch.object(sys, 'path', [str(MODULE.parents[1]), *sys.path]):
+            self._check_pinned_alias()
+
+    def _check_pinned_alias(self):
+        host = 'duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion'
+        self.assertEqual(ui.display_site_label(host), 'DuckDuckGo · onion')
+        for different in ('test.' + host, host + '.example.org', 'a' + host[1:], 'example.org'):
+            self.assertEqual(ui.display_site_label(different), different)
 
     def test_long_route_status_remains_complete_and_separate_from_page(self):
         detail = '正在等待本模式的网络连接完成，请稍候；不会切换为普通直连。' * 4
