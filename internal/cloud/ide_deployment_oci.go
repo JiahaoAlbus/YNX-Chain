@@ -435,7 +435,7 @@ func (e *OCIIDEDeploymentExecutor) ObserveOriginal(ctx context.Context, op IDEDe
 	r.SlotRevision = op.SlotRevision
 	r.ManifestVersion, r.ManifestBinding, r.ContentBinding = op.ManifestVersion, op.ManifestBinding, op.ContentBinding
 	if e.cfg.RuntimeOrigin != "" {
-		runtimeURL, err := e.projectURL(op.RuntimeHandle)
+		runtimeURL, err := e.originalProjectURL(op)
 		if err != nil {
 			return IDEDeploymentResult{}, err
 		}
@@ -444,19 +444,12 @@ func (e *OCIIDEDeploymentExecutor) ObserveOriginal(ctx context.Context, op IDEDe
 	}
 	if v.State.Running {
 		if e.cfg.RuntimeOrigin != "" {
-			if !ideRuntimeHandle.MatchString(op.RuntimeHandle) {
-				return IDEDeploymentResult{}, ErrInvalid
-			}
 			op.DeploymentID = v.ID
 			response, err := e.projectProbe(ctx, op)
 			if err != nil {
 				return IDEDeploymentResult{}, err
 			}
 			response.Body.Close()
-			base, _ := url.Parse(e.cfg.RuntimeOrigin)
-			base.Host = "h" + op.RuntimeHandle + "." + base.Host
-			r.RuntimeURL = strings.TrimRight(base.String(), "/") + "/"
-			r.RuntimeKind = "node-http-project"
 		}
 		if err := observation.finish(ctx, true); err != nil {
 			return IDEDeploymentResult{}, err

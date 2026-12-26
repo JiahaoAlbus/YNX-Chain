@@ -1,5 +1,10 @@
 import {readFile} from 'node:fs/promises';
-for (const path of ['web/index.html','web/styles.css','web/mobile.css','web/app.js','web/verified-download.js','web/share-url.js','web/access-original-observation.js']) {
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+for(const name of ['build-local-preview','package-local-preview','local-preview-journey','local-preview-files','local-preview-lifecycle','local-window-journey']){
+  execFileSync(process.execPath,['--check',fileURLToPath(new URL('./'+name+'.mjs',import.meta.url))]);
+}
+for (const path of ['web/index.html','web/styles.css','web/mobile.css','web/file-interface.js','web/file-transfers.js','web/app.js','web/verified-download.js','web/share-url.js','web/access-original-observation.js']) {
   const text=await readFile(new URL(`../${path}`,import.meta.url),'utf8');
   if(!text.trim()) throw new Error(`${path} is empty`);
 }

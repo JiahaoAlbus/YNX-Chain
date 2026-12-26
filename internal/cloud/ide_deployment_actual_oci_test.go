@@ -39,7 +39,7 @@ func TestP04ActualOCIIsolatedLifecycle(t *testing.T) {
 	// host port, privileged mount or egress route enters the container.
 	newCase := func(name string, body []byte, seconds int, httpProject bool) (*OCIIDEDeploymentExecutor, IDEDeploymentPermit) {
 		t.Helper()
-		cfg := IDEExistingOCIConfig{Binary: binary, Socket: socket, StorageRoot: filepath.Join(root, name), ResourceID: "PUBLIC_CI_" + name, TargetEnvironment: "PUBLIC_ISOLATED_CI", ImageDigest: image, ServerOrigin: "https://cloud.invalid", MaxSeconds: seconds}
+		cfg := IDEExistingOCIConfig{Binary: binary, Socket: socket, StorageRoot: filepath.Join(root, name), ResourceID: "PUBLIC_CI_" + name + "_" + productHash([]byte(root))[:12], TargetEnvironment: "PUBLIC_ISOLATED_CI", ImageDigest: image, ServerOrigin: "https://cloud.invalid", MaxSeconds: seconds}
 		if httpProject {
 			cfg.RuntimeOrigin = "https://runtime.example.test"
 			cfg.HTTPPort = 18080
@@ -73,10 +73,10 @@ func TestP04ActualOCIIsolatedLifecycle(t *testing.T) {
 		e, p := newCase("http", body, 60, true)
 		_, applyErr := e.ApplyExisting(ctx, p, bytes.NewReader(body), func() error { return nil })
 		op := opFor(e, p)
-		defer cleanup(e, op)
 		if op.DeploymentID == "" {
 			t.Fatal("no actual created ID", applyErr)
 		}
+		defer cleanup(e, op)
 		var result IDEDeploymentResult
 		for i := 0; i < 30; i++ {
 			result, err = e.ObserveOriginal(ctx, op)
@@ -183,7 +183,7 @@ func TestP04ActualOCIIsolatedLifecycle(t *testing.T) {
 		if _, err = e.ApplyExisting(c, p, strings.NewReader("console.log('must not run')"), func() error { return c.Err() }); !errors.Is(err, context.Canceled) {
 			t.Fatal("cancel did not stop pre-dispatch", err)
 		}
-		cmd := exec.Command(binary, "--host", "unix://"+socket, "ps", "--all", "--quiet", "--filter", "label=ynx.ide.request="+p.RequestID)
+		cmd := exec.Command(binary, "--host", "unix://"+socket, "ps", "--all", "--quiet", "--filter", "label=ynx.ide.request="+p.RequestID, "--filter", "label=ynx.ide.resource="+p.ResourceID)
 		out, err := cmd.Output()
 		if err != nil || len(bytes.TrimSpace(out)) != 0 {
 			t.Fatal("cancelled request created container", err)

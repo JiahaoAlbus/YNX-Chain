@@ -141,6 +141,66 @@ func TestIDEDeploymentRuntimeOriginCannotShareAuthCookieSite(t *testing.T) {
 		t.Fatal("plaintext public runtime origin admitted")
 	}
 }
+
+func TestIDEDeploymentRuntimeDNSLabel(t *testing.T) {
+	for _, origin := range []string{"https://versions.example.test", "https://versions.example.test/", "https://versions.example.test:8443"} {
+		e := &OCIIDEDeploymentExecutor{cfg: IDEExistingOCIConfig{RuntimeOrigin: origin}}
+		handle := productHash([]byte("PUBLIC origin binding"))
+		raw, err := e.projectURL(handle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Path != "/" || u.Scheme != "https" {
+			t.Fatalf("non-canonical project entry %q", raw)
+		}
+		label, suffix, _ := strings.Cut(u.Host, ".")
+		if len(label) > 63 || len(u.Hostname()) > 253 || suffix != strings.TrimSuffix(strings.TrimPrefix(origin, "https://"), "/") {
+			t.Fatalf("unroutable runtime host %q: first DNS label contains %d bytes", u.Host, len(label))
+		}
+		if decoded, ok := runtimeHandleFromLabel(label); !ok || decoded != handle {
+			t.Fatal("handle changed in DNS encoding")
+		}
+		legacy := "https://h" + handle + "." + suffix + "/"
+		op := IDEDeploymentOperation{RuntimeHandle: handle, RuntimeURL: legacy}
+		if observed, err := e.originalProjectURL(op); err != nil || observed != legacy {
+			t.Fatal("legacy running entry was reassigned")
+		}
+		op.RuntimeURL = "https://h" + handle + ".elsewhere.invalid/"
+		if _, err := e.originalProjectURL(op); err == nil {
+			t.Fatal("accepted a changed original runtime origin")
+		}
+	}
+	// Noncanonical trailing padding bits could otherwise create DNS aliases.
+	label, err := runtimeDNSLabel(strings.Repeat("0", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{"", label[:52] + "b", label + "a", label[:52], "k" + label[1:]} {
+		if _, ok := runtimeHandleFromLabel(invalid); ok {
+			t.Fatalf("accepted alternate label %q", invalid)
+		}
+	}
+	for _, host := range []string{strings.Repeat("a", 64) + ".example.test", strings.Repeat(strings.Repeat("a", 50)+".", 4) + "test", "runtime..test", "-runtime.example.test"} {
+		if validateIDEProjectOrigin("https://"+host, "https://cloud.invalid") == nil {
+			t.Fatalf("accepted unroutable origin %s", host)
+		}
+	}
+}
+
+func TestIDEDeploymentRuntimeRejectsAlternateLabelOfExistingEntry(t *testing.T) {
+	_, _, executor, h, oldHost := publicIDERuntimeFixture(t, http.NotFoundHandler())
+	label, suffix, _ := strings.Cut(oldHost, ".")
+	current, err := runtimeDNSLabel(label[1:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "https://"+current+"."+suffix+"/", nil))
+	if w.Code != 404 || executor.roundTrips != 0 {
+		t.Fatalf("legacy instance gained another entry, HTTP %d", w.Code)
+	}
+}
 func TestIDEDeploymentRuntimeUnregisteredOriginCannotEnable(t *testing.T) {
 	s := NewServer(testService(t, nil))
 	authority := &publicIDERuntimeAuthority{denyOrigin: true}

@@ -10,7 +10,7 @@ import {open,readFile,writeFile,mkdtemp,chmod} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-const [binaryArg,rootArg]=process.argv.slice(2);if(!binaryArg||!rootArg)throw Error('usage: dev-cli-journey.mjs ABS_BINARY EXISTING_ISOLATED_ROOT');
+const [binaryArg,rootArg,packagedCLI]=process.argv.slice(2);if(!binaryArg||!rootArg)throw Error('usage: dev-cli-journey.mjs ABS_BINARY EXISTING_ISOLATED_ROOT [PACKAGED_CLI]');
 const binary=resolve(binaryArg),root=await mkdtemp(join(resolve(rootArg),'PUBLIC-cloud-journey-'));await chmod(root,0o700);
 const sourceRoot=fileURLToPath(new URL('../../../',import.meta.url)),cliPath=fileURLToPath(new URL('../client/cloud.mjs',import.meta.url)),smokePath=fileURLToPath(new URL('./canonical-smoke.mjs',import.meta.url));
 const smoke=await readFile(smokePath,'utf8'),start=smoke.indexOf('const canonical='),end=smoke.indexOf('\nconst cloudToken=');if(start<0||end<0)throw Error('Original PUBLIC smoke identity unavailable');
@@ -19,14 +19,18 @@ const launch=async()=>{child=spawn(binary,['-addr',`127.0.0.1:${port}`,'-data',j
 const stop=async()=>{if(!child||child.exitCode!==null)return;const exited=once(child,'exit');child.kill('SIGTERM');let timeout;try{await Promise.race([exited,new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error(`PUBLIC service did not drain PID ${child.pid}`)),10000)})]);child=null}finally{clearTimeout(timeout)}};
 let token,proxy;
 const call=async(path)=>{const response=await fetch(base+path,{headers:{Authorization:`Bearer ${token}`},cache:'no-store',redirect:'error'});if(!response.ok)throw Error(`PUBLIC read HTTP ${response.status}`);return response.json()};
-const runAt=async(endpoint,...args)=>{const {stdout,stderr}=await runFile(process.execPath,[cliPath,...args],{env:{PATH:'/usr/bin:/bin',TMPDIR:root,YNX_CLOUD_API:endpoint,YNX_CLOUD_TOKEN:token,YNX_CLOUD_LOCAL_HTTP:'1'},timeout:30000,maxBuffer:1024*1024});if(stderr.includes(token)||stdout.includes(token))throw Error('PUBLIC session token appeared in CLI output');return JSON.parse(stdout)};
+const runAt=async(endpoint,...args)=>{const {stdout,stderr}=await runFile(packagedCLI?resolve(packagedCLI):process.execPath,packagedCLI?args:[cliPath,...args],{env:{PATH:'/usr/bin:/bin',TMPDIR:root,YNX_CLOUD_API:endpoint,YNX_CLOUD_TOKEN:token,YNX_CLOUD_LOCAL_HTTP:'1'},timeout:30000,maxBuffer:1024*1024});if(stderr.includes(token)||stdout.includes(token))throw Error('PUBLIC session token appeared in CLI output');return JSON.parse(stdout)};
 const run=(...args)=>runAt(base,...args);
 try{
- await launch();const authenticate=Function('crypto','api',smoke.slice(start,end)+'\nreturn authenticate;')(crypto,base);token=await authenticate('cloud',undefined,['audit.read','files.read','files.write']);
+ await launch();
+ const webBase=new URL('/cloud/api/v1',base).href;
+ const authenticate=Function('crypto','api',smoke.slice(start,end)+'\nreturn authenticate;')(crypto,webBase);token=await authenticate('cloud',undefined,['audit.read','files.read','files.write']);
  const session=await run('session-status');assert.equal(session.outcome,'ACTIVE');assert.equal(session.session.product,'cloud');assert.ok(session.session.scopes.includes('files.write'));
  const folder=await run('folder-original','PUBLIC project',join(root,'folder-receipt.json'));assert.equal(folder.outcome,'COMMITTED');
  const bytes=Buffer.from('PUBLIC isolated CLI service journey\n'),source=join(root,'source.txt'),receipt=join(root,'upload-receipt.json'),output=join(root,'download.txt'),downloadReceipt=join(root,'download-receipt.json');await writeFile(source,bytes,{mode:0o600});
  const uploaded=await run('upload',source,receipt,folder.objectId),id=uploaded.objectID;assert.ok(id);const saved=JSON.parse(await readFile(receipt,'utf8'));assert.equal(saved.state,'COMMITTED');assert.ok(!JSON.stringify(saved).includes(token));
+ const webDownload=await fetch(webBase+'/objects/'+encodeURIComponent(id)+'/content',{headers:{Authorization:`Bearer ${token}`},redirect:'error',cache:'no-store'});
+ assert.equal(webDownload.status,200);assert.deepEqual(Buffer.from(await webDownload.arrayBuffer()),bytes);
  const list=await run('list',folder.objectId);assert.ok(list.items.some(item=>item.id===id));assert.equal((await run('get',id)).id,id);const op=await run('operation',saved.requestID);assert.equal(op.outcome,'COMMITTED');assert.equal(op.objectId,id);
  const download=await run('download-original',id,output,downloadReceipt);assert.equal(download.outcome,'VERIFIED');assert.deepEqual(await readFile(output),bytes);assert.equal((await run('versions',id)).length,1);
  const audit=await call('/audit');assert.ok(audit.some(event=>event.action==='object.create'&&event.objectId===id));const before=await readFile(join(root,'server.log'),'utf8');const count=s=>s.split('\n').filter(line=>line.includes('"method":"POST"')&&line.includes('"route":"/api/v1/objects"')).length;

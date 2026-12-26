@@ -3,6 +3,8 @@ package cloud
 import (
 	"bytes"
 	"context"
+	"encoding/base32"
+	"encoding/hex"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +14,37 @@ import (
 )
 
 var ideRuntimeHandle = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var runtimeDNS = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
+var runtimeDomainLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+
+// Keep the 32 original bytes in the journal. Only the DNS representation
+// changes: prefix plus hex would require 65 bytes in a single DNS label.
+func runtimeDNSLabel(handle string) (string, error) {
+	if !ideRuntimeHandle.MatchString(handle) {
+		return "", ErrInvalid
+	}
+	raw, err := hex.DecodeString(handle)
+	if err != nil {
+		return "", ErrInvalid
+	}
+	return "h" + runtimeDNS.EncodeToString(raw), nil
+}
+
+func runtimeHandleFromLabel(label string) (string, bool) {
+	// Legacy local clients can still present their journaled URL. The
+	// handler checks it against the exact selected URL before forwarding.
+	if len(label) == 65 && label[0] == 'h' && ideRuntimeHandle.MatchString(label[1:]) {
+		return label[1:], true
+	}
+	if len(label) != 53 || label[0] != 'h' {
+		return "", false
+	}
+	raw, err := runtimeDNS.DecodeString(label[1:])
+	if err != nil || len(raw) != 32 || runtimeDNS.EncodeToString(raw) != label[1:] {
+		return "", false
+	}
+	return hex.EncodeToString(raw), true
+}
 
 // Runtime access must be authorized by genuine registered project/publication
 // policy. Possession of a hostname/handle, DATA hash, or journal is not a grant.
@@ -41,8 +74,13 @@ func validateIDEProjectOrigin(origin, cloud string) error {
 		}
 		return strings.Join(parts[len(parts)-2:], ".")
 	}
-	if tail(u.Hostname()) == "" || tail(u.Hostname()) == tail(v.Hostname()) {
+	if tail(u.Hostname()) == "" || tail(u.Hostname()) == tail(v.Hostname()) || len(u.Hostname())+1+53 > 253 {
 		return ErrInvalid
+	}
+	for _, label := range strings.Split(u.Hostname(), ".") {
+		if !runtimeDomainLabel.MatchString(label) {
+			return ErrInvalid
+		}
 	}
 	return nil
 }
@@ -78,7 +116,8 @@ func (s *Server) WrapIDEProjectRuntime(next http.Handler) http.Handler {
 			return
 		}
 		label := strings.TrimSuffix(host, suffix)
-		if len(label) != 65 || label[0] != 'h' || !ideRuntimeHandle.MatchString(label[1:]) {
+		handle, valid := runtimeHandleFromLabel(label)
+		if !valid {
 			http.NotFound(w, r)
 			return
 		}
@@ -92,7 +131,7 @@ func (s *Server) WrapIDEProjectRuntime(next http.Handler) http.Handler {
 			productReadFailure(w, 503, "IDE_RUNTIME_CURRENT_UNAVAILABLE")
 			return
 		}
-		op, err := d.journal.lookupRuntime(label[1:])
+		op, err := d.journal.lookupRuntime(handle)
 		if err != nil {
 			http.NotFound(w, r)
 			return
@@ -115,6 +154,14 @@ func (s *Server) WrapIDEProjectRuntime(next http.Handler) http.Handler {
 		}
 		if op.State != "running" || op.RuntimeKind != "node-http-project" {
 			productReadFailure(w, 410, "IDE_PROJECT_NOT_RUNNING")
+			return
+		}
+		// A second label encoding must not create another origin for the
+		// same running operation. Preserve its exact registered base port.
+		entry, err := url.Parse(op.RuntimeURL)
+		if err != nil || entry.Scheme != "https" || !strings.EqualFold(entry.Host, label+"."+base.Host) ||
+			entry.User != nil || entry.Path != "/" || entry.RawQuery != "" || entry.Fragment != "" {
+			http.NotFound(w, r)
 			return
 		}
 		current := d.originalProjectRuntimeFence(r, op, origin, executor, authority)

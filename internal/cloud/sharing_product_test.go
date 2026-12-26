@@ -161,3 +161,60 @@ func TestP04OriginalAccessSessionProduct(t *testing.T) {
 		}
 	}
 }
+
+// A Docs session cannot use Cloud-only original operation routes even if its
+// scope DATA contains a Cloud scope; the original service snapshot stays put.
+func TestP04OriginalSharingDocsSessionCannotEnterCloud(t *testing.T) {
+	s := p04Service(t)
+	defer s.Close()
+	obj, err := s.Create(context.Background(), p04Owner, CreateObjectRequest{Product: "cloud", Kind: KindFile, Name: "PUBLIC.txt", Content: []byte("PUBLIC")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := s.Grant(p04Owner, obj.ID, p04Other, "viewer", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(s.cfg.StatePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, operation := range []string{"access", "access-once", "link-create", "link-cancel", "grant-revoke-put", "grant-revoke-get"} {
+		t.Run(operation, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"allow":true}`))
+			r.SetPathValue("id", obj.ID)
+			r.SetPathValue("target", p04Other)
+			r.SetPathValue("grant", g.ID)
+			r.SetPathValue("request", "PUBLIC_original_request_123")
+			r.Header.Set("X-Expected-Revision", "1")
+			r.Header.Set("Idempotency-Key", "PUBLIC_original_request_123")
+			session := Session{Account: p04Owner, Product: "docs", Scopes: []string{"sharing.manage", "permissions.manage"}}
+			w := httptest.NewRecorder()
+			server := NewServer(s)
+			switch operation {
+			case "access", "access-once":
+				if operation == "access" {
+					r.Header.Del("Idempotency-Key")
+				}
+				server.setShareAccess(w, r, session)
+			case "link-create":
+				server.createOriginalLink(w, r, session)
+			case "link-cancel":
+				server.cancelOriginalLink(w, r, session)
+			case "grant-revoke-put":
+				r.Method = http.MethodPut
+				server.originalGrantRevoke(w, r, session)
+			case "grant-revoke-get":
+				r.Method = http.MethodGet
+				server.originalGrantRevoke(w, r, session)
+			}
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("%s: got %d", operation, w.Code)
+			}
+			after, e := os.ReadFile(s.cfg.StatePath)
+			if e != nil || string(before) != string(after) {
+				t.Fatalf("snapshot changed: %v", e)
+			}
+		})
+	}
+}

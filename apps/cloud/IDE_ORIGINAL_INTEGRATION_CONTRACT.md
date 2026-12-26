@@ -52,6 +52,19 @@ and origin. No image pull or runtime activation follows from configuration.
 `OCI_RESOURCE_PREFLIGHT.md` describes the independent, read-only preflight;
 its success does not establish approval, deployment or application readiness.
 
+The HTTP target is a self-contained Node ESM file mounted read-only at
+`/app/artifact.mjs`. Listen on `127.0.0.1` at the numeric `PORT` provided
+by the executor. The readiness probe requires a 2xx or 3xx response to
+`HEAD /` before the running state can be recorded. Application routes
+such as `GET /inventory` are separate from this probe. No package install,
+external network, host socket or credentials enter the application.
+
+Use the observed `runtimeUrl` verbatim. For new HTTP instances its first
+DNS label is `h` followed by the lowercase, unpadded Base32 encoding of
+the complete 32-byte runtime handle. The journal retains the original
+hexadecimal handle. Existing running records retain their exact entry,
+without an additional hostname alias. This URL grants no access.
+
 ## IDE caller interface
 
 The existing Cloud `CloudDeploymentV2Client` in

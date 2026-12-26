@@ -21,6 +21,49 @@ type p04BoundCountStore struct {
 	reads atomic.Int32
 }
 
+func TestP04MultipartBoundLargeOriginalColdReadback(t *testing.T) {
+	s := p04Service(t)
+	dir := filepath.Dir(s.cfg.StatePath)
+	body := bytes.Repeat([]byte("P"), MaxUploadBytes+1)
+	const initID = "PUBLIC_LARGE_INIT_00001"
+	u, err := s.initiateMultipartOriginal(p04Owner, initID, CreateObjectRequest{Kind: KindFile, Name: "PUBLIC.bin"}, int64(len(body)), hashBytes(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := []multipartBoundPart{{Number: 1, RequestID: "PUBLIC_LARGE_PART_00001"}, {Number: 2, RequestID: "PUBLIC_LARGE_PART_00002"}}
+	for i, b := range [][]byte{body[:MaxUploadBytes], body[MaxUploadBytes:]} {
+		if _, err = s.putMultipartPartOriginal(context.Background(), p04Owner, u.ID, parts[i].RequestID, i+1, b, hashBytes(b)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	obj, err := s.completeMultipartWithBindings(context.Background(), p04Owner, u.ID, "PUBLIC_LARGE_COMPLETE_00001", []int{1, 2}, parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = New(Config{StatePath: filepath.Join(dir, "state.json"), ObjectDir: filepath.Join(dir, "objects")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	view, err := s.GetMultipartCompletion(p04Owner, u.ID)
+	if err != nil || view.Outcome != "COMMITTED" || view.ObjectID != obj.ID {
+		t.Fatal("cold completion", view, err)
+	}
+	_, got, err := s.Content(p04Owner, obj.ID, 0)
+	if err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("cold content differs: %v bytes=%d", err, len(got))
+	}
+	for _, part := range parts {
+		v, e := s.observeMultipartPartOriginal(p04Owner, "cloud", part.RequestID)
+		if e != nil || v.Outcome != "COMMITTED" {
+			t.Fatal("cold part", v, e)
+		}
+	}
+}
+
 func (s *p04BoundCountStore) Get(ctx context.Context, ref, hash string) ([]byte, error) {
 	s.reads.Add(1)
 	return s.ObjectStore.Get(ctx, ref, hash)

@@ -76,7 +76,7 @@ func TestP04ActualOCIRollbackReconcileNormalServiceAndCLI(t *testing.T) {
 	}
 	root := t.TempDir()
 	cloudCfg := OriginalPrivateHostConfig{Cloud: Config{StatePath: filepath.Join(root, "state.json"), ObjectDir: filepath.Join(root, "objects")}, Limits: ServerLimits{MaxConcurrent: 32, RequestsPerMinute: 10000}}
-	ociCfg := IDEExistingOCIConfig{Binary: binary, Socket: socket, StorageRoot: filepath.Join(root, "runtime"), ResourceID: "PUBLIC_CI_recovery", TargetEnvironment: "PUBLIC_ISOLATED_CI", ImageDigest: image, ServerOrigin: "https://cloud.invalid", RuntimeOrigin: "https://versions.example.test", HTTPPort: 18081, MaxSeconds: 120}
+	ociCfg := IDEExistingOCIConfig{Binary: binary, Socket: socket, StorageRoot: filepath.Join(root, "runtime"), ResourceID: "PUBLIC_CI_recovery_" + productHash([]byte(root))[:12], TargetEnvironment: "PUBLIC_ISOLATED_CI", ImageDigest: image, ServerOrigin: "https://cloud.invalid", RuntimeOrigin: "https://versions.example.test", HTTPPort: 18081, MaxSeconds: 120}
 	auth := &p04ActualRecoveryAuth{resource: ociCfg.ResourceID, origin: ociCfg.RuntimeOrigin}
 	var host *OriginalPrivateHost
 	var executor *OCIIDEDeploymentExecutor
@@ -266,7 +266,7 @@ func TestP04ActualOCIRollbackReconcileNormalServiceAndCLI(t *testing.T) {
 	if again.DeploymentID != rollback.DeploymentID || again.SlotRevision != "3" || posts.Load() != 3 {
 		t.Fatal("cold receipt replayed/reallocated", again, posts.Load())
 	}
-	ids, err := executor.run(ctx, "ps", "--all", "--quiet", "--filter", "label=ynx.ide.resource=PUBLIC_CI_recovery")
+	ids, err := executor.run(ctx, "ps", "--all", "--quiet", "--filter", "label=ynx.ide.resource="+ociCfg.ResourceID)
 	if err != nil || len(strings.Fields(string(ids))) != 3 {
 		t.Fatal("unexpected instance allocation", string(ids), err)
 	}

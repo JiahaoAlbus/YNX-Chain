@@ -1,0 +1,23 @@
+.local-notice {
+  padding: 7px var(--gap);
+  color: var(--alert);
+  background: var(--alert-fill);
+  font-size: 13px;
+  line-height: 1.5;
+  border-bottom: 1px solid var(--line);
+}
+.topbar:has(.search[hidden]) { display: flex; justify-content: space-between; }
+.local-gate {
+  margin: auto;
+  max-width: 382px;
+  padding: 24px;
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 14px;
+}
+.local-gate .icon { color: var(--accent); width: 50px; height: 50px; }
+.local-gate p { color: var(--secondary); line-height: 1.65; }
+.local-gate .danger { color: var(--danger); }
+.local-gate .danger:empty { display: none; }
+.local-gate .wallet { min-height: 42px; padding: 10px 24px; margin-top: 6px; }

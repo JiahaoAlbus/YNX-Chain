@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -89,6 +90,7 @@ func main() {
 	cloudUI := flag.String("cloud-ui", "apps/cloud/web", "Cloud static files")
 	docsUI := flag.String("docs-ui", "apps/docs/web", "Docs static files")
 	devWallet := flag.Bool("dev-wallet", false, "enable explicit local-only Wallet test verifier")
+	previewPipe := flag.Bool("local-preview-pipe", false, "bind this isolated development workspace to its local launcher pipe")
 	backupDir := flag.String("backup", "", "create a verified recovery backup in this new directory and exit")
 	restoreDir := flag.String("restore", "", "restore this verified recovery backup into the new data directory and exit")
 	restoreStateFile := flag.String("restore-state-file", "", "exact original state filename for restore only; omit for the original state.json behavior")
@@ -101,6 +103,21 @@ func main() {
 	lifecycleWorkerBatch := flag.Int("lifecycle-worker-batch", 8, "maximum pending storage lifecycle transitions claimed per worker cycle")
 	exitMode := flag.Bool("user-exit-mode", false, "disable new writes while preserving authentication, read, export, revoke, cancel, trash and delete paths")
 	flag.Parse()
+	var preview *localPreviewBinding
+	if *previewPipe {
+		if !*devWallet || *addr != "127.0.0.1:0" || *requireIDEDeployment || originalIDEDeploymentStartup != nil ||
+			*ideAuthConfig != "" || *ideConfig != "" || *ideV2Node != "" || *ideV2Bridge != "" ||
+			*fileV2Node != "" || *fileV2Bridge != "" || *fileV2Authority != "" || *fileV2Endpoint != "" ||
+			*ideCommissionConfig != "" || *ideCommissionAction != "" || *backupDir != "" || *restoreDir != "" ||
+			*rollbackV1 != "" || *observePending || *inspectBackup != "" {
+			log.Fatal("launcher pipe requires the dedicated loopback development service")
+		}
+		var bindingErr error
+		preview, bindingErr = readLocalPreviewBinding(os.Stdin)
+		if bindingErr != nil {
+			log.Fatal("invalid or missing local preview launcher pipe")
+		}
+	}
 	restoreStateSpecified := false
 	stateFileSpecified := false
 	inspectBackupSpecified := false
@@ -282,6 +299,9 @@ func main() {
 	}
 	workerCtx, stopWorker := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopWorker()
+	if preview != nil {
+		go preview.watch(stopWorker)
+	}
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)
@@ -354,16 +374,7 @@ func main() {
 	} else if ideRuntime.finiteGETError != nil {
 		log.Print(errIDEFiniteGETUnavailable)
 	}
-	api := apiServer.Handler()
-	mux := http.NewServeMux()
-	mux.Handle("/api/", api)
-	mux.Handle("/health", api)
-	mux.Handle("/health/", api)
-	mux.Handle("/cloud/", http.StripPrefix("/cloud/", http.FileServer(http.Dir(*cloudUI))))
-	mux.Handle("/docs/", http.StripPrefix("/docs/", http.FileServer(http.Dir(*docsUI))))
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/cloud/", http.StatusTemporaryRedirect)
-	})
+	mux := cloudHTTPMux(apiServer.Handler(), *cloudUI, *docsUI)
 	server := &http.Server{Addr: *addr, Handler: apiServer.WrapIDEProjectRuntime(cloud.SecureHandlerWithDirectUploadOrigin(mux, os.Getenv("YNX_DIRECT_UPLOAD_ORIGIN"))), ReadHeaderTimeout: 5e9, ReadTimeout: 15e9, WriteTimeout: 30e9, IdleTimeout: 60e9}
 	if ideRuntime != nil {
 		ideRuntime.requests = newIDERequestDrain()
@@ -371,6 +382,13 @@ func main() {
 	}
 	serverErrors := make(chan error, 1)
 	go func() {
+		if *devWallet && *addr == "127.0.0.1:0" && ideRuntime == nil && fileV2 == nil {
+			if preview != nil {
+				server.Handler = preview.guard(server.Handler)
+			}
+			serverErrors <- serveLocalPreview(server)
+			return
+		}
 		serverErrors <- serveOriginalIDEHTTP(server, ideRuntime)
 	}()
 	log.Printf("ynx-cloudd listening on %s; durability is bounded local persistence, not production storage", *addr)
@@ -406,4 +424,62 @@ func main() {
 			<-ideRuntime.requests.done
 		}
 	}
+}
+
+// The preview launcher reads one bound address from its private child pipe.
+// Binding port zero here avoids testing a free port and handing it to another
+// process. Never redirect an authorized listener into this local test mode.
+func serveLocalPreview(server *http.Server) error {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	address := listener.Addr().String()
+	server.Handler = localPreviewOrigin(address, server.Handler)
+	if _, err := fmt.Fprintln(os.Stdout, address); err != nil {
+		return err
+	}
+	return server.Serve(listener)
+}
+
+func localPreviewOrigin(address string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origins := r.Header.Values("Origin")
+		site := r.Header.Get("Sec-Fetch-Site")
+		if r.Host != address || len(origins) > 1 || (len(origins) == 1 && origins[0] != "http://"+address) ||
+			(site != "" && site != "none" && site != "same-origin") {
+			http.Error(w, "Local preview only", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func cloudHTTPMux(api http.Handler, cloudUI, docsUI string) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.Handle("/api/", api)
+	mux.Handle("/health", api)
+	mux.Handle("/health/", api)
+	// The standalone Web client uses the same /cloud/api/v1 mount as
+	// the reverse proxy. Route in process so POST bodies, authorization
+	// and the original request lifetime survive without a redirect.
+	webAPI := http.StripPrefix("/cloud", api)
+	mux.HandleFunc("/cloud/api/v1/", func(w http.ResponseWriter, r *http.Request) {
+		// IDE proofs and the protected listener use only their canonical
+		// target. They must never acquire a second spelling via this mount.
+		route, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/cloud/api/v1/"), "/")
+		if route == "ide" {
+			http.NotFound(w, r)
+			return
+		}
+		webAPI.ServeHTTP(w, r)
+	})
+	mux.Handle("/cloud/", http.StripPrefix("/cloud/", http.FileServer(http.Dir(cloudUI))))
+	mux.Handle("/docs/", http.StripPrefix("/docs/", http.FileServer(http.Dir(docsUI))))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/cloud/", http.StatusTemporaryRedirect)
+	})
+	return mux
 }
