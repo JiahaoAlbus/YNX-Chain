@@ -1,4 +1,4 @@
-import {assertOriginalDeploymentLogs,readOriginalDeploymentRuntime,inspectOriginalDeployment} from './deployment-observation.mjs';
+import {assertOriginalDeploymentLogs,assertSameDeploymentObservation,readOriginalDeploymentRuntime,inspectOriginalDeployment} from './deployment-observation.mjs';
 import {assertOriginalUsageRecordDATA} from './deployment-usage-data.mjs';
 import {YNXCloudClient, YNXCloudError, YNXCloudDeploymentUnknownError, originalDeploymentReadSignal} from '../sdk/index.js';
 import {createHash} from 'node:crypto';
@@ -284,6 +284,26 @@ export class CloudDeploymentV2Client {
     return assertOriginalDeploymentLogs(op,await this.#original.getIDEDeploymentLogs(captured.requestId,{signal,originalRequestContext}));
   }
   async runtime(selection,{signal,originalRequestContext}={}){signal=readSignal(signal,originalRequestContext);return readOriginalDeploymentRuntime(this.#original,readSelection(selection),(op,s)=>this.#check(op,s),{signal,originalRequestContext});}
+  // IDE status pane. Bind both runtime observations to the intervening
+  // status and log records without requiring usage or billing privileges.
+  async inspectRuntime(selection,{signal,originalRequestContext}={}){
+    signal=readSignal(signal,originalRequestContext);
+    const captured=readSelection(selection),options={signal,originalRequestContext};
+    const first=await this.runtime(captured,options);
+    readSignal(signal,originalRequestContext);
+    const status=await this.lookupOriginal(captured,options);
+    readSignal(signal,originalRequestContext);
+    assertSameDeploymentObservation(first,status);
+    const logs=await this.#original.getIDEDeploymentLogs(captured.requestId,options);
+    readSignal(signal,originalRequestContext);
+    assertOriginalDeploymentLogs(status,logs);
+    const operation=await this.runtime(captured,options);
+    readSignal(signal,originalRequestContext);
+    assertSameDeploymentObservation(first,operation);
+    assertOriginalDeploymentLogs(operation,logs);
+    return {requestId:captured.requestId,operation,logs,observation:'original-resource',
+      publicReadiness:'NOT_ASSERTED',SourceAdmission:false};
+  }
   async inspect(selection,{signal,originalRequestContext}={}){signal=readSignal(signal,originalRequestContext);return inspectOriginalDeployment(this,readSelection(selection),{signal,originalRequestContext});}
   async usage(selection,{signal,originalRequestContext,observe=true}={}){
     signal=readSignal(signal,originalRequestContext);

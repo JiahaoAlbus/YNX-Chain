@@ -46,6 +46,63 @@ and additionally requires the original V4 receiver and V2 authority; consult
 `IDE_DEPLOYMENT_GET_WIRE.md` for the matching LINK/Auth listener and physical
 child lifetime. Merely providing file paths or a schema is not sufficient.
 
+Protected startup first checks that the build contains all six transport
+features on a supported CGO platform. The image entrypoint retains the
+existing missing-argument check. A partial build with every argument present
+now stops before reading the private files. A complete build can still fail
+at initial Source/configuration, LINK TLS acquisition, V4 receiver acquisition
+or V2 authority attachment. Never include the underlying lease or configuration
+error in operator output.
+
+The V13 dependencies select three independent original releases. The Auth
+server TLS lease uses `reviewedServerReleases`. Developer authority uses
+`originalFiniteGETReceiverReleases` with the same listener. The binary HTTP
+service uses `binaryRootReleasesV5` when receiving the actual V5 request.
+The build check neither opens a second capture store nor proves any release
+is enrolled. Sending a deployment to probe enrollment is unsafe.
+
+### Reproduce the V13 transport candidate
+
+Run the following from the Cloud checkout. The inputs are the reviewed V13
+source directory, the LINK handoff containing `COMPOSITE.json` (SHA-256
+`9e6d82f366196f2b64d5320758c66f7a41ba1a0d9413101c4c953dea5602e927`),
+and an unused directory outside the inputs. Use the same reviewed OpenSSL
+3.6 library configuration as the LINK handoff for a host build.
+
+```sh
+node apps/cloud/scripts/compose-v13-link-runtime.mjs "$V13_SOURCE" "$LINK_DELIVERY" "$NEW_SOURCE"
+(
+  cd "$NEW_SOURCE" || exit 1
+  GOWORK=off GOPROXY=off CGO_ENABLED=1 GOTOOLCHAIN=go1.26.10 go build \
+    -mod=readonly -trimpath -p 2 \
+    -tags=cloud_auth_v2,cloud_http_v5,cloud_auth_finite_get,cloud_link_finite_get,securelink_openssl,securelink_reviewed_server_tls \
+    -o ./ynx-cloudd ./apps/cloud/cmd/ynx-cloudd
+)
+```
+
+The pinned source set includes the three runtime changes, the V2 DATA
+bridge and the matching open-protocol JavaScript. It excludes the separate
+LINK public test issuer. The receipt lists hashes for every copied file.
+This reconstruction is specific to the **unenrolled** V13 candidate.
+Any newer original enrollment changes the input hashes. Preserve that release
+and request its matching reviewed composition instead of applying this
+candidate over it. The runtime and issuer still own their private material.
+
+## IDE runtime and log view
+
+Use `CloudDeploymentV2Client.inspectRuntime(selection, {signal, originalRequestContext})`
+with the retained original selection. The caller must check its project
+authorization and unchanged operation on both sides of the read. The client
+reads runtime, status, logs and runtime again. A changed identity, slot,
+state or runtime URL rejects the observation as unknown. Cancellation
+stops further reads. Each GET retains its own transport proof under the
+original logical context. There are no usage samples, billing actions,
+deployment writes or application URL requests.
+
+Show `operation.runtimeUrl` and `logs` from the same accepted observation.
+The result leaves `publicReadiness` at `NOT_ASSERTED` and `SourceAdmission`
+false. Only the real issuer and independent verifier can establish admission.
+
 The runtime owner supplies an already authorized OCI binary, local Unix socket,
 private state directory, exact already-present `sha256:` image, target resource
 and origin. No image pull or runtime activation follows from configuration.

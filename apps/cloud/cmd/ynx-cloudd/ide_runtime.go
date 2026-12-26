@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"sync"
 
@@ -11,6 +12,7 @@ import (
 )
 
 var errIDEStartup = errors.New("original IDE deployment runtime startup unconfirmed")
+var errIDEListenerStartup = fmt.Errorf("%w: original LINK TLS listener unavailable", errIDEStartup)
 var errIDEClose = errors.New("original IDE deployment catalog close unconfirmed")
 
 // Dedicated original Auth/config input, not the legacy file-session producer.
@@ -202,7 +204,7 @@ func attachOriginalIDEDeploymentRuntime(ctx context.Context, server *cloud.Serve
 	owner.v2AuthorityError = v2AuthorityError
 	if err := retainOriginalIDEListener(ctx, owner, inputs); err != nil {
 		_ = owner.Close()
-		return owner, errIDEStartup
+		return owner, errIDEListenerStartup
 	}
 	// Adopt the actual receiver partial before inspecting its constructor
 	// result. An unavailable V4 receiver does not grant old V2 fallback.

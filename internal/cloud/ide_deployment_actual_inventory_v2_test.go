@@ -145,13 +145,11 @@ func TestP04ActualOCIInventoryV2(t *testing.T) {
 	if err != nil {
 		t.Fatal("journal begin", err)
 	}
-	prior.State = "running"
-	prior.DeploymentID = op.DeploymentID
-	prior.RuntimeURL = state.RuntimeURL
-	prior.UpdatedAt = time.Now()
-	prior.SlotRevision = "1"
-	if err = server.ideDeployments.journal.recordTerminal("PUBLIC_OWNER", prior, func() error { return nil }); err != nil {
-		t.Fatal("journal original", err)
+	// Use the same observed-result transition as the HTTP read path. A
+	// hand-built running row can lose RuntimeKind and fail the next live read.
+	prior, err = server.ideDeployments.acceptObservedResult("PUBLIC_OWNER", prior, state, func() error { return nil })
+	if err != nil || prior.RuntimeKind != "node-http-project" || prior.SlotRevision != "1" || prior.DeploymentID != op.DeploymentID {
+		t.Fatal("original runtime transition", err)
 	}
 	if _, err = e.Logs(ctx, prior, 64<<10); err != nil {
 		t.Fatal("journal original logs", err)
@@ -168,8 +166,8 @@ func TestP04ActualOCIInventoryV2(t *testing.T) {
 	}
 	listener := httptest.NewServer(server.Handler())
 	defer listener.Close()
-	readScript := `import fs from 'node:fs';import {YNXCloudClient} from '../sdk/index.js';import {CloudDeploymentV2Client} from './deployment-v2-client.mjs';import {bindDeploymentV2Bytes} from '@ynx-chain/open-protocol/deployment-v2';const f=JSON.parse(fs.readFileSync(process.argv[2])),b=fs.readFileSync(process.argv[1]);f.manifest.artifact.content=bindDeploymentV2Bytes(b);f.manifest.artifact.size=String(b.length);const sdk=new YNXCloudClient({endpoint:process.argv[3]+'/api/v1',product:'cloud',getDeploymentRequestHeaders:async()=>({'X-P04-CI-Identity':'PUBLIC_OWNER','X-P04-Public-Read':'PUBLIC_V2_ORIGINAL_READER'})});const c=new CloudDeploymentV2Client(sdk),s=c.prepare(f.manifest,b,{requestId:'req_public_inventory_v2_001',expectedSlotRevision:'0'}).selection;const op=await c.lookupOriginal(s),logs=await c.logs(s);if(op.deploymentId!==logs.deploymentId||op.deploymentId!==process.argv[4])throw Error('instance differs');process.stdout.write('PUBLIC_CLI_OK');`
-	readCmd := exec.Command(node, "--input-type=module", "-e", readScript, inventory, fixture, listener.URL, op.DeploymentID)
+	readScript := `import fs from 'node:fs';import {YNXCloudClient} from '../sdk/index.js';import {CloudDeploymentV2Client} from './deployment-v2-client.mjs';import {bindDeploymentV2Bytes} from '@ynx-chain/open-protocol/deployment-v2';const f=JSON.parse(fs.readFileSync(process.argv[2])),b=fs.readFileSync(process.argv[1]);f.manifest.artifact.content=bindDeploymentV2Bytes(b);f.manifest.artifact.size=String(b.length);const sdk=new YNXCloudClient({endpoint:process.argv[3]+'/api/v1',product:'cloud',getDeploymentRequestHeaders:async()=>({'X-P04-CI-Identity':'PUBLIC_OWNER','X-P04-Public-Read':'PUBLIC_V2_ORIGINAL_READER'})});const c=new CloudDeploymentV2Client(sdk),s=c.prepare(f.manifest,b,{requestId:'req_public_inventory_v2_001',expectedSlotRevision:'0'}).selection;const {operation:op,logs,publicReadiness}=await c.inspectRuntime(s);if(logs.runtimeLogSource!=="original-resource"||!logs.runtimeLogs.includes("inventory-v2 ready")||!logs.runtimeLogs.includes("inventory-v2 inventory read")||op.state!=="running"||op.runtimeUrl!==process.argv[5]||publicReadiness!=="NOT_ASSERTED"||op.deploymentId!==logs.deploymentId||op.deploymentId!==process.argv[4])throw Error('instance differs');process.stdout.write('PUBLIC_CLI_OK');`
+	readCmd := exec.Command(node, "--input-type=module", "-e", readScript, inventory, fixture, listener.URL, op.DeploymentID, state.RuntimeURL)
 	readCmd.Dir = filepath.Join(client, "apps/cloud/client")
 	cliOut, err := readCmd.CombinedOutput()
 	if err != nil || string(cliOut) != "PUBLIC_CLI_OK" {

@@ -149,6 +149,12 @@ func main() {
 		*backupDir != "" || *restoreDir != "" || *rollbackV1 != "" || *observePending || inspectBackupSpecified) {
 		log.Fatal("protected Cloud deployment requires the original Auth, runtime and V2 DATA configuration")
 	}
+	// A partial build can construct the V2 authority while its binary body
+	// implementation unconditionally refuses every original V5 request.
+	// Reject it before opening private configuration, storage or a listener.
+	if *requireIDEDeployment && !ideProtectedTransportsCompiled {
+		log.Fatal("protected Cloud deployment requires the complete V2 Auth, V4 receiver, V5 binary HTTP and reviewed LINK TLS build")
+	}
 	if *ideCommissionConfig != "" || *ideCommissionAction != "" {
 		if *fileV2Node != "" || *fileV2Bridge != "" || *fileV2Authority != "" || *fileV2Endpoint != "" || *ideConfig != "" || *ideAuthConfig != "" || *ideV2Node != "" || *ideV2Bridge != "" || *backupDir != "" || *restoreDir != "" || *rollbackV1 != "" || *observePending || inspectBackupSpecified || *devWallet || originalIDEDeploymentStartup != nil {
 			log.Fatal(errIDECommissioning)
@@ -277,7 +283,7 @@ func main() {
 	defer closeIDESource()
 	if err != nil {
 		closeIDESource()
-		log.Fatal(errIDEStartup)
+		log.Fatal("original IDE Auth Source or runtime configuration unavailable")
 	}
 	ideStartup, err = resolveIDEV2DATANormalStartup(context.Background(), ideStartup, *ideV2Node, *ideV2Bridge)
 	if err != nil {
@@ -359,6 +365,9 @@ func main() {
 	defer closeIDE()
 	if err != nil {
 		closeIDE()
+		if err == errIDEListenerStartup {
+			log.Fatal(errIDEListenerStartup)
+		}
 		log.Fatal(errIDEStartup)
 	}
 	if *requireIDEDeployment && (ideRuntime == nil || ideRuntime.finiteGETError != nil || missingIDEValue(ideRuntime.finiteGET)) {

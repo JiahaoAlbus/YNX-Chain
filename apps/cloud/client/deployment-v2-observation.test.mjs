@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {readFile} from 'node:fs/promises';
-import {YNXCloudClient} from '../sdk/index.js';
+import {YNXCloudClient,YNXCloudDeploymentUnknownError} from '../sdk/index.js';
 import {CloudDeploymentV2Client} from './deployment-v2-client.mjs';
 
 test('V2 original reads bind full manifest, Catalog mapping and actual units without acquiring Native or writing',async()=>{
  const fixture=JSON.parse(await readFile(new URL('./node_modules/@ynx-chain/open-protocol/test/fixtures/deployment-v2-manifest.json',import.meta.url),'utf8'));
  let mode='good',op,record,bill,posts=0,gets=0;
+ const reads=[];
  const server=createServer((req,res)=>{
   if(req.method!=='GET'){posts++;res.writeHead(405).end();return;}gets++;
   assert.equal(req.headers['x-public-read'],'PUBLIC_PROTOCOL_ONLY');
@@ -31,6 +32,10 @@ test('V2 original reads bind full manifest, Catalog mapping and actual units wit
    if(mode==='operation-tenant')value.manifestV2.project.tenant='OTHER_TENANT';
    if(mode==='operation-artifact')value.manifestV2.artifact.objectKey='OTHER_KEY';
   }
+  reads.push(req.url.split('/').at(-1));
+  if(mode==='status-drift'&&reads.length===2)value.deploymentId='PUBLIC_OTHER_INSTANCE';
+  if(mode==='logs-drift'&&reads.length===3)value.slotRevision='2';
+  if(mode==='runtime-drift'&&reads.length===4)value.runtimeUrl='https://public-only.invalid/other';
   res.setHeader('Content-Type','application/json');res.end(JSON.stringify(value));
  });server.listen(0,'127.0.0.1');await once(server,'listening');
  try{
@@ -43,6 +48,23 @@ test('V2 original reads bind full manifest, Catalog mapping and actual units wit
   const schedule={manifestVersion:'2',projectRef:s.manifest.project,projectId:op.catalogProjectId,resourceId:op.resourceId,id:'PUBLIC_TARIFF',revision:'1',registrationRef:'PUBLIC_REGISTERED',approvalRef:'PUBLIC_APPROVAL',merchant:'PUBLIC_MERCHANT',recipient:'PUBLIC_RECIPIENT',asset,effectiveFrom:'2026-10-28T00:00:00Z',effectiveUntil:'2026-10-29T00:00:00Z',meterRule:'cumulative-sample-end/UTC-day/ceil-total/v1',cpuNanos:{units:'1000000',atoms:'2'},egressBytes:{units:'10',atoms:'3'},peakStoredBytes:{units:'64',atoms:'1'}};
   bill={state:'PREPARED',settlement:'NOT_VERIFIED',invoiceId:'PUBLIC_ORIGINAL_INVOICE',originalOperation:'PUBLIC_ORIGINAL_OPERATION',request:{requestId:s.requestId,instanceId:op.deploymentId,period:sample.period,billId:'cloud_usage_'+'b'.repeat(64),scheduleId:schedule.id,scheduleRevision:schedule.revision,registrationRef:schedule.registrationRef,approvalRef:schedule.approvalRef,merchant:schedule.merchant,recipient:schedule.recipient,asset,atoms:'6',sampleBinding:s.contentBinding},schedule,aggregate:{period:sample.period,cpuNanos:'1000000',egressBytes:'10',peakStoredBytes:s.contentBinding.bytes,sampleBinding:s.contentBinding}};
   assert.equal((await client.logs(s)).runtimeLogSource,'original-resource');
+  reads.length=0;
+  const snapshot=await client.inspectRuntime(s);
+  assert.deepEqual(reads,['runtime',s.requestId,'logs','runtime']);
+  assert.equal(snapshot.operation.runtimeUrl,op.runtimeUrl);
+  assert.equal(snapshot.logs.deploymentId,op.deploymentId);
+  assert.equal(snapshot.publicReadiness,'NOT_ASSERTED');
+  assert.equal(snapshot.SourceAdmission,false);
+  assert.ok(!('usage' in snapshot));
+  for(const [caseName,count] of [['status-drift',2],['logs-drift',3],['runtime-drift',4]]){
+    reads.length=0;mode=caseName;
+    await assert.rejects(client.inspectRuntime(s),err=>err instanceof YNXCloudDeploymentUnknownError);
+    assert.equal(reads.length,count);
+  }
+  mode='good';reads.length=0;
+  const stopped=AbortSignal.abort(new Error('cancelled observation'));
+  await assert.rejects(client.inspectRuntime(s,{signal:stopped}),/cancelled observation/);
+  assert.equal(reads.length,0);
   assert.equal((await client.usage(s)).instanceId,op.deploymentId);
   assert.equal((await client.usage(s,{observe:false})).latest.cpuMs,'1');
   assert.equal((await client.billOriginal(s,sample.period)).request.atoms,'6');

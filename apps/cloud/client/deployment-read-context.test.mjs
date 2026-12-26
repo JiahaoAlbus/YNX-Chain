@@ -14,6 +14,7 @@ test('V2 cancelled reads reject before accessing caller selection or entering pr
  const selection=Object.defineProperty({},'requestId',{enumerable:true,get(){getters++;throw Error('selection getter accessed');}});
  for(const action of [
   ()=>client.lookupOriginal(selection,options),()=>client.logs(selection,options),()=>client.runtime(selection,options),
+  ()=>client.inspectRuntime(selection,options),
   ()=>client.inspect(selection,options),()=>client.usage(selection,options),
   ()=>client.billOriginal(selection,'2026-11-07',options),
   ()=>client.nativeInvoiceIntentOriginal(selection,'2026-11-07',{...options,productId:'cloud.ide-usage',sourceOrder:'cloud_usage_'+'b'.repeat(64)})
@@ -43,10 +44,11 @@ test('original read context reaches actual Cloud client callbacks for all finite
  op={requestId:s.requestId,manifestVersion:'2',manifestV2:s.manifest,manifestBinding:s.manifestBinding,contentBinding:s.contentBinding,expectedSlotRevision:'0',slotRevision:'1',state:'completed',exitCode:0,deploymentId:'PUBLIC_INSTANCE',resourceId:'PUBLIC_RESOURCE',catalogProjectId:'PUBLIC_CATALOG',runtimeUrl:'https://public.invalid/app'};
  const run=async callback=>{const controller=new AbortController();expected=Object.freeze({signal:controller.signal});contexts.add(expected);return callback({signal:controller.signal,originalRequestContext:expected});};
  await run(o=>client.lookupOriginal(s,o));await run(o=>client.logs(s,o));await run(o=>client.runtime(s,o));
+ await run(o=>client.inspectRuntime(s,o));
  await run(o=>client.usage(s,o));await run(o=>client.usage(s,{...o,observe:false}));await run(o=>client.inspect(s,o));
  await run(o=>assert.rejects(client.billOriginal(s,'2026-11-07',o),e=>e===stop));
  await run(o=>assert.rejects(client.nativeInvoiceIntentOriginal(s,'2026-11-07',{...o,productId:'cloud.ide-usage',sourceOrder:'cloud_usage_'+'b'.repeat(64)}),e=>e===stop));
- assert.equal(contexts.size,8);assert.equal(paths.size,7);assert.ok(proofs>8);
+ assert.equal(contexts.size,9);assert.equal(paths.size,7);assert.ok(proofs>12);
  assert.equal(client.originalNativeTransportStatus().acquisitionEntered,false);assert.equal(sdk.deploymentRequests.size,0);
 });
 
