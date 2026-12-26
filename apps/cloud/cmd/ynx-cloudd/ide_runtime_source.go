@@ -257,8 +257,33 @@ func openIDEPublicationSource(ctx context.Context, c ideSourceStartupConfig, ope
 	return o, nil
 }
 
-func prepareOriginalIDEDeploymentStartup(ctx context.Context, sourceFile, runtimeFile string, original *ideDeploymentStartupInputs) (*ideDeploymentStartupInputs, *ideSourceStartupOwner, error) {
+var errIDEVerifierEntries = errors.New("protected IDE verifier requires the original identity, execution approval and finite GET entries")
+var errIDERegistrations = errors.New("original IDE V13 release or matching TLS, V4 and V5 registrations unavailable")
+
+// The three entries are consumed from the same original verifier. Matching
+// their names cannot establish a verified release or issue a permit.
+func checkIDEVerifierEntries(files []developerauthority.OriginalVerifierFile) error {
+	required := map[string]bool{
+		"native/original-auth-identity-source-verifier.mjs":           true,
+		"scripts/original-cloud-deployment-execution-approval-v2.mjs": true,
+		"native/original-ide-finite-get-receiver-originals.mjs":       true,
+	}
+	for _, file := range files {
+		if file.Bytes > 0 {
+			delete(required, file.Path)
+		}
+	}
+	if len(required) != 0 {
+		return errIDEVerifierEntries
+	}
+	return nil
+}
+
+func prepareOriginalIDEDeploymentStartup(ctx context.Context, sourceFile, runtimeFile string, original *ideDeploymentStartupInputs, protected bool) (*ideDeploymentStartupInputs, *ideSourceStartupOwner, error) {
 	if sourceFile == "" {
+		if protected {
+			return nil, nil, errIDESourceStartup
+		}
 		inputs, e := resolveIDEDeploymentStartup(ctx, runtimeFile, original)
 		return inputs, nil, e
 	}
@@ -273,6 +298,14 @@ func prepareOriginalIDEDeploymentStartup(ctx context.Context, sourceFile, runtim
 	c, e := parseIDESourceStartupConfig(raw)
 	if e != nil {
 		return nil, nil, errIDEConfig
+	}
+	if protected {
+		if e := checkIDEVerifierEntries(c.Source.Verifier.SDKFiles); e != nil {
+			return nil, nil, e
+		}
+		if ctx.Err() != nil || checkIDERegistrations(c.Source) != nil {
+			return nil, nil, errIDERegistrations
+		}
 	}
 	owner, e := openIDEPublicationSourceStartup(ctx, c)
 	if e != nil {

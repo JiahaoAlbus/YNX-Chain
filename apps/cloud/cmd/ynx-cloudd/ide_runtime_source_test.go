@@ -15,10 +15,14 @@ import (
 )
 
 // PUBLIC lifecycle/config boundaries only; not a Root, SQL server or grant.
+func publicIDESourceRaw() []byte {
+	raw := `{"version":"YNX-IDE-AUTH-SOURCE-STARTUP/v1","authPostgres":{"connectionUrl":"postgres://public:PUBLIC_SECRET@public.invalid:5432/auth?sslmode=verify-full","maxOpen":2,"maxIdle":1,"connectTimeoutSeconds":2,"maxIdleSeconds":60,"maxLifetimeSeconds":120},"source":{"release":{"path":"/PUBLIC/release","bytes":1,"sha256":"DIGEST"},"verifier":{"node":{"path":"/PUBLIC/node","bytes":1,"sha256":"DIGEST"},"sdkRoot":"/PUBLIC/sdk","sdkFiles":[{"path":"native/original-auth-identity-source-verifier.mjs","bytes":1,"sha256":"DIGEST"}]}}}`
+	return []byte(strings.ReplaceAll(raw, "DIGEST", strings.Repeat("a", 64)))
+}
+
 func publicIDESourceConfig(t *testing.T) ideSourceStartupConfig {
 	t.Helper()
-	raw := `{"version":"YNX-IDE-AUTH-SOURCE-STARTUP/v1","authPostgres":{"connectionUrl":"postgres://public:PUBLIC_SECRET@public.invalid:5432/auth?sslmode=verify-full","maxOpen":2,"maxIdle":1,"connectTimeoutSeconds":2,"maxIdleSeconds":60,"maxLifetimeSeconds":120},"source":{"release":{"path":"/PUBLIC/release","bytes":1,"sha256":"DIGEST"},"verifier":{"node":{"path":"/PUBLIC/node","bytes":1,"sha256":"DIGEST"},"sdkRoot":"/PUBLIC/sdk","sdkFiles":[{"path":"native/original-auth-identity-source-verifier.mjs","bytes":1,"sha256":"DIGEST"}]}}}`
-	c, e := parseIDESourceStartupConfig([]byte(strings.ReplaceAll(raw, "DIGEST", strings.Repeat("a", 64))))
+	c, e := parseIDESourceStartupConfig(publicIDESourceRaw())
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -167,12 +171,12 @@ func TestIDERuntimeSourceConfigurationCannotInventCommissioningOrFallback(t *tes
 		}
 	}
 	for _, original := range []*ideDeploymentStartupInputs{nil, {Source: &publicIDEConfigSource{}}} {
-		in, owner, e := prepareOriginalIDEDeploymentStartup(context.Background(), "/PUBLIC/missing", "", original)
+		in, owner, e := prepareOriginalIDEDeploymentStartup(context.Background(), "/PUBLIC/missing", "", original, false)
 		if in != nil || owner != nil || e == nil {
 			t.Fatal("Source-only or replacement fallback admitted")
 		}
 	}
-	in, owner, e := prepareOriginalIDEDeploymentStartup(context.Background(), "", "", nil)
+	in, owner, e := prepareOriginalIDEDeploymentStartup(context.Background(), "", "", nil, false)
 	if in != nil || owner != nil || e != nil {
 		t.Fatal("unconfigured normal service changed")
 	}

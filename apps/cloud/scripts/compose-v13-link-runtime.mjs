@@ -1,19 +1,35 @@
 // Assemble a separate V13 integration tree. This never updates the supplier
 // tree, creates issuer registrations or loads QA-only listener implementations.
 import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
 import {lstat,readFile,realpath,mkdir,writeFile} from 'node:fs/promises';
 import {isAbsolute,dirname,basename,join,relative,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-const [original,delivery,dest,binaryDelivery,...extra]=process.argv.slice(2);
-if(extra.length||![original,delivery,dest].every(x=>x&&isAbsolute(x))||binaryDelivery!==undefined&&!isAbsolute(binaryDelivery))throw Error('Expected absolute V13_SOURCE LINK_DIRECTORY NEW_OUTPUT [BINARY_LINK_DIRECTORY]');
+const [original,delivery,dest,binaryDelivery,authDelivery,...extra]=process.argv.slice(2);
+if(extra.length||![original,delivery,dest].every(x=>x&&isAbsolute(x))||[binaryDelivery,authDelivery].some(x=>x!==undefined&&!isAbsolute(x)))throw Error('Expected absolute V13_SOURCE LINK_DIRECTORY NEW_OUTPUT [BINARY_LINK_DIRECTORY [AUTH_DIRECTORY]]');
+const auth=authDelivery===undefined?null:await realpath(authDelivery);
 const binary=binaryDelivery===undefined?null:await realpath(binaryDelivery);
 const [base,link,repo,parent]=await Promise.all([original,delivery,fileURLToPath(new URL('../../../',import.meta.url)),dirname(dest)].map(x=>realpath(x)));
 const out=join(parent,basename(dest));
-for(const root of [base,link,repo,...(binary?[binary]:[])]){
+for(const root of [base,link,repo,binary,auth].filter(Boolean)){
   const r=relative(root,out);
   if(!r.startsWith('..'+sep))throw Error('Use fresh output outside every input');
 }
+const authIntegration={
+  "internal/developerauthority/original_http_binary_principal_v5.go": "a9fb7ccabc77bdd4b9ecfe60ffb28048f0ad4c805dfa54a2c3fc2cb2fe5673fc",
+  "internal/developerauthority/original_binary_claim_link.go": "3c5c45f12c047a6a767c3c5f053373df2726e0ebb150a85fe906718f88c35dd2",
+  "internal/developerauthority/original_binary_claim_legacy.go": "6c2852191141284795765e874fff6806b6d380f5e09c02e8a58252e124ff9130",
+  "internal/authservertls/cloud_v13_registry.go": "88adf4e3925dfdaa98b429be2a3aa24f24de68624ecf9d094719badb4377d4e5",
+  "binary-source/cloud_v13_registry.go": "b5949041034c50aaef805ad58913e957ee3ad01c7e003a7bc94ef4578d5f3dff",
+  "internal/developerauthority/cloud_v13_registry.go": "5b2c3f498d105206d9199205e93666b90ddc2c2b9d8ff388fe58af9c47775780",
+  "apps/cloud/cmd/ynx-cloudd/main.go": "afc85049635b8c1ac47de25ecb65a7ad50bcee8655dbd747fd21ac2b83673f72",
+  "apps/cloud/cmd/ynx-cloudd/ide_runtime_source.go": "c32da426eed808b4b771f5a309bd026d034da0f73a91778906fade17351aeeff",
+  "apps/cloud/cmd/ynx-cloudd/ide_registrations.go": "4d86e904986b27bae293b62cf05b6f20bf3415d9b767fb0cb89a3259c1847803",
+  "apps/cloud/cmd/ynx-cloudd/ide_registrations_unavailable.go": "09392bd53f3997aa1bc529aa1efa564651b9ebb55b503b7a36b4efeb6b8b8eaa",
+  "apps/cloud/cmd/ynx-cloudd/ide_verifier_delivery_test.go": "494356b96173df3dc4dd57069eedb6f265e7e38ee6119f57e254bb6951f322cc",
+  "apps/cloud/cmd/ynx-cloudd/ide_runtime_source_test.go": "183596737a7209fc529eba00a3dd26d976844fc628aecefc097591142b385b61"
+};
 const patches={
   "apps/cloud/cmd/ynx-cloudd/main.go": "e4354b583cfae93e77fcfeaa1ad92063a1db1084e5cb18af3a1593ea1e29fb90",
   "apps/cloud/cmd/ynx-cloudd/ide_runtime.go": "1c29e92af952dadcc17cff444f9d01b0b9f5e918255fcea76f766ecaa264c846",
@@ -78,7 +94,13 @@ async function applyCloud(files){
       try{await lstat(join(base,path));throw Error('Would replace a new Cloud input '+path)}
       catch(e){if(e.code!=='ENOENT')throw e}
     }
-    output.set(path,await checked(repo,path,digest));
+    // Reproduce the frozen predecessor exactly before adding the new
+    // startup code. Never silently compile the old handler as the new one.
+    if(path==='apps/cloud/cmd/ynx-cloudd/main.go'){
+      const old=execFileSync('git',['cat-file','blob','49719bcc5cfcf7013bafcda73c25e9b9ae289c88:'+path],{cwd:repo});
+      if(hash(old)!==digest)throw Error('Unexpected historical main.go');
+      output.set(path,old);
+    }else output.set(path,await checked(repo,path,digest));
   }
 }
 await applyCloud(patches);
@@ -100,6 +122,16 @@ if(binary){
   }
   await applyCloud(binaryPatches);
 }
+const binaryBase='0f59bb505ca3e1db1f7a4c6f60ef8312c61c278c52f01ef697af29d3a69c8177';
+if(auth){
+  const predecessor={...sourceRecord(),binaryTransportDelivery:binaryPin};
+  if(hash(JSON.stringify(predecessor,null,2)+'\n')!==binaryBase)throw Error('Unexpected V13 binary predecessor');
+  for(const [path,pin] of Object.entries(authIntegration)){
+    const cloud=path.startsWith('apps/cloud/');
+    output.set(path,await checked(cloud?repo:auth,path,pin));
+    if(!cloud)selected.add(path);
+  }
+}
 await mkdir(out,{mode:0o700});
 for(const [path,data] of output){
   await mkdir(dirname(join(out,path)),{recursive:true,mode:0o700});
@@ -107,5 +139,6 @@ for(const [path,data] of output){
 }
 const record=sourceRecord();
 if(binary)record.binaryTransportDelivery=binaryPin;
+if(auth)record.authIntegrationBase=binaryBase;
 await writeFile(join(out,'V13-LINK-SOURCE.json'),JSON.stringify(record,null,2)+'\n',{flag:'wx',mode:0o600});
-console.log(JSON.stringify({files:output.size,runtime:[...selected],binaryTransport:!!binary,registered:false,deployed:false}));
+console.log(JSON.stringify({files:output.size,runtime:[...selected],binaryTransport:!!binary,authPreflight:!!auth,registered:false,deployed:false}));

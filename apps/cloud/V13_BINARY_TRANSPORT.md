@@ -1,26 +1,40 @@
 # Cloud V13 original binary request integration
 
-Build from the reviewed V13 source, LINK V13 kit and separate LINK binary delivery.
-Pass absolute paths and a new output directory. The original three arguments
-alone reproduce the historical 542-file source without this change.
+Use the reviewed V13 source, LINK V13 kit, separate LINK binary delivery and
+the six-file Auth delivery. Pass absolute paths and a new output directory.
+The composer uses the pinned 49719bcc5 Git object for the historical main.go.
+Three arguments reproduce the 542-file source. Four select the 546-file
+transport predecessor. Five assemble the 554-file integrated candidate.
 
 ```sh
 node apps/cloud/scripts/compose-v13-link-runtime.mjs \
-  "$V13_SOURCE" "$LINK_V13" "$NEW_OUTPUT" "$LINK_BINARY"
+  "$V13_SOURCE" "$LINK_V13" "$NEW_OUTPUT" "$LINK_BINARY" "$AUTH_DIRECTORY"
 cd "$NEW_OUTPUT"
 tags=cloud_auth_v2,cloud_http_v5,cloud_auth_finite_get,cloud_link_finite_get,securelink_openssl,securelink_reviewed_server_tls
 CGO_ENABLED=1 GOWORK=off go build -mod=readonly -tags="$tags" -o "$NEW_BINARY" ./apps/cloud/cmd/ynx-cloudd
-CGO_ENABLED=1 GOWORK=off go test -mod=readonly -tags="$tags" -run 'TestIDEOriginalBinaryTransport|TestIDEProtectedTransportStartup' ./internal/cloud ./apps/cloud/cmd/ynx-cloudd
+CGO_ENABLED=1 GOWORK=off go test -mod=readonly -tags="$tags" -run 'TestIDEOriginalBinaryTransport|TestIDEProtectedTransportStartup|TestV13' ./internal/cloud ./apps/cloud/cmd/ynx-cloudd
 ```
 
 The build uses the existing V13 Go toolchain, module cache and OpenSSL profile.
 The binary delivery pins the original source manifest and both LINK files.
 Cloud observes the same live transport before and after Principal. It never
-claims the Auth cancellation handle. Auth must consume its own original
-ClaimOriginalCloudBinaryCapture once, retain the original request context
-and drain its own resources. The prior Auth adapter replaces the context
-and cannot satisfy the new continuity check. Keep that path closed until the
-matching Auth release is supplied.
+claims the Auth cancellation handle. The included Auth adapter claims the
+handle once and retains the original request context. The four-argument
+predecessor still replaces the context and cannot satisfy the continuity check.
+
+With -require-ide-deployment, the startup path checks the identity, execution
+approval and finite GET verifier pins and the matching four release selections
+before opening the Auth database. Live Source, listener, catalog and execution
+authorization remain mandatory. The bundle contains no approved release.
+
+For the optional offline R2 retention test set CLOUD_QA_VERIFIER_PACKAGE to the
+canonical directory containing verifier-inventory.json and verifier-sdk,
+CLOUD_QA_VERIFIER_NODE to the bundled macOS arm64 Node 24.19.0 executable and
+CLOUD_QA_VERIFIER_INVENTORY_SHA256 to
+42c242eb29b7e1c5eafedd03dfce4a5df15df23de4aa1db89137ce120020bed0.
+The test opens the original verifier with the exact 224 files. The earlier
+109-file package lacked both execution approval and the finite GET entry.
+TLS qualification uses its own separate reviewed runtime and runner.
 
 For the separate live transport test only, create a Go overlay with two
 absolute destination keys under NEW_OUTPUT. Point

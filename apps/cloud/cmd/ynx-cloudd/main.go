@@ -269,7 +269,7 @@ func main() {
 	if u := os.Getenv("YNX_OBJECT_STORE_URL"); u != "" {
 		objects = cloud.RemoteObjectStore{BaseURL: u, Token: os.Getenv("YNX_OBJECT_STORE_TOKEN"), DirectUploadOrigin: os.Getenv("YNX_DIRECT_UPLOAD_ORIGIN")}
 	}
-	ideStartup, ideSource, err := prepareOriginalIDEDeploymentStartup(context.Background(), *ideAuthConfig, *ideConfig, originalIDEDeploymentStartup)
+	ideStartup, ideSource, err := prepareOriginalIDEDeploymentStartup(context.Background(), *ideAuthConfig, *ideConfig, originalIDEDeploymentStartup, *requireIDEDeployment)
 	var ideRuntime *ideRuntimeOwner
 	closeIDESource := func() {
 		if ideRuntime != nil && !ideRuntime.finiteCleanupComplete() {
@@ -283,6 +283,10 @@ func main() {
 	defer closeIDESource()
 	if err != nil {
 		closeIDESource()
+		switch err {
+		case errIDEVerifierEntries, errIDERegistrations:
+			log.Fatal(err)
+		}
 		log.Fatal("original IDE Auth Source or runtime configuration unavailable")
 	}
 	ideStartup, err = resolveIDEV2DATANormalStartup(context.Background(), ideStartup, *ideV2Node, *ideV2Bridge)
