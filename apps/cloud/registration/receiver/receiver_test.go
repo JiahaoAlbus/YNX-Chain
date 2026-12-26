@@ -15,6 +15,7 @@ type publicInstaller struct {
 	held                      heldInstallerOriginals
 	reads, releases, changeAt int
 	cleanup                   error
+	onRelease                 context.CancelFunc
 }
 
 func (p *publicInstaller) currentInstallerOriginals(ctx context.Context) (heldInstallerOriginals, error) {
@@ -24,7 +25,13 @@ func (p *publicInstaller) currentInstallerOriginals(ctx context.Context) (heldIn
 	}
 	return p.held, ctx.Err()
 }
-func (p *publicInstaller) releaseInstallerOriginals() error { p.releases++; return p.cleanup }
+func (p *publicInstaller) releaseInstallerOriginals() error {
+	p.releases++
+	if p.onRelease != nil {
+		p.onRelease()
+	}
+	return p.cleanup
+}
 
 func TestHeldInstallerPG(t *testing.T) {
 	if os.Geteuid() == 0 || os.Getenv("YNX_REVIEW_QA_CONTAINER") == "" {
@@ -34,7 +41,7 @@ func TestHeldInstallerPG(t *testing.T) {
 		review := o.reviewHash()
 		req := hex.EncodeToString(o.Review[0][:])
 		digest := hex.EncodeToString(review[:])
-		for _, name := range []string{"read", "write", "changed", "wrongReview", "purpose", "cancel", "cleanup"} {
+		for _, name := range []string{"read", "write", "changed", "wrongReview", "purpose", "cancel", "cleanup", "cancelAtRelease", "expiryAtRelease"} {
 			p := &publicInstaller{held: heldInstallerOriginals{inputs: o, requestID: "PUBLIC-operation", absolute: "/PUBLIC-unused", directory: [32]byte{2}, initial: name == "write" || name == "purpose"}}
 			r := &originalInstaller{custody: p, reviews: acquire()}
 			sub, stop := context.WithCancel(ctx)
@@ -46,6 +53,10 @@ func TestHeldInstallerPG(t *testing.T) {
 				p.changeAt = 4
 			case "cancel":
 				stop()
+			case "expiryAtRelease":
+				p.onRelease = func() { r.reviews.mu.Lock(); defer r.reviews.mu.Unlock(); r.reviews.until = r.reviews.floor }
+			case "cancelAtRelease":
+				p.onRelease = stop
 			case "cleanup":
 				p.cleanup = errors.New("PUBLIC cleanup")
 			}
@@ -79,6 +90,14 @@ func TestHeldInstallerPG(t *testing.T) {
 			case "wrongReview", "purpose":
 				if p.reads != 1 {
 					t.Fatal(name)
+				}
+			case "expiryAtRelease":
+				if result.Recovery != "unknown" || !errors.Is(err, ErrUnknown) || result.RequestID != p.held.requestID {
+					t.Fatal(name, result.Recovery, err)
+				}
+			case "cancelAtRelease":
+				if result.Recovery != "unknown" || !errors.Is(err, context.Canceled) || !errors.Is(err, ErrUnknown) || result.RequestID != p.held.requestID || result.RequestSHA != req || result.ReviewSHA != digest {
+					t.Fatal(name, result.Recovery, err)
 				}
 			case "cleanup":
 				if result.Recovery != "unknown" || result.RequestID != p.held.requestID || result.RequestSHA != req || result.ReviewSHA != digest || !errors.Is(err, p.cleanup) || !errors.Is(err, ErrUnknown) {

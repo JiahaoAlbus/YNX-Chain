@@ -84,7 +84,7 @@ type installReview struct {
 	originals        installerOriginals
 	decisions        [2]installDecision
 	selection        [2]reviewSelection
-	floor            int64
+	floor, until     int64
 	failed           bool
 }
 
@@ -212,7 +212,16 @@ func (h *installReview) current(ctx context.Context, o installerOriginals) (out 
 			return empty, ErrDenied
 		}
 	}
-	h.floor = now
+	// A review can outlive a database selection even when its signed
+	// statement has a longer lifetime. Never extend this lease in place.
+	cutoff := min(out[0].Expires, out[1].Expires, snapshots[0].until, snapshots[1].until)
+	if h.until != 0 {
+		cutoff = min(cutoff, h.until)
+	}
+	if now >= cutoff {
+		return empty, ErrDenied
+	}
+	h.floor, h.until = now, cutoff
 	h.failed = false
 	return out, nil
 }

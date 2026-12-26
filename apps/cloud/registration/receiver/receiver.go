@@ -63,6 +63,17 @@ func (h *receiverCall) live() error {
 	return h.ctx.Err()
 }
 
+// Recheck the earliest independently observed expiry after a slow
+// custody read or release. This never reacquires a released lease.
+func (h *receiverCall) checkWindow(now int64) error {
+	h.reviews.mu.Lock()
+	defer h.reviews.mu.Unlock()
+	if h.reviews.failed || now < h.reviews.floor || now < h.last || now >= h.reviews.until {
+		return ErrDenied
+	}
+	return nil
+}
+
 func (h *receiverCall) snapshot(out *C.ynx_install_snapshot) error {
 	if e := h.live(); e != nil {
 		return e
@@ -111,8 +122,8 @@ func (h *receiverCall) snapshot(out *C.ynx_install_snapshot) error {
 		return e
 	}
 	now := time.Now().UnixMilli()
-	if now < h.last {
-		return ErrDenied
+	if e := h.checkWindow(now); e != nil {
+		return e
 	}
 	for _, s := range pair {
 		if now < s.Issued || now >= s.Expires {
@@ -176,6 +187,7 @@ func (r *originalInstaller) dispatch(ctx context.Context, request, requestSHA, r
 		return out, ErrUnknown
 	}
 	out.Recovery = "unknown"
+	h := receiverCall{ctx: ctx, custody: r.custody, reviews: r.reviews}
 	defer func() {
 		if r.reviews != nil && r.reviews.tx != nil {
 			if e := r.reviews.tx.Rollback(); e != nil {
@@ -189,6 +201,18 @@ func (r *originalInstaller) dispatch(ctx context.Context, request, requestSHA, r
 				err = errors.Join(err, e, ErrUnknown)
 			}
 		}
+		// Even a successful native read is unusable if the request was
+		// cancelled or authority expired while relinquishing ownership.
+		if h.last != 0 {
+			if e := h.checkWindow(time.Now().UnixMilli()); e != nil {
+				out.Recovery = "unknown"
+				err = errors.Join(err, ErrUnknown, e)
+			}
+		}
+		if ctx != nil && ctx.Err() != nil {
+			out.Recovery = "unknown"
+			err = errors.Join(err, ErrUnknown, ctx.Err())
+		}
 		if err != nil && out.Recovery != "reservedUnknown" && out.Recovery != "unavailable" {
 			out.Recovery = "unknown"
 		}
@@ -199,7 +223,6 @@ func (r *originalInstaller) dispatch(ctx context.Context, request, requestSHA, r
 	if _, ok := ctx.Deadline(); !ok {
 		return out, ErrDenied
 	}
-	h := receiverCall{ctx: ctx, custody: r.custody, reviews: r.reviews}
 	h.original, err = r.custody.currentInstallerOriginals(ctx)
 	if err != nil {
 		return out, err
@@ -235,7 +258,8 @@ func (r *originalInstaller) dispatch(ctx context.Context, request, requestSHA, r
 	if result.finished == 0 || result.attempted == 0 || h.failure != nil || ctx.Err() != nil {
 		return out, errors.Join(ErrUnknown, h.failure, ctx.Err(), &installerFault{int(result.fault), int(result.first_error), int(result.cleanup_error)})
 	}
-	if e := h.live(); e != nil {
+	var final C.ynx_install_snapshot
+	if e := h.snapshot(&final); e != nil {
 		return out, errors.Join(ErrUnknown, e)
 	}
 	switch {
