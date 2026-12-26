@@ -627,59 +627,89 @@ sealed partial class Probe
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern IntPtr GetWindow(IntPtr handle, uint relationship);
 
-    A? TabFinderPanel()
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool IsWindow(IntPtr window);
+
+    const string FinderTitle = "查找标签页 · YNX Browser";
+
+    IntPtr OwnedTabFinder()
     {
-        var embedded = Control("TabFindPanel");
-        if (embedded != null) return embedded;
-        // A WPF Popup may have a separate HWND. Consider only visible popups
-        // directly owned by this exact validated top-level window on its UI thread.
-        var popups = new System.Collections.Generic.List<IntPtr>();
+        Root();
         uint thread = GetWindowThreadProcessId(main, out uint pid);
         Require(thread != 0 && pid == app!.Id, "FinderOwnerLost");
+        var matches = new System.Collections.Generic.List<IntPtr>();
         EnumThreadWindows(thread, (window, _) => {
-            if (IsWindowVisible(window) && GetWindow(window, 4) == main &&
-                GetWindowThreadProcessId(window, out uint owner) != 0 && owner == pid) popups.Add(window);
+            if (Owns(window, (int)pid, FinderTitle)) matches.Add(window);
             return true;
         }, IntPtr.Zero);
-        foreach (var window in popups)
-        {
-            var panel = A.FromHandle(window).FindFirst(TreeScope.Subtree, new AndCondition(
-                new PropertyCondition(A.ProcessIdProperty, app!.Id),
-                new PropertyCondition(A.ControlTypeProperty, ControlType.Group),
-                new PropertyCondition(A.AutomationIdProperty, "TabFindPanel")));
-            if (panel != null && Name(panel) == "查找标签页") return panel;
-        }
-        return null;
+        if (matches.Count == 0) return IntPtr.Zero;
+        Require(matches.Count == 1, "MultipleFinderWindowsOnOwnerThread");
+        IntPtr finder = matches[0];
+        Require(GetWindow(finder, 4) == main, "FinderWindowWrongOwner");
+        return finder;
     }
 
     void FindOwnedLocalTab(A original, A background, string draft)
     {
+        Require(OwnedTabFinder() == IntPtr.Zero, "ExistingFinderBeforeRequest");
         Pattern<ExpandCollapsePattern>(Field("MoreMenu"), ExpandCollapsePattern.Pattern).Expand();
         Pattern<InvokePattern>(Field("FindTabs"), InvokePattern.Pattern).Invoke();
+        IntPtr finder = IntPtr.Zero;
+        Wait(() => (finder = OwnedTabFinder()) != IntPtr.Zero, "FinderWindowNotShown", 4000);
+        A? window = null;
+        Wait(() => {
+            Require(OwnedTabFinder() == finder, "FinderClosedBeforeAutomation");
+            window = A.FromHandle(finder);
+            return window.Current.ProcessId == app!.Id && window.Current.NativeWindowHandle == finder.ToInt64() &&
+                window.Current.ControlType == ControlType.Window && window.Current.AutomationId == "YNXTabFinderWindow" &&
+                Name(window) == FinderTitle;
+        }, "FinderAutomationIdentityUnavailable", 2500);
+        var panelCondition = new AndCondition(new PropertyCondition(A.AutomationIdProperty, "TabFindPanel"),
+            new PropertyCondition(A.ProcessIdProperty, app!.Id), new PropertyCondition(A.ControlTypeProperty, ControlType.Group));
         A? panel = null;
-        Wait(() => (panel = TabFinderPanel()) != null, "TabFinderUnavailable", 4000);
-        A FinderField(string id) => panel!.FindFirst(TreeScope.Descendants, new AndCondition(
-            new PropertyCondition(A.AutomationIdProperty, id), new PropertyCondition(A.ProcessIdProperty, app!.Id)))
-            ?? throw new Rejected("MissingFinderControl_" + id);
-        var editor = FinderField("TabFindInput");
-        var value = Pattern<ValuePattern>(editor, ValuePattern.Pattern);
-        Wait(() => editor.Current.HasKeyboardFocus && value.Current.Value == "", "TabFinderFocusUnavailable", 2500);
-        value.SetValue(draft);
-        Wait(() => !FinderField("TabFindEmpty").Current.IsOffscreen &&
-            Descendants(FinderField("TabFindResults"), ControlType.ListItem).Length == 0, "UnsentDraftSearchable", 2000);
-        value.SetValue("新标签页");
-        string target = background.Current.AutomationId;
-        string resultId = "TabFind_" + target["Tab_".Length..];
-        A? result = null;
-        Wait(() => (result = Descendants(FinderField("TabFindResults"), ControlType.Button)
-            .SingleOrDefault(x => x.Current.ProcessId == app!.Id && x.Current.AutomationId == resultId && Name(x) == "新标签页")) != null,
-            "OwnedTabResultUnavailable", 3000);
-        Pattern<InvokePattern>(result!, InvokePattern.Pattern).Invoke();
-        Wait(() => Pattern<SelectionPattern>(Field("TabStrip"), SelectionPattern.Pattern).Current.GetSelection()
-            .Single().Current.AutomationId == target && Address() == "", "FinderDidNotActivateSelectedTab", 3000);
-        Pattern<SelectionItemPattern>(original, SelectionItemPattern.Pattern).Select();
-        Wait(() => Address() == draft, "FinderDiscardedOriginalTabDraft", 3000);
-        Metric("ownedLocalTabSearchAndSwitch", true);
+        try
+        {
+            Wait(() => {
+                Require(OwnedTabFinder() == finder, "FinderClosedBeforePanel");
+                panel = window!.FindFirst(TreeScope.Descendants, panelCondition);
+                return panel != null && Name(panel) == "查找标签页" && !panel.Current.IsOffscreen;
+            }, "OwnedFinderPanelUnavailable", 2500);
+            A FinderField(string id)
+            {
+                Require(OwnedTabFinder() == finder, "FinderHandleChanged");
+                return panel!.FindFirst(TreeScope.Descendants, new AndCondition(
+                    new PropertyCondition(A.AutomationIdProperty, id), new PropertyCondition(A.ProcessIdProperty, app!.Id)))
+                    ?? throw new Rejected("MissingFinderControl_" + id);
+            }
+            var editor = FinderField("TabFindInput");
+            var value = Pattern<ValuePattern>(editor, ValuePattern.Pattern);
+            Wait(() => editor.Current.HasKeyboardFocus && value.Current.Value == "", "TabFinderFocusUnavailable", 2500);
+            value.SetValue(draft);
+            Wait(() => !FinderField("TabFindEmpty").Current.IsOffscreen &&
+                Descendants(FinderField("TabFindResults"), ControlType.ListItem).Length == 0, "UnsentDraftSearchable", 2000);
+            value.SetValue("新标签页");
+            string target = background.Current.AutomationId;
+            string resultId = "TabFind_" + target["Tab_".Length..];
+            A? result = null;
+            Wait(() => (result = Descendants(FinderField("TabFindResults"), ControlType.Button)
+                .SingleOrDefault(x => x.Current.ProcessId == app!.Id && x.Current.AutomationId == resultId && Name(x) == "新标签页")) != null,
+                "OwnedTabResultUnavailable", 3000);
+            Pattern<InvokePattern>(result!, InvokePattern.Pattern).Invoke();
+            Wait(() => Pattern<SelectionPattern>(Field("TabStrip"), SelectionPattern.Pattern).Current.GetSelection()
+                .Single().Current.AutomationId == target && Address() == "", "FinderDidNotActivateSelectedTab", 3000);
+            Wait(() => !IsWindow(finder), "OwnedFinderDidNotClose", 2500);
+            Pattern<SelectionItemPattern>(original, SelectionItemPattern.Pattern).Select();
+            Wait(() => Address() == draft, "FinderDiscardedOriginalTabDraft", 3000);
+            Metric("ownedLocalTabSearchAndSwitch", true);
+        }
+        finally
+        {
+            // Preserve a failed observation; only release the exact confirmed
+            // app-owned finder so subsequent independent flows can proceed.
+            if (IsWindow(finder) && Owns(main, app!.Id, MainTitle) && Owns(finder, app.Id, FinderTitle) &&
+                GetWindow(finder, 4) == main && window!.Current.AutomationId == "YNXTabFinderWindow")
+                PostMessage(finder, 0x10, IntPtr.Zero, IntPtr.Zero);
+        }
     }
 
     void VerifyTabStripControls()

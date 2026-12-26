@@ -1711,25 +1711,51 @@ public partial class MainWindow : Window
         return title.Equals(host, StringComparison.OrdinalIgnoreCase) ? host : title + "  ·  " + host;
     }
 
-    void FindTabs(object sender, RoutedEventArgs e)
+    TabFinderWindow? finderWindow;
+    bool FinderIsOpen => finderWindow != null;
+
+    async void FindTabs(object sender, RoutedEventArgs e)
     {
         if (closedWindow || clearing || active == null || !all.Contains(active)) return;
-        if (!TabFinder.IsOpen)
+        if (sender is System.Windows.Controls.MenuItem)
+        {
+            var owner = active;
+            BrowserMenu.IsSubmenuOpen = false;
+            // Menu teardown restores focus to the owner. Show the finder only
+            // after that input handoff, while this same tab is still active.
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Input);
+            if (closedWindow || clearing || active != owner || !IsActive) return;
+        }
+        if (finderWindow == null)
         {
             finderPreviousFocus = Keyboard.FocusedElement;
             finderOwner = active.State.Id;
             focusGeneration++;
             TabFindInput.Text = "";
-            TabFinder.IsOpen = true;
+            FinderContentHost.Content = null;
+            var window = new TabFinderWindow(this, Tabs, TabFindPanel);
+            finderWindow = window;
+            window.ContentRendered += (_, _) =>
+            {
+                if (finderWindow == window && window.IsActive) TabFindInput.Focus();
+            };
+            window.Closed += (_, _) =>
+            {
+                if (finderWindow != window) return;
+                finderWindow = null;
+                ForgetTabFinder();
+            };
             RefreshTabFinder();
+            window.Show();
         }
+        if (finderWindow == null) return;
         TabFindInput.Focus();
         TabFindInput.SelectAll();
     }
 
     void RefreshTabFinder()
     {
-        if (!TabFinder.IsOpen) return;
+        if (!FinderIsOpen) return;
         if (active == null || active.State.Id != finderOwner || closedWindow || clearing)
         {
             DismissTabFinder();
@@ -1748,7 +1774,6 @@ public partial class MainWindow : Window
     }
 
     void TabFindEdited(object sender, System.Windows.Controls.TextChangedEventArgs e) => RefreshTabFinder();
-    void TabFinderOpened(object sender, EventArgs e) => TabFindInput.Focus();
 
     void ForgetTabFinder()
     {
@@ -1760,23 +1785,18 @@ public partial class MainWindow : Window
 
     void DismissTabFinder()
     {
-        if (!TabFinder.IsOpen) return;
-        TabFinder.IsOpen = false;
+        var window = finderWindow;
+        if (window == null) return;
+        finderWindow = null;
+        window.Close();
         ForgetTabFinder();
     }
-
-    void WindowDeactivated(object sender, EventArgs e) => DismissTabFinder();
 
     void CancelTabFind(object sender, RoutedEventArgs e)
     {
         var original = finderPreviousFocus;
         DismissTabFinder();
         if (original is not UIElement { IsVisible: true } element || !element.Focus()) FocusTabContent();
-    }
-
-    void TabFinderClosed(object sender, EventArgs e)
-    {
-        if (!TabFinder.IsOpen) ForgetTabFinder();
     }
 
     void FocusTabContent()
@@ -1788,7 +1808,7 @@ public partial class MainWindow : Window
 
     void SwitchToFoundTab(Guid id)
     {
-        if (!TabFinder.IsOpen || active == null || active.State.Id != finderOwner ||
+        if (!FinderIsOpen || active == null || active.State.Id != finderOwner ||
             closedWindow || clearing || !all.Any(t => t.State.Id == id && t.State.Private == active.State.Private) ||
             !TabFindResults.Items.Cast<TabFindHit>().Any(hit => hit.Id == id)) return;
         DismissTabFinder();
@@ -1803,7 +1823,7 @@ public partial class MainWindow : Window
 
     void TabFinderKey(object sender, KeyEventArgs e)
     {
-        if (!TabFinder.IsOpen || Keyboard.Modifiers != ModifierKeys.None) return;
+        if (!FinderIsOpen || Keyboard.Modifiers != ModifierKeys.None) return;
         if (e.Key == Key.Escape)
         {
             CancelTabFind(sender, new());

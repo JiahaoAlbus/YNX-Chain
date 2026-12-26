@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         AutomationProperties.AutomationId="YNXBrowserMain" Title="YNX Browser · WebView2"
         Width="1280" Height="840" MinWidth="880" MinHeight="580"
-        Closing="OnClosing" Deactivated="WindowDeactivated" PreviewKeyDown="OnKeyDown" Background="White"
+        Closing="OnClosing" PreviewKeyDown="OnKeyDown" Background="White"
         FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13" Foreground="#233247">
   <Window.Resources>
     <SolidColorBrush x:Key="KleinBlue" Color="#002FA7"/>
@@ -174,9 +174,8 @@
             <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="#002FA7"/></Trigger></ControlTemplate.Triggers>
           </ControlTemplate></ComboBox.Template>
         </ComboBox>
-        <Popup x:Name="TabFinder" PlacementTarget="{Binding ElementName=Tabs}" Placement="Bottom" HorizontalOffset="-264"
-               VerticalOffset="3" StaysOpen="False" AllowsTransparency="True" Opened="TabFinderOpened" Closed="TabFinderClosed">
-          <GroupBox Width="336" PreviewKeyDown="TabFinderKey" KeyboardNavigation.TabNavigation="Cycle"
+        <ContentControl x:Name="FinderContentHost" Visibility="Collapsed">
+          <GroupBox x:Name="TabFindPanel" PreviewKeyDown="TabFinderKey" KeyboardNavigation.TabNavigation="Cycle"
                     AutomationProperties.AutomationId="TabFindPanel" AutomationProperties.Name="查找标签页">
             <GroupBox.Template><ControlTemplate TargetType="GroupBox">
               <Border CornerRadius="8" BorderThickness="1" BorderBrush="{DynamicResource {x:Static SystemColors.ActiveBorderBrushKey}}"
@@ -213,7 +212,7 @@
                          Margin="6,8" Foreground="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}" Visibility="Collapsed"/>
             </StackPanel>
           </GroupBox>
-        </Popup>
+        </ContentControl>
       </Grid>
     </Border>
     <Border DockPanel.Dock="Top" Background="White" BorderBrush="#E5EAF2" BorderThickness="0,0,0,1">

@@ -19,6 +19,7 @@ namespace System.Windows
     public class Window
     {
         public event EventHandler<RoutedEventArgs>? Loaded;
+        public bool IsActive = true;
     }
     public enum MessageBoxButton
     {
@@ -44,7 +45,7 @@ namespace System.Windows
 }
 namespace System.Windows.Threading
 {
-    public enum DispatcherPriority { Background }
+    public enum DispatcherPriority { Background, Input }
     public static class Dispatcher
     {
         public static System.Runtime.CompilerServices.YieldAwaitable Yield(DispatcherPriority priority) => Task.Yield();
@@ -83,6 +84,7 @@ namespace System.Windows.Controls
 {
     public class TextChangedEventArgs : RoutedEventArgs { }
     public class Button { public object? Tag; }
+    public class MenuItem { }
     public class SelectionChangedEventArgs : RoutedEventArgs
     {
     }
@@ -319,6 +321,15 @@ namespace YNXBrowser.Windows
         public int ScrollRequests;
         public void ScrollIntoView(object item) { ScrollRequests++; }
     }
+    internal sealed class TabFinderWindow(object owner, object anchor, object panel)
+    {
+        public static int Shown, ClosedCount;
+        public bool IsActive { get; private set; }
+        public event EventHandler? ContentRendered, Closed;
+        public void Show() { IsActive = true; Shown++; ContentRendered?.Invoke(this, EventArgs.Empty); }
+        public void Close() { IsActive = false; ClosedCount++; Closed?.Invoke(this, EventArgs.Empty); }
+    }
+    public class FakeFinderContent { public object? Content; }
     public class FakePopup { public bool IsOpen; }
     public class FakeFindResults
     {
@@ -337,6 +348,8 @@ namespace YNXBrowser.Windows
     {
         public FakeText Security = new(), Address = new(), WelcomeText = new(), Identity = new(), TemplateInput = new(), CustomPanel = new(), Welcome = new(), HomeInput = new(), ModeLabel = new();
         public FakePopup TabFinder = new();
+        public FakeFinderContent FinderContentHost = new();
+        public object TabFindPanel = new();
         public FakeFindResults TabFindResults = new();
         public FakeText TabFindInput = new(), TabFindEmpty = new();
         public FakeTabs Tabs = new(), Engine = new(), TabStrip = new();

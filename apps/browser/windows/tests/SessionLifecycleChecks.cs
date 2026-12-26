@@ -105,7 +105,7 @@ static class Checks
         {
             var w = new MainWindow(file);
             var ctrlShift = System.Windows.Input.ModifierKeys.Control | System.Windows.Input.ModifierKeys.Shift;
-            void Find() => Assert(w.TestTabKey(System.Windows.Input.Key.A, ctrlShift) && w.TabFinder.IsOpen, "finder shortcut did not open");
+            void Find() => Assert(w.TestTabKey(System.Windows.Input.Key.A, ctrlShift) && w.TestFinderOpen, "finder shortcut did not open");
             await w.TestOpen("https://first.invalid/a");
             var first = w.TestCore(0);
             first.DocumentTitle = "公开文档"; first.Complete(first.Latest);
@@ -119,7 +119,7 @@ static class Checks
             Find();
             Assert(w.TestHits().SequenceEqual(new[] { "PRIVATE TITLE  ·  private.invalid" }), "private scope leaked a draft or ordinary tab");
             w.TestShow(0);
-            Assert(!w.TabFinder.IsOpen && w.TestHits().Length == 0 && w.TabFindInput.Text == "" &&
+            Assert(!w.TestFinderOpen && w.TestHits().Length == 0 && w.TabFindInput.Text == "" &&
                    !w.TestTitle(2).Contains("PRIVATE"), "private tab text remained visible from Standard");
             w.TestDraft("UNSENT STANDARD");
             w.Address.Focus();
@@ -128,7 +128,7 @@ static class Checks
             Assert(w.TestHits().SequenceEqual(new[] { "公开文档  ·  first.invalid", "second.invalid" }), "wrong name or host, or sensitive URL echoed");
             w.TestFindText("never-expose");
             Assert(w.TestHits().Length == 0 && w.TestFinderKey(System.Windows.Input.Key.Enter) &&
-                   w.TestSelected == 0 && w.TabFinder.IsOpen, "empty match must not activate a tab");
+                   w.TestSelected == 0 && w.TestFinderOpen, "empty match must not activate a tab");
             foreach (var value in new[] { "UNSENT", "PRIVATE TITLE", "private.invalid", "/search", "#fragment" })
             {
                 w.TestFindText(value); Assert(w.TestHits().Length == 0, "finder indexed a private or address component");
@@ -137,19 +137,20 @@ static class Checks
             Assert(w.TestHits().Length == 1, "host matching is not case insensitive");
             w.TestFindText("公开");
             Assert(w.TestHits().Length == 1 && w.TestFinderKey(System.Windows.Input.Key.Escape) &&
-                   !w.TabFinder.IsOpen && ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, w.Address) &&
+                   !w.TestFinderOpen && ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, w.Address) &&
                    w.TestAddressText == "UNSENT STANDARD", "Escape lost original focus, tab or draft");
             Find();
             Assert(w.TestFinderKey(System.Windows.Input.Key.Down) && w.TabFindResults.SelectedIndex == 1 &&
                 w.TestFinderKey(System.Windows.Input.Key.Up) && w.TabFindResults.SelectedIndex == 0 &&
                 w.TestFinderKey(System.Windows.Input.Key.Down) && w.TestFinderKey(System.Windows.Input.Key.Enter) &&
-                w.TestSelected == 1 && !w.TabFinder.IsOpen && w.TestHits().Length == 0 &&
+                w.TestSelected == 1 && !w.TestFinderOpen && w.TestHits().Length == 0 &&
                 TestHost.NavigatedUrls.Count == navigations, "local keyboard choice discarded or navigated a tab");
             w.TestShow(0);
             Assert(w.TestAddressText == "UNSENT STANDARD", "switching via the finder clobbered the original draft");
             Find(); w.TestFindText("LOCAL FILTER ONLY"); w.TestClose(); await w.TestWrites();
+            Assert(TabFinderWindow.Shown == TabFinderWindow.ClosedCount, "an owned finder survived its owner");
             string saved = File.ReadAllText(file);
-            Assert(!w.TabFinder.IsOpen && w.TestHits().Length == 0 && !saved.Contains("PRIVATE TITLE") &&
+            Assert(!w.TestFinderOpen && w.TestHits().Length == 0 && !saved.Contains("PRIVATE TITLE") &&
                    !saved.Contains("private.invalid") && !saved.Contains("LOCAL FILTER ONLY") && !saved.Contains("UNSENT"), "private or transient data persisted");
         });
         await Case("qa11-tab-shortcuts-wrap-select-and-preserve-drafts", async file =>

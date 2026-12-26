@@ -237,6 +237,8 @@ public partial class MainWindow {
  public bool TestFinderKey(Key key)=>throw new NotSupportedException();
 }
 """
+finder_open = 'FinderIsOpen' if 'bool FinderIsOpen =>' in source else 'TabFinder.IsOpen'
+finder_accessors += 'public partial class MainWindow { public bool TestFinderOpen => ' + finder_open + '; }'
 (project / 'FinderAccessors.cs').write_text(finder_accessors)
 
 
