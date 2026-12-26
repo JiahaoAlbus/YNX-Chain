@@ -43,13 +43,21 @@ static partial class Checks
                !DesktopProbe.GuestShutdown(shutdown.Replace("SHUTDOWN", "POWERDOWN")), "no host exit as shutdown");
         foreach (var pin in GuestRelease.All)
         {
-            bool compact = pin.Version is "81.20" or "81.21" or "81.23" or "81.24" or "81.25";
+            bool compact = pin.Version is "81.20" or "81.21" or "81.23" or "81.24" or "81.25" or "81.27";
+            bool explicitChoice = pin.Version == "81.27";
             Assert(ScreenSignature.Read(Synthetic(GuestScreen.Other), pin) == GuestScreen.Other, "white background not a browser");
             Assert(ScreenSignature.Read(Synthetic(GuestScreen.Standard, compact), pin) == GuestScreen.Standard,
                    "version-specific standard layout " + pin.Release);
             Assert(ScreenSignature.Read(Synthetic(GuestScreen.Standard, !compact), pin) == GuestScreen.Other,
                    "layout mismatch " + pin.Release);
-            Assert(ScreenSignature.Read(Synthetic(GuestScreen.Seat), pin) == GuestScreen.Seat, "picker layout classifier");
+            Assert(ScreenSignature.Read(Synthetic(GuestScreen.Seat, variant: explicitChoice ? "chooser" : null), pin)
+                   == GuestScreen.Seat, "picker layout classifier");
+            Assert(ScreenSignature.Read(Synthetic(GuestScreen.Seat, variant: explicitChoice ? null : "chooser"), pin)
+                   == GuestScreen.Other, "older and newer picker layouts cannot substitute for each other");
+            if (explicitChoice)
+                foreach (string missing in new[] { "marker", "list", "title", "outline", "ink" })
+                    Assert(ScreenSignature.Read(Synthetic(GuestScreen.Seat, variant: missing), pin)
+                           == GuestScreen.Other, "incomplete selection screen " + missing);
             if (compact)
                 foreach (var incomplete in new[] { "field", "actions", "banner", "boundary" })
                     Assert(ScreenSignature.Read(Synthetic(GuestScreen.Standard, true, incomplete), pin) == GuestScreen.Other,
@@ -108,6 +116,17 @@ static partial class Checks
                         };
                 }
                 if (x is > 480 and < 540 && y is > 240 and < 280) pixel = 0x002fa7;
+            }
+            else if (desired == GuestScreen.Seat && variant != null)
+            {
+                if (y is > 60 and < 82 && x is > 90 and < 130 && variant != "title") pixel = 0x002fa7;
+                else if (y is > 104 and < 352 && x is > 85 and < 555)
+                {
+                    if ((x is 86 or 554 || y is 105 or 351) && variant != "outline") pixel = 0xdce3ed;
+                    else if (y is > 118 and < 145 && x is > 100 and < 164 && variant != "ink") pixel = 0x16253d;
+                    else if (y > 300 && x is > 150 and < 180 && variant != "marker") pixel = 0xfff2db;
+                    else if (variant != "list") pixel = 0xffffff;
+                }
             }
             else if (desired == GuestScreen.Seat && x is > 170 and < 240 && y is > 240 and < 280)
                 pixel = 0x002fa7;

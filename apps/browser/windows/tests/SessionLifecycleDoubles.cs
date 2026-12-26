@@ -83,7 +83,13 @@ namespace System.Windows.Automation
 namespace System.Windows.Controls
 {
     public class TextChangedEventArgs : RoutedEventArgs { }
-    public class Button { public object? Tag; }
+    public class Button : UIElement
+    {
+        public object? Tag;
+        public Visibility Visibility;
+        public bool IsKeyboardFocused => ReferenceEquals(Input.Keyboard.FocusedElement, this);
+        public override bool IsVisible => Visibility == System.Windows.Visibility.Visible;
+    }
     public class MenuItem { }
     public class SelectionChangedEventArgs : RoutedEventArgs
     {
@@ -346,6 +352,8 @@ namespace YNXBrowser.Windows
     }
     public partial class MainWindow
     {
+        public System.Windows.Controls.Button ReloadButton = new();
+        public System.Windows.Controls.Button StopButton = new() { Visibility = System.Windows.Visibility.Collapsed };
         public FakeText Security = new(), Address = new(), WelcomeText = new(), Identity = new(), TemplateInput = new(), CustomPanel = new(), Welcome = new(), HomeInput = new(), ModeLabel = new();
         public FakePopup TabFinder = new();
         public FakeFinderContent FinderContentHost = new();

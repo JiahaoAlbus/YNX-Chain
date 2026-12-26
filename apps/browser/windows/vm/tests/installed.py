@@ -189,13 +189,20 @@ def desktop(exe, work, options):
                 all(receipt[name] is False for name in ("hostDisplay", "guestNetwork", "productionProfile",
                                                         "torTested", "nymTested")), "Invalid guest result.")
     last = 0
-    for name in ("first-standard", "window-picker", "returned-standard"):
+    expected_frames = desktop_frames(receipt["guest"])
+    kit.require(set(receipt["frames"]) == set(expected_frames), "Unexpected guest screen sequence.")
+    for name in expected_frames:
         item = receipt["frames"][name]
         kit.require(0 <= last <= item["firstObservedMs"] < item["confirmedMs"] and
                     kit.sha(output / (name + ".ppm")) == item["guestPpmSHA256"], "Missing or invalid guest frame.")
         last = item["confirmedMs"]
     print("PASS detached guest first standard frame, picker, returned standard and guest shutdown.",
           "First observed ms", receipt["frames"]["first-standard"]["firstObservedMs"])
+
+
+def desktop_frames(guest):
+    screens = ("first-standard", "window-picker", "returned-standard")
+    return ("startup-picker", *screens) if guest == "81.27" else screens
 
 
 def picker_radio_id(releases, selected):
@@ -263,7 +270,7 @@ def installed_picker(exe, work):
         child = subprocess.Popen([str(exe), *args], cwd=work, stdin=subprocess.DEVNULL,
                                  env=env, creationflags=subprocess.CREATE_NO_WINDOW)
         try:
-            picker = visible("YNX Browser VM · Windows QA9", "version")
+            picker = visible("YNX Browser VM · Windows QA10", "version")
             if selected is not None:
                 post(picker, 0x400 + 110, picker_radio_id(releases, selected))  # TDM_CLICK_RADIO_BUTTON
                 post(picker, 0x400 + 102, 200)   # TDM_CLICK_BUTTON, Continue
@@ -277,7 +284,7 @@ def installed_picker(exe, work):
                 child.terminate()
                 child.wait(timeout=5)
     kit.require(not (local / "YNXBrowserVM").exists(), "Cancellation wrote user data.")
-    print("PASS installed Windows QA9 version selection and archive picker cancellation. No guest started.")
+    print("PASS installed Windows QA10 version selection and archive picker cancellation. No guest started.")
 
 
 def valid_inputs(args):

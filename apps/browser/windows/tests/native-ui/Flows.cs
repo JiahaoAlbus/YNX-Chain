@@ -725,6 +725,14 @@ sealed partial class Probe
         Wait(() => TabCountMatches(entries.Length), "LocalPreviewTabCountMismatch", 4000);
         var picker = Pattern<ExpandCollapsePattern>(Field("Tabs"), ExpandCollapsePattern.Pattern);
         Require(picker.Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "AllTabsPickerNotCollapsed");
+        var newTab = Field("NewTab").Current.BoundingRectangle;
+        var address = Field("Address").Current.BoundingRectangle;
+        var mode = Field("Mode").Current.BoundingRectangle;
+        var reload = Field("Reload").Current.BoundingRectangle;
+        Require(!newTab.IsEmpty && !address.IsEmpty && !mode.IsEmpty && !reload.IsEmpty &&
+                mode.Bottom <= address.Top && newTab.Right <= mode.Left &&
+                reload.Right <= address.Left && reload.Top < address.Bottom,
+                "BrowserChromeControlsNotSeparated");
         _ = TabClose(selected, true);
         var background = entries.First(x => x.Current.AutomationId != selectedId);
         var backgroundClose = TabClose(background, false);

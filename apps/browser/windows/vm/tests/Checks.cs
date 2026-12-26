@@ -85,7 +85,7 @@ static partial class Checks
             Guest.ValidateInfo(doc.RootElement, true);
         }
         CheckInfo(info);
-        foreach (var revision in new[] { "81.21.1.1", "81.23.1.1", "81.24.1.1", "81.25.1.1" })
+        foreach (var revision in new[] { "81.21.1.1", "81.23.1.1", "81.24.1.1", "81.25.1.1", "81.27.1.1" })
         {
             var latest = GuestRelease.Named(revision);
             using var sealedInfo = JsonDocument.Parse(info);

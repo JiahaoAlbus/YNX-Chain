@@ -36,15 +36,17 @@ internal static class ScreenSignature
                       source.Length - source.Position == 3L * width * height, "Invalid guest display dimensions.");
         if (width < 640 || height < 480) return GuestScreen.Other;
 
-        // 81.19 uses inline GTK styling. Reviewed 81.20/81.21/81.23/81.24/81.25 share compact CSS.
+        // 81.27 opens the chooser first. Never apply its signature to a legacy image.
+        bool explicitChoice = release.Version == "81.27";
         // Do not accept the other version's screen on a mismatched disk.
         bool compact = release.Version switch
         {
-            "81.19" => false, "81.20" or "81.21" or "81.23" or "81.24" or "81.25" => true,
+            "81.19" => false, "81.20" or "81.21" or "81.23" or "81.24" or "81.25" or "81.27" => true,
             _ => throw new InvalidDataException("No reviewed layout for this guest.")
         };
         int tabs = 0, tools = 0, logo = 0, search = 0, standard = 0, paper = 0, panel = 0;
         int boundary = 0, field = 0, routeBanner = 0;
+        int outline = 0, menuInk = 0, list = 0, marker = 0, titleInk = 0;
         Span<int> shortcuts = stackalloc int[4];
         shortcuts.Clear();
         var row = new byte[width * 3];
@@ -54,6 +56,14 @@ internal static class ScreenSignature
             for (int x = 0, pos = 0; x < width; ++x, pos += 3)
             {
                 int rgb = row[pos] << 16 | row[pos + 1] << 8 | row[pos + 2];
+                if (explicitChoice && Math.Abs(2 * x - width) <= 540 && Math.Abs(2 * y - height) <= 388)
+                {
+                    if (rgb == 0xdce3ed) outline++;
+                    if (rgb == 0x16253d) menuInk++;
+                    if (rgb == 0xffffff) list++;
+                    if (rgb == 0xfff2db && y > height / 2) marker++;
+                    if (rgb == 0x002fa7 && x < width / 2 && y < height / 2 - 115) titleInk++;
+                }
                 switch (rgb)
                 {
                     case 0xedf1f8 when !compact && y < height / 5: tabs++; break;
@@ -88,6 +98,10 @@ internal static class ScreenSignature
             shortcuts[0] > 300 && shortcuts[1] > 300 && shortcuts[2] > 300 && shortcuts[3] > 300);
         if (complete && tabs >= width * 4 && tools >= width * 3 && paper > width * height / 2 &&
             logo > 120 && search >= 600) return GuestScreen.Standard;
+        if (explicitChoice)
+            return panel > width * height / 2 && outline > 800 && menuInk > 220 &&
+                   list > 44000 && marker > 140 && titleInk > 100 && tabs < width
+                   ? GuestScreen.Seat : GuestScreen.Other;
         if (panel > width * height / 2 && logo > 120 && standard >= 300 &&
             tabs < width && tools < width) return GuestScreen.Seat;
         return GuestScreen.Other;
@@ -176,10 +190,16 @@ internal sealed class DesktopProbe
         phase = "boot";
         await ask("cont", null);
         Guest.Require((await ask("query-status", null)).GetProperty("running").GetBoolean(), "TCG guest did not start.");
-        await Stable(GuestScreen.Standard, "first-standard", 600);
+        bool chooseFirst = guest.Version == "81.27";
+        if (chooseFirst)
+        {
+            await Stable(GuestScreen.Seat, "startup-picker", 600);
+            await Shortcut("s");
+        }
+        await Stable(GuestScreen.Standard, "first-standard", chooseFirst ? 150 : 600);
         await Shortcut("0");
         await Stable(GuestScreen.Seat, "window-picker", 45);
-        await Shortcut("1");
+        await Shortcut(chooseFirst ? "s" : "1");
         await Stable(GuestScreen.Standard, "returned-standard", 45);
         phase = "guest-poweroff";
         requested = true;

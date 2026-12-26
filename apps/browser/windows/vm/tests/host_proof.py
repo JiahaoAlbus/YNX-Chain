@@ -24,7 +24,7 @@ spec.loader.exec_module(installed)
 kit = installed.kit
 
 ARCH = {"win-x64": "X64", "win-arm64": "Arm64"}
-FRAMES = ("first-standard", "window-picker", "returned-standard")
+FRAMES = installed.desktop_frames("81.27")
 PHASES = (*FRAMES, "sealed-prelaunch", "boot", "guest-poweroff", "process-exit")
 
 
@@ -147,7 +147,7 @@ def compare_tools(tools, rid, inputs):
 
 def confirmed(folder, rid, inputs, prior):
     # installed.desktop has checked the exact release, disk IDs, PCI layout,
-    # non-networking, shutdown, ordered observations and three actual PPM hashes.
+    # non-networking, shutdown and the expected PPM hashes for this version.
     try:
         (folder / "desktop-failed.json").lstat()
     except FileNotFoundError:
@@ -160,15 +160,16 @@ def confirmed(folder, rid, inputs, prior):
                 "Runtime does not match the approved tools receipt.")
     receipt = read(folder / "desktop.json")
     frames = receipt["frames"]
-    times = [frames[name][key] for name in FRAMES for key in ("firstObservedMs", "confirmedMs")]
+    order = installed.desktop_frames(receipt["guest"])
+    times = [frames[name][key] for name in order for key in ("firstObservedMs", "confirmedMs")]
     times.append(receipt["durationMs"])
     kit.require(all(type(receipt[key]) is int for key in ("systemBootIndex", "systemPciSlot", "exitCode")) and
-                receipt["architecture"] == ARCH[rid] and set(frames) == set(FRAMES) and
+                receipt["architecture"] == ARCH[rid] and set(frames) == set(order) and
                 all(type(t) is int and 0 <= t <= 2147483647 for t in times) and times == sorted(times),
                 "Invalid guest timing or host architecture.")
     return dict(runtimeMatched=True, qemuVersion=tools["version"], firmware=tools["firmware"],
                 guestBooted=True, guestNetwork=False, hostDisplay=False, productionProfile=False,
-                frameChecks=3, firstObservedMs=times[0], durationMs=times[-1], shutdownObserved=True)
+                frameChecks=len(order), firstObservedMs=times[0], durationMs=times[-1], shutdownObserved=True)
 
 
 def failure_phase(folder, pin):

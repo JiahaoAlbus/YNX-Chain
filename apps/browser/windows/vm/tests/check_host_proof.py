@@ -101,7 +101,9 @@ class ProofChecks(unittest.TestCase):
         if self.case != "missing-tools":
             kit.write(folder / "tools.json", self.tools)
         frames = {}
-        for i, name in enumerate(proof.FRAMES):
+        for i, name in enumerate(proof.installed.desktop_frames(pin["guestVersion"])):
+            if self.case == "no-startup" and name == "startup-picker":
+                continue
             value = name.encode()
             (folder / (name + ".ppm")).write_bytes(value)
             frames[name] = dict(firstObservedMs=i * 3, confirmedMs=i * 3 + 1, guestPpmSHA256=digest(name))
@@ -110,7 +112,7 @@ class ProofChecks(unittest.TestCase):
         payload = dict(schema="ynx-vm-guest-desktop-v1", guest=pin["guestVersion"], guestRelease=self.release,
                        imageSHA256=pin["imageSHA256"], templateSHA256=pin["templateSHA256"],
                        architecture=self.tools["host"], systemPciSlot=7, systemBootIndex=1, frames=frames,
-                       exitCode=0, durationMs=9, shutdownObserved=True, hostDisplay=False, guestNetwork=False,
+                       exitCode=0, durationMs=12, shutdownObserved=True, hostDisplay=False, guestNetwork=False,
                        productionProfile=False, torTested=False, nymTested=False)
         mutations = {"exit-bool": {"exitCode": False}, "network": {"guestNetwork": True}, "early": {"durationMs": 6},
                      "old": {"guestRelease": "81.19.1.1"}, "unknown": {"shutdownObserved": False},
@@ -167,7 +169,7 @@ class ProofChecks(unittest.TestCase):
             kit.write(self.args.runtime_pins, self.tools)
             result = self.check(rid, True)
             self.assertEqual(len(self.calls), 1)
-            self.assertEqual(result["frameChecks"], 3)
+            self.assertEqual(result["frameChecks"], 4)
             self.assertIs(result["runtimePinsChecked"], True)
             self.assertIs(result["shutdownObserved"], True)
             self.assertIs(result["sourceArchivesChecked"], False)
@@ -194,7 +196,7 @@ class ProofChecks(unittest.TestCase):
         self.assertIsNone(bad["emergencyStopRequested"])
 
     def test_no_partial_success_or_retry(self):
-        for case in ("changed-tool", "missing-tools", "frame", "network", "early", "old", "exit-bool",
+        for case in ("changed-tool", "missing-tools", "frame", "no-startup", "network", "early", "old", "exit-bool",
                      "unknown", "host", "profile", "conflict", "failure", "unrecognized"):
             with self.subTest(case=case):
                 receipt = self.check(case)

@@ -1,4 +1,4 @@
-# Windows VM QA9 的本机供件与断网检查
+# Windows VM QA10 的本机供件与断网检查
 
 ## 来源和适用范围
 
@@ -25,7 +25,7 @@ MSYS2 核对 11.2.0-1 的两份搬运包摘要。主包提供模拟器与固件�
 
 ## 三套原始 tar 的成品验收
 
-使用已审核的原始 tar 即可，无需另装 Linux 或手工解包。离线安装和启动参见 [Windows 首次使用](README.md)。下表保留原三份本地 QA 材料。81.21.1.1、81.23.1.1、81.24.1.1 和本版 81.25.1.1 的记录见下节。已有旧包的安装不会自动切换。
+使用已审核的原始 tar 即可，无需另装 Linux 或手工解包。离线安装和启动参见 [Windows 首次使用](README.md)。下表保留原三份本地 QA 材料。81.21.1.1、81.23.1.1、81.24.1.1、81.25.1.1 和本版 81.27.1.1 的记录见下节。已有旧包的安装不会自动切换。
 
 | 核对内容 | 81.19.1.1 | 81.19.1.3 | 81.20.1.1 |
 | --- | --- | --- | --- |
@@ -39,14 +39,14 @@ MSYS2 核对 11.2.0-1 的两份搬运包摘要。主包提供模拟器与固件�
 在原发行方本地工作目录可使用下列可选检查。它对同一份原始 tar 顺序只读一次，同时核对整包、两份磁盘和两个 JSON 文件，输出摘要，不复制镜像。仅用于可信原件。Windows 安装入口会自行复核，无需用户执行这一步。
 
 ```powershell
-python -I -B tests/check_offline.py --guest 81.25.1.1 'D:\YNX\YNX-Browser-Linux-Offline-81.25.1.1.tar'
+python -I -B tests/check_offline.py --guest 81.27.1.1 'D:\YNX\YNX-Browser-Linux-Offline-81.27.1.1.tar'
 ```
 
 在没有 Python 的普通用户电脑上，可直接从已批准并解开的启动器运行一次断网验收。下方目录要求全新，导入只发生在本次检查目录。保留源文件和原资料盘。启动器确认存在唯一配套 EDK2 时可省略固件路径，其他情况使用下文完整参数。
 
 ```powershell
-$bundle = 'D:\YNX\YNX-Browser-Linux-Offline-81.25.1.1.tar'
-.\YNXBrowser.VM.exe desktop --bundle $bundle --expect-release 81.25.1.1 --qemu-dir 'C:\Program Files\qemu' --allow-tcg --output 'D:\QA\desktop-8125'
+$bundle = 'D:\YNX\YNX-Browser-Linux-Offline-81.27.1.1.tar'
+.\YNXBrowser.VM.exe desktop --bundle $bundle --expect-release 81.27.1.1 --qemu-dir 'C:\Program Files\qemu' --allow-tcg --output 'D:\QA\desktop-8125'
 if ($LASTEXITCODE -ne 0) { throw '来宾桌面未验收，请保留检查目录' }
 ```
 
@@ -108,6 +108,21 @@ python -I -B tests/check_catalog.py
 默认检查真实六行清单、旧五行不变、版本选择和篡改拒绝。`--source-only` 不等于核验磁盘正文或 Windows 运行。发行时沿用 `tests/check_prepare.py`、C# Checks、两架构 `prepare.py package` 和 `tests/installed.py --dialogs`。原生成脚本会发布 QA8 文件名，实际工作流版本名由构建负责人同步。
 
 六个 radio 选择项来自同一排序，无默认新版本。新系统只安装到 `media-81.24.1.1`，不覆盖旧介质。启动仍先持有同根 `Session.lock` 再打开 `Profiles-v1.qcow2`；任何版本的 `Active.json` 未解决时，切换版本也不能绕过。跨版本关闭／校验失败回归随原 C# Checks 执行。本次只做离线源码检查；没有将启动器编译、旧来宾或其他平台验收当作同版 Tor／Nym 浏览成功。
+
+## QA10 与 Linux 81.27.1.1
+
+原 tar 为 794849280 字节，系统盘为 790036480 字节。部署时沿用空资料盘模板，已有资料盘不覆盖。清单保留 QA9 及更早的七个受审版本。81.26 的窗口尺寸与下载中断尚处于诊断阶段，未列入清单。需在 Windows 上独立核验启动与实际浏览。
+
+| 输入 | SHA-256 |
+|---|---|
+| Linux 原 tar | `43f27ae9a16a4178db8501df280870a2793b03742e8958c88c7062830321e532` |
+| tools/release.json | `fbedef7f3b8760bc8df2dbb03354bc00c7766c0429b659d2e5938be42385d5d9` |
+| OFFLINE.json | `1d51143fddcd0ca74b9053e13068410999b6d022e050d0f93210f81260eb2f2c` |
+| 封存 image.json | `f362d812acdef2edf4fb094099199f52d3bd8460711526a991fc41b141db5ee5` |
+| 系统盘 | `b863cbe83c39824d3ec21b8f198e11b4fe6a20eac93fdebb0f5d947b328f361c` |
+| 应用 deb | `2a32c7e668a0e9bf3e0ca8e0881f7bfdb200aa7e6d06413936ee758a48ee18e1` |
+| 空资料模板 | `8fef20aeef87467e67b710fcbc3476300db4dbca6a7f742962e46b78497b1c9b` |
+| QA10 supply.json | `970f718da23d95c76a1b59a0317f6695fa253ec5ba6e1c0dcc7e208fde3fc481` |
 
 ## QA9 与 Linux 81.25.1.1
 
