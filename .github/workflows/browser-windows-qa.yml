@@ -123,5 +123,6 @@ jobs:
             ${{ runner.temp }}/ynx-win/observations/result.json
             ${{ runner.temp }}/ynx-win/observations/local-tab.png
             ${{ runner.temp }}/ynx-win/observations/new-tab.png
+            ${{ runner.temp }}/ynx-win/observations/mode-menu.png
             ${{ runner.temp }}/ynx-win/vm-launcher/YNX-Browser-VM-*.zip
             ${{ runner.temp }}/ynx-win/vm-launcher/PACKAGE.json

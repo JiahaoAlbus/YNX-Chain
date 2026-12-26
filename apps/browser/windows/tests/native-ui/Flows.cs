@@ -1073,6 +1073,10 @@ sealed partial class Probe
             Step("ownedLocalWindowCapture", 6, CaptureLocalTab);
             Step("ownedNewTabPreview", 16, CaptureNewTab);
             Step("nativeVmEntryGuide", 10, VmEntryGuide);
+            // A failed new-menu assertion stays failed. Continue the existing
+            // network flows only from the original, empty ordinary tab.
+            if (!Step("nativeModeMenu", 42, VerifyModeMenu) &&
+                !Step("modeMenuFailureIsolation", 5, ConfirmModeIsolation)) return 1;
             if (Step("bingRenderedResult", 36, Bing))
                 Step("bingResultToIana", 46, ClickResult);
             Metric("bingChallengeOrRefusal", searchChallenge);

@@ -5,7 +5,7 @@
     <UseWPF>true</UseWPF>
     <AssemblyName>Install-YNXBrowserQA</AssemblyName>
     <Product>YNX Browser Windows QA Setup</Product>
-    <Version>0.4.3-windows-qa15</Version>
+    <Version>0.4.3-windows-qa16</Version>
     <ApplicationManifest>installer.manifest</ApplicationManifest>
     <Nullable>enable</Nullable>
   </PropertyGroup>

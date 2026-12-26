@@ -1,0 +1,298 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Automation;
+using A = System.Windows.Automation.AutomationElement;
+
+namespace YNXBrowser.NativeUi;
+
+sealed partial class Probe
+{
+    const string OrdinaryMode = "普通网络", LocalPrivateMode = "无痕 · 普通网络";
+    static readonly string[] ModeCommands = { "ModeDetails", "ModeNewStandard", "ModeNewPrivate", "ModeVmGuide" };
+    sealed record ModePopup(IntPtr Window, A[] Items);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct ModeThreadInfo
+    {
+        public uint Size, Flags;
+        public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+        public Rectangle CaretRect;
+    }
+
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref ModeThreadInfo info);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref LinkPoint point);
+
+    // WPF hosts ContextMenu in a separate HwndSource. Never walk the desktop
+    // UIA tree or search renderer descendants for controls with matching names.
+    bool ModeWindow(IntPtr window, uint thread)
+    {
+        if (expired || app == null || window == main || !IsWindowVisible(window) ||
+            GetWindowThreadProcessId(window, out uint pid) != thread || thread == 0 || pid != app.Id)
+            return false;
+        IntPtr owner = GetWindow(window, 4); // GW_OWNER. WPF can use an unowned popup.
+        if (owner != IntPtr.Zero && owner != main) return false;
+        var cls = new StringBuilder(256);
+        return GetClassName(window, cls, cls.Capacity) > 0 &&
+            cls.ToString().StartsWith("HwndWrapper[", StringComparison.Ordinal);
+    }
+
+    HashSet<IntPtr> ModeWindows()
+    {
+        Root();
+        uint thread = GetWindowThreadProcessId(main, out uint pid);
+        Require(thread != 0 && pid == app!.Id, "ModeOwnerLost");
+        var windows = new HashSet<IntPtr>();
+        EnumThreadWindows(thread, (window, _) =>
+        {
+            if (ModeWindow(window, thread)) windows.Add(window);
+            return true;
+        }, IntPtr.Zero);
+        return windows;
+    }
+
+    ModePopup? InspectMode(IntPtr window, string mode)
+    {
+        var root = A.FromHandle(window);
+        if (root.Current.ProcessId != app!.Id) return null;
+        var menus = root.FindAll(TreeScope.Subtree, new PropertyCondition(A.AutomationIdProperty, "ModeMenu"))
+            .Cast<A>().ToArray();
+        if (menus.Length == 0) return null;
+        Require(menus.Length == 1 && menus[0].Current.ProcessId == app.Id &&
+            menus[0].Current.ControlType == ControlType.Menu, "ModePopupIdentityMismatch");
+        var menu = menus[0];
+        var items = Descendants(menu, ControlType.MenuItem);
+        if (menu.Current.IsOffscreen || items.Length != ModeCommands.Length ||
+            !items.Select(item => item.Current.AutomationId).SequenceEqual(ModeCommands) ||
+            Name(items[0]) != mode) return null;
+        foreach (var item in items)
+        {
+            var peer = item.Current;
+            if (peer.ProcessId != app.Id || peer.IsOffscreen || !peer.IsEnabled ||
+                peer.BoundingRectangle.IsEmpty || peer.BoundingRectangle.Width <= 0 ||
+                peer.BoundingRectangle.Height <= 0 || string.IsNullOrWhiteSpace(peer.Name)) return null;
+            _ = Pattern<InvokePattern>(item, InvokePattern.Pattern);
+        }
+        return new ModePopup(window, items);
+    }
+
+    ModePopup OpenMode(string mode)
+    {
+        Require(Label("Mode") == mode, "ModeButtonLabelMismatch");
+        var existing = ModeWindows();
+        Click("Mode");
+        ModePopup? found = null;
+        Wait(() =>
+        {
+            var matches = ModeWindows().Except(existing).Select(h => InspectMode(h, mode))
+                .Where(menu => menu != null).ToArray();
+            Require(matches.Length <= 1, "ModePopupAmbiguous");
+            found = matches.SingleOrDefault();
+            return found != null;
+        }, "ModePopupOrOrderedCommandsUnavailable", 4000, 60);
+        return found!;
+    }
+
+    void CheckModeWindow(ModePopup popup)
+    {
+        Root();
+        uint thread = GetWindowThreadProcessId(main, out uint pid);
+        Require(pid == app!.Id && ModeWindow(popup.Window, thread), "ModePopupNoLongerOwned");
+    }
+
+    void InvokeMode(ModePopup popup, string command)
+    {
+        CheckModeWindow(popup);
+        var item = popup.Items.Single(x => x.Current.AutomationId == command);
+        Require(item.Current.ProcessId == app!.Id && !item.Current.IsOffscreen && item.Current.IsEnabled,
+            "ModeCommandUnavailable");
+        Pattern<InvokePattern>(item, InvokePattern.Pattern).Invoke();
+        if (command == "ModeVmGuide") AcknowledgeVmGuide();
+        Wait(() => !IsWindowVisible(popup.Window), "ModeMenuStayedOpen", 3000, 60);
+    }
+
+    void EscapeMode(ModePopup popup)
+    {
+        // Deliver VK_ESCAPE only to this specific app thread's focused HWND.
+        // No SendKeys or desktop input if focus is unknown or another window.
+        var info = new ModeThreadInfo { Size = (uint)Marshal.SizeOf<ModeThreadInfo>() };
+        uint thread = GetWindowThreadProcessId(main, out uint pid);
+        Wait(() => thread != 0 && pid == app!.Id && GetGUIThreadInfo(thread, ref info) &&
+            (info.Focus == main || info.Focus == popup.Window) &&
+            (info.Active == main || info.Active == popup.Window), "ModeFocusUnavailable", 2500, 50);
+        CheckModeWindow(popup);
+        Require(GetWindowThreadProcessId(info.Focus, out uint owner) == thread && owner == pid &&
+            PostMessage(info.Focus, 0x0100, new IntPtr(0x1B), new IntPtr(0x00010001)), "ModeEscapeNotDelivered");
+        // The keydown may already have destroyed the popup. Never send keyup to a replacement.
+        if (GetWindowThreadProcessId(info.Focus, out uint same) == thread && same == pid)
+            PostMessage(info.Focus, 0x0101, new IntPtr(0x1B), new IntPtr(unchecked((int)0xC0010001)));
+        Wait(() => !IsWindowVisible(popup.Window), "ModeEscapeDidNotDismiss", 3000, 60);
+    }
+
+    string SelectedModeTab()
+    {
+        var selected = Pattern<SelectionPattern>(Field("TabStrip"), SelectionPattern.Pattern).Current.GetSelection();
+        Require(selected.Length == 1 && selected[0].Current.ProcessId == app!.Id &&
+            selected[0].Current.AutomationId.StartsWith("Tab_", StringComparison.Ordinal), "ModeTabIdentityUnavailable");
+        return selected[0].Current.AutomationId;
+    }
+
+    bool LocalModeState(string mode, string tab, int count, string draft)
+    {
+        string identity = mode == OrdinaryMode ? "普通网络 · 新标签页" : "本机无痕（普通网络） · 新标签页";
+        return Label("Identity") == identity && Label("Mode") == mode && TabCountMatches(count) &&
+            SelectedModeTab() == tab && Address() == draft && !Field("HomeSearch").Current.IsOffscreen &&
+            Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == draft;
+    }
+
+    void CheckModeEscape(string mode, string tab, int count, string draft)
+    {
+        Pattern<ValuePattern>(Field("Address"), ValuePattern.Pattern).SetValue(draft);
+        Wait(() => LocalModeState(mode, tab, count, draft), "ModeLocalDraftMissing", 3000);
+        EscapeMode(OpenMode(mode));
+        Wait(() => LocalModeState(mode, tab, count, draft), "ModeEscapeChangedTabModeOrDraft", 3000);
+        Metric(mode == OrdinaryMode ? "modeStandardEscapePreservedDraft" : "modePrivateEscapePreservedDraft", true);
+    }
+
+    string NewModeTab(string command, string mode, string previous, int count)
+    {
+        InvokeMode(OpenMode(OrdinaryMode), command);
+        string tab = "";
+        Wait(() => TabCountMatches(count) && (tab = SelectedModeTab()) != previous &&
+            LocalModeState(mode, tab, count, ""), "ModeNewTabStateMismatch", 12000);
+        return tab;
+    }
+
+    static bool ModeClient(IntPtr window, out Rectangle rectangle)
+    {
+        rectangle = Rectangle.Empty;
+        LinkPoint origin = default;
+        if (!GetClientRect(window, out var client) || !ClientToScreen(window, ref origin) ||
+            client.Width is <= 0 or > 5000 || client.Height is <= 0 or > 3500) return false;
+        rectangle = new Rectangle(origin.X, origin.Y, client.Width, client.Height);
+        return true;
+    }
+
+    static bool ModePrint(IntPtr window, Bitmap bitmap, uint flags)
+    {
+        using var graphics = Graphics.FromImage(bitmap);
+        var dc = graphics.GetHdc();
+        try { return PrintWindow(window, dc, flags); }
+        finally { graphics.ReleaseHdc(dc); }
+    }
+
+    static bool ModeInk(Bitmap image, int top, int bottom)
+    {
+        // Ignore border/shadow pixels. A transparent popup can yield a
+        // successful PrintWindow call but no actual item text or icons.
+        var colors = new HashSet<int>();
+        for (int y = Math.Max(top + 3, 3); y < Math.Min(bottom - 3, image.Height - 3); y += 2)
+            for (int x = 12; x < image.Width - 12; x += 2)
+                if (colors.Add(image.GetPixel(x, y).ToArgb()) && colors.Count >= 8) return true;
+        return false;
+    }
+
+    void CaptureModeMenu(ModePopup popup, string original)
+    {
+        // On the fresh hosted runner only. No network content, draft or
+        // private tab exists yet. Never fall back to copying the desktop.
+        CheckModeWindow(popup);
+        Require(LocalModeState(OrdinaryMode, original, 1, ""), "ModeCaptureNotLocal");
+        try
+        {
+            if (ModeClient(main, out var parent) && ModeClient(popup.Window, out var menu) &&
+                parent.Width > 350 && parent.Height > 200 && menu.Width >= 200 && menu.Height >= 80 &&
+                menu.Width <= 1600 && menu.Height <= 1500 && menu.IntersectsWith(parent))
+            {
+                foreach (uint flags in new uint[] { 3, 1 }) // PW_CLIENTONLY with/without PW_RENDERFULLCONTENT
+                {
+                    using var frame = new Bitmap(parent.Width, parent.Height, PixelFormat.Format24bppRgb);
+                    using var choices = new Bitmap(menu.Width, menu.Height, PixelFormat.Format24bppRgb);
+                    CheckModeWindow(popup);
+                    if (!ModePrint(main, frame, flags) || !ModeInk(frame, 0, 200)) continue;
+                    CheckModeWindow(popup);
+                    if (!ModePrint(popup.Window, choices, flags)) continue;
+                    CheckModeWindow(popup);
+                    if (!ModeClient(main, out var after) || after != parent ||
+                        !ModeClient(popup.Window, out var now) || now != menu) continue;
+                    if (!popup.Items.All(item =>
+                    {
+                        var rect = item.Current.BoundingRectangle;
+                        return !rect.IsEmpty && ModeInk(choices, (int)rect.Top - menu.Top, (int)rect.Bottom - menu.Top);
+                    })) continue;
+                    Require(LocalModeState(OrdinaryMode, original, 1, ""), "ModeCaptureContextChanged");
+                    CheckModeWindow(popup);
+                    // Preserve each client at its real position. Outside the
+                    // two clients the result stays transparent.
+                    var extent = Rectangle.Union(parent, menu);
+                    using var image = new Bitmap(extent.Width, extent.Height, PixelFormat.Format32bppArgb);
+                    using (var graphics = Graphics.FromImage(image))
+                    {
+                        graphics.DrawImageUnscaled(frame, parent.Left - extent.Left, parent.Top - extent.Top);
+                        graphics.DrawImageUnscaled(choices, menu.Left - extent.Left, menu.Top - extent.Top);
+                    }
+                    var file = Path.Combine(output, "mode-menu.png");
+                    using (var dest = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        image.Save(dest, ImageFormat.Png);
+                    Metric("modeMenuCapture", "ownedClientAndPopup");
+                    return;
+                }
+            }
+            Metric("modeMenuCapture", "unavailableOrBlank");
+        }
+        catch (ExternalException error)
+        {
+            // An unavailable GDI snapshot proves nothing. The popup still
+            // has to pass every live UIA interaction and ownership check.
+            Metric("modeMenuCapture", Reason(error));
+        }
+    }
+
+    string? initialModeTab;
+
+    void ConfirmModeIsolation()
+    {
+        string expected = initialModeTab ?? throw new Rejected("ModeInitialTabUnknown");
+        Wait(() => LocalModeState(OrdinaryMode, expected, 1, "") && ModeWindows().Count == 0,
+            "ModeLocalStateNotRestored", 4000);
+    }
+
+    void VerifyModeMenu()
+    {
+        const string localDraft = "QA16 本地菜单草稿";
+        string original = SelectedModeTab();
+        Require(LocalModeState(OrdinaryMode, original, 1, ""), "ModeRequiresSingleEmptyTab");
+        initialModeTab = original;
+        var popup = OpenMode(OrdinaryMode);
+        CaptureModeMenu(popup, original);
+        InvokeMode(popup, "ModeVmGuide");
+        Wait(() => LocalModeState(OrdinaryMode, original, 1, ""), "ModeGuideChangedLocalTab", 3000);
+        Metric("modeVmGuideReadOnly", true);
+
+        string standard = NewModeTab("ModeNewStandard", OrdinaryMode, original, 2);
+        try
+        {
+            CheckModeEscape(OrdinaryMode, standard, 2, localDraft);
+            string privacy = NewModeTab("ModeNewPrivate", LocalPrivateMode, standard, 3);
+            Require(privacy != original, "ModePrivateTabReusedOriginal");
+            try { CheckModeEscape(LocalPrivateMode, privacy, 3, Draft); }
+            finally
+            {
+                if (SelectedModeTab() == privacy) Click("CloseTab");
+            }
+            Wait(() => LocalModeState(OrdinaryMode, standard, 2, localDraft),
+                "ModePrivateCloseLostStandardDraft", 5000);
+        }
+        finally
+        {
+            if (SelectedModeTab() == standard) Click("CloseTab");
+        }
+        Wait(() => LocalModeState(OrdinaryMode, original, 1, ""), "ModeOriginalTabNotRestored", 5000);
+        Metric("modeMenuCreatedDistinctLocalTabs", true);
+    }
+}

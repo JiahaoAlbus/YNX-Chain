@@ -177,8 +177,61 @@
             <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="#002FA7"/></Trigger></ControlTemplate.Triggers>
           </ControlTemplate></ComboBox.Template>
         </ComboBox>
-          <Button Grid.Column="2" Height="32" Margin="6,2,0,0" AutomationProperties.AutomationId="Mode" Click="ModeInformation" Background="#F8FAFF" AutomationProperties.Name="{Binding Text, ElementName=ModeLabel}" AutomationProperties.HelpText="本窗口使用普通网络。无痕仅隔离本机资料；Tor 和 Nym 使用独立虚拟机。" ToolTip="普通网络与本机无痕说明 · Tor / Nym 使用独立虚拟机" Padding="9,5">
-            <TextBlock x:Name="ModeLabel" Text="准备中" Foreground="#002FA7" FontSize="12"/>
+          <Button Grid.Column="2" Height="32" Margin="6,2,0,0" AutomationProperties.AutomationId="Mode"
+                  Click="OpenModeMenu" Background="#F8FAFF" Foreground="#002FA7"
+                  Tag="{Binding Text, ElementName=ModeLabel}" AutomationProperties.Name="{Binding Text, ElementName=ModeLabel}"
+                  AutomationProperties.HelpText="查看连接与标签选项。本窗口使用普通网络。无痕仅隔离本机资料；Tor 和 Nym 使用独立虚拟机。"
+                  ToolTip="连接与标签选项" Padding="9,5">
+            <Button.ContextMenu>
+              <!-- The popup stays above WebView2. Only the live mode label crosses into this menu. -->
+              <ContextMenu AutomationProperties.AutomationId="ModeMenu" AutomationProperties.Name="连接与标签选项"
+                           DataContext="{Binding PlacementTarget.Tag, RelativeSource={RelativeSource Self}}"
+                           MinWidth="292" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13" HasDropShadow="True">
+                <MenuItem AutomationProperties.AutomationId="ModeDetails" AutomationProperties.Name="{Binding}"
+                          Click="ModeInformation" Padding="6,8" ToolTip="查看当前网络与本机记录说明">
+                  <MenuItem.Icon><Path Style="{StaticResource Glyph}" Stroke="{DynamicResource {x:Static SystemColors.MenuTextBrushKey}}" Data="{StaticResource InfoIcon}"/></MenuItem.Icon>
+                  <MenuItem.Header>
+                    <StackPanel>
+                      <TextBlock Text="{Binding}" FontSize="14" FontWeight="SemiBold"/>
+                      <TextBlock FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap" MaxWidth="230">
+                        <TextBlock.Style>
+                          <Style TargetType="TextBlock">
+                            <Setter Property="Text" Value="网页组件准备中。"/>
+                            <Style.Triggers>
+                              <DataTrigger Binding="{Binding}" Value="普通网络">
+                                <Setter Property="Text" Value="历史记录和书签保存在本机。"/>
+                              </DataTrigger>
+                              <DataTrigger Binding="{Binding}" Value="无痕 · 普通网络">
+                                <Setter Property="Text" Value="不写入普通历史。无痕不隐藏 IP，下载文件仍会保留。"/>
+                              </DataTrigger>
+                            </Style.Triggers>
+                          </Style>
+                        </TextBlock.Style>
+                      </TextBlock>
+                    </StackPanel>
+                  </MenuItem.Header>
+                </MenuItem>
+                <Separator/>
+                <MenuItem Header="新建普通标签页" AutomationProperties.AutomationId="ModeNewStandard"
+                          Click="NewTab" Padding="6,7" InputGestureText="Ctrl+T">
+                  <MenuItem.Icon><Path Style="{StaticResource Glyph}" Stroke="{DynamicResource {x:Static SystemColors.MenuTextBrushKey}}" Data="{StaticResource PlusIcon}"/></MenuItem.Icon>
+                </MenuItem>
+                <MenuItem Header="新建无痕标签页" AutomationProperties.AutomationId="ModeNewPrivate"
+                          AutomationProperties.HelpText="单独使用临时本机资料。网络仍为普通网络。"
+                          Click="NewPrivate" Padding="6,7" InputGestureText="Ctrl+Shift+N">
+                  <MenuItem.Icon><Path Style="{StaticResource Glyph}" Stroke="{DynamicResource {x:Static SystemColors.MenuTextBrushKey}}" Data="{StaticResource PrivateIcon}"/></MenuItem.Icon>
+                </MenuItem>
+                <Separator/>
+                <MenuItem Header="Tor / Nym 虚拟机说明…" AutomationProperties.AutomationId="ModeVmGuide"
+                          Click="ShowVmGuide" Padding="6,7" InputGestureText="Ctrl+Shift+P"
+                          AutomationProperties.HelpText="仅显示独立虚拟机的使用步骤，不会切换网络或传送网址。"/>
+              </ContextMenu>
+            </Button.ContextMenu>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <TextBlock x:Name="ModeLabel" Text="准备中" FontSize="12"/>
+              <Path Margin="7,1,0,0" Data="M1,1 L5,5 9,1" Stroke="#002FA7" StrokeThickness="1.3"
+                    StrokeLineJoin="Round" VerticalAlignment="Center"/>
+            </StackPanel>
           </Button>
         <ContentControl x:Name="FinderContentHost" Visibility="Collapsed">
           <GroupBox x:Name="TabFindPanel" PreviewKeyDown="TabFinderKey" KeyboardNavigation.TabNavigation="Cycle"

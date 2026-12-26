@@ -108,6 +108,18 @@ def evaluate(root):
     check('mode_explains_true_network', '无痕不隐藏 IP，也不等于代理线路' in source and
           'Ctrl+Shift+P' in source[source.find('void ModeInformation'):source.find('void HomeEdited')] and
           'Tor 和 Nym 使用独立虚拟机' in by_id['Mode'].get('AutomationProperties.HelpText', ''))
+    mode_menu = by_id.get('ModeMenu')
+    commands = [] if mode_menu is None else [
+        (item.get('AutomationProperties.AutomationId'), item.get('Click'))
+        for item in mode_menu if item.tag.endswith('}MenuItem')]
+    check('mode_menu_uses_blank_tabs_and_read_only_guide',
+          by_id['Mode'].get('Click') == 'OpenModeMenu' and mode_menu in list(by_id['Mode'].iter())
+          and commands == [('ModeDetails', 'ModeInformation'), ('ModeNewStandard', 'NewTab'),
+                           ('ModeNewPrivate', 'NewPrivate'), ('ModeVmGuide', 'ShowVmGuide')])
+    check('mode_menu_discloses_local_privacy',
+          mode_menu is not None and 'PlacementTarget.Tag' in mode_menu.get('DataContext', '')
+          and '无痕不隐藏 IP' in ET.tostring(mode_menu, encoding='unicode')
+          and '普通网络' in by_id.get('ModeNewPrivate', ET.Element('none')).get('AutomationProperties.HelpText', ''))
     check('actual_document_identity_chinese',
           'item.LivePage?.IdnHost' in source and
           '(item.State.Private ? "本机无痕（普通网络） · " : "普通网络 · ") + site' in source)
