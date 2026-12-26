@@ -1,0 +1,86 @@
+"""Run only on a local isolated Docker engine with preloaded Postgres 16 Alpine."""
+from pathlib import Path
+from hashlib import sha256
+import json
+import os
+import subprocess
+import sys
+import time
+
+src, auth, schema, out = map(Path, sys.argv[1:])
+here = Path(__file__).resolve().parent
+def pin(path, expected):
+    if sha256(path.read_bytes()).hexdigest() != expected:
+        raise ValueError(path)
+pin(schema, '71dfb0dfee289f78aed6b3f6ff76ce3ab54d8a459dcbdea5234e62e1a3df436d')
+package = 'internal/developerauthority'
+files = {}
+for name, digest in [
+    ('deployment_v2_publisher_install.go', 'db1d851168376c78c2751dd852dcea49c0a7e6e0ee3da342c9a5fee4bd46f66f'),
+    ('deployment_v2_publisher_install_test.go', '8f2fa69f32a17ccff5b85bb0fa20052c26afded57d45dc65724e458c83099c51')]:
+    path = auth/package/name
+    pin(path,digest)
+    files[str(src/package/name)] = str(path)
+for name in ['publisher_review.go','publisher_review_test.go']:
+    files[str(src/package/name)] = str(here/name)
+overlay = out/'overlay.json'
+overlay.write_text(json.dumps({'Replace':files},indent=2))
+tags = 'cloud_auth_v2,cloud_http_v5,cloud_auth_finite_get,cloud_link_finite_get,securelink_openssl,securelink_reviewed_server_tls,ide_ledger_custodian,ide_publisher_review'
+def run(*args, **kw):
+    return subprocess.run(args,check=kw.pop("check",True),cwd=src,**kw)
+def output(*args):
+    return run(*args,stdout=subprocess.PIPE,text=True).stdout.strip()
+exe = out/'review.test'
+run('go','test','-c','-mod=readonly','-p','2','-race','-overlay',overlay,'-tags',tags,'-o',exe,'./'+package)
+run(exe,'-test.v','-test.run','^TestFirstDecisionSignatures$')
+
+if not output('docker','context','inspect','--format','{{.Endpoints.docker.Host}}').startswith('unix://') or any(os.getenv(k) for k in ['DOCKER_HOST','DOCKER_CONTEXT']):
+    raise RuntimeError('local Docker context required')
+cid = output('docker','run','--pull=never','--network','none','--label','ynx.cloud.review=isolated-public-r3',
+             '-d','-e','POSTGRES_HOST_AUTH_METHOD=trust','postgres:16-alpine')
+def sql(db,stmt):
+    return output('docker','exec',cid,'psql','-XAtq','-v','ON_ERROR_STOP=1','-U','postgres','-d',db,'-c',stmt)
+def ready():
+    for _ in range(60):
+        if not run('docker','exec',cid,'pg_isready','-h','127.0.0.1','-U','postgres',stdout=subprocess.DEVNULL,check=False).returncode:
+            return
+        time.sleep(0.5)
+    raise RuntimeError('isolated postgres not ready')
+def exercise(phase):
+    print(phase,flush=True)
+    run(exe,'-test.v','-test.run','^TestFirstDecisionPG$','-test.timeout','60s',env={
+        **os.environ,'YNX_REVIEW_QA_PHASE':phase,'YNX_REVIEW_QA_DIR':str(out),'YNX_REVIEW_QA_CONTAINER':cid})
+try:
+    ready()
+    print(sql('postgres','SHOW server_version'))
+    for name in ('public_review','public_ledger'):
+        sql('postgres','CREATE DATABASE '+name)
+    sql('public_ledger',schema.read_text().replace('auth_public_writer','public_writer'))
+    sql('public_review',"""CREATE ROLE public_reader LOGIN;
+        ALTER ROLE public_reader SET default_transaction_read_only=on;
+        """ + (here/'review.sql').read_text() + """
+        GRANT USAGE ON SCHEMA ynx_review TO public_reader;
+        GRANT SELECT ON ynx_review.first_publisher_current TO public_reader;""")
+    exercise('insert')
+    sql('public_ledger',"""REVOKE INSERT ON public.auth_ide_deployment_v2_registered_currents FROM public_writer;
+      REVOKE INSERT,UPDATE(phase) ON public.auth_ide_publisher_attempts FROM public_writer;
+      ALTER ROLE public_writer SET default_transaction_read_only=on;""")
+    run('docker','restart',cid)
+    ready()
+    exercise('observe')
+    sql('public_review',"UPDATE ynx_review.authority SET current_height=current_height+1")
+    exercise('observe')
+    sql('public_review',"CREATE TABLE public.qa_restore AS SELECT pk_b FROM ynx_review.authority")
+    sql('public_review',"UPDATE ynx_review.authority SET pk_b=decode(repeat('00',64),'hex')")
+    exercise('changed')
+    sql('public_review','UPDATE ynx_review.authority SET pk_b=(SELECT pk_b FROM public.qa_restore)')
+    sql('public_review','INSERT INTO ynx_review.withdrawn_decision SELECT revocation_ref FROM ynx_review.decision')
+    exercise('revoked')
+    observed = sql('public_ledger',"""SELECT phase,(SELECT count(*) FROM public.auth_ide_deployment_v2_registered_currents)
+        FROM public.auth_ide_publisher_attempts""")
+    if observed!='committed|1':
+        raise RuntimeError(observed)
+    print('isolated PUBLIC only',observed)
+finally:
+    run('docker','stop',cid)
+    run('docker','rm','-v',cid)

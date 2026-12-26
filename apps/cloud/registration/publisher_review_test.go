@@ -1,0 +1,252 @@
+//go:build ide_ledger_custodian && ide_publisher_review
+
+package developerauthority
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/JiahaoAlbus/YNX-Chain/internal/ynxbatch"
+	"github.com/lib/pq"
+)
+
+func publicDecision(t *testing.T) ([]byte, []byte, firstCurrent) {
+	t.Helper()
+	k, p, err := ynxbatch.KeyGen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer k.Destroy()
+	now := time.Now().UnixMilli()
+	c := firstCurrent{authority: "PUBLIC-reviewer", decision: "PUBLIC-decision", revocation: "PUBLIC-revoke", policy: "public-v1", chain: bytes.Repeat([]byte{17}, 32), a: p.PKA, b: p.PKB, from: 7, height: 10, submitter: "PUBLIC-submitter", until: now + 3600000}
+	role := originalDeploymentV2Role{Schema: "ynx-registered-deployment-role-original/v2", Ref: DeploymentV2Ref{Realm: "public", Tenant: "test", Kind: "publisher", ID: "PUBLIC-only", Rev: "1"}, Epoch: "1", KeyRole: "deployment-release-v2", SubjectOwner: c.submitter, NetworkID: strings.Repeat("11", 32), PKA: base64.RawURLEncoding.EncodeToString(make([]byte, 2592)), PKB: base64.RawURLEncoding.EncodeToString(make([]byte, 64)), LedgerCurrentRef: "PUBLIC-current", Status: "active", IssuedAtMS: now - 1000, ExpiresAtMS: c.until}
+	original := mustIDEJSON(t, role)
+	st := firstStatement{Purpose: firstPurpose, Authority: c.authority, Decision: c.decision, Policy: c.policy, Revocation: c.revocation, Source: "PUBLIC-source", Instance: "PUBLIC-instance", Operation: "PUBLIC-op", Database: "public_ledger", Role: "public_writer", Ref: role.Ref, Epoch: role.Epoch, Current: role.LedgerCurrentRef, Original: hash(original), Submitter: c.submitter, Issued: now, Expires: c.until}
+	batch, err := ynxbatch.BatchSign(k, ynxbatch.Metadata{ChainID: c.chain, Owner: c.authority, Purpose: firstPurpose}, [][]byte{mustIDEJSON(t, st)}, ynxbatch.SignOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer batch.Discard()
+	proof, err := batch.CertificateWire()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return original, mustIDEJSON(t, firstEnvelope{st, base64.RawURLEncoding.EncodeToString(proof)}), c
+}
+
+func TestFirstDecisionSignatures(t *testing.T) {
+	role, raw, c := publicDecision(t)
+	owner := firstOwner{publisherOriginal: string(role), authorityPin: c.anchor(), minimumHeight: 7, database: "public_ledger", role: "public_writer", submitter: "PUBLIC-submitter"}
+	facts, err := owner.authenticate(string(raw), c)
+	if err != nil || facts.binding.operation != "PUBLIC-op" {
+		t.Fatal("valid", err)
+	}
+	reject := func(data []byte, cur firstCurrent) {
+		t.Helper()
+		if _, err := owner.authenticate(string(data), cur); !errors.Is(err, ErrDenied) {
+			t.Fatal("unexpected acceptance", err)
+		}
+	}
+	for _, x := range []string{"PUBLIC-op", "PUBLIC-source", "PUBLIC-current", "PUBLIC-instance", "PUBLIC-only", firstPurpose} {
+		reject(bytes.Replace(raw, []byte(x), []byte("changed"), 1), c)
+	}
+	reject(append(raw, ' '), c)
+	owner.publisherOriginal += " "
+	reject(raw, c)
+	owner.publisherOriginal = string(role)
+	var decoded firstEnvelope
+	if !deploymentV2Canonical(raw, &decoded) {
+		t.Fatal("input")
+	}
+	for _, edit := range []func(*firstCurrent){
+		func(q *firstCurrent) { q.a = make([]byte, 2592) },
+		func(q *firstCurrent) { q.b = make([]byte, 64) },
+		func(q *firstCurrent) { q.chain = make([]byte, 32) },
+	} {
+		q := c
+		edit(&q)
+		if owner.distinctPublisher(decoded.Statement, q) {
+			t.Fatal("role separation")
+		}
+	}
+	for _, key := range [][]byte{c.a, c.b} {
+		key[0] ^= 1
+		reject(raw, c)
+		key[0] ^= 1
+	}
+	for _, edit := range []func(*firstCurrent){
+		func(q *firstCurrent) { q.height = 6 }, func(q *firstCurrent) { q.until = 1 }, func(q *firstCurrent) { q.revocation = "other" }, func(q *firstCurrent) { q.authority = q.submitter },
+	} {
+		q := c
+		edit(&q)
+		reject(raw, q)
+	}
+	var e firstEnvelope
+	if !deploymentV2Canonical(raw, &e) {
+		t.Fatal("fixture")
+	}
+	wire, _ := base64.RawURLEncoding.DecodeString(e.Certificate)
+	cert, err := ynxbatch.DecodeCertificate(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sig := range [][]byte{cert.SigmaA, cert.SigmaB} {
+		sig[0] ^= 1
+		bad, err := ynxbatch.EncodeCertificate(cert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Certificate = base64.RawURLEncoding.EncodeToString(bad)
+		reject(mustIDEJSON(t, e), c)
+		sig[0] ^= 1
+	}
+}
+
+// Only an ephemeral PostgreSQL isolated by the accompanying runner. No TCP
+// connection to the host or external database (including on partial failure).
+type reviewPipe struct{ id string }
+
+func (d reviewPipe) DialTimeout(n, a string, _ time.Duration) (net.Conn, error) { return d.Dial(n, a) }
+func (d reviewPipe) Dial(_, _ string) (net.Conn, error) {
+	if len(d.id) != 64 || strings.Trim(d.id, "0123456789abcdef") != "" {
+		return nil, ErrDenied
+	}
+	proof, err := exec.Command("docker", "inspect", "--format", `{{.HostConfig.NetworkMode}} {{index .Config.Labels "ynx.cloud.review"}}`, d.id).Output()
+	if err != nil || strings.TrimSpace(string(proof)) != "none isolated-public-r3" {
+		return nil, ErrDenied
+	}
+	local, remote := net.Pipe()
+	cmd := exec.Command("docker", "exec", "-i", d.id, "nc", "127.0.0.1", "5432")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		local.Close()
+		remote.Close()
+		return nil, err
+	}
+	cmd.Stdout = remote
+	if err = cmd.Start(); err != nil {
+		local.Close()
+		remote.Close()
+		in.Close()
+		return nil, err
+	}
+	go func() { io.Copy(in, remote); in.Close() }()
+	go func() { cmd.Wait(); remote.Close() }()
+	return local, nil
+}
+
+func TestFirstDecisionPG(t *testing.T) {
+	id := os.Getenv("YNX_REVIEW_QA_CONTAINER")
+	if id == "" {
+		t.Skip("requires isolated PostgreSQL runner")
+	}
+	phase := os.Getenv("YNX_REVIEW_QA_PHASE")
+	if phase != "insert" && phase != "observe" && phase != "revoked" && phase != "changed" {
+		t.Fatal("phase")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	open := func(db, user string) *sql.DB {
+		connector, err := pq.NewConnector("host=127.0.0.1 port=5432 sslmode=disable dbname=" + db + " user=" + user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		connector.Dialer(reviewPipe{id})
+		pool := sql.OpenDB(connector)
+		t.Cleanup(func() { pool.Close() })
+		return pool
+	}
+	o := &firstOwner{database: "public_ledger", role: "public_writer", reviewDB: "public_review", reader: "public_reader", submitter: "PUBLIC-submitter", recovery: phase != "insert"}
+	o.ledger = open(o.database, o.role)
+	o.review = open(o.reviewDB, o.reader)
+	dir := os.Getenv("YNX_REVIEW_QA_DIR")
+	if dir == "" || !filepath.IsAbs(dir) {
+		t.Fatal("dir")
+	}
+	pin := func(name string, b []byte) OriginalVerifierFile {
+		path := filepath.Join(dir, name)
+		if phase == "insert" {
+			f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = f.Write(b); err != nil {
+				t.Fatal(err)
+			}
+			if err = f.Sync(); err != nil {
+				t.Fatal(err)
+			}
+			if err = f.Close(); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			var err error
+			b, err = os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		return OriginalVerifierFile{Path: path, Bytes: int64(len(b)), SHA256: hash(b)}
+	}
+	var role, raw []byte
+	if phase == "insert" {
+		var c firstCurrent
+		role, raw, c = publicDecision(t)
+		o.authorityPin = c.anchor()
+		pin("public-anchor", []byte(o.authorityPin))
+		admin := open(o.reviewDB, "postgres")
+		_, err := admin.ExecContext(ctx, `INSERT INTO ynx_review.authority VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, c.authority, c.policy, firstPurpose, c.chain, c.a, c.b, c.from, c.height, c.until)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = admin.ExecContext(ctx, `INSERT INTO ynx_review.decision VALUES($1,$2,$3,$4,$5,$6,$7)`, hash(raw), c.authority, c.policy, c.decision, c.revocation, c.submitter, c.until)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if phase != "insert" {
+		stored, err := os.ReadFile(filepath.Join(dir, "public-anchor"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.authorityPin = string(stored)
+	}
+	o.minimumHeight = 7
+	h := publisherCustody{recoveryOnly: o.recovery, databaseTarget: o.database, db: o.ledger, source: "PUBLIC-source", instance: "PUBLIC-instance", role: o.role, operation: "PUBLIC-op", epoch: "1", current: "PUBLIC-current", ref: DeploymentV2Ref{Realm: "public", Tenant: "test", Kind: "publisher", ID: "PUBLIC-only", Rev: "1"}, originalPin: pin("public-role", role), decisionPin: pin("public-decision", raw)}
+	selectedRole, err := os.ReadFile(h.originalPin.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.publisherOriginal = string(selectedRole)
+	if err := bindFirstOwner(ctx, *o, &h); err != nil {
+		t.Fatal("ledger access", err)
+	}
+	switch phase {
+	case "insert":
+		if err := h.installOnce(ctx); err != nil {
+			t.Fatal("install", err)
+		}
+		if err := h.installOnce(ctx); !errors.Is(err, ErrConflict) {
+			t.Fatal("reentry", err)
+		}
+	case "observe":
+		if err := h.observe(ctx); err != nil {
+			t.Fatal("observe", err)
+		}
+	case "revoked", "changed":
+		if err := h.observe(ctx); !errors.Is(err, ErrDenied) {
+			t.Fatal("expected denial", phase, err)
+		}
+	}
+}

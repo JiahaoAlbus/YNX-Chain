@@ -47,3 +47,22 @@ Local signatures and an independent byte comparison confer no publisher,
 issuer or execution authority. Preserve the separately selected release
 tables, original ledger records, operator and E11 approval requirements.
 Do not enable an administrative ledger writer in the Cloud service.
+
+## V13 R4 macOS component
+
+For an Apple Silicon development machine, use the original pinned R4 build, bridge bundle, staged Auth tree and TLS inventory. The observed component minimum is macOS 27.2. The component has no activation scripts. It does not include the independent custodian or signer registration service.
+
+    python3 apps/cloud/scripts/package-v13-macos.py build "$DAEMON_DIR" "$BUNDLE" "$AUTH_STAGE" "$TLS_INVENTORY" "$NEW_OUTPUT"
+
+The historical unsigned development package can be inspected without installation. Use absolute physical paths and a new output directory. The inspector checks the exact archive before expanding it, payload, per-file modes, internal signatures, installation metadata and ownership records. A rebuild may have different archive bytes.
+
+    python3 apps/cloud/scripts/package-v13-macos.py inspect-r4 "$ORIGINAL_PKG" "$NEW_OUTPUT"
+    python3 apps/cloud/scripts/package-v13-macos.py check-installed
+
+The last command only inspects /Library/YNXCloud/Development/v13-r4. Missing installation returns status 1. No command grants trust, signs a deployment or starts a listener.
+
+For the offline bridge test use the inspected payload as ROOT and the public SDK deployment-v2 manifest fixture.
+
+    "$ROOT/bin/node" apps/cloud/tests/v13-install-bridge.mjs "$ROOT" "$ARTIFACT" "$PUBLIC_VECTOR"
+
+The inventory-v2 artifact is fixed to SHA256 a05b61ff555c796adb284b69450e8360920418b511e5bb86fded7c1a4b2b18eb. The fixture has no project authority.
