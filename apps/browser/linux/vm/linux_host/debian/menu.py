@@ -10,6 +10,7 @@ import pwd
 import re
 import stat
 import sys
+import tempfile
 import threading
 
 if __name__ == "__main__":
@@ -114,6 +115,7 @@ class Plan:
     current: str | None
     selection: str | None
     profile: tuple | None
+    interrupted: tuple | None = None
 
     @property
     def needs_import(self):
@@ -132,13 +134,69 @@ def release_at(api, path, selected):
               "资料格式、发行号或原模板不同，已停止。")
 
 
-def plan(api, root):
+def previous_boot(st):
+    # Old launchers did not record a boot ID. Neither a missing socket nor
+    # an elapsed timeout proves that a live browser has finished.
+    with open("/proc/stat", encoding="ascii") as stream:
+        start, = (int(line.split()[1]) for line in stream if line.startswith("btime "))
+    return 0 < max(st.st_ctime_ns, st.st_mtime_ns) < start * 1_000_000_000
+
+
+def absent_process(pid):
+    try:
+        fd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return True
+    except (AttributeError, OSError):
+        return False
+    os.close(fd)
+    return False
+
+
+def interrupted_session(root, current):
+    """Identify a previous-boot desktop session, never take over a live PID."""
+    marker = root / "active.json"
+    st = owned_file(marker, True)
+    r.require(previous_boot(st), LOCK_WARNING)
+    raw = small_file(marker, True)
+    value = json.loads(raw, object_pairs_hook=unique)
+    r.require(type(value) is dict and set(value) == {"pid", "runtime", "version", "session"}
+              and value["version"] == current and type(value["pid"]) is int
+              and 1 < value["pid"] < 2**31 and isinstance(value["session"], str)
+              and re.fullmatch(r"Session-[a-z0-9_-]{8}", value["session"])
+              and isinstance(value["runtime"], str), LOCK_WARNING)
+    uid = os.getuid()
+    runtime = Path(value["runtime"])
+    bases = (Path("/run/user") / str(uid), Path("/tmp"))
+    r.require(str(runtime) == value["runtime"] and re.fullmatch(r"run-[a-z0-9_-]{8}", runtime.name)
+              and runtime.parent in (base / f"ynx-vm-{uid}" for base in bases)
+              and runtime.resolve(strict=False) == runtime and not present(runtime)
+              and absent_process(value["pid"]), LOCK_WARNING)
+    lock = owned_file(root / "Session.lock", True)
+    folder(root / "sessions")
+    session = root / "sessions" / value["session"]
+    folder(session)
+    record = small_file(session / "session.json", True)
+    details = json.loads(record, object_pairs_hook=unique)
+    release = json.loads(small_file(root / "releases" / current / "release.json"), object_pairs_hook=unique)
+    r.require(type(details) is dict and details.get("version") == current
+              and type(details.get("profileSchema")) is int and details["profileSchema"] == 1
+              and details.get("imageSHA256") == release["imageSHA256"], LOCK_WARNING)
+    owned_file(session / "System.qcow2", True)
+    return (value["session"], r.sha(raw), r.sha(record), st.st_dev, st.st_ino, st.st_ctime_ns,
+            lock.st_dev, lock.st_ino, session.stat().st_dev, session.stat().st_ino)
+
+
+def plan(api, root, *, offer_recovery=False):
     """Read only. Repeated after entering the launcher's actual Session.lock."""
     r.require(root.is_absolute() and root.resolve(strict=False) == root, "需要本机用户目录，不能经过符号链接。")
     if not present(root):
         return Plan("install", None, None, None)
     folder(root)
-    r.require(not present(root / "active.json"), LOCK_WARNING)
+    interrupted = present(root / "active.json")
+    if interrupted:
+        r.require(offer_recovery and present(root / PROFILE) and present(root / "selection.json"),
+                  LOCK_WARNING)
     releases = root / "releases"
     target = releases / r.VERSION
     items = []
@@ -178,7 +236,34 @@ def plan(api, root):
     release_at(api, releases / current, current)
     if current != r.VERSION:
         r.require(not present(target), "新版目录已存在但未被选中。请核实升级或回退记录，不会自动替换。")
-    return Plan("start" if current == r.VERSION else "upgrade", current, r.sha(raw), stamp)
+    prior = interrupted_session(root, current) if interrupted else None
+    return Plan("start" if current == r.VERSION else "upgrade", current, r.sha(raw), stamp, prior)
+
+
+def preserve_interrupted(api, root, initial, qemu_img):
+    """Once confirmed, archive only the old marker with the actual disk gate held."""
+    r.require(initial.interrupted is not None and initial.profile is not None, UNCONFIRMED)
+    session_name, _, _, _, _, _, lock_dev, lock_ino, _, _ = initial.interrupted
+    with api.gate(root) as fd:
+        lock = os.fstat(fd)
+        r.require((lock.st_dev, lock.st_ino) == (lock_dev, lock_ino)
+                  and plan(api, root, offer_recovery=True) == initial, UNCONFIRMED)
+        # qemu-img info rejects external/backed storage; check never uses -r
+        # or ignores a conflicting image lock. No repair or replacement.
+        info = api.check_qcow(root / PROFILE, qemu_img)
+        r.require(info.get("dirty-flag") is False and info.get("virtual-size") == 4 * GIB,
+                  "资料盘状态未确认，原资料和运行记录均已保留。")
+        session = root / "sessions" / session_name
+        archive = Path(tempfile.mkdtemp(prefix="interrupted-", dir=session))
+        api.fsync_dir(session)
+        r.require(plan(api, root, offer_recovery=True) == initial, UNCONFIRMED)
+        os.rename(root / "active.json", archive / "active.json")
+        api.fsync_dir(archive)
+        api.fsync_dir(root)
+        updated = plan(api, root)
+        r.require(updated == Plan(initial.action, initial.current, initial.selection, initial.profile),
+                  UNCONFIRMED)
+        return updated
 
 
 @contextlib.contextmanager
@@ -248,11 +333,15 @@ def runtime(api):
 
 
 def confirm(Gtk, state, tcg):
-    if not tcg and not state.needs_import and state.profile is not None:
+    if not tcg and not state.needs_import and state.profile is not None and state.interrupted is None:
         return True
     action = {"install": "安装并启动", "resume": "继续安装并启动",
               "upgrade": "升级并启动", "start": "启动"}[state.action]
     body = []
+    if state.interrupted is not None:
+        body.append("上次运行在电脑重启前中断。将先检查原资料盘，保留中断记录，再打开浏览器。"
+                    "普通标签页可能重新加载，隐私连接需重新建立。")
+        action = "检查资料并" + action
     if state.needs_import:
         if state.current:
             body.append(f"已安装 {state.current}。新版使用新的系统盘，保留旧版本和原资料盘。")
@@ -313,11 +402,13 @@ def importing(Gtk, GLib, operation):
 
 
 def run(api, root, tools, tcg, Gtk, GLib):
-    state = plan(api, root)
+    state = plan(api, root, offer_recovery=True)
     if not confirm(Gtk, state, tcg):
         return 0
     if api.memory_available() < 3 * GIB:
         raise RuntimeError("需要至少 3 GiB 可用内存。请稍后再试。")
+    if state.interrupted is not None:
+        state = importing(Gtk, GLib, lambda: preserve_interrupted(api, root, state, tools[1]))
     if state.needs_import:
         state = importing(Gtk, GLib, lambda: install(api, root, state, tools[1]))
     # The original launcher owns signals, local heartbeat and shutdown.

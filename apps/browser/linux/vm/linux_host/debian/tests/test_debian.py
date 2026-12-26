@@ -252,6 +252,85 @@ class LinuxMenu(unittest.TestCase):
         self.assertTrue(menu.confirm(gtk, selected, False))
         self.assertEqual(dialog.run.call_count, 2)
 
+    def abandoned(self):
+        self.install()
+        self.profile.write_bytes(b"preserve this user's disk")
+        self.profile.chmod(0o600)
+        prev = self.root / "sessions/Session-abcde123"
+        prev.parent.mkdir(mode=0o700)
+        prev.mkdir(mode=0o700)
+        common.atomic_json(prev / "session.json", {
+            "version": r.VERSION, "profileSchema": 1, "imageSHA256": common.digest(self.image)})
+        original = prev / "System.qcow2"
+        original.write_bytes(b"unknown previous operation")
+        original.chmod(0o600)
+        active = self.root / "active.json"
+        common.atomic_json(active, {"version": r.VERSION, "session": prev.name, "pid": 782,
+                                    "runtime": f"/run/user/{os.getuid()}/ynx-vm-{os.getuid()}/run-abcde123"})
+        self.patch(menu, "absent_process", lambda _: True)
+        self.patch(menu, "previous_boot", lambda _: True)
+        self.patch(launcher, "check_qcow", lambda *_: {"dirty-flag": False, "virtual-size": 4 * menu.GIB})
+        return active, prev
+
+    def test_preserves_record_and_same_disk_after_confirmed_reboot(self):
+        active, prev = self.abandoned()
+        before = active.read_bytes(), self.selection.read_bytes(), self.profile.stat().st_ino
+        with self.assertRaisesRegex(ValueError, "关机"):
+            menu.plan(launcher, self.root)
+        initial = menu.plan(launcher, self.root, offer_recovery=True)
+        self.assertIsNotNone(initial.interrupted)
+        ready = menu.preserve_interrupted(launcher, self.root, initial, "unused")
+        self.assertEqual(ready, menu.plan(launcher, self.root))
+        self.assertIsNone(ready.interrupted)
+        self.assertFalse(active.exists())
+        saved, = prev.glob("interrupted-*/active.json")
+        self.assertEqual((saved.read_bytes(), self.selection.read_bytes(), self.profile.stat().st_ino), before)
+        self.assertEqual((prev / "System.qcow2").read_bytes(), b"unknown previous operation")
+        self.assertEqual(self.profile.read_bytes(), b"preserve this user's disk")
+
+    def test_cancel_preserves_active_even_with_kvm(self):
+        active, _ = self.abandoned()
+        before = active.read_bytes()
+        gtk = mock.Mock()
+        dialog = gtk.MessageDialog.return_value
+        dialog.run.return_value = gtk.ResponseType.CANCEL
+        self.assertEqual(menu.run(launcher, self.root, (), False, gtk, None), 0)
+        self.assertEqual(active.read_bytes(), before)
+        dialog.set_default_response.assert_called_once_with(gtk.ResponseType.CANCEL)
+        self.assertIn("中断", dialog.format_secondary_text.call_args.args[0])
+
+    def test_live_or_unconfirmed_holders_are_preserved(self):
+        active, _ = self.abandoned()
+        before = active.read_bytes()
+        for guard in ("previous_boot", "absent_process"):
+            with mock.patch.object(menu, guard, return_value=False), self.assertRaises(ValueError):
+                menu.plan(launcher, self.root, offer_recovery=True)
+        initial = menu.plan(launcher, self.root, offer_recovery=True)
+        with common.gate(self.root), self.assertRaises(RuntimeError):
+            menu.preserve_interrupted(launcher, self.root, initial, "unused")
+        with mock.patch.object(launcher, "check_qcow", return_value={"dirty-flag": True}), self.assertRaises(ValueError):
+            menu.preserve_interrupted(launcher, self.root, initial, "unused")
+        self.assertEqual(active.read_bytes(), before)
+        self.profile.write_bytes(b"modified after consent")
+        with self.assertRaises(ValueError):
+            menu.preserve_interrupted(launcher, self.root, initial, "unused")
+        self.assertEqual(active.read_bytes(), before)
+
+    def test_never_archive_unknown_or_swapped_markers(self):
+        active, prev = self.abandoned()
+        initial = menu.plan(launcher, self.root, offer_recovery=True)
+        data = json.loads(active.read_bytes())
+        for diff in ({"pid": True}, {"version": "0.1.1.1"}, {"session": "../data"},
+                     {"runtime": "/tmp/untrusted"}, {"test": "not recognized"}):
+            common.atomic_json(active, data | diff)
+            with self.assertRaises(ValueError):
+                menu.plan(launcher, self.root, offer_recovery=True)
+        common.atomic_json(active, data)
+        with self.assertRaises(ValueError):
+            menu.preserve_interrupted(launcher, self.root, initial, "unused")
+        self.assertTrue(active.is_file())
+        self.assertFalse(list(prev.glob("interrupted-*")))
+
 
 class DebianLayout(unittest.TestCase):
     def setUp(self):

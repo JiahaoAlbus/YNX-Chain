@@ -6,7 +6,7 @@ from pathlib import Path
 VERSION = "81.24.1.1"
 GUEST = "81.24"
 PACKAGE = "ynx-browser-vm-qa"
-DEB_VERSION = VERSION + "-1"
+DEB_VERSION = VERSION + "-2"
 ARCHIVE_ROOT = "YNX-Browser-Linux-Offline-" + VERSION
 ARCHIVE_BYTES = 794511360
 ARCHIVE_SHA256 = "e199ffbe2db0580072189c5e75eb20bf696808771a8b7ba1d2cc3c4a3bb9589a"
