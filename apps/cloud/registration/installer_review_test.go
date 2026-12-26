@@ -5,6 +5,7 @@ package developerauthority
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -51,6 +52,10 @@ func TestSDKFrame(t *testing.T) {
 }
 
 func TestInstallDecisionsPG(t *testing.T) {
+	exerciseInstallDecisions(t, nil)
+}
+
+func exerciseInstallDecisions(t *testing.T, exercise func(context.Context, installerOriginals, func() *installReview)) {
 	id := os.Getenv("YNX_REVIEW_QA_CONTAINER")
 	if id == "" {
 		t.Skip("needs isolated review database")
@@ -70,6 +75,7 @@ func TestInstallDecisionsPG(t *testing.T) {
 	admin := connect("postgres")
 	reader := connect("public_reader")
 	o := installInputs()
+	o.Review[0] = sha256.Sum256([]byte("PUBLIC-operation"))
 	binding, e := o.binding()
 	if e != nil {
 		t.Fatal(e)
@@ -127,6 +133,10 @@ func TestInstallDecisionsPG(t *testing.T) {
 		}
 		t.Cleanup(func() { tx.Rollback() })
 		return h
+	}
+	if exercise != nil {
+		exercise(ctx, o, func() *installReview { return acquire(decisions, o, true) })
+		return
 	}
 	acquire([2]installDecision{decisions[1], decisions[0]}, o, false)
 	wrong := decisions

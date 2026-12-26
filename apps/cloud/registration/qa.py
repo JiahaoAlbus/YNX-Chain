@@ -7,7 +7,8 @@ import subprocess
 import sys
 import time
 
-src, auth, schema, out, sdk = map(Path, sys.argv[1:])
+receiver = sys.argv[-1]=='--receiver'
+src, auth, schema, out, sdk = map(Path, sys.argv[1:-1] if receiver else sys.argv[1:])
 here = Path(__file__).resolve().parent
 def pin(path, expected):
     if sha256(path.read_bytes()).hexdigest() != expected:
@@ -23,9 +24,13 @@ for name, digest in [
     files[str(src/package/name)] = str(path)
 for name in ['review_common.go','publisher_review.go','publisher_review_test.go','installer_review.go','installer_review_test.go']:
     files[str(src/package/name)] = str(here/name)
+if receiver:
+    files[str(src/package/'receiver_test.go')]=str(here/'receiver/receiver_test.go')
 overlay = out/'overlay.json'
 overlay.write_text(json.dumps({'Replace':files},indent=2))
 tags = 'cloud_auth_v2,cloud_http_v5,cloud_auth_finite_get,cloud_link_finite_get,securelink_openssl,securelink_reviewed_server_tls,ide_ledger_custodian,ide_publisher_review,ide_installer_review'
+if receiver:
+    tags+=',ide_installer_receiver'
 def run(*args, **kw):
     return subprocess.run(args,check=kw.pop("check",True),cwd=src,**kw)
 def output(*args):
@@ -42,7 +47,7 @@ run('/usr/bin/clang++','-std=c++17','-Wall','-Wextra','-Werror','-I',sdk,
     here/'qa/frame.cpp',sdk/'registration.cpp','-o',out/'frame')
 os.environ['YNX_REVIEW_SDK_FRAME']=output(out/'frame')
 run('go','test','-c','-mod=readonly','-p','2','-race','-overlay',overlay,'-tags',tags,'-o',exe,'./'+package)
-run(exe,'-test.v','-test.run','^(TestFirstDecisionSignatures|TestSDKFrame)$')
+if not receiver: run(exe,'-test.v','-test.run','^(TestFirstDecisionSignatures|TestSDKFrame)$')
 
 if not output('docker','context','inspect','--format','{{.Endpoints.docker.Host}}').startswith('unix://') or any(os.getenv(k) for k in ['DOCKER_HOST','DOCKER_CONTEXT']):
     raise RuntimeError('local Docker context required')
@@ -71,6 +76,11 @@ try:
         """ + (here/'review.sql').read_text() + """
         GRANT USAGE ON SCHEMA ynx_review TO public_reader;
         GRANT SELECT ON ynx_review.first_publisher_current,ynx_review.first_publisher_lease TO public_reader;""")
+    if receiver:
+        run(exe,'-test.v','-test.run','^TestHeldInstallerPG$','-test.timeout','60s',env={**os.environ,'YNX_REVIEW_QA_CONTAINER':cid})
+        if sql('public_ledger','SELECT count(*) FROM public.auth_ide_publisher_attempts')!='0':
+            raise RuntimeError('unexpected ledger attempt')
+        sys.exit(0)
     run(exe,'-test.v','-test.run','^TestInstallDecisionsPG$',env={**os.environ,'YNX_REVIEW_QA_CONTAINER':cid})
     exercise('insert')
     sql('public_ledger',"""REVOKE INSERT ON public.auth_ide_deployment_v2_registered_currents FROM public_writer;

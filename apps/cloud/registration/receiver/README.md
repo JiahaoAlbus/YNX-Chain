@@ -1,0 +1,25 @@
+# macOS E11 private receiver
+
+This component is only for the independently admitted installer. It is separate from Cloud, the IDE process and the ledger writer. It requires the original SDK R3 reservation library and SDK R4 directory holder. No socket, command-line installer, key API, trust override or dynamic row loader is provided.
+
+## Integration
+
+Build from the original V13 parent into a fresh directory. Set GOCACHE, TMPDIR and PKG_CONFIG_PATH as for the V13 development build. The local Go 1.26.10 toolchain, Darwin arm64, macOS 27.2 and the original offline dependency cache are required. Run these commands from apps/cloud/registration.
+
+    python3 receiver/assemble.py "$V13_R1" "$SDK_E11_INSTALLER" "$NEW_BUILD"
+    mkdir "$NEW_TEST"
+    MACOSX_DEPLOYMENT_TARGET=27.2 python3 qa.py "$NEW_BUILD/source" "$AUTH_R3" "$AUTH_R2_PUBLIC_SCHEMA" "$NEW_TEST" "$SDK_E11_INSTALLER/r3" --receiver
+
+The source assembly checks the parent inventory and both SDK archives and headers. The non-test Go archive depends on the two native libraries in the assembled package directory. Retain the entire assembly for final linking. Use the assembler's exact runtime tags. Do not link the test binary or add ledger tags to the installed service.
+
+## Original operation
+
+The private operator must supply a retained originalInstallCustody for the authenticated peer. Its currentInstallerOriginals must independently check the selected peer, account, operation, protected signer profile, image, directory review, current issuer and publisher, and anti-rollback fence on every read. It must keep the original installation identity including the separately reviewed directory path and chain digest. A release method must retain any cleanup debt. The operator owns exclusion across processes until release. Neither the IDE request nor a missing directory establishes that authority.
+
+The operator obtains an installReview from acquireInstallReview using its own independently admitted origins. Transfer one exclusive review transaction and one custody object into a single originalInstaller. Call inspectSignerReservation for a read-only lease. Only the privileged operator may call installOriginalSigner on a distinct initial-install lease after actual approval. All three request fields must match the selected originals before SDK dispatch. Any error or uncertain effect must be reconciled read-only under the same original ID. The receiver closes the review transaction and releases custody even on an early failure.
+
+The native adapter checks SDK framing, retains one directory holder for the synchronous operation, calls the same Go review transaction between current-directory checks and leaves enterOnce to the original SDK. A successful installation does not produce a signed deployment. The IDE consumes only an independent subsequent read. A positive recovery observation requires the original SDK to confirm the stored registration.
+
+## Verification limits
+
+The opt-in test is unprivileged. It uses ephemeral signed PUBLIC decisions, an isolated PostgreSQL database and a test-only in-memory peer. It exercises the Go/native preflight and cleanup. It cannot establish the authenticated OS peer, the anti-rollback source, a trusted installation, registration, business signing, or deployment. Do not run the test as root.

@@ -1,0 +1,54 @@
+"""Pin SDK R3 and R4 for a private receiver build in a fresh V13 copy."""
+import hashlib
+import json
+from pathlib import Path
+import os
+import subprocess
+import sys
+
+base, sdk, out = map(Path,sys.argv[1:])
+here=Path(__file__).resolve().parent
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+def read(path,expected):
+    if not path.is_file() or path.resolve(strict=True)!=path:
+        raise ValueError(path)
+    data=path.read_bytes()
+    if sha(data)!=expected:
+        raise ValueError(path)
+    return data
+if not out.is_absolute() or out.resolve()!=out or out.is_relative_to(base) or out.is_relative_to(sdk):
+    raise ValueError('new absolute directory required')
+out.mkdir(mode=0o700)
+source=out/'source'
+package=source/'internal/developerauthority'
+manifest=json.loads(read(base/'V13-LINK-SOURCE.json','877b7aaa8112cf480730a5641cfe9fcfbcaaa0513b52856fa6601195bdd8677b'))
+inputs={}
+def write(target,body):
+    target.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+    with target.open('xb') as stream:
+        stream.write(body)
+    inputs[str(target.relative_to(source))]=sha(body)
+for name,pin in manifest['files'].items():
+    write(source/name,read(base/name,pin))
+for path in [here.parent/'review_common.go',here.parent/'installer_review.go',here/'receiver.go',here/'bridge.cc',here/'bridge.h']:
+    write(package/path.name,path.read_bytes())
+for name,pin in {
+ 'r3/registration.hpp':'1a79be1b4d34aac0752cca3ecdc0152b14d1e988e4861947f0c42b284fe7299b',
+ 'r3/protected-host.hpp':'5b8dfa3bf8cde220fc98f3d19b03926d40a7cf4db00996d78cac2b094d584fb6',
+ 'r3/decision.hpp':'02c479bddebfae580560d93963d074ac087ed1df095cf4e1b22e390fbf15b227',
+ 'r4-directory/reviewed-directory.hpp':'0d33542d73a1cf842611f2caee5dd33b43edaef5b7581dfadb656fde13505b1b',
+ 'r4-directory/build.ucHwe28p/libynx-e11-directory.a':'116d14a30ad715e0be3a184b86333f2186f3c264f82028e3354e48692997e3a6',
+ 'r3/run.oBOGaXg5/libynx-e11-reservation.a':'63c141edd882a7312bd2219a1ba19bbc67be81c3bea403af0df7be00ba7409ec',
+}.items():
+    write(package/(Path(name).name if name.endswith('.a') else name),read(sdk/name,pin))
+(out/'inputs.json').write_text(json.dumps(inputs,indent=2))
+env={k:os.environ[k] for k in ('PATH','HOME','GOCACHE','TMPDIR','PKG_CONFIG_PATH')}
+env.update(CGO_ENABLED='1',GOPROXY='off',GOWORK='off',GOENV='off',GOTOOLCHAIN='go1.26.10',GOTMPDIR=env['TMPDIR'],MACOSX_DEPLOYMENT_TARGET='27.2')
+tags='cloud_auth_v2,cloud_http_v5,cloud_auth_finite_get,cloud_link_finite_get,securelink_openssl,securelink_reviewed_server_tls,ide_installer_review,ide_installer_receiver'
+def go(*args):
+    subprocess.run(['go',*args],check=True,cwd=source,env=env)
+go('build','-p','2','-mod=readonly','-trimpath','-tags',tags,'-o',out/'receiver.a','./internal/developerauthority')
+for name,pin in inputs.items():
+    read(source/name,pin)
+print('private archive',sha((out/'receiver.a').read_bytes()),flush=True)

@@ -1,0 +1,265 @@
+//go:build darwin && arm64 && cgo && ide_installer_review && ide_installer_receiver
+
+// Private integration for the original authenticated Mac installer only.
+package developerauthority
+
+/*
+#cgo CXXFLAGS: -std=c++17 -fvisibility=hidden
+#cgo LDFLAGS: ${SRCDIR}/libynx-e11-directory.a ${SRCDIR}/libynx-e11-reservation.a
+#include <stdlib.h>
+#include "bridge.h"
+*/
+import "C"
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime/cgo"
+	"strings"
+	"sync/atomic"
+	"time"
+	"unsafe"
+)
+
+// Private lease retained by the protected operator before dispatch. Implement
+// only inside that operator. The signer and IDE cannot supply this type.
+// The operator keeps the OS peer, original rollback fence, installed image,
+// signer and account current until release, including partial failure.
+type originalInstallCustody interface {
+	currentInstallerOriginals(context.Context) (heldInstallerOriginals, error)
+	releaseInstallerOriginals() error
+}
+type heldInstallerOriginals struct {
+	inputs              installerOriginals
+	requestID, absolute string
+	directory           [32]byte
+	initial             bool
+}
+
+type receiverCall struct {
+	ctx      context.Context
+	custody  originalInstallCustody
+	original heldInstallerOriginals
+	reviews  *installReview
+	failure  error
+	last     int64
+}
+
+func (h *receiverCall) live() error {
+	if h.custody == nil || h.ctx.Err() != nil {
+		return ErrUnknown
+	}
+	got, e := h.custody.currentInstallerOriginals(h.ctx)
+	if e != nil {
+		return e
+	}
+	if got != h.original {
+		return ErrDenied
+	}
+	return h.ctx.Err()
+}
+
+func (h *receiverCall) snapshot(out *C.ynx_install_snapshot) error {
+	if e := h.live(); e != nil {
+		return e
+	}
+	o := h.original.inputs
+	pair, e := h.reviews.current(h.ctx, o)
+	if e != nil {
+		return e
+	}
+	subject, e := o.binding()
+	if e != nil {
+		return e
+	}
+	var frame C.ynx_install_snapshot
+	index := 0
+	put := func(d [32]byte) {
+		for j, v := range d {
+			frame.digest[index][j] = C.uint8_t(v)
+		}
+		index++
+	}
+	for _, v := range o.Review {
+		put(v)
+	}
+	for _, v := range [][32]byte{o.SourceCurrent, o.Scope, o.Project, o.Publisher, o.Issuer, o.LedgerCurrent, o.SignerProfile, o.JournalIdentity, o.SDKPrefix, o.Overlay, o.OriginalGroup, o.PackagedGroup, o.InstalledImage, o.SourceID, o.InstanceID, o.InstallationID, o.OperationID, o.ReceiverRole, o.SubmitterPrincipal, subject} {
+		put(v)
+	}
+	frame.epochs[0] = C.uint64_t(o.PublisherEpoch)
+	frame.epochs[1] = C.uint64_t(o.IssuerEpoch)
+	for i, s := range pair {
+		put(sha256.Sum256([]byte(h.reviews.decisions[i].raw)))
+		for _, v := range []string{s.Authority, s.Revocation} {
+			b, e := hex.DecodeString(v)
+			if e != nil || len(b) != 32 {
+				return ErrDenied
+			}
+			put([32]byte(b))
+		}
+		frame.validity[2*i] = C.uint64_t(s.Issued)
+		frame.validity[2*i+1] = C.uint64_t(s.Expires)
+	}
+	if index != len(frame.digest) {
+		return ErrDenied
+	}
+	if e = h.live(); e != nil {
+		return e
+	}
+	now := time.Now().UnixMilli()
+	if now < h.last {
+		return ErrDenied
+	}
+	for _, s := range pair {
+		if now < s.Issued || now >= s.Expires {
+			return ErrDenied
+		}
+	}
+	h.last = now
+	frame.now = C.uint64_t(now)
+	*out = frame
+	return nil
+}
+
+//export ynx_cloud_held_current
+func ynx_cloud_held_current(id C.uintptr_t, out *C.ynx_install_snapshot) (result C.int) {
+	if id == 0 || out == nil {
+		return 0
+	}
+	defer func() {
+		if recover() != nil {
+			result = 0
+		}
+	}()
+	h, ok := cgo.Handle(id).Value().(*receiverCall)
+	if !ok || h == nil || h.failure != nil {
+		return 0
+	}
+	h.failure = ErrUnknown
+	h.failure = h.snapshot(out)
+	if h.failure != nil {
+		return 0
+	}
+	return 1
+}
+
+type originalInstaller struct {
+	once    atomic.Bool
+	custody originalInstallCustody
+	reviews *installReview
+}
+type reservationRead struct {
+	RequestID  string `json:"requestId"`
+	RequestSHA string `json:"requestIdSHA256"`
+	ReviewSHA  string `json:"reviewSHA256"`
+	Recovery   string `json:"recovery"`
+}
+
+func (o installerOriginals) reviewHash() [32]byte {
+	h := sha256.New()
+	h.Write([]byte("YNX-E11-INSTALL-REVIEW/v1\x00"))
+	for _, d := range o.Review {
+		h.Write(d[:])
+	}
+	return [32]byte(h.Sum(nil))
+}
+
+// Consume one independently acquired custody object. Only an already
+// authenticated installer may use the write route. An installation success
+// is never projected as an observation to the IDE.
+func (r *originalInstaller) dispatch(ctx context.Context, request, requestSHA, reviewSHA string, write bool) (out reservationRead, err error) {
+	if r == nil || !r.once.CompareAndSwap(false, true) {
+		return out, ErrUnknown
+	}
+	out.Recovery = "unknown"
+	defer func() {
+		if r.reviews != nil && r.reviews.tx != nil {
+			if e := r.reviews.tx.Rollback(); e != nil {
+				out.Recovery = "unknown"
+				err = errors.Join(err, e, ErrUnknown)
+			}
+		}
+		if r.custody != nil {
+			if e := r.custody.releaseInstallerOriginals(); e != nil {
+				out.Recovery = "unknown"
+				err = errors.Join(err, e, ErrUnknown)
+			}
+		}
+		if err != nil && out.Recovery != "reservedUnknown" && out.Recovery != "unavailable" {
+			out.Recovery = "unknown"
+		}
+	}()
+	if ctx == nil || ctx.Err() != nil || r.custody == nil || r.reviews == nil {
+		return out, ErrDenied
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		return out, ErrDenied
+	}
+	h := receiverCall{ctx: ctx, custody: r.custody, reviews: r.reviews}
+	h.original, err = r.custody.currentInstallerOriginals(ctx)
+	if err != nil {
+		return out, err
+	}
+	a := h.original
+	if request != a.requestID || !text(request) || write != a.initial || a.inputs != r.reviews.originals ||
+		sha256.Sum256([]byte(request)) != a.inputs.Review[0] || a.directory == [32]byte{} ||
+		!filepath.IsAbs(a.absolute) || filepath.Clean(a.absolute) != a.absolute || strings.IndexByte(a.absolute, 0) >= 0 {
+		return out, ErrDenied
+	}
+	id, review := a.inputs.Review[0], a.inputs.reviewHash()
+	if hex.EncodeToString(id[:]) != requestSHA || hex.EncodeToString(review[:]) != reviewSHA {
+		return out, ErrDenied
+	}
+	out.RequestID, out.RequestSHA, out.ReviewSHA = request, requestSHA, reviewSHA
+	handle := cgo.NewHandle(&h)
+	defer handle.Delete()
+	if C.ynx_check_held_binding(C.uintptr_t(handle)) != 1 {
+		return out, errors.Join(ErrUnknown, h.failure)
+	}
+	if os.Geteuid() != 0 {
+		out.Recovery = "unavailable"
+		return out, ErrDenied
+	}
+	path := C.CString(a.absolute)
+	defer C.free(unsafe.Pointer(path))
+	var initial C.int
+	if write {
+		initial = 1
+	}
+	chain := a.directory
+	result := C.ynx_run_held_install(C.uintptr_t(handle), initial, path, (*C.uint8_t)(&chain[0]), (*C.uint8_t)(&id[0]), (*C.uint8_t)(&review[0]))
+	if result.finished == 0 || result.attempted == 0 || h.failure != nil || ctx.Err() != nil {
+		return out, errors.Join(ErrUnknown, h.failure, ctx.Err(), &installerFault{int(result.fault), int(result.first_error), int(result.cleanup_error)})
+	}
+	if e := h.live(); e != nil {
+		return out, errors.Join(ErrUnknown, e)
+	}
+	switch {
+	case write && result.outcome == 1:
+		return out, nil
+	case !write && result.outcome == 2:
+		out.Recovery = "registrationObserved"
+		return out, nil
+	case !write && result.outcome == 3:
+		out.Recovery = "reservedUnknown"
+		return out, ErrUnknown
+	}
+	return out, ErrUnknown
+}
+
+// Separate entry points prevent a read adapter from forwarding an install flag.
+func (r *originalInstaller) inspectSignerReservation(ctx context.Context, request, requestSHA, reviewSHA string) (reservationRead, error) {
+	return r.dispatch(ctx, request, requestSHA, reviewSHA, false)
+}
+func (r *originalInstaller) installOriginalSigner(ctx context.Context, request, requestSHA, reviewSHA string) error {
+	_, err := r.dispatch(ctx, request, requestSHA, reviewSHA, true)
+	return err
+}
+
+type installerFault struct{ fault, first, cleanup int }
+
+func (*installerFault) Error() string { return "E11 installation receiver did not finish cleanly" }

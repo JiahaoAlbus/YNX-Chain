@@ -1,0 +1,94 @@
+//go:build darwin && arm64 && cgo && ide_installer_review && ide_installer_receiver && ide_publisher_review && ide_ledger_custodian
+
+package developerauthority
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"os"
+	"testing"
+)
+
+// Test-only peer supplying PUBLIC facts. Never run under a privileged identity.
+type publicInstaller struct {
+	held                      heldInstallerOriginals
+	reads, releases, changeAt int
+	cleanup                   error
+}
+
+func (p *publicInstaller) currentInstallerOriginals(ctx context.Context) (heldInstallerOriginals, error) {
+	p.reads++
+	if p.reads == p.changeAt {
+		p.held.directory[0] ^= 1
+	}
+	return p.held, ctx.Err()
+}
+func (p *publicInstaller) releaseInstallerOriginals() error { p.releases++; return p.cleanup }
+
+func TestHeldInstallerPG(t *testing.T) {
+	if os.Geteuid() == 0 || os.Getenv("YNX_REVIEW_QA_CONTAINER") == "" {
+		t.Fatal("only unprivileged isolated QA")
+	}
+	exerciseInstallDecisions(t, func(ctx context.Context, o installerOriginals, acquire func() *installReview) {
+		review := o.reviewHash()
+		req := hex.EncodeToString(o.Review[0][:])
+		digest := hex.EncodeToString(review[:])
+		for _, name := range []string{"read", "write", "changed", "wrongReview", "purpose", "cancel", "cleanup"} {
+			p := &publicInstaller{held: heldInstallerOriginals{inputs: o, requestID: "PUBLIC-operation", absolute: "/PUBLIC-unused", directory: [32]byte{2}, initial: name == "write" || name == "purpose"}}
+			r := &originalInstaller{custody: p, reviews: acquire()}
+			sub, stop := context.WithCancel(ctx)
+			input := digest
+			switch name {
+			case "wrongReview":
+				input = req
+			case "changed":
+				p.changeAt = 4
+			case "cancel":
+				stop()
+			case "cleanup":
+				p.cleanup = errors.New("PUBLIC cleanup")
+			}
+			var result reservationRead
+			var err error
+			if name == "write" {
+				err = r.installOriginalSigner(sub, p.held.requestID, req, input)
+			} else {
+				result, err = r.inspectSignerReservation(sub, p.held.requestID, req, input)
+			}
+			stop()
+			if err == nil || p.releases != 1 || result.Recovery == "registrationObserved" {
+				t.Fatal(name, err, p.releases, result.Recovery)
+			}
+			switch name {
+			case "read", "write":
+				if p.reads != 5 || !errors.Is(err, ErrDenied) {
+					t.Fatal(name, p.reads, err)
+				}
+				if name == "read" && (result.RequestID != p.held.requestID || result.RequestSHA != req || result.ReviewSHA != digest || result.Recovery != "unavailable") {
+					t.Fatal("read binding", result)
+				}
+			case "changed":
+				if p.reads != 4 || !errors.Is(err, ErrUnknown) {
+					t.Fatal(name, p.reads, err)
+				}
+			case "cancel":
+				if p.reads != 0 {
+					t.Fatal(name)
+				}
+			case "wrongReview", "purpose":
+				if p.reads != 1 {
+					t.Fatal(name)
+				}
+			case "cleanup":
+				if result.Recovery != "unknown" || result.RequestID != p.held.requestID || result.RequestSHA != req || result.ReviewSHA != digest || !errors.Is(err, p.cleanup) || !errors.Is(err, ErrUnknown) {
+					t.Fatal(name, err)
+				}
+			}
+			if _, e := r.inspectSignerReservation(ctx, p.held.requestID, req, digest); !errors.Is(e, ErrUnknown) || p.releases != 1 {
+				t.Fatal("reentry", name)
+			}
+			t.Log(name, "current reads", p.reads, "release", p.releases)
+		}
+	})
+}
