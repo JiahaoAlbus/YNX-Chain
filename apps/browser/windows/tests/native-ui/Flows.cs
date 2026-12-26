@@ -429,11 +429,8 @@ sealed partial class Probe
             RecordFailedLanding();
             throw;
         }
-        string path = Path.Combine(profile, "state.json");
-        Regular(path, false);
-        Require(new FileInfo(path).Length < 512 * 1024, "StateFileTooLarge");
-        using var tabs = JsonDocument.Parse(File.ReadAllBytes(path));
-        bool hasSearchTab = tabs.RootElement.EnumerateArray().Any(tab =>
+        var tabs = ReadProfileRows("state.json", 512 * 1024) ?? throw new Rejected("MissingLandingSnapshot");
+        bool hasSearchTab = tabs.Any(tab =>
             Uri.TryCreate(tab.GetProperty("Url").GetString(), UriKind.Absolute, out var uri) && BingQuery(uri));
         Metric("resultLandingTab", hasSearchTab ? "ianaAndBingRetained" : "ianaOnly");
     }
@@ -457,12 +454,9 @@ sealed partial class Probe
         // process details or the private test draft go into the evidence.
         try
         {
-            string path = Path.Combine(profile, "state.json");
-            if (!File.Exists(path)) { Metric("failedLandingSnapshot", "absent"); return; }
-            Regular(path, false);
-            if (new FileInfo(path).Length > 512 * 1024) return;
-            using var tabs = JsonDocument.Parse(File.ReadAllBytes(path));
-            var classes = tabs.RootElement.EnumerateArray()
+            var tabs = ReadProfileRows("state.json", 512 * 1024);
+            if (tabs == null) { Metric("failedLandingSnapshot", "absent"); return; }
+            var classes = tabs
                 .Where(t => !t.GetProperty("Private").GetBoolean())
                 .Select(t => LandingKind(t.GetProperty("Url").GetString() ?? "")).ToArray();
             Metric("failedLandingSavedTabs", classes.Length);
@@ -858,17 +852,14 @@ sealed partial class Probe
         Metric("downloadSha256", Convert.ToHexString(SHA256.HashData(raw)).ToLowerInvariant());
     }
 
-    bool CompletedDownload()
+    bool CompletedDownload() =>
+        CompletedDownload(ReadProfileRows("downloads.jsonl", 128 * 1024));
+
+    static bool CompletedDownload(JsonElement[]? rows)
     {
-        string path = Path.Combine(profile, "downloads.jsonl");
-        if (!File.Exists(path)) return false;
-        Regular(path, false);
-        Require(new FileInfo(path).Length < 128 * 1024, "RecordFileTooLarge");
-        var rows = File.ReadAllLines(path);
-        if (rows.Length == 0) return false;
+        if (rows == null || rows.Length == 0) return false;
         Require(rows.Length == 1, "UnexpectedDownloadRecords");
-        using var json = JsonDocument.Parse(rows[0]);
-        var row = json.RootElement;
+        var row = rows[0];
         return !row.GetProperty("Private").GetBoolean() && row.GetProperty("Title").GetString() == CsvName &&
                row.GetProperty("Url").GetString() == Csv;
     }
@@ -918,52 +909,48 @@ sealed partial class Probe
 
     bool SnapshotHasIana(bool soleTab = false, TimingOrigin? secondary = null)
     {
-        string path = Path.Combine(profile, "state.json");
-        if (!File.Exists(path)) return false;
-        Regular(path, false);
-        Require(new FileInfo(path).Length < 512 * 1024, "StateFileTooLarge");
-        // Observe whole old/new snapshots without blocking the browser's
-        // atomic replace on Windows while a tab-close write is outstanding.
-        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        using var json = JsonDocument.Parse(input);
-        if (soleTab && json.RootElement.GetArrayLength() != 1) return false;
-        if (secondary != null && (json.RootElement.GetArrayLength() != 2 ||
-            json.RootElement[1].GetProperty("Url").GetString() != secondary.Url ||
-            json.RootElement[1].GetProperty("Title").GetString() != secondary.Title)) return false;
-        return json.RootElement.EnumerateArray().Any(tab => !tab.GetProperty("Private").GetBoolean() &&
-            ExactIana(tab.GetProperty("Url").GetString()!));
+        var rows = ReadProfileRows("state.json", 512 * 1024);
+        if (rows == null || (soleTab && rows.Length != 1)) return false;
+        if (secondary != null && (rows.Length != 2 ||
+            rows[1].GetProperty("Url").GetString() != secondary.Url ||
+            rows[1].GetProperty("Title").GetString() != secondary.Title)) return false;
+        return rows.Any(tab => !tab.GetProperty("Private").GetBoolean() && ExactIana(tab.GetProperty("Url").GetString()!));
     }
 
     void VerifyRecords(bool requireIana, bool requireDownload, TimingOrigin? extra = null)
     {
+        // The privacy, count and identity checks must refer to the same bytes
+        // from each file, including when the browser is still appending.
+        bool hasIana = false, hasDownload = false;
         foreach (string name in new[] { "state.json", "history.jsonl", "downloads.jsonl" })
         {
-            string path = Path.Combine(profile, name);
-            if (!File.Exists(path)) continue;
-            Regular(path, false);
-            Require(new FileInfo(path).Length < 512 * 1024, "RecordFileTooLarge");
-            string raw = File.ReadAllText(path);
-            using var file = JsonDocument.Parse(name == "state.json" ? raw : "[" + string.Join(',', File.ReadAllLines(path)) + "]");
-            int index = 0;
-            foreach (var row in file.RootElement.EnumerateArray())
+            bool checkDownload = requireDownload && name == "downloads.jsonl";
+            var rows = ReadProfileRows(name, checkDownload ? 128 * 1024 : 512 * 1024);
+            if (name == "state.json" && extra != null)
+                Require(rows?.Length == 2, "ExpectedOnlyReferenceAndOwnedSecondaryTab");
+            if (rows == null) continue;
+            for (int index = 0; index < rows.Length; index++)
             {
+                var row = rows[index];
                 var url = row.GetProperty("Url").GetString()!;
                 Require(!row.GetProperty("Private").GetBoolean() && !url.Contains("qa-check.onion", StringComparison.OrdinalIgnoreCase) &&
-                        !row.GetRawText().Contains("QA-only private draft", StringComparison.OrdinalIgnoreCase),
+                        !row.GetRawText().Contains("QA-only private draft", StringComparison.OrdinalIgnoreCase) &&
+                        !url.Contains("QA-only private draft", StringComparison.OrdinalIgnoreCase) &&
+                        !row.GetProperty("Title").GetString()!.Contains("QA-only private draft", StringComparison.OrdinalIgnoreCase),
                         "UnexpectedPrivateOrBlockedRecord");
-                if (name == "state.json")
+                if (name != "state.json") continue;
+                if (extra != null && index == 1)
+                    Require(url == extra.Url && row.GetProperty("Title").GetString() == extra.Title, "UnownedRecoveryEntry");
+                else
                 {
-                    if (extra != null && index == 1)
-                        Require(url == extra.Url && row.GetProperty("Title").GetString() == extra.Title, "UnownedRecoveryEntry");
-                    else Require(ExactIana(url), "UnexpectedRecoveryDestination");
-                    index++;
+                    Require(ExactIana(url), "UnexpectedRecoveryDestination");
+                    hasIana = true;
                 }
             }
-            if (name == "state.json" && extra != null)
-                Require(index == 2, "ExpectedOnlyReferenceAndOwnedSecondaryTab");
+            if (checkDownload) hasDownload = CompletedDownload(rows);
         }
-        if (requireIana) Require(SnapshotHasIana(), "IanaNotSaved");
-        if (requireDownload) Require(CompletedDownload() && File.Exists(download), "MissingDownloadOnRestart");
+        if (requireIana) Require(hasIana, "IanaNotSaved");
+        if (requireDownload) Require(hasDownload && File.Exists(download), "MissingDownloadOnRestart");
     }
 
     // Independent from IANA/Edge results. Count only requests to our single,
@@ -1075,7 +1062,11 @@ sealed partial class Probe
         int exit = 1;
         try
         {
-            if (!Step("freshRunnerAndPayload", 30, Preflight)) return exit = 2;
+            if (!Step("freshRunnerAndPayload", 30, () =>
+            {
+                Preflight();
+                CheckProfileObserver();
+            })) return exit = 2;
             if (!Step("installAndVerifyShortcut", 52, Install)) return 1;
             if (!Step("coldStart", 35, () => Launch(false))) return 1;
             Step("coldNativeEntry", 29, ColdEntry);
