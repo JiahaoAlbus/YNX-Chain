@@ -72,6 +72,7 @@ jobs:
         run: |
           /usr/bin/python3 -B -m unittest discover -s ui/tests -p 'test_*.py'
           xvfb-run -a -s "-screen 0 1320x906x24 -nolisten tcp" dbus-run-session -- /usr/bin/python3 -B ui/tests/gtk_layout.py "$RUNNER_TEMP/screens"
+          xvfb-run -a -s "-screen 0 640x505x24 -nolisten tcp" dbus-run-session -- /usr/bin/python3 -IB ui/tests/gtk_narrow.py "$RUNNER_TEMP/screens/small"
           echo "WebKit NOT RUN on hosted Ubuntu. Check the Debian guest report." >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve only isolated GTK screenshots
         if: always()

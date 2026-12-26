@@ -58,11 +58,12 @@
 .ynx-picker .result-title { font-size: 14px; }
 .address-shell .engine-button { background: #fff; }
 .address-shell .engine-button:hover { background: #e2eafa; }
-.mode-combo button { padding: 3px 9px; border-radius: 17px; background: #edf2ff; color: #002fa7; min-height: 27px; font-weight: 600; }
+.connection-group { margin: 0 0 4px 3px; }
+.mode-combo button { padding: 2px 9px; border-radius: 9px; background: #fff; color: #002fa7; min-height: 25px; font-weight: 600; }
 .mode-combo button:hover { background: #e0e9fc; }
-.route-action { min-height: 26px; padding: 3px 9px; color: #002fa7; }
-.route-action:hover, .route-badge:hover { background: #dce6f7; }
-.route-badge { padding: 3px 9px; margin: 0 0 4px; color: #41516e; }
+.route-action { min-height: 25px; padding: 2px 8px; color: #002fa7; }
+.route-action:hover, .route-badge:hover { background: #fff; }
+.route-badge { padding: 2px 7px; color: #41516e; }
 .route-badge label { font-size: 12px; font-weight: 500; }
 .route-badge.blocked { color: #824200; background: #fff2de; }
 .route-badge.connecting { color: #002fa7; background: #f5f8ff; }

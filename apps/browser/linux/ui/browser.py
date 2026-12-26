@@ -634,9 +634,9 @@ class Browser:
         self.window = Gtk.Window(title='YNX 浏览器 · ' + route_name(route))
         screen = Gdk.Screen.get_default()
         workarea = screen.get_monitor_workarea(screen.get_primary_monitor())
-        self.window.set_default_size(min(1180, max(760, workarea.width - 40)),
-                                     min(780, max(480, workarea.height - 60)))
-        self.window.set_size_request(760, 480)
+        self.window.set_default_size(min(1180, max(620, workarea.width - 40)),
+                                     min(780, max(440, workarea.height - 60)))
+        self.window.set_size_request(600, 420)
         self.window.connect('delete-event', self._close)
         self.window.connect('key-press-event', self._key)
         self._layout()
@@ -806,9 +806,16 @@ class Browser:
         self.route_badge.get_style_context().add_class('route-badge')
         self.route_badge.set_image(self._chrome_image('globe', 15, 'blue'))
         self.route_badge.set_always_show_image(True)
-        top.pack_end(self.route_badge, False, False, 2)
+        # Route selection and the live action belong to the whole window.
+        # Reserve their measured width even when the bottom row is crowded
+        # by an engine name, or the VM starts with a 640 px scanout.
+        connection = G.Box(spacing=3)
+        connection.get_style_context().add_class('connection-group')
+        top.pack_end(connection, False, False, 0)
         root.pack_start(top, False, False, 0)
-        self.window.connect('size-allocate', lambda _, allocation: self.tab_scroll.set_max_content_width(max(170, allocation.width - 310)))
+
+        # GtkBox lets the scroller give up space first. Changing its size
+        # request during size-allocate can stall a subsequent notebook layout.
         toolbar = G.Box(spacing=3)
         toolbar.get_style_context().add_class('toolbar')
         root.pack_start(toolbar, False, False, 0)
@@ -848,7 +855,8 @@ class Browser:
         self.mode.set_active_id(self.route)
         self.mode.connect('changed', self._mode_change)
         self.mode.set_tooltip_text('浏览模式：新模式在独立环境打开')
-        toolbar.pack_start(self.mode, False, False, 2)
+        connection.pack_start(self.mode, False, False, 0)
+        connection.pack_start(self.route_badge, False, False, 0)
         self.route_label = G.Label(xalign=0)
         self.route_label.set_ellipsize(0)
         self.route_label.set_line_wrap(True)
@@ -867,9 +875,7 @@ class Browser:
         self.disconnect_button.set_no_show_all(True)
         for action in (self.cancel_button, self.reconnect_button, self.disconnect_button):
             action.get_style_context().add_class('route-action')
-        toolbar.pack_start(self.cancel_button, False, False, 0)
-        toolbar.pack_start(self.reconnect_button, False, False, 0)
-        toolbar.pack_start(self.disconnect_button, False, False, 0)
+            connection.pack_start(action, False, False, 0)
         self.star_button = None
         if not self.private:
             self.star_button = self._icon_button('starred-symbolic', self._bookmark, '添加 / 移除书签 Ctrl+D')
@@ -1048,7 +1054,7 @@ class Browser:
         content = G.Box(orientation=G.Orientation.VERTICAL)
         content.set_valign(G.Align.CENTER)
         content.set_halign(G.Align.CENTER)
-        content.set_margin_bottom(56)
+        content.set_margin_bottom(24 if self.window.get_default_size()[1] < 580 else 56)
         outer.pack_start(content, True, True, 0)
         brand = G.Label(label='YNX')
         brand.get_style_context().add_class('brand')
@@ -1056,7 +1062,7 @@ class Browser:
 
         row = G.Box(spacing=6)
         row.get_style_context().add_class('home-box')
-        row.set_size_request(590, -1)
+        row.set_size_request(min(590, self.window.get_default_size()[0] - 88), -1)
         row.set_margin_top(26)
         row.set_margin_bottom(23)
         row.pack_start(self._chrome_image('search', 19, 'muted'), False, False, 0)
@@ -1343,6 +1349,22 @@ class Browser:
             tab.draft = entry.get_text()
             tab.editing = True
 
+    @staticmethod
+    def _set_engine_caption(button, engine):
+        button.set_label(engine)
+        # Limit only the painted label. Preserve the engine name in the menu,
+        # accessible description and full button label, including custom names.
+        if not hasattr(button, 'get_child'):
+            return
+        def constrain(child):
+            if hasattr(child, 'set_max_width_chars') and hasattr(child, 'set_ellipsize'):
+                child.set_max_width_chars(24)
+                child.set_ellipsize(3)
+            elif hasattr(child, 'get_children'):
+                for item in child.get_children():
+                    constrain(item)
+        constrain(button.get_child())
+
     def _sync(self):
         tab = self.current()
         if not tab:
@@ -1370,7 +1392,7 @@ class Browser:
             selector.set_label(str(len(self.tabs)))
         engine = self.search.engines().get(tab.temporary_engine or self.search.default(), '搜索')
         if getattr(self, 'engine_label', None) != engine:
-            self.engine.set_label(engine)
+            self._set_engine_caption(self.engine, engine)
             self.engine_label = engine
         if hasattr(self.engine, 'get_accessible'):
             hint = ('仅本次 · ' if tab.temporary_engine else '默认 · ') + engine + '  Ctrl+K'
@@ -1384,7 +1406,8 @@ class Browser:
             tab.home_field.set_sensitive(editable)
             if getattr(tab, 'home_engine', None) is not None:
                 if tab.home_engine.get_label() != engine:
-                    tab.home_engine.set_label(engine)
+                    self._set_engine_caption(tab.home_engine, engine)
+                    tab.home_engine.set_tooltip_text('选择搜索引擎 · ' + engine)
         if getattr(self, 'star_button', None) is not None:
             self.star_button.set_sensitive(tab.committed and not tab.home and not tab.failed and web_address(tab.url))
             saved = tab.committed and not tab.home and any(
@@ -3257,8 +3280,9 @@ class Browser:
             waiting = connecting and not paused and offered and not live
             short = '已连接' if live else ('正在连接' if waiting else '未连接')
             caption = route_name(self.route) + ' · ' + short
-            if badge.get_label() != caption:
-                badge.set_label(caption)
+            if badge.get_label() != short:
+                badge.set_label(short)
+                badge.get_accessible().set_name(caption + '，查看连接详情')
                 state = badge.get_style_context()
                 state.remove_class('blocked')
                 state.remove_class('connecting')
@@ -3468,6 +3492,7 @@ class Browser:
             state['chooser'] = dialog
             self.dialogs.add(dialog)
             dialog.add_buttons('取消', G.ResponseType.CANCEL, '保存', G.ResponseType.OK)
+            dialog.set_default_response(G.ResponseType.OK)
             if not dialog.set_current_folder(str(directory)):
                 raise ValueError('无法选中下载目录')
             dialog.set_current_name(suggested_name(filename))

@@ -255,6 +255,31 @@ class SelectorEvents:
         if not isinstance(results, list) or not all(isinstance(item, dict) and item.get("success") is True for item in results):
             raise ValueError("compositor command refused")
 
+    def fit_console(self):
+        """Replace a small firmware scanout once, inside the dedicated VM."""
+        outputs = self.request(3)
+        if not isinstance(outputs, list) or len(outputs) != 1 or not isinstance(outputs[0], dict):
+            return
+        display = outputs[0]
+        if display.get('active') is not True or display.get('scale') != 1:
+            return
+        current = display.get('current_mode')
+        modes = display.get('modes')
+        if not isinstance(current, dict) or not isinstance(modes, list):
+            return
+        width, height = current.get('width'), current.get('height')
+        if (type(width) is not int or type(height) is not int or width <= 0 or height <= 0
+                or (width >= 960 and height >= 680)):
+            return
+        # Only choose a listed pair and never construct a command from IPC
+        # strings. No custom modelines, retries or changes to host monitors.
+        for w, h in ((1440, 900), (1366, 768), (1280, 800), (1280, 720), (1024, 768)):
+            if w >= width and h >= height and any(
+                    isinstance(mode, dict) and mode.get('width') == w and mode.get('height') == h
+                    for mode in modes):
+                self.command(f'output * mode {w}x{h}')
+                return
+
     def drain(self, _source, condition):
         if condition & (self.loop.IO_HUP | self.loop.IO_ERR | self.loop.IO_NVAL):
             self.close()
@@ -741,6 +766,11 @@ def run():
         returns = SelectorEvents(GLib)
     except (OSError, ValueError, TypeError, KeyError):
         returns = None  # Manual switching and normal startup remain usable.
+    if returns is not None:
+        try:
+            returns.fit_console()
+        except (OSError, ValueError, TypeError, KeyError):
+            pass  # Unsupported mode. Keep the seat and narrow layout.
     try:
         Gtk.main()
     finally:

@@ -4,6 +4,8 @@ from pathlib import Path
 import socket
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import Mock
 
@@ -113,6 +115,56 @@ class GuestEvents(unittest.TestCase):
             self.drain()
         self.ctrl.window.present.assert_called_once()
         self.ctrl._focus.assert_called_once()
+
+    def test_continuous_control_keeps_current_during_slow_native_dialog(self):
+        c = self.ctrl
+        self.send('ready')
+        before = c.last
+        # No iteration of the GTK context for longer than the real lifetime.
+        # Every record on this private socket has a new broker timestamp.
+        while route.uptime() - before < route.STALE + 0.25:
+            self.sender.send(json.dumps(dict(stamp=route.uptime(), state='ready', mode='nym')).encode())
+            time.sleep(0.25)
+        self.assertGreater(c.last, before + 1)
+        self.assertTrue(c.ready())
+        self.sender.send(json.dumps(dict(stamp=route.uptime(), state='blocked', mode='nym',
+                                         reason='host_link_lost')).encode())
+        limit = time.monotonic() + 3
+        while c._connected and time.monotonic() < limit:
+            time.sleep(0.05)
+        self.assertFalse(c._connected)
+        # No GTK or business callbacks while the main loop is occupied.
+        c.state_changed.assert_called_once()
+        on_main = []
+        c.state_changed.side_effect = lambda: on_main.append(threading.current_thread())
+        self.drain()
+        self.assertEqual(on_main, [threading.current_thread()])
+        self.send('ready')
+        self.assertFalse(c.ready())
+
+    def test_silent_peer_expires_without_a_gtk_tick_and_monitor_joins(self):
+        c = self.ctrl
+        self.send('ready')
+        worker = c._monitor[1]
+        with c._control_lock:
+            c.last = route.uptime() - route.STALE
+            c._checked_at = c.last
+        limit = time.monotonic() + 3
+        while c.channel is not None and time.monotonic() < limit:
+            time.sleep(0.05)
+        self.assertIsNone(c.channel)
+        self.assertFalse(c._connected)
+        self.assertEqual(c.message['reason'], 'expired')
+        c.close()
+        self.assertFalse(worker.is_alive())
+
+    def test_cancel_pending_cannot_be_undone_by_monitor(self):
+        c = self.ctrl
+        self.send('ready')
+        c.cancel()
+        self.assertEqual(self.sender.recv(16), b'cancel')
+        self.sender.send(json.dumps(dict(stamp=route.uptime(), state='ready', mode='nym')).encode())
+        self.assertFalse(c.ready())
 
     def test_retired_control_cannot_read_new_channel(self):
         c = self.ctrl

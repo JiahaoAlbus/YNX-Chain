@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import array
 import errno
+from functools import cached_property, wraps
 import json
 import math
 import os
@@ -14,6 +15,7 @@ import stat
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 CHAIN_MARKER = Path("/usr/lib/ynx-browser/experimental-chain")
@@ -293,8 +295,21 @@ def cookie(s):
     return s.getsockopt(socket.SOL_SOCKET, _NETNS_COOKIE, 8)
 
 
+def _serialized(method):
+    """Make the nonblocking control read and its decision one operation."""
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with self._control_lock:
+            return method(self, *args, **kwargs)
+    return locked
+
+
 class Controller:
     chain_available = "chain" in MODES
+
+    @cached_property
+    def _control_lock(self):
+        return threading.RLock()
 
     def __init__(self, mode):
         self.mode = mode
@@ -316,6 +331,7 @@ class Controller:
         self._connected = False
         self.message = {"state": "blocked", "reason": cause}
 
+    @_serialized
     def _drop(self, cause):
         # The broker may send its final denial immediately before closing
         # the socket. HUP must not convert unknown cleanup into a retry.
@@ -368,10 +384,12 @@ class Controller:
             busy = isinstance(exc, OSError) and exc.errno == errno.EADDRINUSE
             self._block("listener_busy" if busy else "unavailable")
 
+    @_serialized
     def _poll(self):
         if self.channel is None:
             return
         try:
+            self._checked_at = uptime()
             # A busy GUI can fall behind a continuous sequence of progress
             # reports. A private backlog is display-only and only before the
             # broker even starts checking HTTPS. Never admit a queued lease.
@@ -437,8 +455,45 @@ class Controller:
         self._opener_watch = GLib.io_add_watch(self.opener.fileno(), GLib.PRIORITY_DEFAULT,
                                               GLib.IO_IN, self._present)
         self._watch_channel()
+        if getattr(self, "mode", None) in ("tor", "nym", "chain"):
+            self._start_monitor()
         if getattr(self, '_shutdown_requested', False):
             GLib.idle_add(self.request_shutdown, priority=GLib.PRIORITY_HIGH)
+
+    @_serialized
+    def _start_monitor(self):
+        if getattr(self, "_monitor", None) is not None:
+            return
+        stop = threading.Event()
+        worker = threading.Thread(target=self._monitor_channel, args=(stop,),
+                                  name="ynx-route-status", daemon=True)
+        self._monitor = stop, worker
+        try:
+            worker.start()
+        except RuntimeError:
+            self._monitor = None
+            self._drop("control_lost")
+            raise
+
+    def _monitor_channel(self, stop):
+        # Cold WebKit and GTK's save chooser can occupy the main thread for
+        # longer than STALE on software emulation. Drain only if GTK is late.
+        # The same validator consumes every packet, never refreshes the stamp
+        # itself, and still closes the socket on silence, gaps, HUP or bad data.
+        # GTK widgets and user callbacks remain on the original main context.
+        while not stop.wait(0.35):
+            with self._control_lock:
+                if stop.is_set() or self.channel is None:
+                    continue
+                try:
+                    if uptime() - getattr(self, "_checked_at", 0) < 0.7:
+                        continue
+                    before = self._display_state()
+                    self._poll()
+                    if before != self._display_state() and self.state_changed and self._notify_source is None:
+                        self._notify_source = self._loop.idle_add(self._notify)
+                except Exception:
+                    self._drop("control_lost")
 
     def _unwatch(self, name):
         watch = getattr(self, name, None)
@@ -454,6 +509,7 @@ class Controller:
                                               gl.IO_IN | gl.IO_HUP | gl.IO_ERR | gl.IO_NVAL,
                                               self._control_ready, self.channel)
 
+    @_serialized
     def _control_ready(self, _source, condition, channel):
         # Descriptors can be reused on reconnect. Compare the object before
         # consuming anything. _poll still checks every lease and peer state.
@@ -482,7 +538,8 @@ class Controller:
             "state", "phase", "reason", "expiring", "first_stop")))
 
     def _notify(self):
-        self._notify_source = None
+        with self._control_lock:
+            self._notify_source = None
         if self.window is not None and self.state_changed:
             self.state_changed()
         return False
@@ -510,10 +567,12 @@ class Controller:
             # The seat has keyboard shortcuts as an independent focus mechanism.
             pass
 
+    @_serialized
     def ready(self):
         self._poll()
         return self._connected
 
+    @_serialized
     def connection_details(self):
         self._poll()
         snapshot = self.message
@@ -523,16 +582,19 @@ class Controller:
             return None
         return count, [name for _, name in socket.if_nameindex()] == ['lo']
 
+    @_serialized
     def can_retry(self):
         self._poll()
         return self.message.get("state") == "blocked" and self.message.get("reason") != "cleanup_unknown"
 
+    @_serialized
     def is_connecting(self):
         self._poll()
         return not self._requested_stop and self.message.get("state") in {
             "starting", "bootstrapping", "checking"
         }
 
+    @_serialized
     def status(self):
         self._poll()
         text = self._stage()
@@ -625,6 +687,7 @@ class Controller:
             client.settimeout(1.0)
             client.connect(frontend_path(mode))
 
+    @_serialized
     def cancel(self):
         self._connected = False
         self._requested_stop = True
@@ -636,6 +699,7 @@ class Controller:
                 pass
         self._drop("cancelled")
 
+    @_serialized
     def new_reply_offer(self):
         if (self.mode != "nym" or self.channel is None or self.message.get("state") != "blocked"
                 or self.message.get("reason") == "cleanup_unknown"):
@@ -643,6 +707,7 @@ class Controller:
         ticket = self.message.get("new_reply")
         return ticket if type(ticket) is int and 0 < ticket < 10**13 else None
 
+    @_serialized
     def reconnect(self, *, new_reply=None):
         self._poll()
         if self.message.get("reason") == "cleanup_unknown":
@@ -676,6 +741,12 @@ class Controller:
         return False
 
     def close(self):
+        pair = getattr(self, "_monitor", None)
+        if pair is not None:
+            stop, worker = pair
+            stop.set()
+            worker.join()
+            self._monitor = None
         self._unwatch('_notify_source')
         self._unwatch('_opener_watch')
         self.state_changed = None

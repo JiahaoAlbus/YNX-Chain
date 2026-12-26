@@ -47,6 +47,32 @@ def event(change, identity=100, app='ynx-standard'):
     return dict(change=change, container=view(identity, app, change == 'focus'))
 
 
+class DesktopModeTests(unittest.TestCase):
+    def test_small_firmware_display_selects_only_a_reported_pair(self):
+        current = dict(width=640, height=505)
+        screen = dict(active=True, scale=1.0, current_mode=current,
+                      modes=[current, dict(width=1280, height=800), dict(width=1440, height=900)])
+        seat_event = NS(request=Mock(return_value=[screen]), command=Mock())
+        seat.SelectorEvents.fit_console(seat_event)
+        seat_event.request.assert_called_once_with(3)
+        seat_event.command.assert_called_once_with('output * mode 1440x900')
+        seat_event.command.reset_mock()
+        screen['modes'].pop()
+        seat.SelectorEvents.fit_console(seat_event)
+        seat_event.command.assert_called_once_with('output * mode 1280x800')
+
+    def test_keep_usable_multimonitor_unlisted_scaled_or_inactive_displays(self):
+        small = dict(width=640, height=505)
+        good = dict(width=1280, height=800)
+        screen = dict(active=True, scale=1, current_mode=small, modes=[good])
+        for outputs in ([dict(screen, current_mode=good)], [dict(screen, scale=2)],
+                        [screen, screen], [dict(screen, modes=[small])], [dict(screen, active=False)],
+                        [dict(screen, modes=[dict(width='1280', height=800)])], None, []):
+            event = NS(request=Mock(return_value=outputs), command=Mock())
+            seat.SelectorEvents.fit_console(event)
+            event.command.assert_not_called()
+
+
 class FocusReturnTests(unittest.TestCase):
     def setUp(self):
         self.assertTrue(hasattr(seat, 'ReturnToSelector'), 'No compositor close/focus subscription handler')
