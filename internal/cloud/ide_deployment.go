@@ -171,7 +171,18 @@ func (s *Server) ideDeploymentCaller(w http.ResponseWriter, r *http.Request) (*i
 		productReadFailure(w, 503, "IDE_DEPLOYMENT_FINITE_GET_SOURCE_UNAVAILABLE")
 		return nil, "", false
 	}
+	// V5 captures the original binary request inside Principal, before the
+	// multipart reader is borrowed. Keep LINK's observation across that call.
+	binaryCurrent, err := captureIDEBinaryTransport(r, d.v2Authority != nil)
+	if err != nil {
+		productReadFailure(w, 503, "IDE_DEPLOYMENT_V2_ORIGINAL_REQUEST_UNAVAILABLE")
+		return nil, "", false
+	}
 	principal, err := d.authority.Principal(r.Context(), r)
+	if err == nil && binaryCurrent != nil && !binaryCurrent() {
+		productReadFailure(w, 503, "IDE_DEPLOYMENT_V2_ORIGINAL_REQUEST_UNAVAILABLE")
+		return nil, "", false
+	}
 	if err != nil || principal == "" || selected != nil && selected.current(r) != nil {
 		if isIDEFiniteGETRequestUnavailable(err) {
 			productReadFailure(w, 503, "IDE_DEPLOYMENT_FINITE_GET_SOURCE_UNAVAILABLE")
