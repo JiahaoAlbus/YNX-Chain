@@ -13,8 +13,8 @@ sealed partial class Probe
     const int SharingViolation = unchecked((int)0x80070020);
     int observedRecordSharingConflicts;
 
-    // Hold the same file object for sizing and reading. state.json is replaced
-    // atomically. The two JSONL writers use AppendAllText with a live write
+    // Hold the same file object for sizing and reading. State and bookmarks
+    // are replaced atomically. History and downloads append to a live write
     // handle, so sharing just Read would conflict in *both* directions.
     static FileStream? OpenObservedRecord(string path, bool log, Func<int, bool> backoff)
     {
@@ -90,7 +90,7 @@ sealed partial class Probe
 
     JsonElement[]? ReadProfileRows(string name, int byteLimit)
     {
-        bool log = name is "history.jsonl" or "downloads.jsonl";
+        bool log = name is "history.jsonl" or "downloads.jsonl" or BookmarkLog;
         Require(log || name == "state.json", "UnrecognizedRecord");
         string path = Path.Combine(profile, name);
         try

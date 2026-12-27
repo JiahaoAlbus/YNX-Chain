@@ -111,7 +111,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 16 · WebView2";
+        Title = "YNX Browser · Windows QA 17 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -1497,14 +1497,17 @@ public partial class MainWindow : Window
     const string ReviewStatus = "待确认 · 尚未访问";
     readonly List<Uri> closedPages = [];
 
+    bool CanUseCompletedPage(RuntimeTab tab) =>
+        !tab.State.Private && tab.Engine == EngineState.Available && !tab.RendererStopped &&
+        tab.NavigationId is ulong id && tab.CompletedForReopen == id &&
+        tab.NavigationGeneration == lifecycleGeneration && !tab.PendingNavigationGenerations.ContainsKey(id) &&
+        !tab.ExplicitNavigationRequested && tab.WaitingTarget == null &&
+        ReferenceEquals(tab.Recovery, tab.State) && tab.LivePage is { } page &&
+        page.AbsoluteUri == tab.State.Url && tab.TitleUrl == page.AbsoluteUri;
+
     void RememberClosedPage(RuntimeTab tab)
     {
-        if (tab.State.Private || tab.Engine != EngineState.Available || tab.RendererStopped ||
-            tab.NavigationId is not ulong id || tab.CompletedForReopen != id ||
-            tab.NavigationGeneration != lifecycleGeneration || tab.PendingNavigationGenerations.ContainsKey(id) ||
-            tab.ExplicitNavigationRequested || tab.WaitingTarget != null ||
-            !ReferenceEquals(tab.Recovery, tab.State) || tab.LivePage is not { } page ||
-            page.AbsoluteUri != tab.State.Url || tab.TitleUrl != page.AbsoluteUri) return;
+        if (!CanUseCompletedPage(tab) || tab.LivePage is not { } page) return;
 
         // Use the existing direct-address gate, including disguised .onion
         // input. A closed page cannot become a query. Never retain a title,
@@ -1711,47 +1714,77 @@ public partial class MainWindow : Window
 
     void Bookmark(object s, RoutedEventArgs e)
     {
-        if (active == null || active.State.Url == AddressPolicy.Blank)
-            return;
-        if (Current.State.Private)
+        var tab = active;
+        if (closedWindow || clearing || tab == null) return;
+        if (tab.State.Private)
         {
-            Security.Text = "Private pages are not bookmarked without leaving private mode.";
+            Security.Text = "无痕标签页不保存书签。";
             return;
         }
-        AppendRecord("bookmarks.jsonl", Current.State);
-    }
-
-    void ShowBookmarks(object s, RoutedEventArgs e) => ShowRecords("bookmarks.jsonl", "书签", "仅显示普通浏览保存的书签。");
-
-    void ShowHistory(object s, RoutedEventArgs e) => ShowRecords("history.jsonl", "历史记录", "无痕网页不会出现在此处。");
-    void ShowDownloads(object s, RoutedEventArgs e) => ShowRecords("downloads.jsonl", "下载记录", "仅列出普通模式已完成的下载。清除网站数据不会删除已下载文件。");
-
-    void ShowRecords(string file, string title, string boundary)
-    {
-        if (active?.State.Private == true)
+        if (!CanUseCompletedPage(tab))
         {
-            Security.Text = "Open a Standard tab to view ordinary activity.";
+            Security.Text = "请在网页成功打开后再收藏。";
             return;
         }
         try
         {
-            if (file == "history.jsonl") DrainNavigationWrites();
-            var path = Path.Combine(Path.GetDirectoryName(state)!, file);
-            var rows = File.Exists(path) ? File.ReadLines(path).TakeLast(30).Reverse() : [];
-            var entries = new List<string>();
-            foreach (var row in rows)
-            {
-                try
-                {
-                    var record = ReadRecoveryRecords("[" + row + "]").Single();
-                    if (!record.Private) entries.Add(record.Title + "\n" + record.Url);
-                }
-                catch (Exception error) when (error is JsonException or InvalidOperationException) { }
-            }
-            MessageBox.Show(boundary + "\n\n" + (entries.Count == 0 ? "No recent entries." : string.Join("\n\n", entries)), title);
+            var list = new Bookmarks(Path.Combine(Path.GetDirectoryName(state)!, "bookmarks.jsonl"));
+            Security.Text = tab.Status + (list.Add(tab.State) ? " · 已保存书签" : " · 已在书签中");
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        { Security.Text = "These local entries could not be read."; }
+        catch (Exception error) when (IsLibraryError(error)) { Security.Text = "书签没有保存，请检查文件是否可写。"; }
+    }
+
+    void ShowBookmarks(object s, RoutedEventArgs e) => ShowRecords("bookmarks.jsonl", "书签", "在新普通标签页打开网址。移除书签不会清除历史记录。");
+    void ShowHistory(object s, RoutedEventArgs e) => ShowRecords("history.jsonl", "历史记录", "显示近期普通浏览记录，最多 500 条。在新标签页打开时只访问网址。");
+    void ShowDownloads(object s, RoutedEventArgs e) => ShowRecords("downloads.jsonl", "下载记录", "仅显示普通模式已完成的下载，最多 500 条。文件可能已被移动或删除。");
+
+    async void ShowRecords(string file, string title, string boundary)
+    {
+        if (closedWindow || clearing) return;
+        if (active is not { State.Private: false } origin || openingPrivate != 0 || firstPrivateDraft != null)
+        {
+            Security.Text = "请在普通标签页中查看记录。";
+            return;
+        }
+        long generation = lifecycleGeneration;
+        bool Accessible() => !closedWindow && !clearing && generation == lifecycleGeneration &&
+            active == origin && !origin.State.Private && openingPrivate == 0 && firstPrivateDraft == null;
+        string path = Path.Combine(Path.GetDirectoryName(state)!, file);
+        try
+        {
+            if (file == "history.jsonl") DrainNavigationWrites();
+            var bookmarks = file == "bookmarks.jsonl" ? new Bookmarks(path) : null;
+            IReadOnlyList<LibraryEntry> recent = [];
+            try
+            {
+                if (bookmarks != null) bookmarks.Load();
+                else recent = ReadRecent(path);
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+
+            bool TryRemove(LibraryEntry item)
+            {
+                try { return Accessible() && bookmarks != null && bookmarks.Remove(item); }
+                catch (Exception error) when (IsLibraryError(error)) { return false; }
+            }
+            if (!Accessible()) return;
+            var window = new LibraryWindow(this, title, boundary,
+                () => bookmarks == null ? recent : bookmarks.Entries, file != "downloads.jsonl",
+                bookmarks == null ? null : TryRemove);
+            if (window.ShowDialog() != true || window.Selected is not { } selection || !Accessible() ||
+                file == "downloads.jsonl" || !(bookmarks == null ? recent : bookmarks.Entries).Contains(selection))
+                return;
+            // Opening a stored row is an explicit new navigation. Do not restore any request body,
+            // change the current draft, pass through search or open an external URL handler.
+            if (!AddressPolicy.TryWeb(selection.Url, out var web) || AddressPolicy.HasOnion(selection.Url))
+            {
+                Security.Text = "这个网址无法通过普通网络打开。";
+                return;
+            }
+            await Open(web.AbsoluteUri, false);
+        }
+        catch (Exception error) when (IsLibraryError(error)) { Security.Text = "无法读取本地记录，原文件已保留。"; }
     }
 
     void WalletBoundary(object s, RoutedEventArgs e)
@@ -2226,6 +2259,17 @@ public partial class MainWindow : Window
         {
             e.Handled = true;
             if (!e.IsRepeat) ReopenClosedTab(s, new());
+            return;
+        }
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.D or Key.H or Key.J ||
+            Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.O)
+        {
+            e.Handled = true;
+            if (e.IsRepeat) return;
+            if (e.Key == Key.D) Bookmark(s, new());
+            else if (e.Key == Key.H) ShowHistory(s, new());
+            else if (e.Key == Key.J) ShowDownloads(s, new());
+            else ShowBookmarks(s, new());
             return;
         }
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.K)

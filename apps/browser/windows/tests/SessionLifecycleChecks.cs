@@ -304,10 +304,125 @@ static class Checks
         });
     }
 
+    static async Task CheckLibrary()
+    {
+        const string site = "https://qa.invalid/bookmark?a=1&b=2";
+        static string Row(string url, bool privacy = false) =>
+            JsonSerializer.Serialize(new { Id = Guid.NewGuid(), Url = url, Title = "中文 · Example", Private = privacy });
+        static bool Bookmarks(MainWindow w) => w.TestTabKey(Key.O, ModifierKeys.Control | ModifierKeys.Shift);
+        await Case("bookmark-single-save-reopen-and-remove", async file =>
+        {
+            var w = new MainWindow(file);
+            string path = Path.Combine(Path.GetDirectoryName(file)!, "bookmarks.jsonl");
+            await w.TestOpen(AddressPolicy.Blank);
+            Assert(w.TestTabKey(Key.D, ModifierKeys.Control) && !File.Exists(path), "blank bookmark");
+            await w.TestOpen(site);
+            Assert(w.TestTabKey(Key.D, ModifierKeys.Control) && File.Exists(path), "bookmark not created");
+            var original = File.ReadAllBytes(path);
+            Assert(w.TestTabKey(Key.D, ModifierKeys.Control) && original.SequenceEqual(File.ReadAllBytes(path)), "duplicate bookmark");
+            int shows = 0;
+            try
+            {
+                LibraryWindow.Visit = dialog =>
+                {
+                    shows++;
+                    var row = dialog.Source().Single();
+                    Assert(dialog.CanOpen && row.Url == site && dialog.Remove != null, "record identity");
+                    dialog.Selected = row;
+                    return true;
+                };
+                Assert(Bookmarks(w) && shows == 1, "bookmark panel not opened");
+                await Wait(() => w.TestCount == 3 && TestHost.NavigatedUrls.Count == 2);
+                Assert(TestHost.NavigatedUrls.SequenceEqual(new [] {site, site}), "did not open the exact saved address");
+                LibraryWindow.Visit = dialog =>
+                {
+                    shows++;
+                    Assert(dialog.Remove!(dialog.Source().Single()) && dialog.Source().Count == 0, "remove failed");
+                    return false;
+                };
+                Assert(Bookmarks(w) && shows == 2 && File.ReadAllBytes(path).Length == 0, "empty file not saved");
+            }
+            finally { LibraryWindow.Visit = null; w.TestClose(); }
+        });
+        await Case("bookmark-unknown-input-roundtrip-and-stale-confirmation", async file =>
+        {
+            var w = new MainWindow(file);
+            string path = Path.Combine(Path.GetDirectoryName(file)!, "bookmarks.jsonl");
+            byte[] prefix = [0xef, 0xbb, 0xbf, 0xfe, 0x0a];
+            string opaque = Row(site, true) + "\r\n" + Row("http://not-a-target.onion/") +
+                "\n{ \"unexpected\": true }\n" + Row("file:///tmp/q") + "\r\n";
+            byte[] untouched = [..prefix, ..System.Text.Encoding.UTF8.GetBytes(opaque)];
+            File.WriteAllBytes(path, untouched);
+            await w.TestOpen(site);
+            w.TestTabKey(Key.D, ModifierKeys.Control);
+            int shows = 0;
+            try
+            {
+                LibraryWindow.Visit = dialog =>
+                {
+                    shows++;
+                    var row = dialog.Source().Single();
+                    Assert(row.Url == site && dialog.Remove!(row), "wrong bookmark removed");
+                    Assert(File.ReadAllBytes(path).SequenceEqual(untouched), "unknown/private records rewritten");
+                    return false;
+                };
+                Bookmarks(w);
+                w.TestTabKey(Key.D, ModifierKeys.Control);
+                LibraryWindow.Visit = dialog =>
+                {
+                    shows++;
+                    var row = dialog.Source().Single();
+                    File.AppendAllText(path, Row("https://second.invalid/") + "\n");
+                    var before = File.ReadAllBytes(path);
+                    Assert(!dialog.Remove!(row) && File.ReadAllBytes(path).SequenceEqual(before), "stale remove lost a new record");
+                    return false;
+                };
+                Assert(Bookmarks(w) && shows == 2, "confirmation not exercised");
+            }
+            finally { LibraryWindow.Visit = null; w.TestClose(); }
+        });
+        await Case("library-private-boundaries-downloads-read-only", async file =>
+        {
+            var w = new MainWindow(file);
+            var directory = Path.GetDirectoryName(file)!;
+            File.WriteAllText(Path.Combine(directory, "downloads.jsonl"), Row(site) + "\n");
+            await w.TestOpen(site);
+            await w.TestWrites();
+            int shows = 0;
+            try
+            {
+                LibraryWindow.Visit = dialog =>
+                {
+                    shows++;
+                    dialog.Selected = dialog.Source().Single();
+                    Assert(dialog.Selected.Url == site && dialog.Remove == null, "wrong download row");
+                    Assert(!dialog.CanOpen, "download offered execution");
+                    return true;
+                };
+                Assert(w.TestTabKey(Key.J, ModifierKeys.Control) && shows == 1 && w.TestCount == 1, "download opened a network tab");
+                LibraryWindow.Visit = dialog =>
+                {
+                    shows++;
+                    Assert(dialog.CanOpen && dialog.Remove == null && dialog.Source().Single().Url == site, "wrong history row");
+                    return false;
+                };
+                Assert(w.TestTabKey(Key.H, ModifierKeys.Control) && shows == 2 && w.TestCount == 1, "history visit unexpected");
+                await w.TestOpen("https://private.invalid/", true);
+                w.TestTabKey(Key.J, ModifierKeys.Control);
+                w.TestTabKey(Key.H, ModifierKeys.Control);
+                Bookmarks(w);
+                w.TestTabKey(Key.D, ModifierKeys.Control);
+                Assert(shows == 2 && !File.Exists(Path.Combine(directory, "bookmarks.jsonl")), "private records crossed profiles");
+            }
+            finally { LibraryWindow.Visit = null; w.TestClose(); }
+        });
+    }
+
     static async Task Run()
     {
         root = Path.GetFullPath(Environment.GetCommandLineArgs()[1]);
         Directory.CreateDirectory(root);
+        await CheckLibrary();
         await CheckReopening();
         await Case("window-tab-finder-privacy-filter-keyboard-and-dismissal", async file =>
         {

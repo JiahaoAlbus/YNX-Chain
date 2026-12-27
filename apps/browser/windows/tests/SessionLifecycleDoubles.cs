@@ -55,7 +55,7 @@ namespace System.Windows.Input
 {
     public enum Key
     {
-        Enter, L, T, N, W, P, Tab, D1, D2, D3, D4, D5, D6, D7, D8, D9, A, Up, Down, Escape, K
+        Enter, L, T, N, W, P, Tab, D1, D2, D3, D4, D5, D6, D7, D8, D9, A, Up, Down, Escape, K, D, H, J, O
     }
     [Flags]
     public enum ModifierKeys
@@ -336,6 +336,18 @@ namespace YNXBrowser.Windows
         public int SelectedIndex = -1;
         public int ScrollRequests;
         public void ScrollIntoView(object item) { ScrollRequests++; }
+    }
+    internal sealed class LibraryWindow
+    {
+        public static Func<LibraryWindow, bool?>? Visit;
+        internal readonly Func<IReadOnlyList<LibraryEntry>> Source;
+        internal readonly Func<LibraryEntry, bool>? Remove;
+        internal readonly bool CanOpen;
+        public LibraryEntry? Selected { get; set; }
+        public LibraryWindow(MainWindow owner, string title, string boundary,
+            Func<IReadOnlyList<LibraryEntry>> source, bool canOpen, Func<LibraryEntry, bool>? remove)
+            => (Source, CanOpen, Remove) = (source, canOpen, remove);
+        public bool? ShowDialog() => Visit?.Invoke(this);
     }
     internal sealed class TabFinderWindow(object owner, object anchor, object panel)
     {

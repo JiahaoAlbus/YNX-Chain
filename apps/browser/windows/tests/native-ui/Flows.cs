@@ -832,6 +832,8 @@ sealed partial class Probe
         Metric("nativeVmGuideReadOnly", true);
     }
 
+    string completedCsvHash = "";
+
     void Download()
     {
         MustBeAbsent(download);
@@ -849,7 +851,8 @@ sealed partial class Probe
                 .All(prefix => lines.Any(row => row.StartsWith(prefix, StringComparison.Ordinal))),
             "DownloadedContentNotIanaStatusCsv");
         Metric("downloadedBytes", raw.Length);
-        Metric("downloadSha256", Convert.ToHexString(SHA256.HashData(raw)).ToLowerInvariant());
+        completedCsvHash = Convert.ToHexString(SHA256.HashData(raw)).ToLowerInvariant();
+        Metric("downloadSha256", completedCsvHash);
     }
 
     bool CompletedDownload() =>
@@ -1066,6 +1069,7 @@ sealed partial class Probe
             {
                 Preflight();
                 CheckProfileObserver();
+                CheckLibrarySelection();
             })) return exit = 2;
             if (!Step("installAndVerifyShortcut", 52, Install)) return 1;
             if (!Step("coldStart", 35, () => Launch(false))) return 1;
@@ -1082,7 +1086,11 @@ sealed partial class Probe
             Metric("bingChallengeOrRefusal", searchChallenge);
             bool retired = Step("retireSearchTabs", 18, ReturnToLocal);
             bool direct = Step("ianaDirectHttps", 38, Direct);
+            bool bookmarked = direct && Step("bookmarkVisibleOnSave", 12, AddOwnedBookmark);
+            if (!direct) NotTested("bookmarkVisibleOnSave", "IanaNavigationIncomplete");
             bool downloadOk = Step("newStandardTab", 12, NewBlank) && Step("downloadCsv", 48, Download);
+            if (downloadOk) Step("completedDownloadLibrary", 10, CheckDownloadLibrary);
+            else NotTested("completedDownloadLibrary", "DownloadIncomplete");
             if (Step("privateTabSwitchAndClose", 31, PrivateTabs)) Step("onionAddressBoundary", 5, OnionBlock);
             if (direct && retired && Env("YNX_WINDOWS_QA_DEFERRED_RESTORE") == "1")
                 Step("saveOwnedSecondaryTab", 20, () =>
@@ -1116,6 +1124,22 @@ sealed partial class Probe
                         NotTested("edgePairedIana", "DeferredTabActivationDidNotComplete");
                         NotTested("postComparisonRecords", "DeferredTabActivationDidNotComplete");
                     }
+                }
+                // Do not warm the reference page before the benchmark or
+                // disturb the deferred tab and its exact request count.
+                if (restored && records && secondaryRetired)
+                {
+                    bool reopened = bookmarked && Step("bookmarkAfterRestart", 42, () => VisitLibraryReference(true));
+                    if (!bookmarked) NotTested("bookmarkAfterRestart", "BookmarkNotConfirmed");
+                    if (reopened) Step("cancelAndRemoveOwnedBookmark", 14, ClearOwnedBookmark);
+                    else NotTested("cancelAndRemoveOwnedBookmark", "BookmarkReopenIncomplete");
+                    Step("historyToIana", 42, () => VisitLibraryReference(false));
+                }
+                else
+                {
+                    NotTested("bookmarkAfterRestart", "RestoredReferenceUnavailable");
+                    NotTested("cancelAndRemoveOwnedBookmark", "RestoredReferenceUnavailable");
+                    NotTested("historyToIana", "RestoredReferenceUnavailable");
                 }
                 Step("exitAfterRestart", 13, Close);
             }

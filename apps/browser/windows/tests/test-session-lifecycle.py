@@ -70,6 +70,8 @@ if has_reopen:
     adapted = adapted.replace('async void OpenReviewedAddress(', 'async Task OpenReviewedAddress(', 1)
 (project / 'MainWindow.cs').write_text(adapted)
 shutil.copy2(args.source.with_name('AddressPolicy.cs'), project / 'AddressPolicy.cs')
+if 'new LibraryWindow(' in source:
+    shutil.copy2(args.source.with_name('LibraryRecords.cs'), project / 'LibraryRecords.cs')
 for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs']:
     shutil.copy2(HERE / name, project / name)
 address_call = 'return TestHost.Track(AddressKey(this,args));' if address_is_async else 'AddressKey(this,args);return Task.CompletedTask;'

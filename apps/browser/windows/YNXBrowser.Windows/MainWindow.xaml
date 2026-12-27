@@ -285,7 +285,7 @@
         </StackPanel>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
           <Button AutomationProperties.AutomationId="NewPrivate" Click="NewPrivate" Style="{StaticResource IconButton}" AutomationProperties.Name="新建本机无痕标签页（普通网络）" ToolTip="本机无痕，仍使用普通网络 · Ctrl+Shift+N"><Path Style="{StaticResource Glyph}" Data="{StaticResource PrivateIcon}"/></Button>
-          <Button AutomationProperties.AutomationId="Bookmark" Click="Bookmark" Style="{StaticResource IconButton}" AutomationProperties.Name="收藏当前网页" ToolTip="收藏当前普通网页"><Path Style="{StaticResource Glyph}" Data="{StaticResource BookmarkIcon}"/></Button>
+          <Button AutomationProperties.AutomationId="Bookmark" Click="Bookmark" Style="{StaticResource IconButton}" AutomationProperties.Name="收藏当前网页" ToolTip="收藏当前普通网页 (Ctrl+D)" AutomationProperties.AcceleratorKey="Ctrl+D"><Path Style="{StaticResource Glyph}" Data="{StaticResource BookmarkIcon}"/></Button>
           <Button AutomationProperties.AutomationId="Downloads" Click="Downloads" Style="{StaticResource IconButton}" AutomationProperties.Name="下载" ToolTip="查看当前标签页下载"><Path Style="{StaticResource Glyph}" Data="{StaticResource DownloadIcon}"/></Button>
           <Menu Background="Transparent" VerticalAlignment="Center" FontSize="13">
             <MenuItem x:Name="BrowserMenu" AutomationProperties.AutomationId="MoreMenu" Header="···" Padding="10,5" AutomationProperties.Name="浏览器菜单" ToolTip="浏览器菜单">
@@ -301,9 +301,9 @@
                   <MenuItem Header="上一个标签页" AutomationProperties.AutomationId="PreviousTab" Click="PreviousTab" InputGestureText="Ctrl+Shift+Tab"/>
                   <MenuItem Header="下一个标签页" AutomationProperties.AutomationId="NextTab" Click="NextTab" InputGestureText="Ctrl+Tab"/>
               <Separator/>
-              <MenuItem Header="书签" AutomationProperties.AutomationId="Bookmarks" Click="ShowBookmarks"/>
-              <MenuItem Header="历史记录" AutomationProperties.AutomationId="History" Click="ShowHistory"/>
-              <MenuItem Header="下载记录" AutomationProperties.AutomationId="DownloadHistory" Click="ShowDownloads"/>
+              <MenuItem Header="书签" AutomationProperties.AutomationId="Bookmarks" Click="ShowBookmarks" InputGestureText="Ctrl+Shift+O"/>
+              <MenuItem Header="历史记录" AutomationProperties.AutomationId="History" Click="ShowHistory" InputGestureText="Ctrl+H"/>
+              <MenuItem Header="下载记录" AutomationProperties.AutomationId="DownloadHistory" Click="ShowDownloads" InputGestureText="Ctrl+J"/>
               <MenuItem Header="自定义搜索引擎…" AutomationProperties.AutomationId="CustomSearch" Click="EditCustom"/>
               <MenuItem Header="当前模式说明…" Click="ModeInformation"/>
               <MenuItem Header="Tor / Nym 独立虚拟机说明…" AutomationProperties.AutomationId="VmGuide" Click="ShowVmGuide"
