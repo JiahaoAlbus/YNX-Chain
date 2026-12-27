@@ -83,6 +83,10 @@ def check_selector(folder):
                     capture("choose-mode.png" if extra else "choose-mode-three.png")
                     first_position = buttons[0].translate_coordinates(window, 0, 0)
                     assert window.get_focus() is buttons[0] and not called
+                    move(Gdk.KEY_End)
+                    assert window.get_focus() is buttons[-1] and not called
+                    move(Gdk.KEY_Home)
+                    assert window.get_focus() is buttons[0] and not called
                     move(Gdk.KEY_Down)
                     assert window.get_focus() is buttons[1]
                     move(Gdk.KEY_Down)
@@ -91,6 +95,8 @@ def check_selector(folder):
                     assert window.activate_focus()
                     wait(lambda: called == ["nym"])
                     assert "Nym" in note.get_text() and note.get_visible()
+                    buttons[2].clicked()
+                    assert called == ["nym"]
                     buttons[1].clicked()
                     assert called == ["nym", "tor"] and "重试" in note.get_text()
                     capture("choose-failed.png" if extra else "choose-failed-three.png")

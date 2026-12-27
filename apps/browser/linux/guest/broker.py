@@ -258,9 +258,12 @@ class Broker:
         self.reason = ""
         self.connect_causes = set()
         self.last_standard_issue = None
+        observation = ({"observe_streams": True} if mode == "nym"
+                       and os.environ.get("YNX_RUNTIME_DIAGNOSTICS") == "1" else {})
         self.relay = Relay(mode, self.ready, self.identity, bridge_target,
                            connect_failure=self.connect_failure if mode != "standard" else None,
-                           standard_failure=self.standard_failure if mode == "standard" else None)
+                           standard_failure=self.standard_failure if mode == "standard" else None,
+                           **observation)
         self.session_base = 0
         self.supervisor = self.worker = None
         self.child = self.start_id = self.inode = None
@@ -443,6 +446,20 @@ class Broker:
                     detail["host_detail"] = self.host_detail
             log("stop", mode=self.mode, reason=reason,
                 connections=self.relay.total, rejected=self.relay.rejected, **detail)
+            self.report_nym_streams("stop")
+
+    def report_nym_streams(self, phase):
+        if self.mode != "nym" or self.relay.streams is None or phase not in ("stop", "closed"):
+            return
+        # Reuse the existing nonblocking journal/pipe writer. Never open a
+        # log file, wait for a consumer, or let diagnostics delay revocation.
+        with suppress(Exception):
+            from nym_session import write_runtime_summary
+            packet = dict(event="nym_relay_summary", mode="nym", phase=phase,
+                          basis="attachment", boottime=round(uptime(), 3),
+                          **self.relay.streams.snapshot())
+            raw = json.dumps(packet, separators=(",", ":")).encode("ascii") + b"\n"
+            write_runtime_summary(raw, fd=1)
 
     def begin(self, ticket=None):
         if (self.unsafe or self.closing.is_set()
@@ -845,6 +862,7 @@ class Broker:
             if self.worker:
                 await self.worker
             await self.relay.shutdown()
+            self.report_nym_streams("closed")
 
 
 def process_start(pid):

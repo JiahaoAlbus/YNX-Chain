@@ -39,6 +39,41 @@ def check(folder):
             clock.disconnect(watch)
             GLib.source_remove(wake)
 
+    def bounds(control):
+        assert control.get_mapped(), (route, control)
+        x, y = control.translate_coordinates(window, 0, 0)
+        right, bottom = x + control.get_allocated_width(), y + control.get_allocated_height()
+        assert 0 <= x < right <= width and 0 <= y < bottom <= height, (route, control, x, y, right, bottom)
+        return x, y, right, bottom
+
+    def selected(active):
+        for item in ui.tabs:
+            assert item.toggle.get_active() == (item is active)
+            assert item.header.get_style_context().has_class('selected') == (item is active)
+
+    def fully_visible(item):
+        # A child clipped by GtkViewport can still be mapped and its screen
+        # coordinates can be inside the main window (under the '+' button).
+        left, top, right, bottom = bounds(ui.tab_scroll)
+        close = item.header.get_children()[-1]
+        for control in (item.header, item.toggle, close):
+            x, y, end, low = bounds(control)
+            assert left <= x < end <= right and top <= y < low <= bottom, (
+                route, 'clipped tab', ui.tabs.index(item), (left, top, right, bottom), (x, y, end, low))
+        assert min(close.get_allocated_width(), close.get_allocated_height()) >= 24
+        return close
+
+    def two_tabs():
+        assert len(ui.tabs) == 2
+        fully_visible(ui.tabs[0])
+        fully_visible(ui.tabs[1])
+
+    def capture(name):
+        assert ui.context is None and not any(item.view for item in ui.tabs)
+        assert window.get_size() == (640, 505), (route, window.get_preferred_size())
+        frame = Gdk.pixbuf_get_from_window(window.get_window(), 0, 0, width, height)
+        frame.savev(str(folder / ('small-' + name + '.png')), 'png', [], [])
+
     try:
         for route in ('tor', 'nym', 'standard'):
             controller = ControllerFixture()
@@ -56,9 +91,7 @@ def check(folder):
                 draw()
                 width, height = window.get_size()
                 print(route, width, height, 'address', ui.address.get_allocated_width(), flush=True)
-                frame = Gdk.pixbuf_get_from_window(window.get_window(), 0, 0, width, height)
-                frame.savev(str(folder / ('small-' + route + '.png')), 'png', [], [])
-                assert (width, height) == (640, 505), (route, window.get_preferred_size())
+                capture(route)
                 controls = [ui.address, ui.engine, ui.mode, ui.route_badge, ui.tab_selector,
                             tab.home_engine, tab.home_field, ui.reload]
                 if ui.private:
@@ -67,14 +100,119 @@ def check(folder):
                 else:
                     controls.append(ui.star_button)
                 for control in controls:
-                    assert control.get_mapped(), (route, control)
-                    x, y = control.translate_coordinates(window, 0, 0)
-                    assert 0 <= x < x + control.get_allocated_width() <= width, (route, control, x)
-                    assert 0 <= y < y + control.get_allocated_height() <= height, (route, control, y)
+                    bounds(control)
                 assert ui.address.get_allocated_width() >= 110
+                assert tab.home_field.get_allocated_width() >= 165
+                # Leave room for content on a software-rendered 640 x 505 guest.
+                assert bounds(ui.reload.get_parent())[3] <= 96
+                assert ui.reload.get_allocated_width() >= 32
+                assert tab.home_field.get_allocated_height() >= 36
+                assert ui.route_badge.get_style_context().has_class('blocked')
+                selected(tab)
+                two_tabs()
+                close = fully_visible(tab)
+                before = bounds(close)
+                assert min(close.get_allocated_width(), close.get_allocated_height()) >= 24
+                original = tab.label.get_text()
+                tab.label.set_text('标题变化时关闭按钮应保持原位' * 3)
+                draw()
+                assert bounds(close) == before, (route, before, bounds(close))
+                two_tabs()
+                tab.label.set_text(original)
+                default = ui.search.default()
+                ui._temporary('local', tab.home_field)
+                draw()
+                assert window.get_focus() is tab.home_field
+                two_tabs()
+                assert ui.address.get_allocated_width() >= 110
+                assert tab.home_field.get_allocated_width() >= 165
+                for control in (ui.engine, tab.home_engine):
+                    assert control.get_style_context().has_class('temporary')
+                    assert '仅本次' in control.get_accessible().get_name()
+                ui._select_tab(ui.tabs[0])
+                draw()
+                selected(ui.tabs[0])
+                two_tabs()
+                assert not ui.engine.get_style_context().has_class('temporary')
+                assert '默认' in ui.engine.get_accessible().get_name()
+                ui._select_tab(tab)
+                draw()
+                selected(tab)
+                two_tabs()
+                assert ui.engine.get_style_context().has_class('temporary') and ui.search.default() == default
+                tab.home_field.grab_focus()
+                assert window.get_focus() is tab.home_field
                 ui._focus_address()
                 assert window.get_focus() is ui.address
                 assert not any(t.view for t in ui.tabs)
+                if ui.private:
+                    # Exercise a disconnected layout without starting any
+                    # controller or acquiring the right to retry a request.
+                    tab.lost_route = True
+                    ui._error(tab, ui._interrupted_message(tab), retry=False)
+                    ui._poll(shell_only=True)
+                    draw()
+                    assert ui.reconnect_button.get_style_context().has_class('recover-action')
+                    assert not tab.retry_button.get_visible() and not tab.retry_button.get_sensitive()
+                    assert tab.reconnect.get_sensitive() and tab.error_return.get_sensitive()
+                    main, back = bounds(tab.reconnect), bounds(tab.error_return)
+                    assert main[1] == back[1] and main[2] + 8 <= back[0], (route, main, back)
+                    assert bounds(tab.error_label)[3] <= main[1]
+                    assert tab.error_headline.get_text() not in tab.error_label.get_text()
+                    assert not ui.status.get_visible() and not ui.status.get_text()
+                    tab.reconnect.grab_focus()
+                    assert window.get_focus() is tab.reconnect
+                    draw()
+                    capture(route + '-recovery')
+                    ui._notice('独立控件提示', tab)
+                    ui._sync_status()
+                    assert ui.status.get_visible() and ui.status.get_text() == '独立控件提示'
+                else:
+                    # Active header must survive a rapid run of new tabs,
+                    # range changes, a long title and stale selection idles.
+                    for _ in range(8):
+                        ui.new_tab()
+                    last = ui.current()
+                    last.label.set_text('带长标题的新标签' * 5)
+                    ui.address.set_text('未提交的控件草稿')
+                    draw()
+                    scroll = ui.tab_scroll.get_hadjustment()
+                    assert scroll.get_upper() > scroll.get_page_size()
+                    assert scroll.get_value() > 0
+                    fully_visible(last)
+                    assert window.get_focus() is ui.address
+                    ui._select_tab(ui.tabs[0])
+                    ui._select_tab(ui.tabs[4])
+                    draw()
+                    fully_visible(ui.tabs[4])
+                    ui._select_tab(ui.tabs[0])
+                    draw()
+                    fully_visible(ui.tabs[0])
+                    ui._select_tab(last)
+                    ui._focus_address()
+                    draw()
+                    selected(last)
+                    assert ui.address.get_text() == '未提交的控件草稿'
+                    close = fully_visible(last)
+                    place = (scroll.get_value(), bounds(close))
+                    last.label.set_text('短标题')
+                    draw()
+                    assert (scroll.get_value(), bounds(close)) == place
+                    assert window.get_focus() is ui.address
+                    if window.get_screen().get_width() >= 1280:
+                        for target in (1280, 640):
+                            window.resize(target, 505)
+                            draw()
+                            width, height = window.get_size()
+                            assert (width, height) == (target, 505)
+                            fully_visible(last)
+                            assert window.get_focus() is ui.address
+                            assert ui.address.get_text() == '未提交的控件草稿'
+                    close.clicked()
+                    draw()
+                    assert last not in ui.tabs and len(ui.tabs) == 9
+                    fully_visible(ui.current())
+                    assert ui.context is None and not any(item.view for item in ui.tabs)
             finally:
                 ui._close()
                 window.destroy()

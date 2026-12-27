@@ -618,13 +618,13 @@ def _chooser(window, Gtk, Gdk):
     during a private launch may make unrelated DNS and network requests.
     """
     import base64
-    from gi.repository import GdkPixbuf
+    from gi.repository import GdkPixbuf, GLib
 
     descriptions = {
         "standard": ("普通浏览", "使用普通网络，恢复上次的普通标签页", "S", "globe"),
-        "tor": ("Tor", "通过 Tor 浏览网站和 .onion 地址", "T", "compass"),
-        "nym": ("Nym", "通过 Nym 混合网络浏览网站", "N", "network"),
-        "chain": ("Nym＋Tor", "先连接 Nym，再经 Tor 访问网站", "4", "route"),
+        "tor": ("Tor", "通过 Tor 打开网站和 .onion 地址", "T", "compass"),
+        "nym": ("Nym", "通过 Nym 混合网络打开网站", "N", "network"),
+        "chain": ("Nym＋Tor", "先连接 Nym，再经 Tor 打开网站", "4", "route"),
     }
     atlas = json.loads((Path(__file__).resolve().parents[2] / "ui/chrome-icons.json").read_bytes())
 
@@ -636,7 +636,10 @@ def _chooser(window, Gtk, Gdk):
         bitmap = loader.get_pixbuf()
         if not bitmap or bitmap.get_width() != 23 or bitmap.get_height() != 23:
             raise ValueError("unexpected selector icon")
-        return Gtk.Image.new_from_pixbuf(bitmap)
+        image = Gtk.Image.new_from_pixbuf(bitmap)
+        image.set_name("mode-icon")
+        image.set_valign(Gtk.Align.CENTER)
+        return image
 
     def label(text, name):
         item = Gtk.Label(label=text, xalign=0)
@@ -650,21 +653,30 @@ def _chooser(window, Gtk, Gdk):
         #ynx-chooser label#brand { font-family:"DejaVu Sans",sans-serif; font-weight:800;
                                     font-size:21px; letter-spacing:-1px; color:#002fa7; }
         #ynx-chooser label#heading { font-size:18px; font-weight:600; }
-        #ynx-chooser #choices { padding:5px; border-radius:13px; border:1px solid #dce3ed; background:#fff; }
+        #ynx-chooser #choices { padding:6px; border-radius:14px; border:1px solid #dce3ed; background:#fff; }
         #ynx-chooser button { background:none; border:1px solid transparent; box-shadow:none;
-                              text-shadow:none; border-radius:8px; padding:8px 14px; outline-style:none; transition:none; }
+                              text-shadow:none; border-radius:9px; padding:10px 15px; outline-style:none; transition:none; }
         #ynx-chooser button:hover { background:#f0f4fb; }
-        #ynx-chooser button:focus { border-color:#002fa7; background:#edf3ff; }
-        #ynx-chooser button:active { background:#dae6ff; }
+        #ynx-chooser button:focus { border-color:#002fa7; background:#002fa7; }
+        #ynx-chooser button:active { background:#e2ebff; }
+        #ynx-chooser #mode-icon { background:#edf3ff; border-radius:10px; padding:8px; }
+        #ynx-chooser button:focus #mode-icon { background:#fff; }
         #ynx-chooser label#mode { font-weight:600; font-size:16px; }
-        #ynx-chooser button:focus label#mode { color:#002fa7; }
+
         #ynx-chooser label#description, #ynx-chooser label#hint, #ynx-chooser label#message,
         #ynx-chooser label#exit, #ynx-chooser label#shortcut { font-size:13px; color:#4e607b; }
-        #ynx-chooser label#shortcut { font-family:"DejaVu Sans",sans-serif; font-size:12px; }
+        #ynx-chooser label#shortcut { font-family:"DejaVu Sans",sans-serif; font-size:12px;
+                                      border:1px solid #dce3ed; border-radius:6px; padding:4px 7px; }
+        #ynx-chooser button:focus label#mode, #ynx-chooser button:focus label#exit { color:#fff; }
+        #ynx-chooser button:focus label#description { color:#e0eaff; }
+        #ynx-chooser button:focus label#shortcut { color:#fff; border-color:#779bed; }
+        #ynx-chooser button:active label#description, #ynx-chooser button:active label#mode,
+        #ynx-chooser button:active label#exit, #ynx-chooser button:active label#shortcut { color:#102854; }
         #ynx-chooser label#marker { color:#794314; background:#fff2db; font-size:12px;
                                     border-radius:4px; padding:0 5px; }
         #ynx-chooser label#hint { color:#002fa7; font-weight:500; }
         #ynx-chooser button#power { padding:4px 9px; min-height:22px; }
+        #ynx-chooser button#power:hover label#exit { color:#002fa7; }
         #ynx-chooser button#power:hover { background:#e8edf6; }
     """)
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), style,
@@ -673,13 +685,13 @@ def _chooser(window, Gtk, Gdk):
     wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=13)
     wrap.set_valign(Gtk.Align.CENTER)
     wrap.set_halign(Gtk.Align.CENTER)
-    wrap.set_size_request(508, -1)
+    wrap.set_size_request(548, -1)
     window.add(wrap)
     title = Gtk.Box(spacing=10)
     title.set_margin_start(5)
     title.set_margin_end(7)
     title.add(label("YNX", "brand"))
-    title.add(label("选择窗口", "heading"))
+    title.add(label("选择浏览模式", "heading"))
     title.pack_end(label("↑ ↓  选择     Enter  打开", "description"), False, False, 0)
     wrap.add(title)
     rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
@@ -700,9 +712,32 @@ def _chooser(window, Gtk, Gdk):
     footer.pack_end(shutdown, False, False, 0)
     wrap.add(footer)
 
+    # Connecting the local control socket acknowledges a request, not a
+    # started window or an established route. Let a stalled user try again
+    # without spawning duplicate listeners or automatically retrying.
+    pending = timer = None
+
+    def clear(*_):
+        nonlocal pending, timer
+        if timer is not None:
+            GLib.source_remove(timer)
+        pending = timer = None
+
+    def expired():
+        nonlocal pending, timer
+        pending = timer = None
+        if shutdown.get_sensitive() and note.get_name() == "hint":
+            note.set_name("message")
+            note.set_text("未看到窗口？请再次选择该模式重试。")
+        return False
+
+    window.connect("destroy", clear)
+
     def start(_button, mode):
-        if not shutdown.get_sensitive():
+        nonlocal pending, timer
+        if not shutdown.get_sensitive() or pending == mode:
             return
+        clear()
         try:
             open_window(mode)
         except OSError:
@@ -711,14 +746,18 @@ def _chooser(window, Gtk, Gdk):
         else:
             note.set_name("hint")
             note.set_text("正在打开 " + descriptions[mode][0] + " 窗口…")
+            pending = mode
+            timer = GLib.timeout_add_seconds(8, expired)
 
     def move(button, event):
         if event.state & Gtk.accelerator_get_default_mod_mask():
             return False
-        if event.keyval not in (Gdk.KEY_Up, Gdk.KEY_Down):
-            return False
         items = rows.get_children()
-        items[(items.index(button) + (1 if event.keyval == Gdk.KEY_Down else -1)) % len(items)].grab_focus()
+        positions = {Gdk.KEY_Home: 0, Gdk.KEY_End: -1, Gdk.KEY_Up: items.index(button) - 1,
+                     Gdk.KEY_Down: (items.index(button) + 1) % len(items)}
+        if event.keyval not in positions:
+            return False
+        items[positions[event.keyval]].grab_focus()
         return True
 
     for mode in MODES:
@@ -737,7 +776,9 @@ def _chooser(window, Gtk, Gdk):
         body.add(caption)
         body.add(label(detail, "description"))
         row.add(body)
-        row.pack_end(label(shortcut, "shortcut"), False, False, 0)
+        keys = label(shortcut, "shortcut")
+        keys.set_valign(Gtk.Align.CENTER)
+        row.pack_end(keys, False, False, 0)
         button.add(row)
         button.get_accessible().set_name(name + ("，实验功能" if mode == "chain" else ""))
         button.get_accessible().set_description(detail + "，" + shortcut)
@@ -749,6 +790,7 @@ def _chooser(window, Gtk, Gdk):
     window.set_focus(rows.get_children()[0])
 
     def reset(_window, _event):
+        clear()
         if shutdown.get_sensitive() and note.get_name() == "hint":
             note.set_text(back)
             note.set_name("message")

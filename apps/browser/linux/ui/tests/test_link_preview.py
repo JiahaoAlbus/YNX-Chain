@@ -1,0 +1,233 @@
+"""Offline presentation controls. No GI, files, display or network required."""
+import shutil
+import subprocess
+import unittest
+from unittest.mock import Mock, patch
+
+import test_browser as fixture
+
+ui = fixture.ui
+
+
+class LinkPreviewTests(unittest.TestCase):
+    source = 'https://source.example/search'
+    target = 'https://target.example/path?private=not-for-display'
+
+    def setUp(self):
+        self.b = b = fixture.ControlTests().browser()
+        b.route, b.controller.ready, b.store = 'nym', lambda: True, None
+        b.Gtk, b.GLib, b.W, b.search = Mock(), Mock(), Mock(), Mock()
+        b.Gtk.Box.side_effect = lambda **_: Mock()
+        b._tabs_changed, b._sync, b._notice, b._persist = Mock(), Mock(), Mock(), Mock()
+        b._button = lambda name, action, *_: Mock(caption=name, action=action)
+        b._load = Mock()
+        self.v = view = Mock()
+        view.is_loading.return_value = view.get_mapped.return_value = view.get_sensitive.return_value = True
+        view.get_uri.return_value = self.target
+        view.get_title.return_value = 'A title does not establish first paint'
+        view.get_settings().get_property.return_value = True
+        self.tab = ui.Tab(Mock(), Mock(), Mock(), view=view, url=self.source, committed=True, home=False,
+                          request_methods={}, first_host=Mock(), error_label=Mock(), retry_button=Mock(),
+                          pending_method='POST', response_method='POST', response_url=self.target)
+        self.other = ui.Tab(Mock(), Mock(), Mock())
+        b.tabs = [self.tab, self.other]
+        self.selected = 0
+        b.current = lambda: b.tabs[self.selected]
+
+    def switch(self, index):
+        self.selected = index
+        self.v.get_mapped.return_value = not index
+        self.b._switch(None, self.b.current().page, index)
+
+    def commit(self, cover=True):
+        if cover:
+            self.tab.prior = ui.PreviousPage(self.v, 'source.example', surface=object())
+        with patch.object(ui.time, 'monotonic', return_value=100.0):
+            self.b._load_changed(self.v, self.b.W.LoadEvent.COMMITTED, self.tab)
+        if cover:
+            return self.tab.prior, self.b.GLib.timeout_add.call_args.args[1]
+
+    def finish(self):
+        self.v.is_loading.return_value = False
+        self.b._load_changed(self.v, self.b.W.LoadEvent.FINISHED, self.tab)
+
+    def reply(self, raw, callback=None):
+        callback = callback or self.v.call_async_javascript_function.call_args.args[-2]
+        self.v.call_async_javascript_function_finish.return_value.to_string.return_value = raw
+        callback(self.v, object())
+
+    def no_replay(self):
+        self.b._load.assert_not_called()
+        self.v.load_uri.assert_not_called()
+        self.v.reload.assert_not_called()
+        self.v.go_back.assert_not_called()
+
+    def test_switch_and_hidden_commit_keep_only_the_source_tabs_cover(self):
+        prior, observe = self.commit()
+        stale = self.v.call_async_javascript_function.call_args.args[-2]
+        self.switch(1)
+        self.reply('layout-ready', stale)
+        self.assertIs(self.tab.prior, prior)
+        self.assertIsNone(self.other.prior)
+        self.v.get_uri.return_value = 'https://landing.example/'
+        self.b._load_changed(self.v, self.b.W.LoadEvent.STARTED, self.tab)
+        self.b._load_changed(self.v, self.b.W.LoadEvent.COMMITTED, self.tab)
+        self.assertEqual(self.tab.url, 'https://landing.example/')
+        self.assertEqual(prior.origin, 'source.example')
+        self.assertEqual(self.tab.page.add_overlay.call_count, 2)
+        self.other.page.add_overlay.assert_not_called()
+        with patch.object(ui.time, 'monotonic', return_value=107):
+            self.assertTrue(observe())
+            self.v.call_async_javascript_function.assert_called_once()
+            self.switch(0)
+            self.assertTrue(observe())
+        self.assertEqual(self.v.call_async_javascript_function.call_count, 2)
+        self.v.set_sensitive.assert_called_once_with(False)
+        self.reply('{"available":true,"painted":true}')
+        self.assertIsNone(self.tab.prior)
+        self.assertIsNone(prior.surface)
+        self.v.set_sensitive.assert_called_with(True)
+        self.no_replay()
+
+    def test_unpainted_css_limit_releases_pixels_and_keeps_stop_at_310_seconds(self):
+        prior, observe = self.commit()
+        self.reply('pending-layout')
+        with patch.object(ui.time, 'monotonic', return_value=139.99):
+            self.assertTrue(observe())
+        stale = self.v.call_async_javascript_function.call_args.args[-2]
+        self.assertIs(self.tab.prior, prior)
+        with patch.object(ui.time, 'monotonic', return_value=140):
+            self.assertFalse(observe())
+        self.assertIsNone(self.tab.prior)
+        self.assertIsNone(prior.surface)
+        self.assertIsNone(prior.cover)
+        self.assertIsNone(prior.banner)
+        self.v.set_sensitive.assert_called_with(True)
+        hint = self.tab.link_hint
+        self.tab.first_host.pack_start.assert_called_once_with(hint.row, False, False, 0)
+        self.assertIn('40 秒', hint.label.set_text.call_args.args[0])
+        self.reply('layout-ready', stale)
+        self.b._update_link_hint(self.tab, 410)
+        text = hint.label.set_text.call_args.args[0]
+        self.assertIn('310 秒', text)
+        self.assertNotIn('private', text)
+        self.assertNotIn('example', text)
+        self.v.evaluate_javascript.assert_called_once()
+        self.assertEqual(self.v.evaluate_javascript.call_args.args[:3],
+                         (ui.PAINT_BOOLEAN_SCRIPT, -1, ui.PAINT_WORLD))
+        stop = hint.row.pack_start.call_args_list[2].args[0]
+        self.assertEqual(stop.caption, '停止')
+        stop.action()
+        self.assertTrue(self.tab.stopped)
+        self.assertIsNone(self.tab.link_hint)
+        self.v.stop_loading.assert_called_once()
+        hint.row.destroy.assert_called_once()
+        self.no_replay()
+
+    def test_hidden_no_snapshot_wait_only_binds_its_own_current_view(self):
+        self.switch(1)
+        self.commit(cover=False)
+        self.b._update_link_hint(self.tab, 104)
+        self.tab.first_host.pack_start.assert_not_called()
+        self.switch(0)
+        self.b._update_link_hint(self.tab, 105)
+        hint = self.tab.link_hint
+        self.assertIsNotNone(hint.row)
+        stop = hint.row.pack_start.call_args_list[2].args[0]
+        stale = self.v.evaluate_javascript.call_args.args[-2]
+        self.switch(1)
+        stop.action()
+        self.switch(0)
+        self.commit(cover=False)
+        self.b._update_link_hint(self.tab, 107)
+        replacement = self.tab.link_hint
+        self.assertIsNot(replacement, hint)
+        result = self.v.evaluate_javascript_finish.return_value
+        result.is_string.return_value = True
+        result.to_string.return_value = '{"available":true,"painted":true}'
+        stop.action()
+        stale(self.v, object())
+        self.assertIs(self.tab.link_hint, replacement)
+        self.v.evaluate_javascript.call_args.args[-2](self.v, object())
+        self.assertIsNone(self.tab.link_hint)
+        self.v.stop_loading.assert_not_called()
+        self.no_replay()
+
+    def test_late_stop_does_not_reload_finished_post_and_dismiss_only_hides(self):
+        self.commit(cover=False)
+        self.b._update_link_hint(self.tab, 101)
+        buttons = self.tab.link_hint.row.pack_start.call_args_list
+        stop, dismiss = [item.args[0] for item in buttons[2:]]
+        # Loading ends between the UI's stop guard and the command handler.
+        self.v.is_loading.side_effect = [True, False]
+        stop.action()
+        self.v.is_loading.side_effect = None
+        dismiss.action()
+        self.assertIsNone(self.tab.link_hint)
+        self.b._update_link_hint(self.tab, 150)
+        self.assertIsNone(self.tab.link_hint)
+        self.v.stop_loading.assert_not_called()
+        self.no_replay()
+
+    def test_failure_supersedes_inline_hint_and_blocks_late_actions(self):
+        self.commit(cover=False)
+        self.b._update_link_hint(self.tab, 102)
+        hint = self.tab.link_hint
+        stop = hint.row.pack_start.call_args_list[2].args[0]
+        self.b._error(self.tab, 'TLS 证书验证失败', retry=False)
+        stop.action()
+        self.assertTrue(self.tab.failed)
+        self.assertIsNone(self.tab.link_hint)
+        self.tab.stack.set_visible_child_name.assert_called_with('error')
+        self.tab.retry_button.set_sensitive.assert_called_with(False)
+        hint.row.destroy.assert_called_once()
+        self.no_replay()
+
+    def test_finished_or_lost_view_cannot_resurrect_loading_controls(self):
+        self.commit(cover=False)
+        self.b._update_link_hint(self.tab, 102)
+        hint = self.tab.link_hint
+        self.finish()
+        self.assertIsNone(self.tab.link_hint)
+        hint.row.destroy.assert_called_once()
+        self.v.is_loading.return_value = True
+        prior, observe = self.commit()
+        self.tab.lost_route = True
+        self.assertFalse(observe())
+        self.b._reveal_link(self.tab, prior)
+        self.assertIsNone(self.tab.link_hint)
+        self.assertIsNone(prior.surface)
+        self.no_replay()
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node for the isolated layout script')
+    def test_only_empty_forwarders_wait_and_unresolved_styles_do_not_report_layout(self):
+        subprocess.run(['node', '-e', """
+            const assert=require('node:assert/strict'), vm=require('node:vm');
+            const entries=[], queue=[], sheets=[];
+            const body={offsetWidth:600,offsetHeight:400,childNodes:[],hasChildNodes(){return !!this.childNodes.length;}};
+            let width=0, meta=false;
+            const document={body,documentElement:{},scripts:[],readyState:'interactive',
+                querySelector:()=>meta,head:{querySelectorAll:()=>sheets},
+                createRange:()=>({selectNodeContents(){},getBoundingClientRect:()=>({width,height:16})})};
+            const world=vm.createContext({document,requestAnimationFrame:f=>queue.push(f),
+                getComputedStyle:el=>el,matchMedia:q=>({matches:q==='screen'}),
+                performance:{getEntriesByType:()=>entries},PerformanceObserver:{supportedEntryTypes:['paint']}});
+            const run=()=>vm.runInContext('(function(){'+process.argv[1]+'})()',world);
+            const layout=async()=>{const r=run();queue.shift()();queue.shift()();assert.equal(await r,'layout-ready');};
+            (async()=>{
+                body.childNodes=[{nodeType:3},{nodeType:8}];meta=true;
+                assert.equal(run(),'empty-handoff');
+                body.childNodes.push({nodeType:1,tagName:'SCRIPT',getClientRects:()=>[]});
+                meta=false;document.scripts=[{}];assert.equal(run(),'empty-handoff');
+                width=8;await layout();
+                body.childNodes=[{nodeType:1,tagName:'H1'}];
+                sheets.push({sheet:null,media:'screen',relList:{contains:()=>false}});
+                assert.equal(run(),'pending-layout');assert.equal(queue.length,0);
+                sheets[0].media='print';await layout();
+                sheets[0].media='screen';sheets[0].sheet={};body.opacity='0';
+                assert.equal(run(),'pending-layout');body.opacity='1';await layout();
+                document.scripts=[];body.childNodes=[];document.readyState='complete';
+                body.offsetHeight=0;assert.equal(JSON.parse(run()).painted,false);
+                entries.push({name:'first-contentful-paint'});assert.equal(JSON.parse(run()).painted,true);
+            })().catch(e=>{console.error(e);process.exitCode=1;});
+        """, ui.PRIOR_DISPLAY_SCRIPT], check=True, timeout=8)

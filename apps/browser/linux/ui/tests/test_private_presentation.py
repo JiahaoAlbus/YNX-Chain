@@ -200,6 +200,38 @@ class PresentationTests(unittest.TestCase):
         self.assertIsNotNone(tab.opening);self.assertEqual(old.destroyed,0)
         self.assertFalse(tab.opening.presentation.committed)
 
+    def test_location_before_start_cannot_carry_the_last_document_get(self):
+        browser,tab,view,old=self.browser();self.commit(browser,tab,view)
+        view.uri='https://new.example/form'
+        browser._uri(tab)
+        self.assertEqual(tab.pending_url,view.uri)
+        self.assertEqual(tab.pending_method,'')
+        self.assertFalse(old.sensitive)
+        view.respond(True)
+        self.assertIs(tab.opening.previous,old)
+        self.assertEqual(tab.url,old.uri)
+
+    def test_first_page_new_load_retires_manual_reveal_until_new_commit(self):
+        browser,tab,view,_=self.browser(previous=False);self.commit(browser,tab,view)
+        stage=tab.opening.presentation
+        previous_uri=view.uri
+        browser._load_changed(view,1,tab)
+        watch=tab.private_wait
+        self.assertIsNotNone(watch)
+        self.assertFalse(stage.reveal.sensitive or stage.reveal.visible)
+        self.assertNotIn('next.example',stage.message.text)
+        view.loading=False
+        browser._load_changed(view,3,tab)  # late FINISHED for the replaced document
+        stage.reveal.callback(None)
+        view.respond(True)
+        self.assertIs(tab.private_wait,watch)
+        self.assertIsNotNone(tab.opening)
+        self.assertFalse(stage.committed)
+        self.assertNotEqual(tab.pending_url,previous_uri)
+        browser.reload_stop(stop_only=True)
+        self.assertTrue(tab.home)
+        self.assertIsNone(tab.view)
+
     def test_tls_or_navigation_error_wins_before_a_late_paint_result(self):
         browser,tab,view,old=self.browser();self.commit(browser,tab,view)
         callback=view.calls[0][2]

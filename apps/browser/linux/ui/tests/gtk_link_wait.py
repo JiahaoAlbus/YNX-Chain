@@ -3,6 +3,8 @@
 Requires a disposable network namespace with only loopback, an unprivileged
 account, a disposable home, X11 and a private dbus session. No transport
 process, Tor, Nym, or public website participates. Waits use real clocks.
+Append --wait-preview-limit to keep the CSS response pending for the full
+visual limit. Without it the user explicitly selects "显示新页".
 """
 import json
 import os
@@ -12,6 +14,7 @@ import socketserver
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import gi
 gi.require_version('Gtk', '3.0')
@@ -22,18 +25,26 @@ from ui.browser import Browser, PRIVATE_RESPONSE_SECONDS
 from search.engines import Search
 
 HOST = 'main.invalid'
+LANDING = 'landing.invalid'
 SOURCE = 'http://' + HOST + '/source'
 TARGET = 'http://' + HOST + '/final'
+DESTINATION = 'http://' + LANDING + '/visible'
 DOC = b"""<!doctype html><title>Starting page</title>
 <h1>Controlled document</h1>
 <a id="stop" href="/cancelled">stop</a>
 <a id="stall" href="/late">timeout</a>
 <a id="final" href="/jump">jump</a>
-<a id="middle" href="/middle">intermediate</a>"""
+<a id="middle" href="/middle">intermediate</a>
+<a id="meta" href="/meta">refresh</a>
+<a id="styled" href="http://landing.invalid/styled">styled</a>
+<a id="hidden" href="http://landing.invalid/hidden">background</a>"""
 events = []
 faults = []
 first_snapshot = threading.Event()
 finish_jump = threading.Event()
+meta_snapshot = threading.Event()
+style_snapshot = threading.Event()
+finish_style = threading.Event()
 tick = time.monotonic
 origin = tick()
 
@@ -78,7 +89,7 @@ class Proxy(socketserver.StreamRequestHandler):
         self.wfile.write(b'\x05\0')
         assert self.rfile.read(4) == b'\x05\x01\0\x03'
         host = self.rfile.read(self.rfile.read(1)[0]).decode('ascii')
-        assert host == HOST and self.rfile.read(2) == b'\0P'
+        assert host in (HOST, LANDING) and self.rfile.read(2) == b'\0P'
         self.wfile.write(b'\x05\0\0\x01\x7f\0\0\x01\x00\x50')
         # WebKit may open a spare connection and leave it idle after the
         # SOCKS handshake. Only allow silence before the first HTTP byte.
@@ -92,8 +103,10 @@ class Proxy(socketserver.StreamRequestHandler):
             return
         line = first + self.rfile.readline(1499)
         method, path, _ = line.decode('ascii').strip().split()
-        assert method == 'GET' and path in ('/source', '/cancelled', '/late', '/jump', '/final', '/favicon.ico',
-                                            '/middle', '/visible')
+        allowed = (('/source', '/cancelled', '/late', '/jump', '/final', '/favicon.ico', '/middle', '/meta')
+                   if host == HOST else ('/visible', '/meta-stop', '/favicon.ico', '/styled', '/style.css',
+                                         '/hidden', '/hidden.css'))
+        assert method == 'GET' and path in allowed
         for _ in range(90):
             field = self.rfile.readline(4096)
             if field == b'\r\n':
@@ -102,7 +115,7 @@ class Proxy(socketserver.StreamRequestHandler):
         else:
             raise AssertionError('unexpected headers')
         note('request', path=path)
-        if path in ('/late', '/cancelled'):
+        if path in ('/late', '/cancelled', '/meta-stop', '/hidden.css'):
             self.connection.settimeout(135)
             try:
                 assert self.connection.recv(1) == b""
@@ -111,6 +124,7 @@ class Proxy(socketserver.StreamRequestHandler):
             note('peer_closed', path=path)
             return
         code = b'200 OK'
+        kind = b'text/html'
         if path == '/jump':
             code = b'302 Found\r\nLocation: /final'
         content = DOC if path == '/source' else (
@@ -120,11 +134,26 @@ class Proxy(socketserver.StreamRequestHandler):
             # A page with nonzero layout but no visible content may forward
             # via script. A sized empty body is not proof of a displayed site.
             content = (b'<!doctype html><style>body {min-height:100vh}</style>'
-                       b'<script>setTimeout(()=>location.replace("/visible"),1600)</script><body></body>')
+                       b'<body>\n<!-- forwarding -->\n<script>setTimeout(()=>location.replace("'
+                       + DESTINATION.encode('ascii') + b'"),1600)</script>\n</body>')
+        elif path == '/meta':
+            assert meta_snapshot.wait(12)
+            content = (b'<!doctype html><meta http-equiv="refresh" content="0;url=http://'
+                       + LANDING.encode('ascii') + b'/meta-stop"><body>\n<!-- empty -->\n</body>')
         elif path == '/visible':
             assert finish_jump.wait(12)
             content = b'<!doctype html><title>Destination</title><p>A visible destination.</p>'
-        self.wfile.write(b'HTTP/1.1 ' + code + b'\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: '
+        elif path in ('/styled', '/hidden'):
+            if path == '/styled':
+                assert style_snapshot.wait(12)
+            sheet = b'/style.css' if path == '/styled' else b'/hidden.css'
+            content = (b'<!doctype html><title>Awaiting styles</title><link rel="stylesheet" href="'
+                       + sheet + b'"><body><h1>Controlled heading</h1></body>')
+        elif path == '/style.css':
+            assert finish_style.wait(58)
+            kind = b'text/css'
+            content = b'h1 { color: navy; }'
+        self.wfile.write(b'HTTP/1.1 ' + code + b'\r\nContent-Type: ' + kind + b'\r\nConnection: close\r\nContent-Length: '
                          + str(len(content)).encode('ascii') + b'\r\n\r\n' + content)
 
 
@@ -144,7 +173,7 @@ def observed(kind, path):
     return sum(e['event'] == kind and e.get('path') == path for e in events)
 
 
-def run(mode, timeout):
+def run(mode, timeout, wait_limit=False):
     browser = Browser(mode, Session(), Gtk, Gdk, GLib, WebKit2, Search)
     tab = browser.current()
     until(lambda: browser.context is not None)
@@ -158,6 +187,21 @@ def run(mode, timeout):
 
     def click(name):
         view.evaluate_javascript("document.getElementById('" + name + "').click()", -1, None, None, None, None, None)
+
+    def key(name, state=0):
+        event = SimpleNamespace(keyval=Gdk.keyval_from_name(name), state=state)
+        assert browser._key(browser.window, event)
+
+    def select(number):
+        key(str(number), Gdk.ModifierType.CONTROL_MASK)
+        until(lambda: browser.current() is browser.tabs[number - 1] and browser.current().page.get_mapped())
+
+    def covered(original):
+        assert tab.prior is original and original.cover and original.banner
+        assert original.origin == HOST and original.surface is not None
+        assert original.cover.get_parent() is tab.page and original.banner.get_parent() is tab.page
+        assert original.cover.get_mapped() and original.banner.get_mapped()
+        assert not view.get_sensitive() and '上页预览' in original.banner.get_children()[0].get_text()
 
     click('stop')
     until(lambda: observed('request', '/cancelled') and tab.private_wait is not None
@@ -195,25 +239,122 @@ def run(mode, timeout):
     browser._load(tab, SOURCE)
     until(lambda: tab.committed and not tab.opening and tab.view.get_title() == 'Starting page')
     view = tab.view
+    other = browser.new_tab()
+    assert other.home and other.prior is None
+    select(1)
+    until(lambda: view.get_mapped())
     click('middle')
     try:
         until(lambda: observed('request', '/middle') and tab.prior and tab.prior.surface is not None)
         original = tab.prior
         first_snapshot.set()
         until(lambda: observed('request', '/visible') and tab.private_wait is not None)
-        # Let late paint callbacks and snapshot completion run while the final
-        # request is in flight. They must not expose the blank redirect document.
+        note('intermediate', same=tab.prior is original, cover=bool(tab.prior and tab.prior.cover))
+        covered(original)
+        select(2)
+        until(lambda: not view.get_mapped() and browser.address.get_text() == '')
+        assert other.home and other.prior is None and browser.address.get_text() == ''
+        # Let late frame callbacks and the normal observer run offscreen.
         frame = []
         GLib.timeout_add(360, lambda: frame.append(True))
         until(lambda: frame)
-        note('intermediate', same=tab.prior is original, cover=bool(tab.prior and tab.prior.cover))
-        assert tab.prior is original and original.cover and not view.get_sensitive()
+        assert tab.prior is original and not original.cover.get_mapped() and not original.banner.get_mapped()
+        select(1)
+        until(lambda: view.get_mapped())
+        covered(original)
+        assert tab.view is view and tab.private_wait and tab.url == 'http://' + HOST + '/middle'
+        note('switch_retained_source_preview', mode=mode)
     finally:
         first_snapshot.set()
         finish_jump.set()
     until(lambda: view.get_title() == 'Destination' and tab.prior is None and view.get_sensitive())
+    assert tab.url == DESTINATION and original.surface is None and original.banner is None
     assert observed('request', '/middle') == observed('request', '/visible') == 1
     note('intermediate_released', mode=mode)
+    # This time the intermediate document commits on the hidden tab. Stopping
+    # its cross-origin request must not reissue it or reactivate old controls.
+    browser._load(tab, SOURCE)
+    until(lambda: tab.committed and not tab.opening and tab.view.get_title() == 'Starting page')
+    view = tab.view
+    click('meta')
+    try:
+        until(lambda: observed('request', '/meta') and tab.prior and tab.prior.surface is not None)
+        original = tab.prior
+        select(2)
+        until(lambda: not view.get_mapped())
+        assert other.home and other.prior is None
+    finally:
+        meta_snapshot.set()
+    until(lambda: tab.url == 'http://' + HOST + '/meta')
+    select(1)
+    until(lambda: observed('request', '/meta-stop') and tab.private_wait and view.get_mapped())
+    covered(original)
+    key('Escape')
+    until(lambda: observed('peer_closed', '/meta-stop') and not view.is_loading())
+    assert observed('request', '/meta') == observed('request', '/meta-stop') == 1
+    assert tab.prior is None and tab.private_wait is None and view.get_sensitive() and tab.stopped
+    assert original.surface is None and original.banner is None and original.cover is None
+    note('hidden_commit_cancelled', mode=mode)
+
+    # A genuine nonempty document, with a render-blocking stylesheet. The
+    # heading and a successful main response are not evidence of first paint.
+    browser._load(tab, SOURCE)
+    until(lambda: tab.committed and not tab.opening and tab.view.get_title() == 'Starting page')
+    view = tab.view
+    click('styled')
+    try:
+        until(lambda: observed('request', '/styled') and tab.prior and tab.prior.surface is not None)
+        original = tab.prior
+        style_snapshot.set()
+        until(lambda: observed('request', '/style.css') and tab.url == 'http://' + LANDING + '/styled'
+              and view.get_title() == 'Awaiting styles')
+        until(lambda: tick() - original.since >= 1.3)
+        covered(original)
+        until(lambda: tab.transfers and tab.transfers.main_ended and tab.transfers.total > tab.transfers.ended)
+        assert not tab.transfers.main_failed and '项资源' in browser._page_transfer_note(tab)
+        assert original.banner.get_children()[2].get_label() == '停止'
+        note('blocked_styles_preview', mode=mode, main=tab.transfers.main_ended,
+             pending=tab.transfers.total - tab.transfers.ended, failed=tab.transfers.errors)
+        if not wait_limit:
+            original.banner.get_children()[1].clicked()
+        until(lambda: tab.prior is None and tab.link_hint and tab.link_hint.row
+              and tab.link_hint.row.get_mapped(), 46 if wait_limit else 5)
+        elapsed = tick() - original.since
+        assert not wait_limit or elapsed >= 40
+        assert original.surface is None and original.cover is None and original.banner is None
+        assert tab.link_hint.row.get_parent() is tab.first_host
+        assert view.get_sensitive() and view.is_loading() and tab.stack.get_visible_child_name() == 'web'
+        assert '秒' in tab.link_hint.label.get_text() and 'invalid' not in tab.link_hint.label.get_text()
+        note('styles_loading_inline', mode=mode, waited=round(elapsed, 2), manual=not wait_limit)
+    finally:
+        style_snapshot.set()
+        finish_style.set()
+    until(lambda: not view.is_loading() and tab.link_hint is None)
+    assert not tab.failed and not tab.stopped and view.get_sensitive() and tab.view is view
+    assert observed('request', '/styled') == observed('request', '/style.css') == 1
+    note('styles_completed', mode=mode)
+
+    # A navigation that starts on an unmapped WebView must not capture the
+    # selected tab's pixels. On return its real Stop button cancels only it.
+    browser._load(tab, SOURCE)
+    until(lambda: tab.committed and not tab.opening and tab.view.get_title() == 'Starting page')
+    view = tab.view
+    select(2)
+    until(lambda: not view.get_mapped() and browser.address.get_text() == '')
+    click('hidden')
+    until(lambda: observed('request', '/hidden.css') and tab.url == 'http://' + LANDING + '/hidden')
+    assert tab.prior is None and other.home and other.link_hint is None and other.prior is None
+    select(1)
+    until(lambda: tab.link_hint and tab.link_hint.row and tab.link_hint.row.get_mapped())
+    assert tab.prior is None and view.get_sensitive() and view.is_loading()
+    stop = tab.link_hint.row.get_children()[2]
+    assert stop.get_label() == '停止'
+    stop.clicked()
+    until(lambda: observed('peer_closed', '/hidden.css') and not view.is_loading())
+    assert tab.link_hint is None and tab.prior is None and tab.stopped
+    assert observed('request', '/hidden') == observed('request', '/hidden.css') == 1
+    assert tab.transfers is None
+    note('no_preview_stopped', mode=mode)
     browser.window.close()
     until(lambda: browser.destroying)
     if faults:
@@ -225,6 +366,7 @@ if __name__ == '__main__':
     assert [name for _, name in socket.if_nameindex()] == ['lo']
     assert Path.home().resolve().parent.is_relative_to(Path('/tmp'))
     assert sys.argv[1] in ('tor', 'nym') and sys.argv[2] in ('cancel', 'timeout')
+    assert sys.argv[3:] in ([], ['--wait-preview-limit'])
     old_hook = sys.excepthook
     def trap(t, v, tb):
         faults.append(v)
@@ -235,7 +377,7 @@ if __name__ == '__main__':
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            run(sys.argv[1], sys.argv[2] == 'timeout')
+            run(sys.argv[1], sys.argv[2] == 'timeout', bool(sys.argv[3:]))
         finally:
             server.shutdown()
     note('offline_gtk_pass', network='loopback only')

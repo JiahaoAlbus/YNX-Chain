@@ -4,6 +4,7 @@ import errno
 import ipaddress
 import socket
 import ssl
+import time
 from contextlib import suppress
 from types import MappingProxyType
 
@@ -205,6 +206,17 @@ async def standard(name, port):
                 result[1].close()
 
 
+def _close_owned_stream(writer, *, discard=False):
+    if discard:
+        # close() may retain a write buffer until a stalled peer reads again.
+        # Only cancellation/revocation discards it; normal EOF still flushes.
+        transport = getattr(writer, "transport", None)
+        if transport is not None:
+            with suppress(Exception):
+                transport.abort()
+    writer.close()
+
+
 async def backend(mode, name, port, current, phase=lambda _step: None):
     if mode not in PORTS or not current():
         raise OSError("transport lost")
@@ -260,10 +272,10 @@ async def backend(mode, name, port, current, phase=lambda _step: None):
     except (asyncio.IncompleteReadError, asyncio.LimitOverrunError):
         wr.close()
         raise SocksFailure(1, "backend_protocol") from None
-    except BaseException:
-        # Includes cancellation/deadline while waiting for the peer. Never
-        # leave that connection alive or attempt an ordinary/direct fallback.
-        wr.close()
+    except BaseException as error:
+        # Cancellation discards an unsent handshake on this owned stream.
+        # Never replay it or attempt an ordinary/direct fallback.
+        _close_owned_stream(wr, discard=mode == "nym" and isinstance(error, asyncio.CancelledError))
         raise
 
 
@@ -272,6 +284,7 @@ async def verify_https(mode, host, uri, current, phase=lambda _stage: None):
     # ordinary connectivity check and never signs or attests a route.
     phase("socks")
     rd, wr = await backend(mode, host, 443, current)
+    cancelled = False
     try:
         phase("tls")
         ctx = ssl.create_default_context()
@@ -304,21 +317,133 @@ async def verify_https(mode, host, uri, current, phase=lambda _stage: None):
             if host == "example.com" and b"Example Domain" in body:
                 return
         raise OSError("unexpected page content")
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
     finally:
-        wr.close()
+        _close_owned_stream(wr, discard=mode == "nym" and cancelled)
 
 
-async def transfer(reader, writer, allowed):
-    while True:
-        buf = await reader.read(65536)
-        if not buf:
-            if writer.can_write_eof():
-                writer.write_eof()
+class _RelayStreams:
+    """Optional attachment totals. No target, payload, peer or stream identifier."""
+    STAGES = ("client_read", "backend_write", "backend_read", "client_write")
+    LIMIT = 2**53 - 1
+
+    def __init__(self):
+        self.clock = time.monotonic
+        self.active = set()
+        self.counts = dict.fromkeys((
+            "opened", "closed", "client_read_bytes", "backend_read_bytes",
+            "backend_queued_bytes", "client_queued_bytes", "client_eof", "backend_eof",
+            "cancelled_directions", "io_errors", "other_errors", "revoked_directions",
+            "client_read_errors", "backend_read_errors", "client_write_errors", "backend_write_errors"), 0)
+        self.max_wait = dict.fromkeys(self.STAGES, 0)
+        self.max_no_payload = 0
+
+    def add(self, key, amount=1):
+        self.counts[key] = min(self.LIMIT, self.counts[key] + amount)
+
+    @staticmethod
+    def milliseconds(seconds):
+        return min(2**31 - 1, max(0, round(seconds * 1000)))
+
+    def snapshot(self):
+        now = self.clock()
+        waiting = dict.fromkeys(self.STAGES, 0)
+        maximum = self.max_wait.copy()
+        quiet = self.max_no_payload
+        for flow in self.active:
+            quiet = max(quiet, self.milliseconds(now - flow.last_payload))
+            for stage, since in flow.waiting.values():
+                waiting[stage] += 1
+                maximum[stage] = max(maximum[stage], self.milliseconds(now - since))
+        return dict(self.counts, active=len(self.active), waiting=waiting,
+                    max_wait_ms=maximum, max_no_payload_ms=quiet)
+
+
+class _RelayFlow:
+    def __init__(self, totals):
+        self.totals = totals
+        self.waiting = {}
+        self.last_payload = totals.clock()
+        totals.active.add(self)
+        totals.add("opened")
+
+    def note(self, source, event, amount=0):
+        totals = self.totals
+        now = totals.clock()
+        previous = self.waiting.pop(source, None)
+        if previous is not None:
+            stage, since = previous
+            totals.max_wait[stage] = max(totals.max_wait[stage], totals.milliseconds(now - since))
+        destination = "backend" if source == "client" else "client"
+        if event in ("read_wait", "write_wait"):
+            stage = source + "_read" if event == "read_wait" else destination + "_write"
+            self.waiting[source] = stage, now
+        elif event in ("read", "queued"):
+            totals.add(source + "_read_bytes" if event == "read" else destination + "_queued_bytes", amount)
+            totals.max_no_payload = max(totals.max_no_payload, totals.milliseconds(now - self.last_payload))
+            self.last_payload = now
+        elif event == "eof":
+            totals.add(source + "_eof")
+        elif event in ("read_error", "write_error"):
+            totals.add(source + "_read_errors" if event == "read_error" else destination + "_write_errors")
+        elif event in ("cancelled_directions", "io_errors", "other_errors", "revoked_directions"):
+            totals.add(event)
+
+    def finish(self):
+        if self not in self.totals.active:
             return
-        if not allowed():
-            raise OSError("unavailable")
-        writer.write(buf)
-        await writer.drain()
+        for source in tuple(self.waiting):
+            self.note(source, "finished")
+        self.totals.max_no_payload = max(self.totals.max_no_payload,
+            self.totals.milliseconds(self.totals.clock() - self.last_payload))
+        self.totals.active.remove(self)
+        self.totals.add("closed")
+
+
+def _stream_note(observer, event, amount=0):
+    if observer is not None:
+        # Diagnostics cannot alter forwarding, first cause, or cancellation.
+        with suppress(Exception):
+            observer(event, amount)
+
+
+async def transfer(reader, writer, allowed, observe=None):
+    revoked = False
+    try:
+        while True:
+            where = "read"
+            _stream_note(observe, "read_wait")
+            buf = await reader.read(65536)
+            if not buf:
+                _stream_note(observe, "eof")
+                where = "write"
+                if writer.can_write_eof():
+                    writer.write_eof()
+                return
+            _stream_note(observe, "read", len(buf))
+            if not allowed():
+                revoked = True
+                _stream_note(observe, "revoked_directions")
+                raise OSError("unavailable")
+            where = "write"
+            writer.write(buf)
+            _stream_note(observe, "queued", len(buf))
+            _stream_note(observe, "write_wait")
+            await writer.drain()
+            _stream_note(observe, "written")
+    except asyncio.CancelledError:
+        _stream_note(observe, "cancelled_directions")
+        raise
+    except OSError:
+        if not revoked:
+            _stream_note(observe, "io_errors")
+            _stream_note(observe, where + "_error")
+        raise
+    except Exception:
+        _stream_note(observe, "other_errors")
+        raise
 
 
 class _PrivateConnect:
@@ -364,7 +489,7 @@ class _PrivateConnect:
 class Relay:
     """Only the fixed Standard mode has a call site for ordinary connections."""
     def __init__(self, mode, ready, identity, bridge_target=None, *, qa_failure=None, connect_failure=None,
-                 standard_failure=None):
+                 standard_failure=None, observe_streams=False):
         if mode not in ("standard", *PORTS):
             raise ValueError("mode")
         if mode == "uplink":
@@ -379,6 +504,9 @@ class Relay:
             raise ValueError("connect observer")
         if standard_failure is not None and not callable(standard_failure):
             raise ValueError("standard observer")
+        if type(observe_streams) is not bool or observe_streams and mode != "nym":
+            raise ValueError("Nym stream observer")
+        self.streams = _RelayStreams() if observe_streams else None
         self._standard_failure = standard_failure if mode == "standard" else None
         self._qa_failure = qa_failure
         self._connect_failure = connect_failure
@@ -419,8 +547,8 @@ class Relay:
     async def run(self, rd, wr, generation):
         upstream = None
         tasks = []
-        active = False
-        attempt = report = None
+        active = cancelled = False
+        attempt = report = flow = None
         standard_deadline = None
         stage = "client"
         def allowed():
@@ -457,10 +585,22 @@ class Relay:
             self.total += 1
             wr.write(_OK)
             await wr.drain()
-            tasks = [asyncio.create_task(transfer(rd, upstream, allowed)),
-                     asyncio.create_task(transfer(r, wr, allowed))]
+            if self.streams is not None:
+                with suppress(Exception):
+                    flow = _RelayFlow(self.streams)
+            up = (lambda event, amount: flow.note("client", event, amount)) if flow else None
+            down = (lambda event, amount: flow.note("backend", event, amount)) if flow else None
+            if flow is None:
+                tasks = [asyncio.create_task(transfer(rd, upstream, allowed)),
+                         asyncio.create_task(transfer(r, wr, allowed))]
+            else:
+                tasks = [asyncio.create_task(transfer(rd, upstream, allowed, up)),
+                         asyncio.create_task(transfer(r, wr, allowed, down))]
             # TLS, WebSocket and downloads can all stream until EOF or cancellation.
             await asyncio.gather(*tasks)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
         except (OSError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as error:
             if not active:
                 self.rejected += 1
@@ -492,13 +632,17 @@ class Relay:
                         with suppress(OSError):
                             wr.write(b"\x05" + bytes([rep]) + b"\x00\x01" + bytes(6))
         finally:
+            discard = self.mode == "nym" and (cancelled or generation != self.generation)
             if upstream is not None:
-                upstream.close()
+                _close_owned_stream(upstream, discard=discard)
             for t in tasks:
                 t.cancel()
-            wr.close()
+            _close_owned_stream(wr, discard=discard)
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
+            if flow is not None:
+                with suppress(Exception):
+                    flow.finish()
             # A bounded local observer must not delay the wire reply or own a stream.
             if report is not None:
                 with suppress(Exception):

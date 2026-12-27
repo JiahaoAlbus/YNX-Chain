@@ -7,6 +7,7 @@ import types
 import unittest
 from unittest.mock import patch
 import test_private_navigation_wait as fixture
+import test_private_presentation as presentation
 
 Widget, View, Decision, ui = fixture.Widget, fixture.View, fixture.Decision, fixture.ui
 
@@ -371,6 +372,235 @@ class LinkWaitTests(unittest.TestCase):
         self.start(browser, tab, view)
         self.assertIsNone(tab.private_wait)
         self.assertEqual(view.stops, 0)
+
+
+class BeforePaintNavigationTests(unittest.TestCase):
+    """A script starts another main document in the as-yet unshown WebView."""
+    target = 'https://second.example/path'
+    final = 'https://third.example/results'
+
+    def opening(self, route='nym'):
+        sample = presentation.PresentationTests()
+        browser, tab, view, previous = sample.browser()
+        browser.route = route
+        browser.controller.chain_available = route == 'chain'
+        browser.route_options = ui.route_choices(browser.controller)
+        browser.W.LoadEvent.REDIRECTED = 4
+        browser.W.PolicyError = types.SimpleNamespace(quark=lambda: 1, FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE=9)
+        browser.W.NetworkError = types.SimpleNamespace(quark=lambda: 2, CANCELLED=1)
+        self.sent = []
+        browser._load = lambda _, uri: self.sent.append(uri)
+        with patch.object(ui.time, 'monotonic', return_value=1):
+            sample.commit(browser, tab, view)
+        self.assertIsNone(tab.private_wait)
+        self.assertIsNotNone(tab.opening)
+        return browser, tab, view, previous
+
+    def start(self, browser, tab, view, method='GET', target=None, at=10):
+        target = target or self.target
+        request = action(target, method)
+        with patch.object(ui.time, 'monotonic', return_value=at):
+            browser._policy(view, request, 2, tab)
+            self.assertEqual(request.events, ['use'])
+            view.uri = target
+            browser._load_changed(view, 1, tab)
+        return tab.private_wait
+
+    def tick(self, browser, now):
+        with patch.object(ui.time, 'monotonic', return_value=now):
+            browser._poll()
+
+    @staticmethod
+    def failure(cancel=False):
+        return types.SimpleNamespace(message='controlled', matches=lambda q, c: cancel and (q, c) == (2, 1))
+
+    def test_second_document_never_waits_forever_or_inherits_first_get(self):
+        for route in ('tor', 'nym', 'chain'):
+            with self.subTest(route=route):
+                b, t, v, previous = self.opening(route)
+                self.start(b, t, v)
+                deadline = 10 + ui.PRIVATE_RESPONSE_SECONDS[route]
+                self.tick(b, deadline - 0.1)
+                self.assertEqual(v.stops, 0)
+                self.tick(b, deadline)
+                self.assertEqual(v.stops, 1)
+                self.assertIs(t.view, previous)
+                self.assertTrue(t.failed and previous.sensitive)
+                self.assertFalse(t.retry_button.sensitive or t.retry_button.visible)
+                self.assertIsNone(t.private_wait)
+                self.assertEqual(self.sent, [])
+
+    def test_post_failure_before_response_never_gets_a_get_retry(self):
+        for same in (False, True):
+            with self.subTest(same=same):
+                b, t, v, previous = self.opening()
+                self.start(b, t, v, 'POST', v.uri if same else self.target)
+                b._policy(v, action(v.uri, 'GET'), 2, t)  # an iframe action proves nothing
+                b._load_failed(v, 1, v.uri, self.failure(), t)
+                self.assertTrue(t.failed)
+                self.assertFalse(t.retry_button.sensitive or t.retry_button.visible)
+                b.retry(t)
+                self.assertEqual(self.sent, [])
+                self.assertIs(t.view, previous)
+                self.assertEqual(t.draft, '中文未提交')
+
+    def test_only_current_matching_main_response_proves_method(self):
+        for method in ('POST', 'GET'):
+            with self.subTest(method=method):
+                b, t, v, previous = self.opening()
+                watch = self.start(b, t, v, method)
+                self.assertIsNotNone(watch)
+                self.assertEqual(t.pending_method, '')
+                b._policy(v, MainResponse(self.target, 'GET', main=False), 1, t)
+                b._policy(v, MainResponse('https://next.example/page'), 1, t)
+                self.assertIsNone(watch.response_at)
+                self.assertEqual(t.pending_method, '')
+                with patch.object(ui.time, 'monotonic', return_value=20):
+                    b._policy(v, MainResponse(self.target, method), 1, t)
+                b._policy(v, action(self.target, 'GET'), 2, t)
+                self.assertEqual(t.pending_method, method)
+                self.tick(b, 64.9)
+                self.assertIs(t.view, v)
+                self.tick(b, 65)
+                self.assertTrue(t.failed)
+                self.assertIs(t.view, previous)
+                self.assertEqual(self.sent, [])
+                self.assertEqual(t.retry_button.sensitive, method == 'GET')
+                b.retry(t)
+                self.assertEqual(self.sent, [self.target] if method == 'GET' else [])
+
+    def test_redirect_does_not_renew_budget_or_transfer_retry_to_next_url(self):
+        b, t, v, previous = self.opening()
+        watch = self.start(b, t, v)
+        self.assertIsNotNone(watch)
+        with patch.object(ui.time, 'monotonic', return_value=30):
+            b._policy(v, MainResponse(self.target), 1, t)
+        self.assertEqual(t.pending_method, 'GET')
+        with patch.object(ui.time, 'monotonic', return_value=72):
+            b._policy(v, action(self.final, redirect=True), 2, t)
+            v.uri = self.final
+            b._load_changed(v, 4, t)
+            b._uri(t)
+        self.assertIs(t.private_wait, watch)
+        self.assertEqual((watch.started, watch.response_at), (10, 30))
+        self.assertEqual((t.pending_url, t.pending_method), (self.final, ''))
+        self.tick(b, 75)
+        self.assertTrue(t.failed)
+        self.assertIs(t.view, previous)
+        self.assertFalse(t.retry_button.sensitive)
+        self.assertEqual(self.sent, [])
+
+    def test_redirect_before_location_update_withdraws_even_a_confirmed_get(self):
+        b, t, v, _ = self.opening()
+        watch = self.start(b, t, v)
+        with patch.object(ui.time, 'monotonic', return_value=30):
+            b._policy(v, MainResponse(self.target), 1, t)
+        b._load_changed(v, 4, t)  # WebKit has not notified the new URI yet
+        self.assertEqual(t.pending_method, '')
+        self.assertEqual((watch.started, watch.response_at), (10, 30))
+        self.tick(b, 75)
+        self.assertFalse(t.retry_button.sensitive)
+        self.assertEqual(self.sent, [])
+
+    def test_late_get_cannot_overwrite_the_main_post_for_the_same_uri(self):
+        b, t, v, _ = self.opening()
+        self.start(b, t, v, 'POST')
+        with patch.object(ui.time, 'monotonic', return_value=30):
+            b._policy(v, MainResponse(self.target, 'POST'), 1, t)
+            b._policy(v, MainResponse(self.target, 'GET'), 1, t)
+        self.assertNotEqual(t.pending_method, 'GET')
+        self.tick(b, 75)
+        self.assertTrue(t.failed)
+        self.assertFalse(t.retry_button.sensitive)
+        b.retry(t)
+        self.assertEqual(self.sent, [])
+
+    def test_superseded_provisional_get_does_not_authorize_same_target_post(self):
+        b, t, v, _ = self.opening()
+        self.start(b, t, v)
+        watch = self.start(b, t, v, 'POST', at=38)
+        self.assertIsNotNone(watch)
+        with patch.object(ui.time, 'monotonic', return_value=40):
+            b._policy(v, MainResponse(self.target, 'GET'), 1, t)
+        self.assertEqual((watch.started, watch.response_at), (10, None))
+        self.assertEqual(t.pending_method, '')
+        self.tick(b, 115)
+        self.assertTrue(t.failed)
+        self.assertFalse(t.retry_button.sensitive)
+        self.assertEqual(self.sent, [])
+
+    def test_multiple_unpainted_commits_cannot_extend_the_first_followup_budget(self):
+        b, t, v, previous = self.opening()
+        old = self.start(b, t, v)
+        self.assertIsNotNone(old)
+        with patch.object(ui.time, 'monotonic', return_value=20):
+            b._policy(v, MainResponse(v.uri), 1, t)
+            b._load_changed(v, 2, t)
+        self.assertIsNone(t.private_wait)
+        watch = self.start(b, t, v, 'POST', self.final, at=60)
+        self.assertIsNot(watch, old)
+        b._check_private_wait(t, old, 311)
+        self.assertIs(t.private_wait, watch)
+        self.assertIs(t.view, v)
+        self.assertEqual(watch.started, 10)
+        self.tick(b, 115)
+        self.assertTrue(t.failed)
+        self.assertIs(t.view, previous)
+        self.assertFalse(t.retry_button.visible)
+        self.assertEqual(self.sent, [])
+
+    def test_stop_then_new_explicit_address_rejects_old_signals(self):
+        b, t, v, previous = self.opening()
+        watch = self.start(b, t, v, 'POST')
+        self.assertIsNotNone(watch)
+        b.reload_stop(stop_only=True)
+        self.assertIs(t.view, previous)
+        self.assertTrue(previous.sensitive)
+        self.assertIsNone(t.private_wait)
+        b._check_private_wait(t, watch, 311)
+        b._load_failed(v, 1, v.uri, self.failure(), t)
+        v.respond(True)
+        late = MainResponse(self.target)
+        b._policy(v, late, 1, t)
+        self.assertEqual(late.events, ['ignore'])
+        b.retry(t)
+        self.assertEqual(self.sent, [])
+        self.assertIs(t.view, previous)
+        self.assertFalse(t.failed)
+        self.assertEqual(t.draft, '中文未提交')
+        # Only a new user-directed load may start another handoff.
+        b._open_private = lambda _, uri: self.sent.append(uri)
+        ui.Browser._load(b, t, self.final)
+        self.assertEqual(self.sent, [self.final])
+        self.assertEqual((t.pending_url, t.pending_method), (self.final, 'GET'))
+        b._check_private_wait(t, watch, 500)
+        b._load_failed(v, 1, self.target, self.failure(), t)
+        self.assertEqual(self.sent, [self.final])
+        self.assertFalse(t.failed)
+
+    def test_old_cancellation_cannot_abort_new_commit_or_late_resources(self):
+        b, t, v, previous = self.opening()
+        source = v.uri
+        watch = self.start(b, t, v)
+        b._load_failed(v, 1, source, self.failure(cancel=True), t)
+        self.assertIs(t.view, v)
+        self.assertIsNotNone(watch)
+        b._policy(v, MainResponse(v.uri), 1, t)
+        b._load_changed(v, 2, t)
+        self.assertIsNone(t.private_wait)
+        v.respond(True, index=0)
+        self.assertIsNotNone(t.opening)
+        b._check_private_wait(t, watch, 311)
+        self.tick(b, 311)
+        self.assertEqual(v.stops, 0)
+        v.loading = False
+        b._load_changed(v, 3, t)
+        v.respond(True, index=1)
+        self.assertIsNone(t.opening)
+        self.assertIs(t.view, v)
+        self.assertEqual(t.url, self.target)
+        self.assertEqual(previous.destroyed, 1)
+        self.assertEqual(self.sent, [])
 
 
 if __name__ == '__main__':
