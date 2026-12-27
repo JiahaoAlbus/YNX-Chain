@@ -7,8 +7,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
+	"net"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
+	"time"
 )
 
 // Test-only peer supplying PUBLIC facts. Never run under a privileged identity.
@@ -53,6 +58,7 @@ func TestHeldInstallerPG(t *testing.T) {
 	if os.Geteuid() == 0 || os.Getenv("YNX_REVIEW_QA_CONTAINER") == "" {
 		t.Fatal("only unprivileged isolated QA")
 	}
+	t.Run("MacPeer", exercisePeer)
 	exerciseInstallDecisions(t, func(ctx context.Context, o installerOriginals, acquire func() *installReview) {
 		review := o.reviewHash()
 		req := hex.EncodeToString(o.Review[0][:])
@@ -134,4 +140,93 @@ func TestHeldInstallerPG(t *testing.T) {
 			t.Log(name, "current reads", p.reads, "release", p.releases)
 		}
 	})
+}
+
+// Child is a different process of the actual test binary. No production
+// appointment is derived from its signature or from its observed identity.
+func TestPeerChild(t *testing.T) {
+	path := os.Getenv("YNX_PUBLIC_TEST_PEER")
+	if path == "" || os.Geteuid() == 0 {
+		t.Skip("only isolated peer child")
+	}
+	c, err := net.DialTimeout("unix", path, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err = io.Copy(io.Discard, os.Stdin); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func exercisePeer(t *testing.T) {
+	dir, err := os.MkdirTemp("/private/tmp", "e11-peer-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(dir)
+	path := filepath.Join(dir, "control")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestPeerChild$")
+	cmd.Env = append(os.Environ(), "YNX_PUBLIC_TEST_PEER="+path)
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			input.Close()
+			cmd.Wait()
+		}
+	}()
+	listener.SetDeadline(time.Now().Add(6 * time.Second))
+	c, err := listener.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	pin, err := observeMacPeer(c)
+	if err != nil || pin.uid != uint32(os.Geteuid()) {
+		t.Fatal("peer identity", err)
+	}
+	base := &publicInstaller{held: heldInstallerOriginals{requestID: "public"}}
+	p := retainedPeer{conn: c, expected: pin, owner: base}
+	if got, e := p.currentInstallerOriginals(ctx); e != nil || got != base.held || base.reads != 1 {
+		t.Fatal("live", e)
+	}
+	wrong := pin
+	wrong.cdhash[1] ^= 1
+	mismatch := retainedPeer{conn: c, expected: wrong, owner: base}
+	if _, e := mismatch.currentInstallerOriginals(ctx); e == nil || base.reads != 1 {
+		t.Fatal("wrong code")
+	}
+	mismatch.expected = pin
+	if _, e := mismatch.currentInstallerOriginals(ctx); e == nil {
+		t.Fatal("revived lease")
+	}
+	if e := input.Close(); e != nil {
+		t.Fatal(e)
+	}
+	if e := cmd.Wait(); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := p.currentInstallerOriginals(ctx); e == nil || base.reads != 1 {
+		t.Fatal("exited peer")
+	}
+	if p.releaseInstallerOriginals() != nil || p.releaseInstallerOriginals() == nil || base.releases != 1 {
+		t.Fatal("release")
+	}
 }

@@ -314,7 +314,8 @@ func (r *originalInstaller) dispatch(ctx context.Context, request, requestSHA, r
 	if C.ynx_check_held_binding(C.uintptr_t(handle)) != 1 {
 		return out, errors.Join(ErrUnknown, h.failure)
 	}
-	if os.Geteuid() != 0 || h.fence == nil {
+	_, peerBound := r.custody.(*retainedPeer)
+	if os.Geteuid() != 0 || h.fence == nil || !peerBound {
 		out.Recovery = "unavailable"
 		return out, ErrDenied
 	}

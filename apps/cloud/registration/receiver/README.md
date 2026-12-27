@@ -27,3 +27,9 @@ The native adapter checks SDK framing, retains one directory holder for the sync
 ## Verification limits
 
 The opt-in test is unprivileged. It uses ephemeral signed PUBLIC decisions, an isolated PostgreSQL database and a test-only in-memory peer. It exercises the Go/native preflight and cleanup. It cannot establish the authenticated OS peer, the anti-rollback source, a trusted installation, registration, business signing, or deployment. Do not run the test as root.
+
+## macOS caller identity
+
+The private operator retains an already accepted, exclusively owned Unix stream for the entire request. Wrap its original application lease in retainedPeer. The operator supplies the independently selected effective UID, digest of the original process audit token and 20-byte CodeDirectory hash. Never learn these pins from the first connecting process. The audit binding is specific to the live process. A newly admitted process needs its own verified session to read the same historical operation.
+
+The receiver checks the kernel token and dynamic Security.framework guest on both sides of each original read. It does not accept a PID, process name, application path or signing certificate from the applicant. It leaves connection closure and delivery of the result to the operator. Do not allow descriptor transfer or sharing. This check covers the connected process only. The operator still authenticates the application request, live account and scope, selects independently approved code, maintains rollback and revocation evidence and supplies the original installation facts. The component never opens a listening socket.
