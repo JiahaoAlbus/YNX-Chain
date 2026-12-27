@@ -606,6 +606,26 @@ class Controller:
         return count, [name for _, name in socket.if_nameindex()] == ['lo']
 
     @_serialized
+    def recent_standard_issue(self):
+        # Read a normalized observation from the current heartbeat only.
+        # Do not poll, open a socket, or touch route authority for a UI hint.
+        message = self.message
+        if (self.mode != "standard" or not self._connected or self._requested_stop
+                or message.get("mode") != self.mode or message.get("state") != "ready"):
+            return None
+        value, stamp = message.get("standard_issue"), message.get("stamp")
+        if type(value) is not dict or value.keys() != {"cause", "observed"}:
+            return None
+        cause, seen = value["cause"], value["observed"]
+        now = uptime()
+        if (type(cause) is not str or not 0 < len(cause) <= 32
+                or not cause.isascii() or not cause.replace("_", "").isalpha()
+                or type(seen) not in (int, float) or type(stamp) not in (int, float)
+                or not (0 <= seen <= stamp <= now and now - stamp < STALE and now - seen < 30)):
+            return None
+        return cause
+
+    @_serialized
     def can_retry(self):
         self._poll()
         return self.message.get("state") == "blocked" and self.message.get("reason") != "cleanup_unknown"

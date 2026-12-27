@@ -12,6 +12,7 @@ on:
       - 'apps/browser/linux/tests/test_host_chain.py'
       - 'apps/browser/linux/tests/test_host_link_diagnostics.py'
       - 'apps/browser/linux/tests/test_proxy_failures.py'
+      - 'apps/browser/linux/tests/test_standard_*.py'
       - 'apps/browser/linux/tests/test_seat_*.py'
       - 'apps/browser/linux/tests/test_startup_responsiveness.py'
       - 'apps/browser/linux/tests/test_live_route_feedback.py'
@@ -57,7 +58,8 @@ jobs:
         run: |
           for test in test_guest_events test_live_route_feedback test_route_shutdown test_tor_checkpoint_watchdog test_tor_bootstrap_feedback \
                       test_tor_session test_tor_reopen test_tor_boot_public_cache test_nym_exec_identity \
-                      test_host_chain test_host_link_diagnostics test_proxy_failures test_startup_responsiveness test_seat_return test_seat_shutdown; do
+                      test_host_chain test_host_link_diagnostics test_proxy_failures test_standard_resolution \
+                      test_standard_feedback test_startup_responsiveness test_seat_return test_seat_shutdown; do
             /usr/bin/python3 -IB -m unittest discover -s tests -p "$test.py" -v
           done
           /usr/bin/python3 -IB -m unittest discover -s tests -p test_nym_session.py -k RuntimeLeaseControls -k RuntimeSummaryControls -k DirectoryWindowControls -k Rollover -v

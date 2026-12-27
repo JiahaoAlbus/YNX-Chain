@@ -19,7 +19,7 @@ sys.path.insert(0, str(BASE))
 from guest import host_link
 from guest.chain import Coupling
 from guest.proxy import (CLIENT_TIMEOUT, CONNECT_CAUSES, CONNECT_PHASES,
-                         MAX_CONNECT_MS, PORTS, Relay, verify_https)
+                         MAX_CONNECT_MS, PORTS, STANDARD_FAILURE_REPS, Relay, verify_https)
 from guest.route import BIND, MODES, activated_socket, network_path, peer, cookie, uptime, tor_bootstrap_hint, first_stop_summary
 
 
@@ -257,8 +257,10 @@ class Broker:
         self.tor_bootstrap = None
         self.reason = ""
         self.connect_causes = set()
+        self.last_standard_issue = None
         self.relay = Relay(mode, self.ready, self.identity, bridge_target,
-                           connect_failure=self.connect_failure if mode != "standard" else None)
+                           connect_failure=self.connect_failure if mode != "standard" else None,
+                           standard_failure=self.standard_failure if mode == "standard" else None)
         self.session_base = 0
         self.supervisor = self.worker = None
         self.child = self.start_id = self.inode = None
@@ -286,6 +288,20 @@ class Broker:
         self.reply_isolated = False
         self.runtime_seen = False
         self.reply_ticket = None
+
+    def standard_failure(self, cause, rep):
+        # A window can have several simultaneous tabs and subresources.
+        # Never infer which navigation failed, grant access, or retry from this.
+        if (self.mode != "standard" or self.state != "ready" or self.end.is_set()
+                or type(cause) is not str or type(rep) is not int
+                or STANDARD_FAILURE_REPS.get(cause) != rep):
+            return
+        self.last_standard_issue = (cause, uptime())
+        # Publish on the existing heartbeat. Per-resource notifications could
+        # fill the control socket. At most one log line per enum and attachment.
+        if cause not in self.connect_causes:
+            self.connect_causes.add(cause)
+            log("standard_connection_failure", mode=self.mode, cause=cause, rep=rep)
 
     def connect_failure(self, report):
         # A failed CONNECT may only be one subresource. Never infer a route
@@ -355,6 +371,12 @@ class Broker:
             # Count only requests accepted by this window relay. The backend
             # HTTPS health check goes directly to its own socket and is excluded.
             packet["accepted"] = self.relay.total - self.session_base
+            if self.mode == "standard" and self.last_standard_issue:
+                cause, observed = self.last_standard_issue
+                if not self.end.is_set() and 0 <= packet["stamp"] - observed < 30:
+                    packet["standard_issue"] = {"cause": cause, "observed": observed}
+                else:
+                    self.last_standard_issue = None
             if self.mode == "nym" and self.nym_lease:
                 remaining, limiter = self.nym_lease
                 if remaining <= 60:
@@ -443,6 +465,7 @@ class Broker:
         self.nonce += 1
         self.session_base = self.relay.total
         self.connect_causes.clear()
+        self.last_standard_issue = None
         self.progress, self.reason, self.phase = 0, "", ""
         self.tor_bootstrap = None
         self.directory_hint = self.rollover_at = self.directory_retry_at = None

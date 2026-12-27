@@ -131,6 +131,34 @@ def display_site_label(host):
     return host
 
 
+# Human-readable observations only. The broker sees a whole window, so an
+# individual tab cannot claim a specific DNS result from another CONNECT.
+_STANDARD_PROBLEMS = {
+    'dns_nonpublic': '域名只解析到非公网地址，已阻止连接。请核对当前网络的 DNS 或代理设置。',
+    'literal_nonpublic': '请求使用了非公网 IP 地址，已阻止连接。请核对网址。',
+    'dns_empty': '系统没有返回可用地址。请检查网址和网络连接。',
+    'dns_failed': '域名解析失败。请检查网址和当前网络的 DNS 设置。',
+    'network_unreachable': '网络不可达。请检查网络连接。',
+    'host_unreachable': '目标主机不可达。请检查网址或稍后再试。',
+    'connection_refused': '目标拒绝连接。请检查网址和端口。',
+    'deadline': '连接超时。请检查网络或稍后再试。',
+    'connect_failed': '未能建立连接。请检查网络或稍后再试。',
+}
+
+
+def _standard_problem(route, controller):
+    if route != 'standard':
+        return ''
+    try:
+        cause = controller.recent_standard_issue()
+    except (AttributeError, OSError, ValueError):
+        return ''
+    detail = _STANDARD_PROBLEMS.get(cause) if type(cause) is str else None
+    if not detail:
+        return ''
+    return '本窗口最近 30 秒内有请求失败。' + detail + '此提示也可能来自其他标签或网页资源。'
+
+
 def friendly_error(message, subject='网页', *, route=None):
     """A short explanation; the untouched underlying diagnostic stays in the tooltip."""
     text = str(message or '')
@@ -162,7 +190,7 @@ def friendly_error(message, subject='网页', *, route=None):
             # This is REP 02 from the Standard relay, not an HTTP 403. Do
             # not infer a DNS result from a private backend's refusal.
             if route == 'standard':
-                return '普通模式仅允许访问公网地址。本机代理已拦截这次连接，请检查网址及当前网络的 DNS 设置。'
+                return '普通模式仅允许访问公网地址。请核对网址，按 Ctrl+Shift+I 查看最近的连接问题。'
             return '代理策略阻止了访问。请检查网址、端口和当前网络的地址解析。'
         if 'not allowed' in lower or 'denied' in lower:
             return '代理拒绝了这次连接，请检查目标地址和端口。'
@@ -3012,6 +3040,10 @@ class Browser:
             if not text:
                 text = ('使用普通网络浏览，历史记录保存在本机。' if not self.private else
                         '此窗口使用独立会话。关闭后不会保存浏览历史，已下载的文件会保留。')
+            if now_ready and not self.private:
+                problem = _standard_problem(self.route, self.controller)
+                if problem:
+                    text = problem
             if state.get_text() != short:
                 state.set_text(short)
             if note.get_text() != text:

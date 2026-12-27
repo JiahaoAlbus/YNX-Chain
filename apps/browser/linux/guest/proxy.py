@@ -5,6 +5,7 @@ import ipaddress
 import socket
 import ssl
 from contextlib import suppress
+from types import MappingProxyType
 
 from search.engines import normalize_host
 
@@ -26,12 +27,22 @@ CONNECT_CAUSES = frozenset({
 MAX_CONNECT_MS = 600_000  # Saturate the observation only. CLIENT_TIMEOUT governs the actual operation.
 
 
+# A standard CONNECT has one wire REP. Keep more specific local observations
+# separate from both the wire and the privacy-backend diagnostic vocabulary.
+STANDARD_FAILURE_REPS = MappingProxyType({
+    "dns_nonpublic": 2, "literal_nonpublic": 2, "dns_empty": 2, "dns_failed": 1,
+    "network_unreachable": 3, "host_unreachable": 4, "connection_refused": 5,
+    "deadline": 1, "connect_failed": 1,
+})
+
+
 class SocksFailure(OSError):
     """A fixed, non-identifying failure; None means no CONNECT reply is due."""
-    def __init__(self, rep, category):
+    def __init__(self, rep, category, *, standard_cause=None):
         super().__init__(category)
         self.rep = rep
         self.category = category
+        self.standard_cause = standard_cause
 
 
 def direct_failure(error):
@@ -73,8 +84,10 @@ async def target(reader, writer, mode):
     except ValueError:
         pass
     else:
-        if mode != "standard" or not ip.is_global or ip.is_multicast:
+        if mode != "standard":
             raise SocksFailure(2, "local_policy")
+        if not ip.is_global or ip.is_multicast:
+            raise SocksFailure(2, "local_policy", standard_cause="literal_nonpublic")
     name = normalize_host(raw)
     if name.endswith(".onion") and mode not in ("tor", "chain"):
         raise SocksFailure(2, "local_policy")
@@ -122,15 +135,27 @@ async def standard(name, port):
     try:
         endpoints = await resolve_public(name, port)
     except OSError as error:
-        raise direct_failure(error) from None
+        # Preserve even legacy REP mappings for resolver OS errors. A resolver
+        # refusing a lookup does not prove that the destination refused a dial.
+        failure = direct_failure(error)
+        if failure.rep == 1:
+            failure.standard_cause = "deadline" if isinstance(error, TimeoutError) else "dns_failed"
+        raise failure from None
     candidates = []
+    excluded = "dns_empty"
     for family, _, _, _, address in endpoints:
         ip = ipaddress.ip_address(address[0])
-        if (ip.is_global and not ip.is_multicast and not getattr(ip, "ipv4_mapped", None)
-                and (family, address[0]) not in candidates):
+        if not ip.is_global or ip.is_multicast:
+            if excluded == "dns_empty":
+                excluded = "dns_nonpublic"
+        elif getattr(ip, "ipv4_mapped", None):
+            # Public IPv4-mapped IPv6 is also excluded, but is not evidence
+            # that the system returned only non-public addresses.
+            excluded = None
+        elif (family, address[0]) not in candidates:
             candidates.append((family, address[0]))
     if not candidates:
-        raise SocksFailure(2, "local_policy")
+        raise SocksFailure(2, "local_policy", standard_cause=excluded)
     # Keep browser latency bounded on IPv4-only uplinks.
     async def attempt(family, host):
         return await asyncio.open_connection(host, port, family=family, flags=socket.AI_NUMERICHOST)
@@ -162,8 +187,16 @@ async def standard(name, port):
         # Mixed address-family failures cannot honestly identify one peer cause.
         replies = {failure.rep for failure in failures}
         if len(replies) == 1:
-            raise failures[0]
-        raise SocksFailure(1, "destination_connect")
+            failure = failures[0]
+            # Different failures can share REP 01. Only report a timeout
+            # if every eligible destination actually timed out.
+            if all(item.category == "deadline" for item in failures):
+                failure.standard_cause = "deadline"
+            else:
+                failure.standard_cause = {3: "network_unreachable", 4: "host_unreachable",
+                                          5: "connection_refused"}.get(failure.rep, "connect_failed")
+            raise failure
+        raise SocksFailure(1, "destination_connect", standard_cause="connect_failed")
     finally:
         for job in jobs:
             job.cancel()
@@ -330,7 +363,8 @@ class _PrivateConnect:
 
 class Relay:
     """Only the fixed Standard mode has a call site for ordinary connections."""
-    def __init__(self, mode, ready, identity, bridge_target=None, *, qa_failure=None, connect_failure=None):
+    def __init__(self, mode, ready, identity, bridge_target=None, *, qa_failure=None, connect_failure=None,
+                 standard_failure=None):
         if mode not in ("standard", *PORTS):
             raise ValueError("mode")
         if mode == "uplink":
@@ -343,6 +377,9 @@ class Relay:
             raise ValueError("QA observer")
         if connect_failure is not None and not callable(connect_failure):
             raise ValueError("connect observer")
+        if standard_failure is not None and not callable(standard_failure):
+            raise ValueError("standard observer")
+        self._standard_failure = standard_failure if mode == "standard" else None
         self._qa_failure = qa_failure
         self._connect_failure = connect_failure
         self.bridge_target = bridge_target
@@ -442,6 +479,15 @@ class Relay:
                     if self._qa_failure is not None:
                         with suppress(Exception):
                             self._qa_failure(stage, category, rep)
+                    if self._standard_failure is not None and type(rep) is int:
+                        # Synchronous, fixed vocabulary only. Publish before the
+                        # wire reply so the UI cannot race ahead of its broker.
+                        cause = error.standard_cause if isinstance(error, SocksFailure) else category
+                        if type(cause) is str and STANDARD_FAILURE_REPS.get(cause) == rep and current():
+                            with suppress(Exception):
+                                self._standard_failure(cause, rep)
+                        if not current():
+                            return
                     if rep is not None:
                         with suppress(OSError):
                             wr.write(b"\x05" + bytes([rep]) + b"\x00\x01" + bytes(6))
