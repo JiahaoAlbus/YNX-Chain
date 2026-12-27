@@ -105,11 +105,19 @@ The same-process deployment command entry is
 `deployment-command-session.mjs`. Long-lived clients can instead open
 `openOriginalCloudDeploymentCommandSession(originalCloudSDK)`, call `run`, and
 close the owner when their window/process exits. Arguments are the existing
-`status`, `reconcile`, `runtime`, `logs`, `usage`, `usage-records`, `inspect`,
+`status`, `reconcile`, `runtime`, `logs`, `runtime-logs`, `usage`, `usage-records`, `inspect`,
 `bill-original` or `native-intent-original` command followed by its original
 private receipt and existing arguments. It uses the original SDK deployment
 read proof callback; the ordinary object CLI's bearer/session file cannot
 authorize deployment reads. No arbitrary provider module is loaded.
+
+Use `runtime-logs PRIVATE_RECEIPT` for the V2 deployment panel. It requires
+the original E11 approval digest in the receipt. It reads runtime, status,
+logs and runtime again under the original SDK caller. The result contains
+the observed entry URL, resource status and original log data. It never
+opens the project URL, queries billing, persists the logs or retries a
+deployment. A changed approval, deployment, receipt selection or conflicting
+terminal observation leaves the result unresolved. Keep the original receipt.
 
 The session owns its local waits. Caller abort or owner close cancels those
 waits and prevents new commands; neither action cancels a remote deployment,
@@ -127,7 +135,7 @@ The DATA bridge and the original independent Cloud execution/recovery Source hav
 
 The original `CloudDeploymentClient` now exposes `prepare(input)` and `submitPrepared(prepared)` so the caller can preserve the exact selection before any transport. The prepared object retains copied manifest, artifact and approval bytes inside the client; it is not a JSON approval constructor. `prepareRollback(successfulOriginalSelection, freshInput)` reads the original result and requires completed/exit-0 provenance, the same original manifest/artifact, a new request ID, a different fresh approval and an explicit current slot revision. Rollback creates a new forward generation; it does not restart the historical container or roll back account/chain/billing state. The server still independently authorizes every new request and validates the target/slot.
 
-`deployment-workflow.mjs` exports `submitDeploymentReceipt`, `reconcileDeploymentReceipt`, and the normal same-process `runDeploymentCommand(client, args)` entry. It accepts the original legacy or V2 client without upgrading an old receipt. `recoverDeploymentReceipt` adopts an existing IDE/original selection for GET-only recovery. Commands are `status`, `reconcile`, `runtime`, `logs`, `usage`, `usage-records` or `inspect` followed by the original private receipt path; `bill-original` additionally takes a UTC day, and V2 `native-intent-original` also requires the exact product/source-order reference. See `../V2_ORIGINAL_DEPLOYMENT_RECEIPTS.md`. `runtime` refuses unavailable fresh observations; `inspect` binds the same instance/version across runtime, logs and existing meter records using GET only. `usage` explicitly samples; `usage-records` never samples. See `../ORIGINAL_DEPLOYMENT_OBSERVATION.md`. The original IDE/Wallet bootstrap must pass its real `CloudDeploymentClient` over the original SDK proof provider. This entry does not load arbitrary provider modules, manufacture a Source, or convert a bearer session into deployment authority.
+`deployment-workflow.mjs` exports `submitDeploymentReceipt`, `reconcileDeploymentReceipt`, and the normal same-process `runDeploymentCommand(client, args)` entry. It accepts the original legacy or V2 client without upgrading an old receipt. `recoverDeploymentReceipt` adopts an existing IDE/original selection for GET-only recovery. Commands are `status`, `reconcile`, `runtime`, `logs`, `runtime-logs`, `usage`, `usage-records` or `inspect` followed by the original private receipt path; `bill-original` additionally takes a UTC day, and V2 `native-intent-original` also requires the exact product/source-order reference. See `../V2_ORIGINAL_DEPLOYMENT_RECEIPTS.md`. `runtime` refuses unavailable fresh observations; `inspect` binds the same instance/version across runtime, logs and existing meter records using GET only. `usage` explicitly samples; `usage-records` never samples. See `../ORIGINAL_DEPLOYMENT_OBSERVATION.md`. The original IDE/Wallet bootstrap must pass its real `CloudDeploymentClient` over the original SDK proof provider. This entry does not load arbitrary provider modules, manufacture a Source, or convert a bearer session into deployment authority.
 
 The direct `runDeploymentCommand`, `reconcileDeploymentReceipt` and
 `recoverDeploymentReceipt` entries accept `{signal, originalRequestContext}`

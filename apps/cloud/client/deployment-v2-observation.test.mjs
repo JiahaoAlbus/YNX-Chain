@@ -2,11 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
-import {readFile} from 'node:fs/promises';
+import {openOriginalCloudDeploymentCommandSession} from './deployment-command-session.mjs';
+import {writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {readFile,mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {YNXCloudClient,YNXCloudDeploymentUnknownError} from '../sdk/index.js';
 import {CloudDeploymentV2Client} from './deployment-v2-client.mjs';
 
-test('V2 original reads bind full manifest, Catalog mapping and actual units without acquiring Native or writing',async()=>{
+test('V2 original reads bind full manifest, Catalog mapping and actual units without acquiring Native or writing',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'v2-runtime-logs-'));
+ t.after(()=>rm(dir,{recursive:true,force:true}));
+ const receiptFile=join(dir,'receipt');
+ let changedReceipt;
  const fixture=JSON.parse(await readFile(new URL('./node_modules/@ynx-chain/open-protocol/test/fixtures/deployment-v2-manifest.json',import.meta.url),'utf8'));
  let mode='good',op,record,bill,posts=0,gets=0;
  const reads=[];
@@ -33,9 +41,14 @@ test('V2 original reads bind full manifest, Catalog mapping and actual units wit
    if(mode==='operation-artifact')value.manifestV2.artifact.objectKey='OTHER_KEY';
   }
   reads.push(req.url.split('/').at(-1));
+  if(mode==='unavailable'){
+   res.writeHead(503,{'Content-Type':'application/json'}).end(JSON.stringify({error:'IDE_DEPLOYMENT_FINITE_GET_SOURCE_UNAVAILABLE'}));
+   return;
+  }
   if(mode==='status-drift'&&reads.length===2)value.deploymentId='PUBLIC_OTHER_INSTANCE';
   if(mode==='logs-drift'&&reads.length===3)value.slotRevision='2';
   if(mode==='runtime-drift'&&reads.length===4)value.runtimeUrl='https://public-only.invalid/other';
+  if(mode==='receipt-drift'&&reads.length===4)writeFileSync(receiptFile,changedReceipt);
   res.setHeader('Content-Type','application/json');res.end(JSON.stringify(value));
  });server.listen(0,'127.0.0.1');await once(server,'listening');
  try{
@@ -56,6 +69,41 @@ test('V2 original reads bind full manifest, Catalog mapping and actual units wit
   assert.equal(snapshot.publicReadiness,'NOT_ASSERTED');
   assert.equal(snapshot.SourceAdmission,false);
   assert.ok(!('usage' in snapshot));
+  await t.test('runtime-logs reads only the approval-bound receipt, detects mid-flight replacement and preserves UNKNOWN',async()=>{
+    const session=openOriginalCloudDeploymentCommandSession(original);
+    const invoke=()=>session.run(['runtime-logs',receiptFile]);
+    const approvalSHA256='a'.repeat(64);
+    const receipt=selection=>JSON.stringify({schema:'cloud-original-deployment-receipt/2',endpoint:client.endpoint,selection,state:'UNKNOWN'})+'\n';
+    const saved=receipt({...s,approvalSHA256});
+    changedReceipt=receipt({...s,approvalSHA256:'b'.repeat(64)});
+    reads.length=0;
+    try{
+      await writeFile(receiptFile,receipt(s),{mode:0o600});
+      await assert.rejects(invoke(),YNXCloudDeploymentUnknownError);
+      assert.deepEqual(reads,[]);
+      await writeFile(receiptFile,saved);
+      await assert.rejects(invoke(),YNXCloudDeploymentUnknownError);
+      assert.deepEqual(reads,['runtime']);
+      reads.length=0;op.approvalSHA256=approvalSHA256;
+      const result=await invoke();
+      assert.deepEqual(reads,['runtime',s.requestId,'logs','runtime']);
+      assert.deepEqual(result.operation.runtimeUrl,op.runtimeUrl);
+      assert.equal(result.operation.approvalSHA256,approvalSHA256);
+      assert.equal(result.logs.runtimeLogSource,'original-resource');
+      assert.equal(await readFile(receiptFile,'utf8'),saved);
+      assert.ok(!('usage' in result));
+      mode='unavailable';reads.length=0;
+      await assert.rejects(invoke(),e=>e instanceof YNXCloudDeploymentUnknownError&&e.operationRequestId===s.requestId&&
+        e.cause?.status===503&&e.cause.message==='IDE_DEPLOYMENT_FINITE_GET_SOURCE_UNAVAILABLE');
+      assert.deepEqual(reads,['runtime']);
+      assert.equal(await readFile(receiptFile,'utf8'),saved);
+      mode='receipt-drift';reads.length=0;
+      await assert.rejects(invoke(),YNXCloudDeploymentUnknownError);
+      assert.deepEqual(reads,['runtime',s.requestId,'logs','runtime']);
+      assert.equal(await readFile(receiptFile,'utf8'),changedReceipt);
+      assert.equal(posts,0);
+    }finally{mode='good';delete op.approvalSHA256;await session.close();}
+  });
   for(const [caseName,count] of [['status-drift',2],['logs-drift',3],['runtime-drift',4]]){
     reads.length=0;mode=caseName;
     await assert.rejects(client.inspectRuntime(s),err=>err instanceof YNXCloudDeploymentUnknownError);

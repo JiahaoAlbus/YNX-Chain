@@ -2,7 +2,7 @@ import {YNXCloudClient,originalDeploymentReadSignal} from '../sdk/index.js';
 import {CloudDeploymentV2Client} from './deployment-v2-client.mjs';
 import {runDeploymentCommand} from './deployment-workflow.mjs';
 
-const commands=new Set(['status','reconcile','runtime','logs','usage','usage-records','inspect','bill-original','native-intent-original']);
+const commands=new Set(['status','reconcile','runtime','logs','runtime-logs','usage','usage-records','inspect','bill-original','native-intent-original']);
 
 // Same-process command entry for the original admitted SDK caller. No token,
 // header file, provider module or ordinary object session becomes a GET proof.

@@ -215,6 +215,29 @@ export async function runDeploymentCommand(client,args,{signal,originalRequestCo
  }
  if(rest.length)throw Error('Unexpected original deployment command arguments');
  if(command==='status'||command==='reconcile')return reconcileSelectedReceipt(client,file,receipt,{signal,originalRequestContext});
+ if(command==='runtime-logs'){
+  // Only the original approval-bound V2 receipt can identify this release.
+  // Leave historical receipts readable via their existing commands.
+  const {requestId,approvalSHA256}=receipt.selection;
+  const unknown=cause=>new YNXCloudDeploymentUnknownError(requestId,cause);
+  if(receipt.schema!=='cloud-original-deployment-receipt/2'||typeof approvalSHA256!=='string'||!/^[0-9a-f]{64}$/.test(approvalSHA256))throw unknown();
+  const before=await terminalFor(file,receipt);
+  await assertCurrentReceipt(file,receipt);
+  signal?.throwIfAborted();
+  let snapshot;
+  try{snapshot=await client.inspectRuntime(receipt.selection,{signal,originalRequestContext});}
+  catch(cause){
+   signal?.throwIfAborted();
+   if(cause?.status===503||cause?.status===404)throw unknown(cause);
+   throw cause;
+  }
+  await assertCurrentReceipt(file,receipt);
+  let after;
+  try{after=await terminalFor(file,receipt);}catch(cause){throw unknown(cause);}
+  if(before&&!after||[before,after].some(t=>t&&!matchesTerminalObservation(t.operation,snapshot.operation)))throw unknown();
+  signal?.throwIfAborted();
+  return snapshot;
+ }
  if(command==='logs'){
   const terminal=await terminalFor(file,receipt);
   if(terminal&&!matchesTerminalObservation(terminal.operation,await client.lookupOriginal(receipt.selection,{signal,originalRequestContext})))throw new YNXCloudDeploymentUnknownError(receipt.selection.requestId);
@@ -241,5 +264,5 @@ export async function runDeploymentCommand(client,args,{signal,originalRequestCo
  }
  if(command==='usage-records')return client.usage(receipt.selection,{signal,originalRequestContext,observe:false});
  if(command==='usage')return client.usage(receipt.selection,{signal,originalRequestContext});
- throw Error('Original deployment status, reconcile, runtime, logs, usage, usage-records or inspect command required');
+ throw Error('Original deployment status, reconcile, runtime, logs, runtime-logs, usage, usage-records or inspect command required');
 }

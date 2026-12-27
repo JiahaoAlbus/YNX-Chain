@@ -2,7 +2,7 @@ import {YNXCloudClient} from '../sdk/index.js';
 import {CloudDeploymentV2Client} from './deployment-v2-client.mjs';
 import {runDeploymentCommand,submitDeploymentReceipt} from './deployment-workflow.mjs';
 
-const originalReadCommands=new Set(['status','reconcile','runtime','logs','usage','usage-records','inspect','bill-original','native-intent-original']);
+const originalReadCommands=new Set(['status','reconcile','runtime','logs','runtime-logs','usage','usage-records','inspect','bill-original','native-intent-original']);
 
 // One dedicated Cloud Node launch lifetime. Embedded IDE consumers borrow
 // their existing parent's admitted runtime instead of opening this launcher.
