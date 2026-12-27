@@ -111,7 +111,15 @@ sealed partial class Probe
         var item = popup.Items.Single(x => x.Current.AutomationId == command);
         Require(item.Current.ProcessId == app!.Id && !item.Current.IsOffscreen && item.Current.IsEnabled,
             "ModeCommandUnavailable");
-        Pattern<InvokePattern>(item, InvokePattern.Pattern).Invoke();
+        var invoke = Pattern<InvokePattern>(item, InvokePattern.Pattern);
+        if (command == "ModeVmSetup")
+        {
+            CheckModeWindow(popup);
+            var foreground = GetForegroundWindow();
+            Require((foreground == main || foreground == popup.Window) && IsWindowEnabled(main) &&
+                !expired && watch.ElapsedMilliseconds < phaseEnd, "VmSetupForegroundChanged");
+        }
+        invoke.Invoke();
         if (command == "ModeVmGuide") AcknowledgeVmGuide();
         Wait(() => !IsWindowVisible(popup.Window), "ModeMenuStayedOpen", 3000, 60);
     }
@@ -150,12 +158,74 @@ sealed partial class Probe
             Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == draft;
     }
 
+    // A closed popup and a restored tab do not establish keyboard ownership.
+    // Classify only our own UI thread. Never inspect an external foreground.
+    string ModeFocusState()
+    {
+        var foreground = GetForegroundWindow();
+        if (foreground == IntPtr.Zero) return "noForeground";
+        if (foreground != main) return "otherForeground";
+        if (app == null || !Owns(main, app.Id, MainTitle)) return "ownerLost";
+        if (!IsWindowEnabled(main)) return "disabled";
+        uint thread = GetWindowThreadProcessId(main, out uint pid);
+        var info = new ModeThreadInfo { Size = (uint)Marshal.SizeOf<ModeThreadInfo>() };
+        if (thread == 0 || pid != app.Id || !GetGUIThreadInfo(thread, ref info)) return "threadUnknown";
+        if (info.Active != main) return "inactive";
+        if (info.MenuOwner != IntPtr.Zero || info.Capture != IntPtr.Zero || info.MoveSize != IntPtr.Zero)
+            return "captureOrMenu";
+        if (info.Focus != IntPtr.Zero && info.Focus != main) return "otherFocus";
+        if (GetForegroundWindow() != main) return "foregroundChanged";
+        return info.Focus == main ? "main" : "noKeyboardFocus";
+    }
+
+    void FocusModeButton(string key, string mode, string tab, int count, string draft, bool prerequisite)
+    {
+        // UIA Invoke alone does not first focus the placement button as a
+        // normal click would. Keep focus on a stable WPF element, not a tab
+        // about to be retired. No desktop activation or global input.
+        bool requested = false;
+        long start = watch.ElapsedMilliseconds;
+        string initial = ModeFocusState();
+        Metric(key + "Initial", initial);
+        // Only prepare the earlier menu's return target while this window
+        // owns the foreground. VM entry never skips the positive check.
+        if (!prerequisite && initial == "otherForeground") return;
+        Wait(() =>
+        {
+            string state = ModeFocusState();
+            Metric(key + "Last", state);
+            if (state is not ("main" or "noKeyboardFocus")) return false;
+            if (ModeWindows().Count != 0 || !LocalModeState(mode, tab, count, draft)) return false;
+            var button = Field("Mode");
+            var peer = button.Current;
+            if (peer.ProcessId != app!.Id || peer.ControlType != ControlType.Button ||
+                peer.IsOffscreen || !peer.IsEnabled || !peer.IsKeyboardFocusable || peer.Name != mode)
+                return false;
+            if (peer.HasKeyboardFocus && ModeFocusState() == "main")
+            {
+                Metric(key + "VerifiedMs", watch.ElapsedMilliseconds - start);
+                return true;
+            }
+            if (!requested && !expired && watch.ElapsedMilliseconds < phaseEnd &&
+                (ModeFocusState() is "main" or "noKeyboardFocus"))
+            {
+                requested = true;
+                Metric(key + "Requested", true);
+                button.SetFocus();
+            }
+            return false;
+        }, prerequisite ? "VmBrowserFocusMissing" : "ModeButtonFocusMissing", prerequisite ? 3800 : 2200, 60);
+    }
+
     void CheckModeEscape(string mode, string tab, int count, string draft)
     {
         Pattern<ValuePattern>(Field("Address"), ValuePattern.Pattern).SetValue(draft);
         Wait(() => LocalModeState(mode, tab, count, draft), "ModeLocalDraftMissing", 3000);
+        string key = mode == OrdinaryMode ? "modeStandard" : "modePrivate";
+        FocusModeButton(key + "BeforeEscape", mode, tab, count, draft, prerequisite: false);
         EscapeMode(OpenMode(mode));
         Wait(() => LocalModeState(mode, tab, count, draft), "ModeEscapeChangedTabModeOrDraft", 3000);
+        FocusModeButton(key + "AfterEscape", mode, tab, count, draft, prerequisite: false);
         Metric(mode == OrdinaryMode ? "modeStandardEscapePreservedDraft" : "modePrivateEscapePreservedDraft", true);
     }
 

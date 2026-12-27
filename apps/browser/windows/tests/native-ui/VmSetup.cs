@@ -305,9 +305,12 @@ sealed partial class Probe
         string original = SelectedModeTab();
         Require(original == initialModeTab && Selected("Engine") == "Bing", "VmSetupNotOriginalTab");
         CheckInstalledVmEntry();
-        Wait(() => GetForegroundWindow() == main && IsWindowEnabled(main), "VmBrowserFocusMissing", 3800, 80);
         if (archive)
             Wait(() => VmCompanionStatus(running: false), "VmPriorStatusNotCleared", 3000, 80);
+        Metric(phase, "focusBrowser");
+        FocusModeButton(archive ? "vmArchiveFocus" : "vmSetupFocus", OrdinaryMode, original, 1, "", prerequisite: true);
+        Require(GetForegroundWindow() == main && IsWindowEnabled(main) && ModeFocusState() == "main",
+            "VmBrowserFocusChanged");
         var popup = OpenMode(OrdinaryMode);
         Require(Name(popup.Items[^1]) == "打开 Tor / Nym 独立窗口…" && VmIdle() &&
             (GetForegroundWindow() == main || GetForegroundWindow() == popup.Window) &&

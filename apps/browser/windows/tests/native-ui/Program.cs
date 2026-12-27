@@ -19,7 +19,7 @@ sealed class Rejected(string code) : Exception(code) { }
 sealed partial class Probe
 {
     const string Version = "0.4.3-windows-qa22";
-    const string ProbeRevision = "qa22-vm-import-1";
+    const string ProbeRevision = "qa22-vm-import-2";
     const string MainTitle = "YNX Browser · Windows QA 22 · WebView2";
     const string SetupTitle = "YNX Browser · Windows QA 22";
     internal const string Iana = "https://www.iana.org/domains/reserved";
