@@ -1912,7 +1912,9 @@ class RuntimeLeaseControls(unittest.TestCase):
             session.planned = mock.Mock(return_value=({'profileID': 'DATA-only-profile'}, b'DATA'))
             for name in ['check', 'prepare_profile', 'ensure_gateway', 'refresh_if_needed', 'prepare_runtime_view', 'notify']:
                 setattr(session, name, mock.Mock())
-            with (mock.patch.object(nym, 'lock_runtime', return_value=None),
+            with (mock.patch.object(nym.time, 'monotonic', return_value=100),
+                  mock.patch.object(nym.time, 'time', return_value=1000),
+                  mock.patch.object(nym, 'lock_runtime', return_value=None),
                   mock.patch.object(nym, 'Supply'),
                   mock.patch.object(nym, 'kernel_listener', return_value=None),
                   mock.patch.object(nym, 'profile_config', return_value='a' * 64),
@@ -2666,6 +2668,109 @@ class RuntimePublicationControls(unittest.TestCase):
                 self.assertTrue(all(frame['host'] == '127.0.0.1' and frame['port'] == 19052
                                     and frame['remoteDNS'] is True for frame in successes))
                 self.assertTrue(all(frame['lease']['renewable'] is False for frame in successes))
+
+
+class PrelaunchRevocationControls(unittest.TestCase):
+    temporary = ControllerControls.temporary
+
+    def make(self):
+        session = nym.Session(self.temporary(), 60)
+        session.scratch = self.temporary()
+        session.environment = {}
+        session.owner = SimpleNamespace(poll=lambda _: [])
+        session.supply = mock.Mock()
+        session.last_resource = 100
+        return session
+
+    def test_command_rechecks_cancel_and_original_clocks_after_source_validation(self):
+        for change, expected in [('cancel', nym.Cancelled), ('monotonic', nym.Blocked), ('wall', nym.Blocked)]:
+            with self.subTest(change=change):
+                session = self.make()
+                clock = [100., 1000.]
+                def validate():
+                    if change == 'cancel':
+                        session.cancelled.set()
+                    elif change == 'monotonic':
+                        clock[0] = 160
+                    else:
+                        clock[1] = 2000
+                session.supply.require_current.side_effect = validate
+                with (mock.patch.object(nym.time, 'monotonic', side_effect=lambda: clock[0]),
+                      mock.patch.object(nym.time, 'time', side_effect=lambda: clock[1]),
+                      mock.patch.object(session, 'policy', return_value=([], 200, 2000)),
+                      mock.patch.object(nym, 'Child', side_effect=nym.Blocked('DATA would launch')) as launch):
+                    with self.assertRaises(expected) as caught:
+                        session.command(['ynx-reviewed-directory'], 160, 4096, 'directory', directory=True)
+                    launch.assert_not_called()
+                if change == 'monotonic':
+                    self.assertEqual(str(caught.exception), 'directory_total_timeout')
+                elif change == 'wall':
+                    self.assertEqual(str(caught.exception), 'directory_policy_expired')
+                self.assertIsNone(session.child)
+
+    def test_cancel_after_init_intent_never_launches_or_clears_unknown(self):
+        session = self.make()
+        session.selection = selection()
+        session.directory = mock.Mock()
+        session.initial_gateway = mock.Mock()
+        plan, raw = session.planned()
+        session.profile_id = plan['profileID']
+        checks = []
+        def validate():
+            checks.append(True)
+            if len(checks) == 2:
+                session.cancelled.set()
+        session.supply.require_current.side_effect = validate
+        with mock.patch.object(nym, 'Child', side_effect=nym.Blocked('DATA would launch')) as launch:
+            with self.assertRaises(nym.Cancelled):
+                session.prepare_profile(plan, raw, time.monotonic() + 60)
+            launch.assert_not_called()
+        self.assertTrue(session.mutation_attempted)
+        self.assertTrue((session.root / 'profile-init-unknown.json').exists())
+        self.assertFalse((session.root / 'profile-complete.json').exists())
+        self.assertIsNone(session.child)
+
+    def test_runtime_rechecks_cancel_and_original_clocks_after_policy_preparation(self):
+        for change in ('cancel', 'monotonic', 'wall', 'valid'):
+            with self.subTest(change=change):
+                session = self.make()
+                session.selection = SimpleNamespace(expires=2000, requester=REQUESTER)
+                session.complete = dict(configSHA256='a' * 64, addressSHA256='b' * 64)
+                session.planned = mock.Mock(return_value=({'profileID':'DATA'}, b'DATA'))
+                for name in ['prepare_profile','ensure_gateway','refresh_if_needed','prepare_runtime_view','notify']:
+                    setattr(session, name, mock.Mock())
+                clock = [100.,1000.]
+                def policy():
+                    if change == 'cancel':
+                        session.cancelled.set()
+                    elif change == 'monotonic':
+                        clock[0] = 160
+                    elif change == 'wall':
+                        clock[1] = 2000
+                    return [],200,2000
+                with (mock.patch.object(nym.time, 'monotonic', side_effect=lambda: clock[0]),
+                      mock.patch.object(nym.time, 'time', side_effect=lambda: clock[1]),
+                      mock.patch.object(nym, 'lock_runtime', return_value=None),
+                      mock.patch.object(nym, 'Supply', return_value=session.supply),
+                      mock.patch.object(nym, 'kernel_listener', return_value=None),
+                      mock.patch.object(nym, 'profile_config', return_value='a'*64),
+                      mock.patch.object(session, 'policy', side_effect=policy),
+                      mock.patch.object(nym, 'Child', side_effect=nym.Blocked('DATA would launch')) as launch):
+                    with self.assertRaises((nym.Cancelled,nym.Blocked)) as caught:
+                        session.run()
+                    if change == 'valid':
+                        self.assertEqual(str(caught.exception), 'DATA would launch')
+                        launch.assert_called_once()
+                    else:
+                        launch.assert_not_called()
+                    if change == 'cancel':
+                        self.assertIsInstance(caught.exception, nym.Cancelled)
+                    elif change == 'monotonic':
+                        self.assertEqual(str(caught.exception), 'bootstrap_timeout')
+                    elif change == 'wall':
+                        self.assertEqual(str(caught.exception), 'policy_expired')
+                self.assertFalse(session.ready)
+                self.assertIsNone(session.child)
 
 
 if __name__ == '__main__':

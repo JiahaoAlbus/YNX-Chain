@@ -1784,6 +1784,7 @@ class Session:
             if wall_end is not None and time.time() >= wall_end:
                 raise Blocked(self.directory_deadline_reason('directory_policy_expired')
                               if phase == 'directory' else 'policy_expired')
+        identity_check()  # Revoke before Popen as well as during a bound exec handoff.
         child = Child(self, [str(BINARY), *prefix, *arguments], limit, None, identity_check)
         self.notify('bootstrapping', phase=phase)
         while child.process.poll() is None:
@@ -2255,6 +2256,7 @@ class Session:
             self.check(min(until, policy_end))
             if time.time() >= wall_end:
                 raise Blocked('policy_expired')
+        identity_check()  # Revoke before Popen as well as during a bound exec handoff.
         child = Child(self, [str(BINARY), *prefix, *args], 1024**2, startup, identity_check)
         self.notify('bootstrapping', 'connecting', 'gateway')
         listener = None
