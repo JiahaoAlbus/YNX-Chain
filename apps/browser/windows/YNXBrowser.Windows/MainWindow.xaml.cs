@@ -344,7 +344,11 @@ public partial class MainWindow : Window
 
     void ArmOnceSearch(OnceMenu menu, SearchChoice choice)
     {
-        if (!CurrentMenu(menu) || !SearchChoice.ValidTemplate(choice.Endpoint)) return;
+        if (!CurrentMenu(menu)) return;
+        // An offline index has no request template. Every outbound provider
+        // still needs a valid HTTPS endpoint before it can be armed.
+        if (choice.Engine == SearchChoice.LocalName ? choice.Template.Length != 0 :
+            !SearchChoice.ValidTemplate(choice.Endpoint)) return;
         menu.Owner.OnceSearch = choice;
         CloseOnceMenu();
         RenderOnceSearch();

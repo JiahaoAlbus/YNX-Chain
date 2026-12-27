@@ -1933,6 +1933,9 @@ static class Checks
                 w.TestDraft("时区");
                 w.TestOnceOpen();
                 w.OnceOptions.Children.Single(b => Equals(b.Tag, "YNX Search")).Press();
+                Assert(w.TestOnceEngine == "YNX Search" && w.TestEngine == "Yandex" &&
+                    w.TestAddressText == "时区" && TestHost.NavigatedUrls.Count == 0,
+                    "one-shot local engine must arm without an HTTPS template");
                 int visits = 0;
                 LocalDocsWindow.Visit = dialog =>
                 {

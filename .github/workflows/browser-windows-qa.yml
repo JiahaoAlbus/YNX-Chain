@@ -74,18 +74,19 @@ jobs:
           if ($exitCode -ne 0) {
             if (Test-Path "$checks/RESULT.json") {
               $summary = Get-Content -Raw "$checks/RESULT.json" | ConvertFrom-Json
-              $summary.processes | Select-Object name,exit,reaped
-              $summary.observations.checks | Where-Object status -eq 'FAIL' | Select-Object name,reason
-              $summary.xamlContract.status
-              $summary.vmGuideContract.status
+              $summary.processes | ForEach-Object { Write-Host ("Process {0} exit {1} reaped {2}" -f $_.name,$_.exit,$_.reaped) }
+              $summary.observations.checks | Where-Object status -eq 'FAIL' | ForEach-Object {
+                Write-Host ("Failed controller case {0} | {1}" -f $_.name,$_.reason)
+              }
+              Write-Host ("XAML {0} VM guidance {1}" -f $summary.xamlContract.status,$summary.vmGuideContract.status)
             }
             if (Test-Path "$checks/build.stdout") {
-              Get-Content "$checks/build.stdout" | Select-String 'error CS[0-9]+' | Select-Object -First 12
+              Get-Content "$checks/build.stdout" | Select-String 'error (CS|NETSDK|NU|MSB)[0-9]+' | Select-Object -First 12 | ForEach-Object { Write-Host $_.Line }
             }
             throw 'Window controller checks failed'
           }
           $report = Get-Content -Raw "$checks/RESULT.json" | ConvertFrom-Json
-          $report.observations.checks | Where-Object name -like "local-docs-*" | Select-Object name,status
+          $report.observations.checks | Where-Object name -like "local-docs-*" | ForEach-Object { Write-Host ("{0} {1}" -f $_.name,$_.status) }
       - name: Check Windows VM launcher and private pipe without a guest or network service
         if: "!cancelled() && steps.windows_qa_build.outcome == 'success' && runner.environment == 'github-hosted'"
         timeout-minutes: 3
