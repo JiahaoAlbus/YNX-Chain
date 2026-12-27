@@ -1,10 +1,13 @@
 """Network state and relay invariants. No live network or signing credentials."""
+import array
 import asyncio
 import json
 import os
+import signal
 from pathlib import Path
 import socket
 import sys
+import time
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -13,6 +16,7 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from guest import broker, chain, host_link, proxy
 from search.engines import Search, ONION
+import tor_session as tor
 
 
 class RelayConnectDiagnosticTests(unittest.TestCase):
@@ -215,6 +219,213 @@ class ChainTests(unittest.IsolatedAsyncioTestCase):
             backend.assert_not_called()
             direct.assert_not_called()
             self.assertEqual(relay.rejected, 3)
+
+
+@unittest.skipUnless(sys.platform == "linux" and Path("/proc/self/fd").is_dir(),
+                     "requires Linux procfs and SCM_RIGHTS")
+class ChainListenerOwnershipTests(unittest.IsolatedAsyncioTestCase):
+    """Real kernel FD ownership; no Tor, Nym, service, or public endpoint.
+
+    The receiver is forked before Coupling creates its TCP listener, so it
+    cannot inherit the socket being tested. Only activation and the already
+    established isolated namespace premise are substituted. check_parent's
+    UID, namespace, inode, and pinned parent-FD checks run unmodified.
+    """
+
+    @staticmethod
+    def receiver(server, control):
+        listener = channel = accepted = None
+        received = array.array("i")
+        try:
+            server.settimeout(3)
+            channel, _ = server.accept()
+            channel.settimeout(3)
+            message, ancillary, flags, _ = channel.recvmsg(
+                80, socket.CMSG_SPACE(4 * received.itemsize), socket.MSG_CMSG_CLOEXEC)
+            for level, kind, data in ancillary:
+                if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
+                    received.frombytes(data[:len(data) - len(data) % received.itemsize])
+            if (message != b"attach:uplink" or len(received) != 1
+                    or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC)):
+                raise AssertionError("invalid real handoff")
+            listener = socket.socket(fileno=received.pop())
+            listener.settimeout(3)
+            inode = os.fstat(listener.fileno()).st_ino
+            boundary = tor.ChainBoundary(os.getppid())
+
+            def checked(wanted):
+                try:
+                    boundary.check_parent(wanted)
+                    return True
+                except tor.Blocked as exc:
+                    if str(exc) != "chain_upstream":
+                        raise
+                    return False
+
+            def report(value):
+                control.send(json.dumps(value).encode("ascii"))
+
+            report({"parent_confirmed": checked(inode),
+                    "receiver_fd_matches": os.readlink(
+                        f"/proc/self/fd/{listener.fileno()}") == f"socket:[{inode}]",
+                    "listening": bool(listener.getsockopt(
+                        socket.SOL_SOCKET, socket.SO_ACCEPTCONN)),
+                    "inode": inode})
+            while True:
+                command = json.loads(control.recv(1024))
+                if command["op"] == "finish":
+                    break
+                if command["op"] == "check":
+                    report({"accepted": checked(command.get("inode", inode))})
+                elif command["op"] == "accept":
+                    if accepted is not None:
+                        accepted.close()
+                    accepted, _ = listener.accept()
+                    accepted.settimeout(3)
+                    report({"accepted": True})
+                elif command["op"] == "exchange":
+                    data = accepted.recv(32)
+                    if data != b"local-fixture":
+                        raise AssertionError("unexpected local fixture bytes")
+                    accepted.sendall(b"local-reply")
+                    report({"exchanged": True})
+                elif command["op"] == "revoked":
+                    report({"channel_closed": channel.recv(1) == b"",
+                            "parent_confirmed": checked(inode)})
+                else:
+                    raise AssertionError("unknown fixture command")
+            return 0
+        except BaseException as exc:
+            # Never report arbitrary exception text or a process's data.
+            try:
+                control.send(json.dumps({"fixture_error": type(exc).__name__}).encode("ascii"))
+            except OSError:
+                pass
+            return 1
+        finally:
+            for fd in received:
+                os.close(fd)
+            for endpoint in (accepted, listener, channel, server, control):
+                if endpoint is not None:
+                    endpoint.close()
+
+    async def asyncSetUp(self):
+        self.folder = TemporaryDirectory(prefix="ynx-chain-fd-")
+        self.addCleanup(self.folder.cleanup)
+        path = str(Path(self.folder.name) / "activation")
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.addCleanup(server.close)
+        server.bind(path)
+        os.chmod(path, 0o600)
+        server.listen(1)
+        self.control, child_control = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.addCleanup(self.control.close)
+        self.control.settimeout(4)
+        self.child = os.fork()
+        if self.child == 0:
+            self.control.close()
+            code = self.receiver(server, child_control)
+            os._exit(code)
+        child_control.close()
+        server.close()
+        self.addAsyncCleanup(self.finish_receiver)
+        self.link = chain.Coupling(Mock(end=asyncio.Event()))
+        self.addAsyncCleanup(self.link.close)
+        # No activation daemon or namespace modification. The actual UNIX
+        # endpoint, transferred TCP FD, and all /proc observations stay real.
+        with patch.object(chain, "CHANNEL", path), \
+                patch.object(chain, "ENTRY", ("127.0.0.1", 0)), \
+                patch.object(chain.socket, "if_nameindex", return_value=[(1, "lo")]), \
+                patch.object(chain, "peer", return_value=(1, 0, 0)):
+            self.link.attach()
+        self.initial = self.receive()
+
+    def receive(self):
+        value = json.loads(self.control.recv(1024))
+        self.assertNotIn("fixture_error", value, value)
+        return value
+
+    def request(self, op, **fields):
+        self.control.send(json.dumps({"op": op, **fields}).encode("ascii"))
+        return self.receive()
+
+    async def finish_receiver(self):
+        try:
+            self.control.send(b'{"op":"finish"}')
+        except OSError:
+            pass
+        end = time.monotonic() + 4
+        while time.monotonic() < end:
+            pid, status = os.waitpid(self.child, os.WNOHANG)
+            if pid:
+                self.assertTrue(os.WIFEXITED(status), "fixture receiver did not exit normally")
+                self.assertEqual(os.WEXITSTATUS(status), 0)
+                return
+            await asyncio.sleep(0.01)
+        os.kill(self.child, signal.SIGKILL)
+        os.waitpid(self.child, 0)
+        self.fail("local fixture receiver did not finish within its bound")
+
+    def connect_fixture(self):
+        endpoint = self.link.listener.getsockname()
+        client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(client.close)
+        client.settimeout(3)
+        client.connect(endpoint)
+        self.assertEqual(self.request("accept"), {"accepted": True})
+        return client
+
+    def exchange_fixture(self, client):
+        client.sendall(b"local-fixture")
+        self.assertEqual(self.request("exchange"), {"exchanged": True})
+        self.assertEqual(client.recv(32), b"local-reply")
+
+    async def test_parent_keeps_transferred_listener_until_revoke_without_shutdown(self):
+        self.assertTrue(self.initial["receiver_fd_matches"])
+        self.assertTrue(self.initial["listening"])
+        self.assertTrue(self.initial["parent_confirmed"],
+                        "SCM_RIGHTS receiver must still find the original parent FD")
+        self.assertIsNotNone(self.link.listener)
+        parent_fd = self.link.listener.fileno()
+        inode = self.initial["inode"]
+        self.assertEqual(os.fstat(parent_fd).st_ino, inode)
+        self.assertEqual(os.readlink(f"/proc/self/fd/{parent_fd}"), f"socket:[{inode}]")
+        self.assertEqual(self.request("check"), {"accepted": True})
+        endpoint = self.link.listener.getsockname()
+        client = self.connect_fixture()
+        self.exchange_fixture(client)
+
+        self.link.revoke()
+        self.assertIsNone(self.link.listener)
+        with self.assertRaises(OSError):
+            os.fstat(parent_fd)
+        self.assertEqual(self.request("revoked"),
+                         {"channel_closed": True, "parent_confirmed": False})
+        self.exchange_fixture(client)
+        # The fixture deliberately retains its copy to test close-vs-shutdown
+        # semantics. Production revokes the uplink on channel EOF instead.
+        next_client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(next_client.close)
+        next_client.settimeout(3)
+        next_client.connect(endpoint)
+        self.assertEqual(self.request("accept"), {"accepted": True})
+        self.exchange_fixture(next_client)
+
+    async def test_pinned_parent_descriptor_rejects_replacement_generation(self):
+        self.assertTrue(self.initial["parent_confirmed"])
+        self.assertIsNotNone(self.link.listener)
+        old_inode = self.initial["inode"]
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as replacement:
+            replacement.bind(("127.0.0.1", 0))
+            replacement.listen(1)
+            new_inode = os.fstat(replacement.fileno()).st_ino
+            self.assertNotEqual(new_inode, old_inode)
+            self.assertEqual(self.request("check", inode=new_inode), {"accepted": False})
+            # Keep the descriptor number but change its kernel socket. The
+            # receiver still has the old socket: neither identity may pass.
+            os.dup2(replacement.fileno(), self.link.listener.fileno())
+            self.assertEqual(self.request("check"), {"accepted": False})
+            self.assertEqual(self.request("check", inode=new_inode), {"accepted": False})
 
 
 if __name__ == '__main__':

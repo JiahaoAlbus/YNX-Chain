@@ -55,11 +55,11 @@ class Coupling:
         payload = b"attach:uplink"
         if self.channel.sendmsg([payload], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fds)]) != len(payload):
             raise OSError("cannot attach bridge port")
-        # SCM_RIGHTS now owns a ref to the same *listening* socket. Do not
-        # shutdown() a dup underneath the receiver's event loop. The session
-        # channel revokes the uplink and its accepted connections together.
-        self.listener.close()
-        self.listener = None
+        # SCM_RIGHTS lends the uplink a reference to the same listener. Keep
+        # the non-inheritable parent descriptor until revoke(): ChainBoundary
+        # verifies its socket inode before starting Tor and on every renewal.
+        # Only the uplink accepts traffic. Never shutdown() its shared socket
+        # here; closing the session channel revokes its accepted streams too.
         self.channel.setblocking(False)
         self.last = uptime()
 
