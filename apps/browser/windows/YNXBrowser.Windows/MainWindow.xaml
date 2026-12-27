@@ -353,13 +353,22 @@
                 KeyboardNavigation.TabNavigation="Local">
           <Grid>
             <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+              <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <ComboBox x:Name="Engine" AutomationProperties.AutomationId="Engine" Width="122" Height="34"
                       SelectionChanged="EngineChanged" AutomationProperties.Name="搜索引擎"
                       AutomationProperties.HelpText="普通模式保存选择，无痕仅影响当前标签页。临时选择请按 Ctrl+K。"
                       ToolTip="默认搜索引擎 · 仅这一次请按 Ctrl+K"/>
-            <Grid Grid.Column="1">
+            <Button Grid.Column="1" AutomationProperties.AutomationId="SearchOnce" Click="OpenOnceSearch"
+                    AutomationProperties.Name="仅这一次搜索" AutomationProperties.AcceleratorKey="Ctrl+K"
+                    AutomationProperties.HelpText="为当前标签页选择一次搜索引擎，不改默认设置" Foreground="#002FA7"
+                    ToolTip="临时选择搜索引擎，不改默认设置 · Ctrl+K" Padding="8,4" MinWidth="34" Margin="2,0">
+              <StackPanel Orientation="Horizontal">
+                <Path Style="{StaticResource Glyph}" Data="{StaticResource OnceIcon}" Width="16" Height="16"/>
+                <TextBlock x:Name="OnceCaption" Text="仅一次" VerticalAlignment="Center" Margin="5,0,0,0"/>
+              </StackPanel>
+            </Button>
+            <Grid Grid.Column="2">
               <Border Width="1" HorizontalAlignment="Left" Background="#C8D4EB" Margin="0,6"/>
               <TextBox x:Name="Address" AutomationProperties.AutomationId="Address" BorderThickness="0" Background="Transparent"
                        Margin="10,0,4,0" Padding="0,4" FontSize="14" CaretBrush="{StaticResource KleinBlue}"
@@ -379,15 +388,6 @@
                 </TextBlock.Style>
               </TextBlock>
             </Grid>
-            <Button Grid.Column="2" AutomationProperties.AutomationId="SearchOnce" Click="OpenOnceSearch"
-                    AutomationProperties.Name="仅这一次搜索" AutomationProperties.AcceleratorKey="Ctrl+K"
-                    AutomationProperties.HelpText="为当前标签页选择一次搜索引擎，不改默认设置" Foreground="#002FA7"
-                    ToolTip="临时选择搜索引擎，不改默认设置 · Ctrl+K" Padding="8,4" MinWidth="34" Margin="2,0">
-              <StackPanel Orientation="Horizontal">
-                <Path Style="{StaticResource Glyph}" Data="{StaticResource OnceIcon}" Width="16" Height="16"/>
-                <TextBlock x:Name="OnceCaption" Text="仅一次" VerticalAlignment="Center" Margin="5,0,0,0"/>
-              </StackPanel>
-            </Button>
             <Button Grid.Column="3" AutomationProperties.AutomationId="Go" Click="Go" Style="{StaticResource IconButton}"
                     AutomationProperties.Name="打开或搜索" ToolTip="打开或搜索 · Enter" Foreground="#002FA7" Background="#E3EBFF">
               <Path Style="{StaticResource Glyph}" Data="{StaticResource ArrowIcon}"/>

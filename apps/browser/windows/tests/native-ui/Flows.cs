@@ -765,10 +765,13 @@ sealed partial class Probe
         var address = Field("Address");
         var bounds = address.Current.BoundingRectangle;
         var button = Field("SearchOnce");
-        Require(original == "Bing" && address.Current.IsKeyboardFocusable &&
-            button.Current.IsKeyboardFocusable && button.Current.AcceleratorKey == "Ctrl+K" &&
-            bounds.Width >= 180 && button.Current.BoundingRectangle.Right <= bounds.Left,
-            "TemporarySearchEntryUnavailable");
+        Require(original == "Bing", "UnexpectedFreshSearchEngine");
+        Require(address.Current.IsKeyboardFocusable && button.Current.IsKeyboardFocusable &&
+            button.Current.AcceleratorKey == "Ctrl+K", "TemporarySearchEntryUnavailable");
+        Require(!bounds.IsEmpty && bounds.Width >= 180, "TemporarySearchAddressTooNarrow");
+        var boundsOnce = button.Current.BoundingRectangle;
+        Require(!button.Current.IsOffscreen && !boundsOnce.IsEmpty && boundsOnce.Right <= bounds.Left &&
+            boundsOnce.Bottom > bounds.Top && boundsOnce.Top < bounds.Bottom, "TemporarySearchPlacement");
         address.SetFocus();
         Wait(() => address.Current.HasKeyboardFocus, "AddressFocusNotAcquired", 3000);
         Click("SearchOnce");
