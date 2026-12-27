@@ -9,11 +9,12 @@ namespace YNXBrowser.Setup;
 
 static class Program
 {
-    const string Caption = "YNX Browser · Windows QA 20";
+    const string Caption = "YNX Browser · Windows QA 21";
     [STAThread]
     static int Main()
     {
         string? installed = null;
+        bool verified = false;
         try
         {
             string rid = RuntimeInformation.ProcessArchitecture switch
@@ -31,24 +32,29 @@ static class Program
                 throw new DirectoryNotFoundException("Windows could not locate the current user's application folders.");
             string parent = Path.Combine(local, "Programs", "YNXBrowserQA");
             string target = Path.Combine(parent, payload.Version + "-" + rid);
-            string shortcut = Path.Combine(menu, "YNX Browser Windows QA 20 (" + rid + ").lnk");
+            string shortcut = Path.Combine(menu, "YNX Browser Windows QA 21 (" + rid + ").lnk");
             if (File.Exists(shortcut) || Directory.Exists(target))
                 throw new IOException("An install folder or shortcut already exists. It was not changed.\n" + target);
             if (MessageBox.Show($"Install this unsigned Windows QA build for the current user?\n\n{target}\n\nA Start menu shortcut will be created. "
+                + "Includes the VM launcher. QEMU and the Linux image are separate. "
                 + "No protocol registration, WebView2 download or browser data changes are included.\n\n仅为当前用户安装此测试版并创建开始菜单快捷方式。"
+                + "\n随附虚拟机启动器。QEMU 和 Linux 离线镜像需另备，安装时不会自动下载或启动。"
                 + "\n保留旧版本和 Windows QA 测试资料。请先退出其他 QA 版本，避免同时使用同一资料目录。",
                 Caption, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
                 return 2;
             payload.InstallFiles(AppContext.BaseDirectory, parent, target);
             installed = target;
+            payload.VerifyInstalled(target);
+            verified = true;
             SaveShortcut(target, shortcut);
-            MessageBox.Show("Installed for the current user. Start YNX Browser Windows QA 20 from the Start menu.\n\n"
+            MessageBox.Show("Installed for the current user. Start YNX Browser Windows QA 21 from the Start menu.\n\n"
                 + target + "\n\n已安装。请从开始菜单启动。", Caption);
             return 0;
         }
         catch (Exception error)
         {
-            string state = installed == null ? "Installation was not completed." :
+            string state = installed == null ? "Installation was not completed." : !verified ?
+                "Installed files failed verification. Do not launch this copy. No shortcut was created.\n" + installed :
                 "Files were verified and installed, but Windows could not add the shortcut.\n" + installed;
             MessageBox.Show(state + "\n\n" + error.Message, Caption, MessageBoxButton.OK, MessageBoxImage.Error);
             return 1;

@@ -1,0 +1,137 @@
+"""Offline contract checks. Only synthetic data, no executable launch or package download."""
+import hashlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import stat
+import tempfile
+import unittest
+import warnings
+import zipfile
+
+here = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("ynx_win_package", here / "package.py")
+package = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(package)
+vm = package.vm
+kit = vm.kit
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class RouteVM(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+
+    def test_same_run_receipt_and_embedded_inventory(self):
+        supply = kit.manifest(kit.HERE / "supply.json", kit.SUPPLY_SHA)
+        releases = kit.reviewed_guests(supply)
+        feed = kit.manifest(here / "nuget-versions.json", kit.NUGET_SHA)
+        inputs = {n: kit.sha(kit.HERE / n) for n in (*kit.PROGRAM, *kit.EXTRAS)}
+        for rid in ("win-x64", "win-arm64"):
+            root = self.root / rid
+            folder = root / "launcher/kit"
+            folder.mkdir(parents=True)
+            (root / "browser").mkdir()
+            name = vm.filename(rid)
+            entries = {n: inputs[n] for n in kit.EXTRAS}
+            entries.update({n: sha(n.encode()) for n in vm.APP})
+            entries.update({f"Runtime{i}.dll": sha(str(i).encode()) for i in range(191 - len(entries))})
+            # Only the receipt and its digest are under test in this case.
+            raw = b"non-executable digest fixture"
+            (folder / name).write_bytes(raw)
+            body = dict(launcher=vm.VERSION, filename=name, rid=rid, sha256=sha(raw), sdk=kit.SDK,
+                        inputs=inputs, preparerSHA256=kit.sha(kit.HERE / "prepare.py"),
+                        nupkg={k + ".8.0.34.nupkg": v["sha512"] for k, v in feed.items() if k.endswith(rid)},
+                        files=entries, qemuIncluded=False, sealedGuestIncluded=False, signedByPublisher=False,
+                        windowsGuestBootVerified=False, privacyRoutesVerified=False, guest=supply["guest"],
+                        hostStatus="experimental" if rid == "win-arm64" else "primary QA target",
+                        supportedGuestMedia=releases, requiredOfflineMedia=releases[max(releases)],
+                        toolSource=supply["winget"]["packages"][rid][0])
+            manifest = folder / "PACKAGE.json"
+            package.write(manifest, body)
+            info, archive = vm.receipt(root, rid, sha(raw))
+            self.assertEqual(archive, folder / name)
+            pin = root / "browser" / vm.PINS
+            package.write(pin, vm.pins(info))
+            self.assertEqual(json.loads(pin.read_bytes()), dict(launcher=vm.VERSION, rid=rid, files=entries))
+            marker = b"YNXBrowser.Windows.RouteVM.Pins.json"
+            self.assertEqual(vm.binding(root, marker + pin.read_bytes(), info)["pinsSHA256"], kit.sha(pin))
+            for bad in (marker, pin.read_bytes(), marker + b"different"):
+                with self.assertRaises(ValueError):
+                    vm.binding(root, bad, info)
+            for change in ({"rid": "win-x86"}, {"launcher": "qa12"}, {"sealedGuestIncluded": True},
+                           {"qemuIncluded": True}, {"signedByPublisher": True}, {"inputs": {}},
+                           {"nupkg": {}}, {"files": {}}, {"requiredOfflineMedia": {}},
+                           {"filename": "../foreign.zip"}, {"sha256": sha(b"foreign")}):
+                manifest.write_bytes(json.dumps({**body, **change}).encode())
+                with self.assertRaises(ValueError, msg=str(change)):
+                    vm.receipt(root, rid, sha(raw))
+            manifest.write_bytes(json.dumps(body).encode())
+            (folder / name).write_bytes(b"replaced")
+            with self.assertRaises(ValueError):
+                vm.receipt(root, rid, sha(raw))
+            (folder / name).write_bytes(raw)
+            (folder / "spare.zip").touch()
+            with self.assertRaises(ValueError):
+                vm.receipt(root, rid, sha(raw))
+        with self.assertRaises(ValueError):
+            json.loads('{"files":{},"files":{}}', object_pairs_hook=vm.unique)
+
+    def test_runtime_closure(self):
+        rid = "win-arm64"
+        runtime = self.root / f"Microsoft.NETCore.App.Runtime.{rid}.8.0.34.nupkg"
+        items = {"LICENSE.TXT": b"notice", "THIRD-PARTY-NOTICES.TXT": b"third", "coreclr.dll": b"sample"}
+        path = f"runtimes/{rid}/native/coreclr.dll"
+        with zipfile.ZipFile(runtime, "x") as z:
+            z.writestr("data/RuntimeList.xml", f'<FileList><File Path="{path}"/></FileList>')
+            for key, raw in items.items():
+                z.writestr(path if key == "coreclr.dll" else key, raw)
+        extras = {k: sha(k.encode()) for k in kit.EXTRAS}
+        files = {**extras, **{k: sha(raw) for k, raw in items.items()}}
+        info = dict(rid=rid, nupkg={runtime.name: kit.sha(runtime, "sha512")}, files=files, inputs=extras)
+        vm.check_runtime(self.root, info)
+        for changes in ({"another.dll": sha(b"extra")}, {"coreclr.dll": sha(b"changed")}, {"QEMU.exe": sha(b"x")}):
+            with self.assertRaises(ValueError):
+                vm.check_runtime(self.root, {**info, "files": {**files, **changes}})
+        with self.assertRaises(ValueError):
+            vm.check_runtime(self.root, {**info, "nupkg": {runtime.name: "0" * 128}})
+
+    def test_exact_inner_and_outer_zip(self):
+        def check(names, *, flat=True, expected=None):
+            raw = io.BytesIO()
+            with warnings.catch_warnings(), zipfile.ZipFile(raw, "w", zipfile.ZIP_DEFLATED) as z:
+                warnings.filterwarnings("ignore", message="Duplicate name:.*", category=UserWarning)
+                for n in names:
+                    z.writestr(n, b"unit data")
+            if expected is None:
+                expected = {n if isinstance(n, str) else n.filename: sha(b"unit data") for n in names}
+            dest = Path(tempfile.mkdtemp(dir=self.root))
+            with zipfile.ZipFile(raw) as z:
+                vm.unpack(z, expected, dest, flat=flat)
+            return {f.relative_to(dest).as_posix(): kit.sha(f) for f in dest.rglob("*") if f.is_file()}
+
+        inner = check(["coreclr.dll", "README.md"])
+        outer = check(["coreclr.dll", "RouteVM/coreclr.dll", "RouteVM/README.md"], flat=False)
+        self.assertEqual(vm.inventory(outer), inner)
+        link = zipfile.ZipInfo("link.dll")
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        for bad in (["../bad"], ["/bad"], ["subdir/app.dll"], [r"..\bad"], ["file:stream"], ["nul.dll"],
+                    ["trailing."], ["a.dll", "A.dll"], ["a.dll", "a.dll"], [link]):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                check(bad)
+        for bad in ("RouteVM/../bad", "RouteVM//bad", "RouteVM/AUX.txt", "C:/bad"):
+            with self.assertRaises(ValueError, msg=bad):
+                check([bad], flat=False)
+        for expected in ({"a.dll": sha(b"changed")}, inner):
+            with self.assertRaises(ValueError):
+                check(["a.dll"], expected=expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1137,6 +1137,8 @@ sealed partial class Probe
             // network flows only from the original, empty ordinary tab.
             if (!Step("nativeModeMenu", 42, VerifyModeMenu) &&
                 !Step("modeMenuFailureIsolation", 5, ConfirmModeIsolation)) return 1;
+            if (!Step("nativeVmSetupCancel", 38, VerifyVmSetupCancel) &&
+                !Step("vmSetupFailureIsolation", 5, ConfirmVmSetupIsolation)) return 1;
             if (Step("bingRenderedResult", 36, Bing))
                 Step("bingResultToIana", 46, ClickResult);
             Metric("bingChallengeOrRefusal", searchChallenge);

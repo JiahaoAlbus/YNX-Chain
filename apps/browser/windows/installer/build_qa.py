@@ -1,4 +1,4 @@
-"""Build the two unpacked apps, seal one Windows QA ZIP and stage that ZIP for launch."""
+"""Build one matching VM kit and browser, then seal and read back the current-user QA ZIP."""
 from __future__ import annotations
 
 import argparse
@@ -15,7 +15,7 @@ import urllib.request
 import zipfile
 from xml.sax.saxutils import quoteattr
 
-from package import VERSION, WEBVIEW, sha
+from package import VERSION, WEBVIEW, sha, write, vm
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -63,7 +63,7 @@ def main():
         raise RuntimeError("Required .NET SDK " + SDK + ", found " + got)
     feed = dest / "feed"
     feed.mkdir()
-    pins = json.loads((HERE / "nuget-versions.json").read_bytes())
+    pins = vm.kit.manifest(HERE / "nuget-versions.json", vm.kit.NUGET_SHA)
     if pins["Microsoft.Web.WebView2"]["version"] != WEBVIEW:
         raise ValueError("Missing WebView2 inputs")
     jobs = [(k, v) for k, v in pins.items() if ".win-" not in k or k.endswith(a.rid)]
@@ -92,6 +92,11 @@ def main():
                 shutil.copyfile(f, target / f.name)
     src, pub, seal = dest / "browser", dest / "published", dest / "seal"
     copy_sources(ROOT / "YNXBrowser.Windows", src)
+    # Keep the standalone VM kit for its own CI checks. No pre-existing kit,
+    # downloaded ZIP, user-supplied program or alternate feed can be selected.
+    approval = vm.build(dest, a.rid, env)
+    receipt, _ = vm.receipt(dest, a.rid, approval)
+    write(src / vm.PINS, vm.pins(receipt))
     catalog = ROOT.parent / "linux" / "search" / "python-docs.json"
     if catalog.is_symlink() or not catalog.is_file() or catalog.stat().st_size > 65536:
         raise ValueError("Missing bundled YNX Search index")
@@ -102,27 +107,24 @@ def main():
     inp = {f.name: sha(f) for f in sorted(src.iterdir())}
     build(src / "YNXBrowser.Windows.csproj", pub, True)
     run(sys.executable, "-IB", HERE / "package.py", "prepare", "--rid", a.rid, "--published", pub,
-        "--packages", feed, "--output", seal)
+        "--packages", feed, "--output", seal, "--launcher-sha256", approval)
     build(seal / "src/Install.csproj", seal / "installer", True)
     run(sys.executable, "-IB", HERE / "package.py", "finish", "--rid", a.rid, "--published",
-        seal / "installer", "--output", seal)
+        seal / "installer", "--output", seal, "--launcher-sha256", approval)
     bundle = seal / f"YNX-Browser-{VERSION}-{a.rid}.zip"
     meta = json.loads((seal / "PACKAGE.json").read_bytes())
-    if meta["sha256"] != sha(bundle):
+    if (meta["sha256"] != sha(bundle) or meta["routeVM"]["sha256"] != approval
+            or meta["routeVM"]["pinsSHA256"] != inp[vm.PINS]):
         raise ValueError("Archive changed")
     target = dest / "extracted"
     target.mkdir()
     with zipfile.ZipFile(bundle) as z:
-        for name in z.namelist():
-            if (name not in meta["files"] or "\\" in name or ":" in name
-                    or not (target / name).resolve().is_relative_to(target)):
-                raise ValueError("Invalid ZIP path")
-        z.extractall(target)
+        vm.unpack(z, meta["files"], target, flat=False)
     actual = {f.relative_to(target).as_posix(): sha(f) for f in target.rglob("*") if f.is_file()}
-    if actual != meta["files"]:
+    if actual != meta["files"] or vm.inventory(actual) != receipt["files"]:
         raise ValueError("Archive extract mismatch")
     (seal / "SOURCE.json").write_text(json.dumps(dict(inputs=inp, sdk=got, rid=a.rid,
-        archive=meta["sha256"], nupkg={k:v["sha512"] for k,v in jobs},
+        archive=meta["sha256"], routeVM=meta["routeVM"], nupkg={k:v["sha512"] for k,v in jobs},
         commit=os.environ.get("GITHUB_SHA")), indent=2), encoding="utf-8")
     if a.include_ui:
         test = dest / "test-src"

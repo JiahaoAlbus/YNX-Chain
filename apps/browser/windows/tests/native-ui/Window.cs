@@ -194,7 +194,9 @@ sealed partial class Probe
             "win-arm64" => ("ARM64", arm64Zip, "x64", x64Zip),
             _ => throw new Rejected("UnsupportedArchitecture")
         };
-        Require(text.StartsWith($"本机 Windows {local}，请选择\n{recommended}\n以下仅供 {other} 系统使用，不能混用\n{alternate}\n",
+        const string included = "本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n" +
+                                "无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n";
+        Require(text.StartsWith(included + $"本机 Windows {local}，请选择\n{recommended}\n以下仅供 {other} 系统使用，不能混用\n{alternate}\n",
             StringComparison.Ordinal), "VmGuideWrongSystemArchive");
         Require(text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa13", StringComparison.Ordinal) &&
             text.Contains("YNX-Browser-Linux-Offline-81.30.1.1.tar", StringComparison.Ordinal) &&

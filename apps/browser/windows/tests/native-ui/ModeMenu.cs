@@ -14,7 +14,7 @@ namespace YNXBrowser.NativeUi;
 sealed partial class Probe
 {
     const string OrdinaryMode = "普通网络", LocalPrivateMode = "无痕 · 普通网络";
-    static readonly string[] ModeCommands = { "ModeDetails", "ModeNewStandard", "ModeNewPrivate", "ModeVmGuide" };
+    static readonly string[] ModeCommands = { "ModeDetails", "ModeNewStandard", "ModeNewPrivate", "ModeVmGuide", "ModeVmSetup" };
     sealed record ModePopup(IntPtr Window, A[] Items);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -264,7 +264,7 @@ sealed partial class Probe
 
     void VerifyModeMenu()
     {
-        const string localDraft = "QA20 本地菜单草稿";
+        const string localDraft = "QA21 本地菜单草稿";
         string original = SelectedModeTab();
         Require(LocalModeState(OrdinaryMode, original, 1, ""), "ModeRequiresSingleEmptyTab");
         initialModeTab = original;

@@ -113,7 +113,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 20 · WebView2";
+        Title = "YNX Browser · Windows QA 21 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -1137,7 +1137,7 @@ public partial class MainWindow : Window
         if (blank)
         {
             string hint = item.State.Private
-                ? "无痕仅隔离本机浏览资料，仍使用普通网络；此版本不提供 Tor 或 Nym。"
+                ? "无痕仅隔离本机浏览资料，仍使用普通网络；Tor 和 Nym 在独立窗口中使用。"
                 : review ? "刚关闭的普通网页。核对网址后按 Enter 或选择“打开网址”。不会重发原表单。"
                 : item.Saved != null ? "这是保存的网址。可按停止取消待加载页面，或按 Enter 主动打开。"
                 : "";
@@ -1930,15 +1930,15 @@ public partial class MainWindow : Window
     const string VmGuideTitle = "Tor / Nym 独立虚拟机说明";
     const string VmX64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa13-win-x64.zip";
     const string VmArm64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa13-win-arm64.zip";
-    const string VmX64First = "本机 Windows x64，请选择\n" + VmX64Archive
+    const string VmX64First = "本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n本机 Windows x64，请选择\n" + VmX64Archive
         + "\n以下仅供 ARM64 系统使用，不能混用\n" + VmArm64Archive;
-    const string VmArm64First = "本机 Windows ARM64，请选择\n" + VmArm64Archive
+    const string VmArm64First = "本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n本机 Windows ARM64，请选择\n" + VmArm64Archive
         + "\n以下仅供 x64 系统使用，不能混用\n" + VmX64Archive;
     const string VmUnsupported = "当前 Windows 系统架构不受 VM-QA13 支持。请停止操作，不要改用其他架构的包或绕过系统限制。";
     const string VmReadOnly = "\n\n只读说明。本窗口不会启动虚拟机，也不会传送网址、搜索词或个人资料。";
     const string VmGuide = "\n请按发行方另行提供的 SHA-256 核对同次交付的 VM-QA13 完整包和原始镜像。"
         + "\nPACKAGE.json 是文件清单，不能单独证明发布者身份。不要运行其他目录的同名程序。\n\n"
-        + "完整解压 ZIP 后，在该目录双击 YNXBrowser.VM.exe · 0.4.3-windows-vm-qa13\n"
+        + "单用独立 ZIP 时，完整解压后在该目录双击 YNXBrowser.VM.exe · 0.4.3-windows-vm-qa13\n"
         + "新系统明确选择 81.30.1.1，首次导入原包\nYNX-Browser-Linux-Offline-81.30.1.1.tar\n"
         + "已有 81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1 可按启动器清单明确选择复用，不必重导入或自动升级。\n"
         + "需另备并核验 QEMU。TCG 软件模拟较慢，明确同意后再启动。\n\n"
@@ -1962,13 +1962,13 @@ public partial class MainWindow : Window
     {
         if (active == null)
         {
-            MessageBox.Show("尚未有已验证的活动标签页。\n\n此 Windows 版本不提供 Tor 或 Nym，也不会将未就绪的无痕模式当作普通连接使用。\n\n独立 VM-QA13 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");
+            MessageBox.Show("尚未有已验证的活动标签页。\n\n选择网络菜单中的“打开 Tor / Nym 独立窗口…”使用虚拟机。未就绪的无痕标签不会改为普通标签。\n\n独立 VM-QA13 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");
             return;
         }
         string explanation = active.State.Private
             ? "当前为无痕标签页。网站数据使用独立的临时本机资料，不写入普通历史、会话或书签。下载文件仍会保留。"
             : "当前为普通网络浏览。普通历史、书签和恢复记录保存在此 Windows QA 资料目录。";
-        MessageBox.Show(explanation + "\n\n此 Windows 原生版本未提供 Tor 或 Nym；无痕不隐藏 IP，也不等于代理线路。\n\nTor / Nym 请使用同次交付的独立 VM-QA13。浏览器菜单 → Tor / Nym 独立虚拟机说明（Ctrl+Shift+P）可查看文件名和步骤。", "当前浏览模式");
+        MessageBox.Show(explanation + "\n\nWebView2 标签未提供 Tor 或 Nym，无痕不隐藏 IP，也不等于代理线路。\n\n如需隐私线路，请从网络菜单打开 Tor / Nym 独立窗口。浏览器菜单 → Tor / Nym 独立虚拟机说明（Ctrl+Shift+P）可查看文件名和步骤。", "当前浏览模式");
     }
 
     void HomeEdited(object s, System.Windows.Controls.TextChangedEventArgs e)

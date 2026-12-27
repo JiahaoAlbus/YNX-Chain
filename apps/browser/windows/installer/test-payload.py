@@ -25,7 +25,12 @@ using YNXBrowser.Setup;
 
 string src = Directory.CreateDirectory("source").FullName;
 string parent = Directory.CreateDirectory("test-programs").FullName;
-var names = new[] { "YNXBrowser.exe", "YNXBrowser.dll", "WebView2Loader.dll", "coreclr.dll", "nested/test.dll" };
+var vmNames = new[] { "YNXBrowser.VM.exe", "YNXBrowser.VM.dll", "YNXBrowser.VM.deps.json", "YNXBrowser.VM.runtimeconfig.json",
+    "createdump.exe", "hostfxr.dll", "hostpolicy.dll", "coreclr.dll", "LICENSE.TXT", "THIRD-PARTY-NOTICES.TXT",
+    "README.md", "SUPPLY.md", "supply.json" };
+var route = vmNames.Concat(Enumerable.Range(1, 191 - vmNames.Length).Select(n => $"TestRuntime{n}.dll"));
+var names = new[] { "YNXBrowser.exe", "YNXBrowser.dll", "WebView2Loader.dll", "coreclr.dll", "nested/test.dll" }
+    .Concat(route.Select(n => "RouteVM/" + n)).ToArray();
 void Check(bool ok) { if (!ok) throw new Exception("unexpected installation result"); }
 void Refused(Action action) {
     try { action(); }
@@ -33,6 +38,7 @@ void Refused(Action action) {
     throw new Exception("expected refusal");
 }
 Directory.CreateDirectory(Path.Combine(src, "nested"));
+Directory.CreateDirectory(Path.Combine(src, "RouteVM"));
 File.WriteAllText(Path.Combine(src, "extra-do-not-copy.txt"), "not in manifest");
 var list = names.Select(name =>
 {
@@ -48,14 +54,22 @@ Payload Read(Payload p, string architecture) =>
 var payload = Read(raw, rid);
 string good = Path.Combine(parent, "clean");
 payload.InstallFiles(src, parent, good);
+payload.VerifyInstalled(good);
 Check(Directory.GetFiles(good, "*", SearchOption.AllDirectories).Length == names.Length);
 Check(names.All(n => File.ReadAllText(Path.Combine(good, n)) == n));
 File.WriteAllText(Path.Combine(good, "keep.txt"), "existing installation");
 Refused(() => payload.InstallFiles(src, parent, good));
 Check(File.ReadAllText(Path.Combine(good, "keep.txt")) == "existing installation");
-foreach (var bad in new[] { "../escape", "/absolute", "x/../test", "C:/escape", "file:stream", "YNXBROWSER.EXE", @"x\child" })
+foreach (var bad in new[] { "../escape", "/absolute", "x/../test", "C:/escape", "file:stream", "YNXBROWSER.EXE", @"x\child", "LPT1.dll" })
     Refused(() => Read(raw with { Files = [..list, list[0] with { Path = bad }] }, rid));
+Refused(() => Read(raw with { Files = list[..^1] }, rid));
+foreach (var bad in new[] { "RouteVM/nested/runtime.dll", "routevm/runtime.dll", "RouteVM/CON.dll",
+                            "RouteVM/CORECLR.dll", "RouteVM/qemu.exe", "RouteVM/guest.tar" })
+    Refused(() => Read(raw with { Files = [..list[..^1], list[^1] with { Path = bad }] }, rid));
+Refused(() => Read(raw with { Files = list.Select(f => f.Path == "RouteVM/YNXBrowser.VM.exe"
+    ? f with { Path = "RouteVM/different.dll" } : f).ToArray() }, rid));
 Refused(() => Read(raw, "win-x64"));
+Refused(() => Read(raw with { Version = "0.4.3-windows-qa20" }, rid));
 Refused(() => Read(raw with { Version = "0.4.3-windows-qa8" }, rid));
 Refused(() => Read(raw with { Version = "0.4.3-windows-qa11" }, rid));
 Refused(() => Read(raw with { Version = "0.4.3-windows-qa12" }, rid));
@@ -68,13 +82,31 @@ Refused(() => Read(raw with { Version = "0.4.3-windows-qa18" }, rid));
 Refused(() => Read(raw with { Version = "0.4.3-windows-qa19" }, rid));
 Refused(() => Read(raw with { Version = "0.4.3-windows-qa10" }, rid)); // retain the QA10 refusal
 string fail = Path.Combine(parent, "fail");
+string launch = "RouteVM/YNXBrowser.VM.exe";
+var extra = Path.Combine(src, "RouteVM/extra.dll");
+File.WriteAllText(extra, "unlisted");
+Refused(() => payload.InstallFiles(src, parent, fail));
+Check(!Directory.Exists(fail));
+File.Delete(extra);
+File.WriteAllText(Path.Combine(src, launch), launch.ToUpperInvariant());
+Refused(() => payload.InstallFiles(src, parent, fail));
+Check(!Directory.Exists(fail));
+File.WriteAllText(Path.Combine(src, launch), launch);
+File.WriteAllText(Path.Combine(good, launch), launch.ToUpperInvariant());
+Refused(() => payload.VerifyInstalled(good));
+File.WriteAllText(Path.Combine(good, launch), launch);
+Directory.CreateDirectory(Path.Combine(good, "RouteVM/extra"));
+Refused(() => payload.VerifyInstalled(good));
+Directory.Delete(Path.Combine(good, "RouteVM/extra"));
+File.Delete(Path.Combine(good, "RouteVM/supply.json"));
+Refused(() => payload.VerifyInstalled(good));
 File.WriteAllText(Path.Combine(src, "coreclr.dll"), "CORECLR.DLL"); // same size, wrong hash
 Refused(() => payload.InstallFiles(src, parent, fail));
 Check(!Directory.Exists(fail));
 File.Delete(Path.Combine(src, "WebView2Loader.dll"));
 Refused(() => payload.InstallFiles(src, parent, fail));
 Check(!Directory.Exists(fail));
-Console.WriteLine("PASS: exact copy, unrelated-file exclusion, no overwrite, invalid paths, architecture, hash and missing-file rejection. Windows UI and shortcut not run.");
+Console.WriteLine("PASS: exact copy and installed readback, RouteVM closure, unrelated-file exclusion, no overwrite, invalid paths, architecture, hash and missing-file rejection. Windows UI and shortcut not run.");
 ''')
 env = dict(os.environ, DOTNET_CLI_HOME=str(out / "home"), NUGET_PACKAGES=str(out / "packages"),
            DOTNET_GENERATE_ASPNET_CERTIFICATE="false", DOTNET_CLI_TELEMETRY_OPTOUT="1",

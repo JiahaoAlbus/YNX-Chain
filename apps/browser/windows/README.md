@@ -39,17 +39,17 @@ Only a selection with a current catalog URL, still owned by the original tab, ca
 Closing it consumes a one-off query. Entering an ordinary URL opens it as usual. InPrivate
 isolates local browser data and still uses the ordinary network for clicked links.
 
-## Windows QA 20
+## Windows QA 21
 
-The toolbar mode button opens a native menu above WebView2. Its header follows the selected tab. Open a blank standard or InPrivate tab from here, or read the guide for the separate VM. The command never transfers the current page or an address draft. InPrivate still uses the normal network. Press Escape to dismiss the menu.
+The toolbar mode button opens a native menu above WebView2. Its header follows the selected tab. Open a blank standard or InPrivate tab from here, read the guide or explicitly launch the installed VM picker. The command never transfers the current page or an address draft. InPrivate still uses the normal network. Press Escape to dismiss the menu.
 
-Use the .NET 8 SDK with WebView2 SDK 1.0.3537.50. The two supported build targets for this candidate are win-arm64 and win-x64. Run this from the Windows source directory, substituting the selected architecture in both places.
+Use the .NET 8 SDK with WebView2 SDK 1.0.3537.50. The two supported build targets are win-arm64 and win-x64. Build the complete candidate with the matching launcher from the Windows source directory. Use a new output directory for each RID. A standalone project publish lacks VM pins and cannot start the companion.
 
 ```sh
-dotnet publish YNXBrowser.Windows/YNXBrowser.Windows.csproj -c Release -p:EnableWindowsTargeting=true -p:YNXWindowsQA=true -p:RuntimeIdentifier=win-arm64 -p:SelfContained=true -o ./artifacts/win-arm64
+python -B installer/build_qa.py --rid win-arm64 --output ./artifacts/win-arm64 --include-ui
 ```
 
-Keep the complete published directory together. Launch YNXBrowser.exe on Windows 10 build 19041 or later with an up-to-date [Microsoft WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). The self-contained build includes .NET and WPF. WebView2 Runtime is supplied by Windows or Microsoft's installer. QA uses %LOCALAPPDATA%\YNXBrowser\WindowsQA and disables Wallet authorization and callback processing. The QA build is unsigned and does not register a protocol handler. Respect Windows application control and signing requirements.
+Fully extract the ZIP from `seal`, then install with `Install-YNXBrowserQA.exe`. Start from the Start menu on Windows 10 build 19041 or later with an up-to-date [Microsoft WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). The self-contained build includes .NET and WPF. WebView2 Runtime is supplied by Windows or Microsoft's installer. QA uses %LOCALAPPDATA%\YNXBrowser\WindowsQA and disables Wallet authorization and callback processing. The QA build is unsigned and does not register a protocol handler. Respect Windows application control and signing requirements.
 
 Cross-publish checks can verify PE architecture and the runtime files. A Windows run must separately confirm startup, navigation, private popup isolation, recovery, cancellation, and an actual completed transfer. The project does not claim a built or signed Windows package for public release on the basis of cross-compilation or handler tests.
 
@@ -59,7 +59,7 @@ Ctrl+D saves the successfully opened ordinary page once. Ctrl+Shift+O opens the 
 
 The ordinary library is unavailable in private tabs. Removing a bookmark requires inline confirmation and a byte-for-byte match with the file the user reviewed. An edit keeps unrecognised and malformed rows intact. Lists show 30 matches at a time. History and download views use up to 500 recent entries from the last 4 MiB of each log. The editor refuses to rewrite a bookmark file above 16 MiB.
 
-## QA20 native interface and upgrade
+## QA21 native interface and upgrade
 
 Use Ctrl+Shift+T or the tab menu to review a recently closed Standard address. The app keeps up to ten eligible addresses in memory. Inspect the proposed URL, then press Enter to visit it. Reopening does not replay a form, restore a private tab or restore a previous login. The list is cleared on exit or when clearing browsing data.
 
@@ -71,7 +71,7 @@ The native WPF interface uses a light tab strip, a horizontal toolbar and a loca
 
 `Tabs` remains the native all-tabs ComboBox for accessibility, keyboard selection and the existing prepared-controller path. Its collapsed face shows only an icon and the actual tab count; opening it reveals every full tab title. `TabStrip` exposes the single horizontal selection, with a close button inside each tab. The active close keeps the `CloseTab` automation ID and Ctrl+W action. Closing a background tab preserves the selected controller, draft and scroll position. The new-tab and all-tabs buttons stay visible when the strip overflows. A newly activated tab is requested into view; background navigation and title updates do not request a scroll. Local labels are Chinese. The existing `Standard`/`InPrivate` site identity markers remain explicit, while the mode button explains the current network capability in Chinese. InPrivate is not Tor or Nym.
 
-QA20 installs into its own `0.4.3-windows-qa20-<rid>` folder and creates `YNX Browser Windows QA 20 (<rid>)` in the Start menu. Existing QA19 and earlier files and shortcuts are kept. All QA editions share the existing `WindowsQA` test profile. Exit the previous QA browser before opening QA20. No migration, profile clearing, automatic launch or background update occurs. Unknown recovery records retain the existing fail-closed behavior.
+QA21 installs into its own `0.4.3-windows-qa21-<rid>` folder and creates `YNX Browser Windows QA 21 (<rid>)` in the Start menu. Existing QA20 and earlier files and shortcuts are kept. All QA editions share the existing `WindowsQA` test profile. Exit the previous QA browser before opening QA21. No migration, profile clearing, automatic launch or background update occurs. Unknown recovery records retain the existing fail-closed behavior.
 
 The existing native UI probe also verifies the actual count, selected close-button bounds and background-close draft preservation on owned blank tabs, then exercises the home search button for the same bounded Bing stage and captures `observations/new-tab.png` after opening a new, owned local tab. Capture requires a Standard identity, an empty address and an empty visible home input before and after the capture. It never captures a real browsing page or a personal profile. This source change does not claim that the Windows screenshot or actual installation has run on macOS.
 
@@ -95,7 +95,13 @@ The Windows Wallet boundary now constructs the reviewed `ynx-browser-windows` au
 Updates are deliberately outside the app process: only a future signed MSIX/App Installer feed may update the app. Web content and AI responses cannot replace binaries.
 
 
-## 原生 QA20 的独立 VM 使用说明
+## QA21 独立窗口
+
+在网络菜单选择 **打开 Tor / Nym 独立窗口…**。本机先校验安装目录及同次构建的 191 个文件，再打开版本选择框。取消会保留原标签。原生 WebView2 的网络保持不变，只有在来宾里选择并连通 Tor 或 Nym 的标签才使用相应路线。关闭浏览器不会强制关掉来宾。请从来宾正常关机。
+
+启动器已在安装包内，另外需要 QEMU、固件及受支持的来宾镜像。按下面第 3 至 5 步进入来宾。校验失败或系统拒绝时请停止，保留系统保护。使用独立 ZIP 只适用于单独安装启动器的流程。
+
+### 只读说明与独立启动器
 
 在菜单中选择 **Tor / Nym 独立虚拟机说明…** 或按 **Ctrl+Shift+P**。说明只读取 `RuntimeInformation.OSArchitecture`，即使应用处于模拟环境，也按 Windows 系统架构给出首选包。说明不会查找、下载或启动程序，不读取或传送当前网址、查询和个人资料，也不会切换代理。**Ctrl+Shift+N** 继续新建使用普通网络的本机无痕标签。
 

@@ -102,6 +102,10 @@ jobs:
           $stage = Join-Path $env:RUNNER_TEMP ('ynx-vm-' + [Guid]::NewGuid().ToString('N'))
           $vm = 'apps/browser/windows/vm'
           New-Item -ItemType Directory -Path $stage | Out-Null
+          python -I -B apps/browser/windows/installer/test-route-vm.py
+          if ($LASTEXITCODE -ne 0) { throw 'VM archive integrity checks failed' }
+          python -I -B apps/browser/windows/installer/test-payload.py --output "$stage/payload"
+          if ($LASTEXITCODE -ne 0) { throw 'VM installed payload checks failed' }
           python -I -B "$vm/tests/check_catalog.py"
           if ($LASTEXITCODE -ne 0) { throw 'VM guest catalog mismatch' }
           python -I -B "$vm/tests/check_host_proof.py"
@@ -114,13 +118,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows VM native pipe or protocol checks failed' }
           python -I -B "$vm/tests/check_guest.py" "$stage/check/frames.json" apps/browser/linux/guest/host_link.py
           if ($LASTEXITCODE -ne 0) { throw 'Debian guest rejected Windows heartbeat samples' }
-          python -I -B "$vm/prepare.py" package --feed "$root/feed" --rid $env:TARGET_RID --output "$stage/launcher"
-          if ($LASTEXITCODE -ne 0) { throw 'Windows VM launcher-only package failed' }
-          $kit = Join-Path $stage 'launcher/kit'
+          # Use the same launcher files as the browser installer, including the UIA cancel check.
+          $kit = Join-Path $root 'launcher/kit'
           $manifestFile = Join-Path $kit 'PACKAGE.json'
           $manifestHash = (Get-FileHash -LiteralPath $manifestFile -Algorithm SHA256).Hash
           $manifest = Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json
           $digest = $manifest.sha256
+          $browser = Get-Content "$root/seal/PACKAGE.json" -Raw | ConvertFrom-Json
+          if ($browser.routeVM.sha256 -cne $digest -or $browser.routeVM.rid -cne $env:TARGET_RID -or
+              $browser.routeVM.launcher -cne $manifest.launcher -or $browser.routeVM.archive -cne $manifest.filename) {
+            throw 'Browser and standalone launchers diverged'
+          }
           if ($env:TARGET_RID -cnotin @('win-x64', 'win-arm64') -or $manifest.rid -cne $env:TARGET_RID -or
               $manifest.launcher -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+-windows-vm-qa[1-9][0-9]*\z' -or
               $manifest.filename -cne "YNX-Browser-VM-$($manifest.launcher)-$($env:TARGET_RID).zip" -or

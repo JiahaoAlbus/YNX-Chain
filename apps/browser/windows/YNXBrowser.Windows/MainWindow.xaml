@@ -225,6 +225,9 @@
                 <MenuItem Header="Tor / Nym 虚拟机说明…" AutomationProperties.AutomationId="ModeVmGuide"
                           Click="ShowVmGuide" Padding="6,7" InputGestureText="Ctrl+Shift+P"
                           AutomationProperties.HelpText="仅显示独立虚拟机的使用步骤，不会切换网络或传送网址。"/>
+                <MenuItem Header="打开 Tor / Nym 独立窗口…" AutomationProperties.AutomationId="ModeVmSetup"
+                          Click="OpenVmSetup" Padding="6,7" FontWeight="SemiBold"
+                          AutomationProperties.HelpText="先选择虚拟机版本。需 Linux 离线包与已核对的 QEMU。当前标签的网络与内容保持不变。"/>
               </ContextMenu>
             </Button.ContextMenu>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">

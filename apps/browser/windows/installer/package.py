@@ -2,15 +2,21 @@
 from pathlib import Path
 import argparse
 import hashlib
+import importlib.util
 import json
 import shutil
 import struct
 import zipfile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "0.4.3-windows-qa20"
+VERSION = "0.4.3-windows-qa21"
 RUNTIME = "8.0.34"
 WEBVIEW = "1.0.3537.50"
+
+# build_qa.py runs this script under Python isolated mode (-I).
+spec = importlib.util.spec_from_file_location("ynx_installer_vm", HERE / "route_vm.py")
+vm = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vm)
 
 
 def require(ok, why):
@@ -48,7 +54,8 @@ def pe(path, rid, gui=False):
 def files(folder):
     entries = {}
     for p in sorted(folder.rglob("*")):
-        require(not p.is_symlink(), "Symlink " + str(p))
+        require(not p.is_symlink() and not getattr(p.lstat(), "st_file_attributes", 0) & 0x1400,
+                "Redirected or offline input " + str(p))
         if p.is_file():
             entries[p.relative_to(folder).as_posix()] = p
         else:
@@ -59,13 +66,16 @@ def files(folder):
 
 def prepare(args):
     pub, rid = args.published, args.rid
-    require(args.packages is not None and args.packages.is_dir(), "A reviewed NuGet package folder is required")
+    root = args.output.parent
+    require(args.packages == root / "feed" and pub == root / "published", "Use the current QA build staging area.")
+    kit, archive = vm.receipt(root, rid, args.launcher_sha256)
     pe(pub / "YNXBrowser.exe", rid, True)
     for name in ["WebView2Loader.dll", "coreclr.dll", "PresentationNative_cor3.dll", "hostfxr.dll", "hostpolicy.dll",
                  "runtimes/" + rid + "/native/WebView2Loader.dll"]:
         pe(pub / name, rid)
     main = (pub / "YNXBrowser.dll").read_bytes()
-    require("YNX Browser · Windows QA 20".encode("utf-16le") in main and VERSION.encode() in main, "Not Windows QA 20")
+    require("YNX Browser · Windows QA 21".encode("utf-16le") in main and VERSION.encode() in main, "Not Windows QA 21")
+    vm.binding(root, main, kit)
     runtime = json.loads((pub / "YNXBrowser.runtimeconfig.json").read_text(encoding="utf-8"))
     frameworks = runtime["runtimeOptions"]["includedFrameworks"]
     require({k["name"]: k["version"] for k in frameworks} ==
@@ -81,6 +91,7 @@ def prepare(args):
     for name in ("Install.csproj", "installer.manifest", "Payload.cs", "Program.cs"):
         shutil.copyfile(HERE / name, src / name)
     for name, p in files(pub).items():
+        require(name.split("/")[0].lower() != "routevm", "VM files must come from the verified kit.")
         require(p.suffix.lower() in (".dll", ".xml") or name in {
             "YNXBrowser.exe", "createdump.exe", "YNXBrowser.deps.json", "YNXBrowser.runtimeconfig.json"
         }, "Unexpected publication input " + name)
@@ -88,6 +99,7 @@ def prepare(args):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(p, target)
         require(sha(p) == sha(target), name)
+    vm.stage(args.packages, dist, kit, archive)
     shutil.copyfile(HERE / "Readme-Windows.txt", dist / "Readme-Windows.txt")
     notices = dist / "notices"
     notices.mkdir()
@@ -103,6 +115,8 @@ def prepare(args):
                 (notices / (n + "-" + entry)).write_bytes(z.read(entry))
     manifest = {"Version": VERSION, "Rid": rid,
                 "Files": [{"Path": n, "Bytes": p.stat().st_size, "SHA256": sha(p)} for n, p in files(dist).items()]}
+    require(vm.inventory({f["Path"]: f["SHA256"] for f in manifest["Files"]}) == kit["files"],
+            "VM staging inventory mismatch")
     write(src / "payload.json", manifest)
     print("Prepared", rid, len(manifest["Files"]), sha(src / "payload.json"))
 
@@ -114,6 +128,9 @@ def finish(args):
     require(manifest["Rid"] == rid and manifest["Version"] == VERSION, "Wrong package")
     expected = {f["Path"]: f["SHA256"] for f in manifest["Files"]}
     require(expected == {n: sha(p) for n, p in files(dist).items()}, "QA browser payload drift")
+    kit, _ = vm.receipt(output.parent, rid, args.launcher_sha256)
+    binding = vm.binding(output.parent, (dist / "YNXBrowser.dll").read_bytes(), kit)
+    require(vm.inventory(expected) == kit["files"], "VM payload drift")
     pe(installer / "Install-YNXBrowserQA.exe", rid, True)
     require((src / "payload.json").read_bytes() in (installer / "Install-YNXBrowserQA.dll").read_bytes(),
             "The installer does not embed this payload")
@@ -136,7 +153,7 @@ def finish(args):
             require(hashlib.sha256(z.read(name)).hexdigest() == digest, "Archive verification failed " + name)
     info = {"archive": archive.name, "sha256": sha(archive), "bytes": archive.stat().st_size,
             "version": VERSION, "rid": rid, "installerPayloadSHA256": sha(src / "payload.json"),
-            "files": expected, "signedByYNX": False, "windowsExecution": "NOT_VERIFIED_BY_PACKAGER"}
+            "files": expected, "routeVM": binding, "signedByYNX": False, "windowsExecution": "NOT_VERIFIED_BY_PACKAGER"}
     write(output / "PACKAGE.json", info)
     print(rid, archive.name, info["sha256"], info["bytes"], len(expected))
 
@@ -147,6 +164,7 @@ if __name__ == "__main__":
     parser.add_argument("--rid", choices=("win-arm64", "win-x64"), required=True)
     parser.add_argument("--published", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--launcher-sha256", required=True)
     parser.add_argument("--packages", type=Path)
     arguments = parser.parse_args()
     (prepare if arguments.step == "prepare" else finish)(arguments)

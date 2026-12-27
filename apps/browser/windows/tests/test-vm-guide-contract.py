@@ -84,8 +84,8 @@ def evaluate(root):
           all(s in guide for s in ('YNXBrowser.VM.exe · 0.4.3-windows-vm-qa13',
                                    'YNX-Browser-Linux-Offline-81.30.1.1.tar', '81.21.1.1', '81.20.1.1')))
     check('system_archive_first_and_no_mixing', fixed and
-          values.get('VmX64First') == f'本机 Windows x64，请选择\n{x64}\n以下仅供 ARM64 系统使用，不能混用\n{arm64}' and
-          values.get('VmArm64First') == f'本机 Windows ARM64，请选择\n{arm64}\n以下仅供 x64 系统使用，不能混用\n{x64}')
+          values.get('VmX64First') == f'本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n本机 Windows x64，请选择\n{x64}\n以下仅供 ARM64 系统使用，不能混用\n{arm64}' and
+          values.get('VmArm64First') == f'本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n本机 Windows ARM64，请选择\n{arm64}\n以下仅供 x64 系统使用，不能混用\n{x64}')
     check('unsupported_architecture_stops', fixed and
           all(s in unsupported for s in ('不受 VM-QA13 支持', '请停止操作', '不会启动虚拟机', '不会传送网址、搜索词或个人资料')) and
           not any(s in unsupported.lower() for s in ('.exe', '.zip', '.tar', '双击')))
@@ -115,7 +115,11 @@ def evaluate(root):
     check('mode_menu_uses_blank_tabs_and_read_only_guide',
           by_id['Mode'].get('Click') == 'OpenModeMenu' and mode_menu in list(by_id['Mode'].iter())
           and commands == [('ModeDetails', 'ModeInformation'), ('ModeNewStandard', 'NewTab'),
-                           ('ModeNewPrivate', 'NewPrivate'), ('ModeVmGuide', 'ShowVmGuide')])
+                           ('ModeNewPrivate', 'NewPrivate'), ('ModeVmGuide', 'ShowVmGuide'),
+                           ('ModeVmSetup', 'OpenVmSetup')])
+    check('vm_setup_distinct_from_read_only_guide', all(s in
+          by_id['ModeVmSetup'].get('AutomationProperties.HelpText', '') for s in
+          ('选择虚拟机版本', '离线包', 'QEMU', '当前标签的网络与内容保持不变')))
     check('mode_menu_discloses_local_privacy',
           mode_menu is not None and 'PlacementTarget.Tag' in mode_menu.get('DataContext', '')
           and '无痕不隐藏 IP' in ET.tostring(mode_menu, encoding='unicode')

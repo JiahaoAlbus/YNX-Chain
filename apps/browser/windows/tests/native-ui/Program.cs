@@ -18,10 +18,10 @@ sealed class Rejected(string code) : Exception(code) { }
 
 sealed partial class Probe
 {
-    const string Version = "0.4.3-windows-qa20";
-    const string ProbeRevision = "qa20-docs-1";
-    const string MainTitle = "YNX Browser · Windows QA 20 · WebView2";
-    const string SetupTitle = "YNX Browser · Windows QA 20";
+    const string Version = "0.4.3-windows-qa21";
+    const string ProbeRevision = "qa21-vm-picker-1";
+    const string MainTitle = "YNX Browser · Windows QA 21 · WebView2";
+    const string SetupTitle = "YNX Browser · Windows QA 21";
     internal const string Iana = "https://www.iana.org/domains/reserved";
     const string Csv = "https://www.iana.org/assignments/http-status-codes/http-status-codes-1.csv";
     const string CsvName = "http-status-codes-1.csv";
@@ -248,7 +248,7 @@ sealed partial class Probe
         Require(local.Length > 0 && menu.Length > 0, "NoProfileFolders");
         profile = Path.Combine(local, "YNXBrowser", "WindowsQA");
         target = Path.Combine(local, "Programs", "YNXBrowserQA", Version + "-" + rid);
-        shortcut = Path.Combine(menu, "YNX Browser Windows QA 20 (" + rid + ").lnk");
+        shortcut = Path.Combine(menu, "YNX Browser Windows QA 21 (" + rid + ").lnk");
         download = Path.Combine(DownloadsFolder(), CsvName);
         MustBeAbsent(Path.Combine(local, "YNXBrowser"));
         MustBeAbsent(Path.Combine(local, "Programs", "YNXBrowserQA"));
@@ -277,6 +277,7 @@ sealed partial class Probe
         Require(manifest.Count > 0 && manifest.Count < 2000 && manifest.ContainsKey("YNXBrowser.exe") &&
                 manifest.ContainsKey("WebView2Loader.dll"), "MissingApplicationFiles");
         VerifyPayload(bundle, true);
+        VerifyVmBundle();
         var dll = File.ReadAllBytes(Path.Combine(bundle, "YNXBrowser.dll"));
         Require(dll.AsSpan().IndexOf(Encoding.Unicode.GetBytes(MainTitle)) >= 0, "WrongApplicationIdentity");
         Metric("payloadFiles", manifest.Count);

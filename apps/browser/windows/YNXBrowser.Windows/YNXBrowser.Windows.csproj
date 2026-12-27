@@ -10,7 +10,7 @@
   </PropertyGroup>
   <PropertyGroup Condition="'$(YNXWindowsQA)' == 'true'">
     <DefineConstants>$(DefineConstants);YNX_WINDOWS_QA</DefineConstants>
-    <Version>0.4.3-windows-qa20</Version>
+    <Version>0.4.3-windows-qa21</Version>
     <Product>YNX Browser Windows QA</Product>
     <ApplicationId>com.ynxweb4.browser.windows.qa</ApplicationId>
   </PropertyGroup>
@@ -19,6 +19,8 @@
                       LogicalName="YNXBrowser.Windows.Search.python-docs.json" />
     <EmbeddedResource Include="../../linux/search/python-docs.json" Condition="'$(YNXIsolatedCatalog)' != 'true'"
                       LogicalName="YNXBrowser.Windows.Search.python-docs.json" />
+    <EmbeddedResource Include="RouteVM.Pins.json" WithCulture="false" Condition="'$(YNXIsolatedCatalog)' == 'true'"
+                      LogicalName="YNXBrowser.Windows.RouteVM.Pins.json" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3537.50" />
   </ItemGroup>
 </Project>

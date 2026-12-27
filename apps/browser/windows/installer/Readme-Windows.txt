@@ -1,11 +1,11 @@
-YNX Browser Windows QA 20   0.4.3-windows-qa20
+YNX Browser Windows QA 21   0.4.3-windows-qa21
 适用于 Windows 10 版本 2004（内部版本 19041）及更高版本。请使用与你的电脑架构相符的包。
 这是未经正式签名的测试版本。请遵守 Windows 和组织的应用控制要求。
 
 使用方法
 1. 先核对收到的压缩包 SHA-256，再将整个 ZIP 解压到新文件夹。请保留所有子目录。
 2. 便携运行时打开 YNXBrowser.exe。若需安装，打开 Install-YNXBrowserQA.exe 并确认。
-3. 安装只复制当前用户需要的文件，并在开始菜单创建 YNX Browser Windows QA 20 (win-x64) 或 (win-arm64) 快捷方式。
+3. 安装只复制当前用户需要的文件，并在开始菜单创建 YNX Browser Windows QA 21 (win-x64) 或 (win-arm64) 快捷方式。
    已有同名目录或快捷方式会阻止覆盖。本包不修改系统默认浏览器或注册钱包协议。
 4. 浏览器已经包含 .NET 和 WPF。Windows 还需安装 Microsoft Edge WebView2 Evergreen Runtime。
    如缺少该组件，请通过微软官方渠道获取并遵守系统权限要求。
@@ -26,7 +26,7 @@ YNX Browser Windows QA 20   0.4.3-windows-qa20
 6. 下载前核对来源、文件名和位置。点“另存为…”可选择本机新文件，保留扩展名，回到确认窗口后再点“保存”。
    目标已存在时请改名。点“取消”或关闭确认窗会中止此次下载。取消系统选址面板仅返回确认窗。
    点击“下载” 可查看本标签的原生传输面板。菜单中的“下载记录” 只列普通模式已完成的下载。
-7. InPrivate 只隔离本地浏览资料，仍通过普通互联网连接。原生 QA20 窗口不提供 Tor 或 Nym。
+7. InPrivate 只隔离本地浏览资料，仍通过普通互联网连接。QA21 的普通和无痕标签都不提供 Tor 或 Nym。
    私密下载会留下普通文件。关闭标签或清除浏览数据不会删除这些文件。
 
 浏览资料
@@ -35,9 +35,9 @@ Ctrl+D 保存已打开的普通网页。Ctrl+Shift+O 打开书签，Ctrl+H 打�
 移除单条书签需要再次确认。下载记录仅显示文件名和来源，不会执行或重新下载文件。
 
 当前用户路径
-程序安装到 %LOCALAPPDATA%\Programs\YNXBrowserQA\0.4.3-windows-qa20-<架构>。
+程序安装到 %LOCALAPPDATA%\Programs\YNXBrowserQA\0.4.3-windows-qa21-<架构>。
 便携和安装方式共享 %LOCALAPPDATA%\YNXBrowser\WindowsQA 下的测试资料。
-卸载时先退出程序，只移除对应版本的安装目录和开始菜单快捷方式。保留资料目录即可保留普通会话和偏好。
+卸载时先安全关闭虚拟机并退出浏览器，只移除对应版本的安装目录和开始菜单快捷方式。保留资料目录即可保留普通会话和偏好。
 
 This unsigned internal QA build includes .NET 8 and WPF. It requires the Microsoft WebView2 Runtime.
 Extract the complete ZIP. Open YNXBrowser.exe for portable use or Install-YNXBrowserQA.exe to confirm a per-user install.
@@ -55,9 +55,9 @@ Third-party license and notice files are in notices. Windows SDK license terms a
   仅保留本次运行中最多十个合适的普通地址。退出或清除数据会清空。
   此操作不会重发原表单，也不会恢复无痕标签。
 
-从 QA19 或更早版本升级到 QA20
-先退出正在运行的 Windows QA 浏览器，再校验并运行 QA20 安装器。
-QA20 使用单独版本目录和开始菜单快捷方式，保留 QA19 和更早版本原件。
+从 QA20 或更早版本升级到 QA21
+先退出正在运行的 Windows QA 浏览器，再校验并运行 QA21 安装器。
+QA21 使用单独版本目录和开始菜单快捷方式，保留 QA20 和更早版本原件。
 新旧版本使用同一 WindowsQA 测试资料目录；不要同时运行两个版本。
 普通恢复记录、书签、历史和搜索偏好由原入口继续读取，不做自动清理或迁移。
 
@@ -68,21 +68,24 @@ Ctrl+Shift+A 可按当前模式下的网页名称或主机查找标签；上下�
 主页搜索和地址栏使用同一当前引擎与草稿。输入内容或切换引擎不会自动发送搜索。
 Enter 提交，Ctrl+L 定位地址栏，Ctrl+T 新建标签，Ctrl+W 关闭当前标签，Ctrl+Shift+N 新建无痕标签。
 主页按钮在当前模式下新建本地主页，保留原网页和表单。
-模式说明可核对实际能力：无痕仍使用普通网络，匿名网络需要单独的虚拟机启动器。
+模式说明可核对实际能力：无痕仍使用普通网络，Tor 和 Nym 通过随附的独立虚拟机启动器使用。
 
 Tor 和 Nym 的使用入口
 点右上角的网络按钮可查看当前模式，或新建普通、无痕标签页。新标签页为空白，不会转移原网址。
 无痕仅影响本机数据，网站仍能看到网络地址。按 Esc 可以退出菜单。
 
-也可在浏览器菜单打开“Tor / Nym 独立虚拟机说明…”，或按 Ctrl+Shift+P。
-说明只按 Windows 系统架构列出首选包，不打开虚拟机、不切换网络，也不转交当前页面或搜索内容。
-  x64 系统请选 YNX-Browser-VM-0.4.3-windows-vm-qa13-win-x64.zip
-  ARM64 系统请选 YNX-Browser-VM-0.4.3-windows-vm-qa13-win-arm64.zip
-请勿混用。系统架构不受支持、缺包或系统拒绝时，请停止并联系发行方。
-先用发行方独立提供的 SHA-256 核验对应 VM-QA13 完整 ZIP 和来宾原包。PACKAGE.json 不能单独证明发布者身份。
-将 ZIP 完整解压到新目录，只双击该目录内的 YNXBrowser.VM.exe，不运行其他目录中的同名程序。
-首次安装请在启动器中选择 81.30.1.1，导入 YNX-Browser-Linux-Offline-81.30.1.1.tar。
-已有 81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1 可按启动器清单明确选择复用，无需重复导入或自动升级。
-请另备并核验适用的 QEMU。TCG 软件模拟较慢，明确同意后再启动。
-进入来宾后，按 Ctrl+Alt+2 选择 Tor 或 Ctrl+Alt+3 选择 Nym，等待来宾实际验证。
-结束时在来宾按 Ctrl+Alt+0 返回选择页，点“关闭虚拟机”，再点“关闭”。请等资料盘检查通过。无痕标签仍走普通网络，不具有上述线路能力。
+1. 点击右上角网络按钮，选择“打开 Tor / Nym 独立窗口…”。QA21 已包含同架构的 VM-QA13 启动器。
+   该操作只打开启动器，不发送当前网址或搜索词。打开、关闭虚拟机均不会改变原窗口的网络。
+   Ctrl+Shift+P 可查看只读说明。说明中的独立 VM ZIP 文件名供核对，使用本包无需另下启动器。
+2. QEMU、固件和 Linux 离线包需另备。请用发行方独立提供的 SHA-256 核对 Linux 原始 tar。
+   按 RouteVM 目录内的 SUPPLY.md 核验本机适用的 QEMU 和固件。ARM64 主机支持仍属实验性。
+   请将这些外部文件放在 RouteVM 目录以外。不要增删或替换 RouteVM 内的文件。
+3. 首次在启动器选中 81.30.1.1，点“继续”，浏览并选择原始 YNX-Browser-Linux-Offline-81.30.1.1.tar。
+   核对所选版本后点“核验并导入此版本”。请等到导入完成，不要强行关机。
+   已导入 81.29.1.1 或其他受支持版本时可按启动器清单明确选择原版本。启动器不会自动升级。
+4. 选择已核验的 QEMU 及固件。TCG 软件模拟较慢，确认同意后再启动。
+   在来宾选择页点 Tor 或 Nym，等待来宾实际验证。也可按左 Ctrl+Alt+T 或左 Ctrl+Alt+N。
+   若系统拒绝、架构不匹配、校验失败或缺少供件，请停止并联系发行方。不要改动系统保护。
+5. 先保存资料并等下载结束。在来宾按左 Ctrl+Alt+Q 返回选择页，点“关闭虚拟机”，再点“关闭”。
+   等 Windows 启动器确认资料盘完整性检查通过，再点“退出”。不要在写盘时关闭 QEMU。
+   虚拟机资料位于 %LOCALAPPDATA%\YNXBrowserVM，与普通浏览器的测试资料分开保存。
