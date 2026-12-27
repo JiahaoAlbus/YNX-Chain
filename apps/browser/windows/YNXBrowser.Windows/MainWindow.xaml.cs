@@ -19,6 +19,7 @@ public partial class MainWindow : Window
 {
     record TabState(Guid Id, string Url, string Title, bool Private);
     enum EngineState { Starting, Available, Failed, Deferred, LocalReview }
+    sealed class TransferCounter { public int Pending; }
     sealed class RuntimeTab(TabState state)
     {
         public TabState State = state;
@@ -33,6 +34,7 @@ public partial class MainWindow : Window
         public bool ResumeOnSelection;
         public EngineState Engine;
         public bool RendererStopped;
+        public readonly TransferCounter Transfers = new();
         public readonly HashSet<Action> PendingWindows = [];
         // One explicitly submitted target, held only while a local Standard tab starts.
         public string? WaitingTarget;
@@ -56,9 +58,10 @@ public partial class MainWindow : Window
 
     readonly List<RuntimeTab> all = [];
     readonly ObservableCollection<string> tabTitles = [];
-    sealed class TabLabel(Guid id, string title) : System.ComponentModel.INotifyPropertyChanged
+    sealed class TabLabel(Guid id, string title, bool isPrivate) : System.ComponentModel.INotifyPropertyChanged
     {
         public Guid Id { get; } = id;
+        public bool IsPrivate { get; } = isPrivate;
         public string Title { get; private set; } = title;
         public bool IsActive { get; private set; }
         public string AutomationId => "Tab_" + Id.ToString("N");
@@ -840,7 +843,7 @@ public partial class MainWindow : Window
                 // Preserve the native WebView2 transfer and its progress, cancel
                 // and resume controls. Never replay this request with HttpClient.
                 if (!runtime.State.Private)
-                    WatchOrdinaryDownload(transfer, runtime.State, started);
+                    WatchOrdinaryDownload(transfer, runtime, started);
                 e.Cancel = false;
             }
             catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException or UriFormatException or ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
@@ -1121,6 +1124,7 @@ public partial class MainWindow : Window
     {
         if (closedWindow || active != item) return;
         UpdateNavigationButton(item);
+        ShowPendingDownloads();
         bool blank = item.State.Url == AddressPolicy.Blank;
         var visible = blank ? Visibility.Hidden : Visibility.Visible;
         if (item.Engine == EngineState.Available && item.View.Visibility != visible)
@@ -1213,6 +1217,7 @@ public partial class MainWindow : Window
 
     void Refresh(bool rebuild = false)
     {
+        if (active == null) ShowPendingDownloads();
         refreshing = true;
         try
         {
@@ -1236,8 +1241,8 @@ public partial class MainWindow : Window
                     string title = TabTitle(all[i]);
                     if (i == tabTitles.Count) tabTitles.Add(title);
                     else if (tabTitles[i] != title) tabTitles[i] = title;
-                    if (i == tabLabels.Count) tabLabels.Add(new TabLabel(all[i].State.Id, title));
-                    else if (tabLabels[i].Id != all[i].State.Id) tabLabels[i] = new TabLabel(all[i].State.Id, title);
+                    if (i == tabLabels.Count) tabLabels.Add(new TabLabel(all[i].State.Id, title, all[i].State.Private));
+                    else if (tabLabels[i].Id != all[i].State.Id) tabLabels[i] = new TabLabel(all[i].State.Id, title, all[i].State.Private);
                     else tabLabels[i].Rename(title);
                 }
             }
@@ -1734,20 +1739,37 @@ public partial class MainWindow : Window
         if (active == null) return;
         if (active.State.Url == AddressPolicy.Blank)
         {
-            if (active.State.Private) SetStatus(active, "No transfers are open in this new InPrivate tab.");
+            if (active.State.Private) SetStatus(active, "这个无痕新标签页没有下载任务。");
             else ShowDownloads(s, e);
             return;
         }
         try { active.View.CoreWebView2.OpenDefaultDownloadDialog(); }
         catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException or NotImplementedException)
-        { SetStatus(active, "The transfer panel is unavailable. Completed ordinary downloads are listed in Menu."); }
+        { SetStatus(active, "无法打开下载面板。按 Ctrl+J 可查看普通模式已完成的下载记录。"); }
     }
 
-    void WatchOrdinaryDownload(CoreWebView2DownloadOperation operation, TabState origin, long generation)
+    // This is the current tab's unfinished count, including resumable transfers.
+    // Never attach a private observer or disclose another tab's activity.
+    void ShowPendingDownloads()
     {
+        if (closedWindow) return;
+        int count = clearing || active == null || active.State.Private ? 0 : active.Transfers.Pending;
+        string text = count > 9 ? "9+" : count > 0 ? count.ToString() : "";
+        if (TransferCount.Text != text) TransferCount.Text = text;
+        var visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (TransferCount.Visibility != visibility) TransferCount.Visibility = visibility;
+    }
+
+    void WatchOrdinaryDownload(CoreWebView2DownloadOperation operation, RuntimeTab owner, long generation)
+    {
+        var origin = owner.State;
+        // A resumable transfer must not keep its closed tab or editor alive.
+        var transfers = owner.Transfers;
         void Detach()
         {
             if (!downloadObservers.Remove(Detach)) return;
+            transfers.Pending--;
+            ShowPendingDownloads();
             try { operation.StateChanged -= Changed; }
             catch (InvalidOperationException) { } // WebView2 already closed
             catch (System.Runtime.InteropServices.COMException) { }
@@ -1772,10 +1794,12 @@ public partial class MainWindow : Window
             catch (System.Runtime.InteropServices.COMException) { Detach(); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                Security.Text = "Download completed, but its history could not be saved.";
+                Security.Text = "文件已下载，但未能保存这条下载记录。";
             }
         }
         downloadObservers.Add(Detach);
+        transfers.Pending++;
+        ShowPendingDownloads();
         try { operation.StateChanged += Changed; }
         catch (InvalidOperationException) { Detach(); return; }
         catch (System.Runtime.InteropServices.COMException) { Detach(); return; }
@@ -2434,7 +2458,8 @@ public partial class MainWindow : Window
             return;
         }
         if (SelectTabShortcut(e.Key, Keyboard.Modifiers)) { e.Handled = true; return; }
-        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.L) FocusAddress(s, new());
+        if ((Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.L) ||
+            (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.F6)) FocusAddress(s, new());
         else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.T) NewTab(s, new());
         else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.W) CloseTab(s, new());
         else if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.N) NewPrivate(s, new());

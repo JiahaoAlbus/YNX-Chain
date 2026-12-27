@@ -872,18 +872,37 @@ sealed partial class Probe
     void VmEntryGuide()
     {
         Metric("vmGuideForegroundBefore", ForegroundKind(GetForegroundWindow()));
-        FocusModeButton("vmGuideFocus", OrdinaryMode, SelectedModeTab(), 1, "", prerequisite: false);
+        Metric("vmGuideFocusInitial", ModeFocusState());
+        vmFocusUnresolved = true;
+        string original = SelectedModeTab();
+        CheckGuideHost(original, menuOpen: false);
         string address = Address(), identity = Label("Identity"), tab = Selected("Tabs");
         var menu = Field("MoreMenu");
-        Pattern<ExpandCollapsePattern>(menu, ExpandCollapsePattern.Pattern).Expand();
-        var entry = Field("VmGuide");
-        Require(entry.Current.ControlType == ControlType.MenuItem && entry.Current.IsEnabled && !entry.Current.IsOffscreen,
-            "VmGuideMenuUnavailable");
-        Pattern<InvokePattern>(entry, InvokePattern.Pattern).Invoke();
+        var toggle = Pattern<ExpandCollapsePattern>(menu, ExpandCollapsePattern.Pattern);
+        Require(GuideControl(menu, ControlType.MenuItem, "MoreMenu", "浏览器菜单") &&
+            toggle.Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "VmGuideMenuUnavailable");
+        toggle.Expand();
+        A? entry = null;
+        Wait(() => toggle.Current.ExpandCollapseState == ExpandCollapseState.Expanded &&
+            (entry = Control("VmGuide")) != null &&
+            GuideControl(entry, ControlType.MenuItem, "VmGuide", "Tor / Nym 独立虚拟机说明…"),
+            "VmGuideEntryUnavailable", 2400, 60);
+        var action = Pattern<InvokePattern>(entry!, InvokePattern.Pattern);
+        CheckGuideHost(original, menuOpen: true);
+        Require(A.Equals(menu, Field("MoreMenu")) && toggle.Current.ExpandCollapseState == ExpandCollapseState.Expanded &&
+            A.Equals(entry!, Field("VmGuide")) && GuideControl(entry!, ControlType.MenuItem, "VmGuide", "Tor / Nym 独立虚拟机说明…") &&
+            IsWindowEnabled(main) && !expired && watch.ElapsedMilliseconds < phaseEnd, "VmGuideEntryChanged");
+        Metric("vmGuideOwnedMenu", true);
+        action.Invoke();
         AcknowledgeVmGuide("vmGuide");
-        Require(Address() == address && Label("Identity") == identity && Selected("Tabs") == tab,
+        vmFocusUnresolved = true;
+        Wait(() => Pattern<ExpandCollapsePattern>(Field("MoreMenu"), ExpandCollapsePattern.Pattern)
+            .Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "VmGuideMenuStayedOpen", 1800, 60);
+        Require(LocalModeState(OrdinaryMode, original, 1, "") &&
+            Address() == address && Label("Identity") == identity && Selected("Tabs") == tab,
             "VmGuideChangedCurrentPageOrMode");
         Metric("nativeVmGuideReadOnly", true);
+        vmFocusUnresolved = false;
     }
 
     string completedCsvHash = "";

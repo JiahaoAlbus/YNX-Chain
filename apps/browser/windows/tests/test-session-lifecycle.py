@@ -69,6 +69,16 @@ has_reopen = 'async void OpenReviewedAddress(' in source
 if has_reopen:
     adapted = adapted.replace('async void OpenReviewedAddress(', 'async Task OpenReviewedAddress(', 1)
 (project / 'MainWindow.cs').write_text(adapted)
+chrome = args.source.with_name('BrowserChrome.cs')
+if chrome.is_file():
+    shutil.copy2(chrome, project / chrome.name)
+    resize = 'ArrangeNavigation(this, new System.Windows.SizeChangedEventArgs(width))'
+else:
+    # Retained controllers without this feature should still compile for comparison.
+    resize = 'throw new System.NotSupportedException("No responsive toolbar in this source")'
+(project / 'ChromeAccessors.cs').write_text(
+    'namespace YNXBrowser.Windows; public partial class MainWindow { public void TestChromeWidth(double width) => '
+    + resize + '; }\n')
 shutil.copy2(args.source.with_name('AddressPolicy.cs'), project / 'AddressPolicy.cs')
 if 'new LocalDocsWindow(' in source:
     shutil.copy2(args.source.with_name('LocalDocSearch.cs'), project / 'LocalDocSearch.cs')
@@ -334,7 +344,23 @@ if xaml_path.is_file():
     inline_close = strip.find(".//p:Button[@Click='CloseTabAt']", ns)
     ids = {node.get('AutomationProperties.AutomationId'): node for node in root.iter()
            if node.get('AutomationProperties.AutomationId')}
+    chrome_bar = root.find(".//p:Grid[@SizeChanged='ArrangeNavigation']", ns)
+    surface = next((n for n in root.iter() if n.get(xname) == 'AddressSurface'), None)
     checks = {
+        'responsive_toolbar_reuses_native_controls': chrome_bar is not None and surface is not None and
+            len(chrome_bar.findall("p:Grid.RowDefinitions/p:RowDefinition", ns)) == 2 and
+            len(chrome_bar.findall("p:Grid.ColumnDefinitions/p:ColumnDefinition", ns)) == 3 and
+            float(root.get('MinWidth', '9999')) <= 560 and
+            all(ids.get(k) in list(surface.iter()) for k in ('Engine', 'Address', 'SearchOnce', 'Go')) and
+            all(ids.get(k) in list(chrome_bar.iter()) for k in ('Back', 'Forward', 'Reload', 'Stop', 'Downloads')),
+        'keyboard_and_tab_lookup': ids['Address'].get('AutomationProperties.AcceleratorKey') == 'Ctrl+L' and
+            ids['TabSearch'].get('Click') == 'FindTabs' and
+            ids['TabSearch'].get('AutomationProperties.AcceleratorKey') == 'Ctrl+Shift+A' and
+            ids['HomeDownloads'].get('AutomationProperties.AcceleratorKey') == 'Ctrl+J',
+        'separate_transfer_and_record_actions': ids['Downloads'].get('Click') == 'Downloads' and
+            ids['HomeDownloads'].get('Click') == 'ShowDownloads' and
+            ids.get('PendingDownloads') in list(ids['Downloads'].iter()) and
+            ids['PendingDownloads'].get('Visibility') == 'Collapsed',
         'reopen_owned_menu_and_keyboard': 'ReopenClosedTab' in ids and
             ids['ReopenClosedTab'].get('Click') == 'ReopenClosedTab' and
             ids['ReopenClosedTab'].get('InputGestureText') == 'Ctrl+Shift+T' and
@@ -394,7 +420,7 @@ result = {'status': 'PASS' if code == 0 and observed and observed['status'] == '
                              'DOTNET_ADD_GLOBAL_TOOLS_TO_PATH', 'DOTNET_CLI_TELEMETRY_OPTOUT',
                              'DOTNET_MULTILEVEL_LOOKUP', 'NUGET_PACKAGES']},
           'harnessSHA256': {name: hashlib.sha256((project / name).read_bytes()).hexdigest()
-                           for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs', 'TestAccessors.cs', 'UiAccessors.cs', 'AddressPolicy.cs', 'InlineTabAccessors.cs', 'VmGuideAccessors.cs', 'FinderAccessors.cs'] + (['LocalDocSearch.cs', 'python-docs.json'] if (project / 'LocalDocSearch.cs').is_file() else [])}}
+                           for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs', 'TestAccessors.cs', 'UiAccessors.cs', 'AddressPolicy.cs', 'InlineTabAccessors.cs', 'VmGuideAccessors.cs', 'FinderAccessors.cs', 'ChromeAccessors.cs'] + (['BrowserChrome.cs'] if (project / 'BrowserChrome.cs').is_file() else []) + (['LocalDocSearch.cs', 'python-docs.json'] if (project / 'LocalDocSearch.cs').is_file() else [])}}
 (out / 'RESULT.json').write_text(json.dumps(result, indent=2) + '\n')
 print(json.dumps(result, indent=2))
 raise SystemExit(0 if result['status'] == 'PASS' else 1)

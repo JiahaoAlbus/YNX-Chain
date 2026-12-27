@@ -681,6 +681,7 @@ static class Checks
             var core = w.TestCore(0);
             int controllers = TestHost.ControllerCalls, navigations = TestHost.NavigatedUrls.Count;
             w.TestVmGuide();
+            Assert(ReferenceEquals(System.Windows.MessageBox.LastOwner, w), "the VM guide must belong to this window");
             string text = System.Windows.MessageBox.LastText;
             Assert(text == MainWindow.TestVmGuideFor(RuntimeInformation.OSArchitecture) &&
                 text.Contains("0.4.3-windows-vm-qa14-win-x64.zip") &&
@@ -700,7 +701,8 @@ static class Checks
             await w.TestOpen(AddressPolicy.Blank, true);
             Assert(w.TestHasVmGuide, "VM entry guidance is absent");
             w.TestHomeDraft("无痕资料 不可传送");
-            Assert(w.TestVmGuideKey() && System.Windows.MessageBox.LastTitle == "Tor / Nym 独立虚拟机说明" &&
+            Assert(w.TestVmGuideKey() && ReferenceEquals(System.Windows.MessageBox.LastOwner, w) &&
+                System.Windows.MessageBox.LastTitle == "Tor / Nym 独立虚拟机说明" &&
                 System.Windows.MessageBox.LastText == MainWindow.TestVmGuideFor(RuntimeInformation.OSArchitecture),
                 "Ctrl+Shift+P did not open the same read-only guide");
             Assert(w.TestCore(0).Profile.IsInPrivateModeEnabled && w.TestHomeText == "无痕资料 不可传送" &&
@@ -1860,6 +1862,78 @@ static class Checks
             }
             finally { DownloadReviewWindow.OnShow = null; }
         });
+        await Case("toolbar-reflows-without-replacing-editor-or-navigating", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            w.TestDraft("尚未提交 · QA");
+            var editor = w.Address;
+            editor.Focus();
+            int navigations = TestHost.NavigatedUrls.Count;
+            foreach (int width in new[] { 1240, 979, 900, 899, 720, 719, 515, 720, 980 })
+            {
+                w.TestChromeWidth(width);
+                bool narrow = width < 720;
+                Assert(w.AddressSurface.Row == (narrow ? 1 : 0) && w.AddressSurface.Column == (narrow ? 0 : 1) &&
+                    w.AddressSurface.ColumnSpan == (narrow ? 3 : 1) && w.AddressSurface.Margin.Top == (narrow ? 5 : 0),
+                    "address row, span or spacing lost at a toolbar breakpoint");
+                Assert(w.AddressSurface.TabIndex == (narrow ? 2 : 1) && w.PageActions.TabIndex == (narrow ? 1 : 2) &&
+                    (w.OnceCaption.Visibility == System.Windows.Visibility.Visible) == (narrow || width >= 900) &&
+                    (w.DownloadsCaption.Visibility == System.Windows.Visibility.Visible) == (narrow || width >= 980),
+                    "tab order or captions do not follow the current layout");
+                Assert(ReferenceEquals(editor, w.Address) && ReferenceEquals(Keyboard.FocusedElement, editor) &&
+                    w.TestAddressText == "尚未提交 · QA" && w.TestCount == 1 && TestHost.NavigatedUrls.Count == navigations,
+                    "resizing replaced the editor, lost an unsent draft, moved focus or submitted a request");
+            }
+            w.TestClose();
+        });
+        await Case("address-focus-preserves-unsent-draft", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen("https://qa.invalid/start");
+            w.TestDraft("local draft");
+            int requests = TestHost.NavigatedUrls.Count;
+            Assert(!w.TestTabKey(Key.F6, ModifierKeys.Control) &&
+                w.TestTabKey(Key.F6, ModifierKeys.None) && ReferenceEquals(Keyboard.FocusedElement, w.Address) &&
+                w.TestAddressText == "local draft" && TestHost.NavigatedUrls.Count == requests,
+                "F6 changed the draft, submitted it or failed to return to the address field");
+            w.TestClose();
+        });
+        await Case("unfinished-count-follows-only-current-ordinary-tab", async file =>
+        {
+            var w = new MainWindow(file);
+            void Count(string text)
+            {
+                Assert(w.TransferCount.Text == text && w.TransferCount.Visibility ==
+                    (text == "" ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible),
+                    "unexpected unfinished transfer indicator");
+            }
+            await w.TestOpen("https://qa.invalid/a");
+            var first = await Begin(w.TestCore(0), "one.bin");
+            var second = await Begin(w.TestCore(0), "two.bin");
+            Count("2");
+            first.SetState(CoreWebView2DownloadState.Interrupted, true);
+            Count("2");
+            await w.TestOpen("https://qa.invalid/b");
+            Count("");
+            var other = await Begin(w.TestCore(1), "three.bin");
+            Count("1");
+            other.SetState(CoreWebView2DownloadState.Interrupted);
+            Count("");
+            await w.TestOpen("https://qa.invalid/private", true);
+            var hidden = await Begin(w.TestCore(2), "private.bin");
+            second.SetState(CoreWebView2DownloadState.Completed);
+            Count("");
+            w.TestShow(0);
+            Count("1");
+            hidden.SetState(CoreWebView2DownloadState.Completed);
+            Count("1");
+            await w.TestClear();
+            Count("");
+            first.SetState(CoreWebView2DownloadState.Completed);
+            Count("");
+            w.TestClose();
+        });
         await Case("record-only-finished-download-once", async file =>
         {
             var w = new MainWindow(file);
@@ -1873,6 +1947,8 @@ static class Checks
             d.ResultFilePath = "final.bin";
             d.SetState(CoreWebView2DownloadState.Completed);
             d.SetState(CoreWebView2DownloadState.Completed);
+            Assert(w.TransferCount.Text == "" && w.TransferCount.Visibility == System.Windows.Visibility.Collapsed,
+                "finished transfer counted twice or left active");
             Assert(File.ReadAllLines(log).Single().Contains("final.bin"), "missing or duplicated final filename");
             w.TestClose();
         });

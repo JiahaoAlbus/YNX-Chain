@@ -2,13 +2,36 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         AutomationProperties.AutomationId="YNXBrowserMain" Title="YNX Browser · WebView2"
-        Width="1280" Height="840" MinWidth="880" MinHeight="580"
+        Width="1280" Height="840" MinWidth="560" MinHeight="480"
+        UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display"
         Closing="OnClosing" PreviewKeyDown="OnKeyDown" Background="White"
         FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13" Foreground="#233247">
   <Window.Resources>
     <SolidColorBrush x:Key="KleinBlue" Color="#002FA7"/>
-    <SolidColorBrush x:Key="SoftBlue" Color="#EFF3F9"/>
-    <SolidColorBrush x:Key="Hairline" Color="#DCE4EF"/>
+    <SolidColorBrush x:Key="SoftBlue" Color="#F1F5FE"/>
+    <SolidColorBrush x:Key="Hairline" Color="#D8E1F1"/>
+    <Geometry x:Key="PageIcon">M 5,2 H 14 L 19,7 V 22 H 5 Z M 14,2 V 7 H 19 M 8,12 H 16 M 8,16 H 14</Geometry>
+    <Geometry x:Key="GlobeIcon">M 12,2 A 10,10 0 1 1 12,22 A 10,10 0 1 1 12,2 M 2,12 H 22 M 12,2 C 5,7 5,17 12,22 C 19,17 19,7 12,2</Geometry>
+    <Geometry x:Key="OnceIcon">M 16,10 A 6,6 0 1 1 4,10 A 6,6 0 1 1 16,10 M 14.5,14.5 L 21,21 M 10,7 V 11 H 12</Geometry>
+    <Geometry x:Key="YnxMark">M0,0 H11 L22,17 L33,0 H44 L27,26 V42 H17 V26 Z M47,0 H57 L77,26 V0 H87 V42 H77 L57,16 V42 H47 Z M91,0 H103 L113,13 L123,0 H135 L119,21 L135,42 H123 L113,29 L103,42 H91 L107,21 Z</Geometry>
+    <Style x:Key="AddressFrame" TargetType="Border">
+      <Setter Property="BorderBrush" Value="#E4EAF5"/>
+      <Setter Property="BorderThickness" Value="2"/>
+      <Setter Property="Background" Value="#F3F6FC"/>
+      <Setter Property="CornerRadius" Value="12"/>
+      <Style.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="#C3D0E8"/></Trigger>
+        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+          <Setter Property="BorderBrush" Value="{StaticResource KleinBlue}"/>
+          <Setter Property="Background" Value="White"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="HomeFrame" TargetType="Border" BasedOn="{StaticResource AddressFrame}">
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="BorderBrush" Value="#CEDBF1"/>
+      <Setter Property="CornerRadius" Value="16"/>
+    </Style>
     <Geometry x:Key="BackIcon">M 15,5 L 8,12 L 15,19 M 8,12 L 22,12</Geometry>
     <Geometry x:Key="ForwardIcon">M 9,5 L 16,12 L 9,19 M 16,12 L 2,12</Geometry>
     <Geometry x:Key="ReloadIcon">M 19,8 A 8,8 0 1 0 20,15 M 19,3 L 19,8 L 14,8</Geometry>
@@ -58,7 +81,7 @@
     <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
       <Setter Property="Foreground" Value="White"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-        <Border x:Name="PrimaryBorder" Background="#002FA7" BorderBrush="Transparent" BorderThickness="2" CornerRadius="22" Padding="{TemplateBinding Padding}">
+        <Border x:Name="PrimaryBorder" Background="#002FA7" BorderBrush="Transparent" BorderThickness="2" CornerRadius="11" Padding="{TemplateBinding Padding}">
           <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
         <ControlTemplate.Triggers>
@@ -109,26 +132,36 @@
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="TabItemStyle" TargetType="ListBoxItem">
-      <Setter Property="Padding" Value="10,5"/><Setter Property="Margin" Value="0,4,3,0"/>
-      <Setter Property="MinWidth" Value="132"/><Setter Property="MaxWidth" Value="220"/>
+      <Setter Property="Padding" Value="10,4,5,4"/><Setter Property="Margin" Value="0,5,3,0"/>
+      <Setter Property="MinWidth" Value="146"/><Setter Property="MaxWidth" Value="230"/>
       <Setter Property="AutomationProperties.AutomationId" Value="{Binding AutomationId}"/>
       <Setter Property="AutomationProperties.Name" Value="{Binding Title}"/>
       <Setter Property="ToolTip" Value="{Binding Title}"/>
       <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
-        <Border x:Name="TabBorder" Background="Transparent" CornerRadius="8,8,0,0" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border>
+        <Grid>
+          <Border x:Name="TabBorder" Background="Transparent" BorderThickness="1" CornerRadius="9,9,0,0" Padding="{TemplateBinding Padding}">
+            <ContentPresenter VerticalAlignment="Center"/>
+          </Border>
+          <Border x:Name="CurrentMark" Height="3" Margin="10,0" CornerRadius="2" VerticalAlignment="Top"
+                  IsHitTestVisible="False" Background="{StaticResource KleinBlue}" Visibility="Collapsed"/>
+        </Grid>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="TabBorder" Property="Background" Value="#DFE7F3"/></Trigger>
-          <Trigger Property="IsSelected" Value="True"><Setter TargetName="TabBorder" Property="Background" Value="White"/><Setter Property="Foreground" Value="#002FA7"/></Trigger>
-          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="TabBorder" Property="BorderBrush" Value="#002FA7"/><Setter TargetName="TabBorder" Property="BorderThickness" Value="1"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="TabBorder" Property="Background" Value="#DCE6F6"/></Trigger>
+          <Trigger Property="IsSelected" Value="True">
+            <Setter TargetName="TabBorder" Property="Background" Value="White"/>
+            <Setter TargetName="CurrentMark" Property="Visibility" Value="Visible"/>
+            <Setter Property="Foreground" Value="#132D67"/><Setter Property="FontWeight" Value="SemiBold"/>
+          </Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="TabBorder" Property="BorderBrush" Value="#002FA7"/></Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
   </Window.Resources>
   <DockPanel>
-    <Border DockPanel.Dock="Top" Background="#E9EEF7" BorderBrush="#DCE4EF" BorderThickness="0,0,0,1">
-      <Grid Margin="8,0,8,0" MinHeight="43">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    <Border DockPanel.Dock="Top" Background="#EAF0FA">
+      <Grid Margin="8,0,10,0" MinHeight="43">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <Grid HorizontalAlignment="Left">
           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <ListBox x:Name="TabStrip" AutomationProperties.AutomationId="TabStrip" AutomationProperties.Name="浏览器标签页"
@@ -138,18 +171,42 @@
             <ListBox.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ListBox.ItemsPanel>
             <ListBox.ItemTemplate><DataTemplate>
               <DockPanel LastChildFill="True">
-                <Button DockPanel.Dock="Right" Click="CloseTabAt" Tag="{Binding Id}" Width="26" Height="26" MinHeight="26" Padding="6" Margin="7,0,0,0"
+                <Path DockPanel.Dock="Left" Width="14" Height="15" Margin="0,0,8,0" Stroke="#506686" VerticalAlignment="Center">
+                  <Path.Style>
+                    <Style TargetType="Path" BasedOn="{StaticResource Glyph}">
+                      <Setter Property="Data" Value="{StaticResource PageIcon}"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsPrivate}" Value="True"><Setter Property="Data" Value="{StaticResource PrivateIcon}"/></DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </Path.Style>
+                </Path>
+                <Button DockPanel.Dock="Right" Click="CloseTabAt" Tag="{Binding Id}" Width="28" Height="28" MinHeight="28" Padding="6" Margin="7,0,0,0"
                         AutomationProperties.AutomationId="{Binding CloseAutomationId}" AutomationProperties.Name="{Binding CloseLabel}" ToolTip="{Binding CloseLabel}">
+                  <Button.Style>
+                    <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsActive}" Value="True">
+                          <Setter Property="AutomationProperties.AcceleratorKey" Value="Ctrl+W"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </Button.Style>
                   <Path Style="{StaticResource Glyph}" Data="{StaticResource CloseIcon}" Width="12" Height="12"/>
                 </Button>
-                <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" MaxWidth="160" VerticalAlignment="Center" ToolTip="{Binding Title}"/>
+                <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" MaxWidth="156" VerticalAlignment="Center" ToolTip="{Binding Title}"/>
               </DockPanel>
             </DataTemplate></ListBox.ItemTemplate>
           </ListBox>
           <Button Grid.Column="1" AutomationProperties.AutomationId="NewTab" Style="{StaticResource IconButton}" Click="NewTab" Margin="4,2,4,0"
-                  AutomationProperties.Name="新建标签页" ToolTip="新建标签页 · Ctrl+T"><Path Style="{StaticResource Glyph}" Data="{StaticResource PlusIcon}"/></Button>
+                  AutomationProperties.Name="新建标签页" AutomationProperties.AcceleratorKey="Ctrl+T" ToolTip="新建标签页 · Ctrl+T"><Path Style="{StaticResource Glyph}" Data="{StaticResource PlusIcon}"/></Button>
         </Grid>
-        <ComboBox Grid.Column="1" x:Name="Tabs" AutomationProperties.AutomationId="Tabs" Width="72" Height="32" Margin="2,2,0,0"
+        <Button Grid.Column="1" Style="{StaticResource IconButton}" Click="FindTabs" Margin="0,2,0,0"
+                AutomationProperties.AutomationId="TabSearch" AutomationProperties.Name="查找标签页"
+                AutomationProperties.AcceleratorKey="Ctrl+Shift+A" ToolTip="查找当前模式的标签页 · Ctrl+Shift+A">
+          <Path Style="{StaticResource Glyph}" Data="{StaticResource SearchIcon}" Width="15" Height="15"/>
+        </Button>
+        <ComboBox Grid.Column="2" x:Name="Tabs" AutomationProperties.AutomationId="Tabs" Width="72" Height="32" Margin="0,2,0,0"
                   DropDownOpened="PickerOpened" DropDownClosed="PickerClosed" SelectionChanged="TabChanged"
                   AutomationProperties.Name="{Binding Tag, RelativeSource={RelativeSource Self}, StringFormat='全部标签页 · {0}'}"
                   AutomationProperties.HelpText="{Binding Tag, RelativeSource={RelativeSource Self}, StringFormat='当前窗口共 {0} 个标签页。展开后可用方向键选择。'}"
@@ -177,11 +234,11 @@
             <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="#002FA7"/></Trigger></ControlTemplate.Triggers>
           </ControlTemplate></ComboBox.Template>
         </ComboBox>
-          <Button Grid.Column="2" Height="32" Margin="6,2,0,0" AutomationProperties.AutomationId="Mode"
-                  Click="OpenModeMenu" Background="#F8FAFF" Foreground="#002FA7"
+          <Button Grid.Column="3" Height="32" Margin="6,2,0,0" AutomationProperties.AutomationId="Mode"
+                  Click="OpenModeMenu" Background="White" BorderBrush="#D5DFF2" Foreground="#002FA7"
                   Tag="{Binding Text, ElementName=ModeLabel}" AutomationProperties.Name="{Binding Text, ElementName=ModeLabel}"
                   AutomationProperties.HelpText="查看连接与标签选项。本窗口使用普通网络。无痕仅隔离本机资料；Tor 和 Nym 使用独立虚拟机。"
-                  ToolTip="连接与标签选项" Padding="9,5">
+                  ToolTip="当前网络与标签页 · 打开 Tor / Nym 独立窗口" Padding="9,5">
             <Button.ContextMenu>
               <!-- The popup stays above WebView2. Only the live mode label crosses into this menu. -->
               <ContextMenu AutomationProperties.AutomationId="ModeMenu" AutomationProperties.Name="连接与标签选项"
@@ -231,7 +288,8 @@
               </ContextMenu>
             </Button.ContextMenu>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-              <TextBlock x:Name="ModeLabel" Text="准备中" FontSize="12"/>
+              <Path Style="{StaticResource Glyph}" Data="{StaticResource GlobeIcon}" Width="14" Height="14" Margin="0,0,6,0"/>
+              <TextBlock x:Name="ModeLabel" Text="准备中" FontWeight="SemiBold" FontSize="12"/>
               <Path Margin="7,1,0,0" Data="M1,1 L5,5 9,1" Stroke="#002FA7" StrokeThickness="1.3"
                     StrokeLineJoin="Round" VerticalAlignment="Center"/>
             </StackPanel>
@@ -277,21 +335,96 @@
         </ContentControl>
       </Grid>
     </Border>
-    <Border DockPanel.Dock="Top" Background="White" BorderBrush="#E5EAF2" BorderThickness="0,0,0,1">
-      <DockPanel Margin="10,8">
-        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Margin="0,0,8,0">
+    <Border DockPanel.Dock="Top" Background="White" BorderBrush="{StaticResource Hairline}" BorderThickness="0,0,0,1">
+      <Grid Margin="10,6" SizeChanged="ArrangeNavigation" KeyboardNavigation.TabNavigation="Local">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <StackPanel Orientation="Horizontal" Margin="0,0,8,0" VerticalAlignment="Center"
+                    KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="0">
           <Button AutomationProperties.AutomationId="Back" Click="Back" Style="{StaticResource IconButton}" AutomationProperties.Name="后退" ToolTip="后退"><Path Style="{StaticResource Glyph}" Data="{StaticResource BackIcon}"/></Button>
           <Button AutomationProperties.AutomationId="Forward" Click="Forward" Style="{StaticResource IconButton}" AutomationProperties.Name="前进" ToolTip="前进"><Path Style="{StaticResource Glyph}" Data="{StaticResource ForwardIcon}"/></Button>
-          <Button x:Name="ReloadButton" AutomationProperties.AutomationId="Reload" Click="Reload" Style="{StaticResource IconButton}" AutomationProperties.Name="刷新" ToolTip="刷新"><Path Style="{StaticResource Glyph}" Data="{StaticResource ReloadIcon}"/></Button>
-          <Button x:Name="StopButton" Visibility="Collapsed" AutomationProperties.AutomationId="Stop" Click="Stop" Style="{StaticResource IconButton}" AutomationProperties.Name="停止加载" ToolTip="停止加载"><Path Style="{StaticResource Glyph}" Data="{StaticResource StopIcon}"/></Button>
+          <Button x:Name="ReloadButton" AutomationProperties.AutomationId="Reload" Click="Reload" Style="{StaticResource IconButton}" AutomationProperties.Name="刷新" ToolTip="刷新当前网页"><Path Style="{StaticResource Glyph}" Data="{StaticResource ReloadIcon}"/></Button>
+          <Button x:Name="StopButton" Visibility="Collapsed" AutomationProperties.AutomationId="Stop" Click="Stop" Style="{StaticResource IconButton}" AutomationProperties.Name="停止加载" ToolTip="停止加载">
+            <Path Style="{StaticResource Glyph}" Data="{StaticResource StopIcon}" Width="12" Height="12" Fill="{StaticResource KleinBlue}" Stroke="{StaticResource KleinBlue}"/>
+          </Button>
           <Button AutomationProperties.AutomationId="Home" Click="Home" Style="{StaticResource IconButton}" AutomationProperties.Name="新标签主页" ToolTip="在当前模式打开新标签主页"><Path Style="{StaticResource Glyph}" Data="{StaticResource HomeIcon}"/></Button>
         </StackPanel>
-        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
-          <Button AutomationProperties.AutomationId="NewPrivate" Click="NewPrivate" Style="{StaticResource IconButton}" AutomationProperties.Name="新建本机无痕标签页（普通网络）" ToolTip="本机无痕，仍使用普通网络 · Ctrl+Shift+N"><Path Style="{StaticResource Glyph}" Data="{StaticResource PrivateIcon}"/></Button>
-          <Button AutomationProperties.AutomationId="Bookmark" Click="Bookmark" Style="{StaticResource IconButton}" AutomationProperties.Name="收藏当前网页" ToolTip="收藏当前普通网页 (Ctrl+D)" AutomationProperties.AcceleratorKey="Ctrl+D"><Path Style="{StaticResource Glyph}" Data="{StaticResource BookmarkIcon}"/></Button>
-          <Button AutomationProperties.AutomationId="Downloads" Click="Downloads" Style="{StaticResource IconButton}" AutomationProperties.Name="下载" ToolTip="查看当前标签页下载"><Path Style="{StaticResource Glyph}" Data="{StaticResource DownloadIcon}"/></Button>
+        <Border x:Name="AddressSurface" Grid.Column="1" Style="{StaticResource AddressFrame}" Padding="2"
+                KeyboardNavigation.TabNavigation="Local">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <ComboBox x:Name="Engine" AutomationProperties.AutomationId="Engine" Width="122" Height="34"
+                      SelectionChanged="EngineChanged" AutomationProperties.Name="搜索引擎"
+                      AutomationProperties.HelpText="普通模式保存选择，无痕仅影响当前标签页。临时选择请按 Ctrl+K。"
+                      ToolTip="默认搜索引擎 · 仅这一次请按 Ctrl+K"/>
+            <Grid Grid.Column="1">
+              <Border Width="1" HorizontalAlignment="Left" Background="#C8D4EB" Margin="0,6"/>
+              <TextBox x:Name="Address" AutomationProperties.AutomationId="Address" BorderThickness="0" Background="Transparent"
+                       Margin="10,0,4,0" Padding="0,4" FontSize="14" CaretBrush="{StaticResource KleinBlue}"
+                       VerticalContentAlignment="Center" KeyDown="AddressKey" TextChanged="AddressEdited" GotFocus="RememberSearchField"
+                       AutomationProperties.Name="网址或搜索内容" AutomationProperties.AcceleratorKey="Ctrl+L"
+                       AutomationProperties.HelpText="输入网址或搜索内容，按 Enter 打开。按 F6 或 Ctrl+L 返回地址栏。"
+                       ToolTip="输入网址或搜索内容 · Ctrl+L 或 F6"/>
+              <TextBlock Text="输入网址或搜索内容" IsHitTestVisible="False" Foreground="#546784" TextTrimming="CharacterEllipsis"
+                         VerticalAlignment="Center" Margin="13,0,3,0">
+                <TextBlock.Style>
+                  <Style TargetType="TextBlock">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                    <Style.Triggers>
+                      <DataTrigger Binding="{Binding Text, ElementName=Address}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                    </Style.Triggers>
+                  </Style>
+                </TextBlock.Style>
+              </TextBlock>
+            </Grid>
+            <Button Grid.Column="2" AutomationProperties.AutomationId="SearchOnce" Click="OpenOnceSearch"
+                    AutomationProperties.Name="仅这一次搜索" AutomationProperties.AcceleratorKey="Ctrl+K"
+                    AutomationProperties.HelpText="为当前标签页选择一次搜索引擎，不改默认设置" Foreground="#002FA7"
+                    ToolTip="临时选择搜索引擎，不改默认设置 · Ctrl+K" Padding="8,4" MinWidth="34" Margin="2,0">
+              <StackPanel Orientation="Horizontal">
+                <Path Style="{StaticResource Glyph}" Data="{StaticResource OnceIcon}" Width="16" Height="16"/>
+                <TextBlock x:Name="OnceCaption" Text="仅一次" VerticalAlignment="Center" Margin="5,0,0,0"/>
+              </StackPanel>
+            </Button>
+            <Button Grid.Column="3" AutomationProperties.AutomationId="Go" Click="Go" Style="{StaticResource IconButton}"
+                    AutomationProperties.Name="打开或搜索" ToolTip="打开或搜索 · Enter" Foreground="#002FA7" Background="#E3EBFF">
+              <Path Style="{StaticResource Glyph}" Data="{StaticResource ArrowIcon}"/>
+            </Button>
+          </Grid>
+        </Border>
+        <StackPanel x:Name="PageActions" Grid.Column="2" Orientation="Horizontal" Margin="8,0,0,0"
+                    VerticalAlignment="Center" KeyboardNavigation.TabNavigation="Local">
+          <Button AutomationProperties.AutomationId="NewPrivate" Click="NewPrivate" Style="{StaticResource IconButton}"
+                  AutomationProperties.Name="新建本机无痕标签页（普通网络）" ToolTip="本机无痕，仍使用普通网络 · Ctrl+Shift+N"
+                  AutomationProperties.AcceleratorKey="Ctrl+Shift+N"><Path Style="{StaticResource Glyph}" Data="{StaticResource PrivateIcon}"/></Button>
+          <Button AutomationProperties.AutomationId="Bookmark" Click="Bookmark" Style="{StaticResource IconButton}"
+                  AutomationProperties.Name="收藏当前网页" ToolTip="收藏当前普通网页 · Ctrl+D" AutomationProperties.AcceleratorKey="Ctrl+D">
+            <Path Style="{StaticResource Glyph}" Data="{StaticResource BookmarkIcon}"/>
+          </Button>
+          <Border Width="1" Height="18" Background="{StaticResource Hairline}" Margin="5,0"/>
+          <Button AutomationProperties.AutomationId="Downloads" Click="Downloads" Height="34" MinWidth="34" Padding="7,4"
+                  AutomationProperties.Name="下载" ToolTip="当前标签页的下载 · Ctrl+J 查看普通下载记录"
+                  AutomationProperties.HelpText="数字表示当前普通标签页未完成的下载，含可恢复的任务。Ctrl+J 查看普通下载记录。">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Path Style="{StaticResource Glyph}" Data="{StaticResource DownloadIcon}"/>
+              <TextBlock x:Name="DownloadsCaption" VerticalAlignment="Center" Text="下载" Margin="6,0,0,0"/>
+              <TextBlock x:Name="TransferCount" Visibility="Collapsed" Margin="5,0,0,0" MinWidth="19" Padding="4,1"
+                         FontWeight="SemiBold" Foreground="{StaticResource KleinBlue}" Background="#E5EDFF" TextAlignment="Center"
+                         AutomationProperties.AutomationId="PendingDownloads" AutomationProperties.LiveSetting="Polite"
+                         AutomationProperties.Name="{Binding Text, RelativeSource={RelativeSource Self}, StringFormat='当前标签页未完成下载 · {0}'}"/>
+            </StackPanel>
+          </Button>
           <Menu Background="Transparent" VerticalAlignment="Center" FontSize="13">
-            <MenuItem x:Name="BrowserMenu" AutomationProperties.AutomationId="MoreMenu" Header="···" Padding="10,5" AutomationProperties.Name="浏览器菜单" ToolTip="浏览器菜单">
+            <MenuItem x:Name="BrowserMenu" AutomationProperties.AutomationId="MoreMenu" Padding="8,5" MinHeight="34" MinWidth="36" AutomationProperties.Name="浏览器菜单" ToolTip="浏览器菜单">
+              <MenuItem.Header>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                  <Ellipse Fill="#35465E" Width="3" Height="3" Margin="1,0"/>
+                  <Ellipse Fill="#35465E" Width="3" Height="3" Margin="2,0"/>
+                  <Ellipse Fill="#35465E" Width="3" Height="3" Margin="1,0"/>
+                </StackPanel>
+              </MenuItem.Header>
               <MenuItem Header="新建标签页" Click="NewTab" InputGestureText="Ctrl+T"/>
               <MenuItem Header="新建无痕标签页" Click="NewPrivate" InputGestureText="Ctrl+Shift+N"/>
               <MenuItem x:Name="ReopenItem" Header="恢复关闭的标签页" Click="ReopenClosedTab"
@@ -318,26 +451,7 @@
             </MenuItem>
           </Menu>
         </StackPanel>
-        <Border Background="#F1F4F9" BorderBrush="#E8EDF6" BorderThickness="1" CornerRadius="20" MinWidth="180">
-          <DockPanel>
-            <Button DockPanel.Dock="Left" AutomationProperties.AutomationId="SearchOnce" Click="OpenOnceSearch"
-                    AutomationProperties.Name="仅这一次搜索" AutomationProperties.AcceleratorKey="Ctrl+K"
-                    AutomationProperties.HelpText="为当前标签页选择一次搜索引擎，不改默认设置"
-                    ToolTip="仅这一次搜索 · Ctrl+K" Padding="6,3" Margin="4,2,3,2">
-              <StackPanel Orientation="Horizontal">
-                <Path Data="{StaticResource SearchIcon}" Stroke="#53647B" StrokeThickness="1.6" Width="15" Height="15" Stretch="Uniform" Margin="0,0,5,0"/>
-                <TextBlock Text="仅一次" VerticalAlignment="Center" Foreground="#002FA7"/>
-              </StackPanel>
-            </Button>
-            <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="Go" Click="Go" Style="{StaticResource IconButton}" AutomationProperties.Name="打开或搜索" ToolTip="打开或搜索 · Enter"><Path Style="{StaticResource Glyph}" Data="{StaticResource ArrowIcon}"/></Button>
-            <ComboBox DockPanel.Dock="Right" x:Name="Engine" AutomationProperties.AutomationId="Engine" Width="112" Margin="3,3" Background="White"
-                      SelectionChanged="EngineChanged" AutomationProperties.Name="搜索引擎" ToolTip="默认引擎 · 普通模式保存选择，无痕仅影响当前标签页。临时选择请按 Ctrl+K"/>
-            <TextBox x:Name="Address" AutomationProperties.AutomationId="Address" BorderThickness="0" Background="Transparent" Padding="0,7" FontSize="14"
-                     VerticalContentAlignment="Center" KeyDown="AddressKey" TextChanged="AddressEdited" GotFocus="RememberSearchField"
-                     AutomationProperties.Name="网址或搜索内容" ToolTip="输入网址或搜索内容 · Ctrl+L"/>
-          </DockPanel>
-        </Border>
-      </DockPanel>
+      </Grid>
     </Border>
     <Border DockPanel.Dock="Top" x:Name="OnceBar" Visibility="Collapsed" Background="#EFF3F9" Padding="12,4">
       <DockPanel>
@@ -371,48 +485,93 @@
                    AutomationProperties.AutomationId="CompanionStatus" AutomationProperties.LiveSetting="Polite"
                    MaxWidth="210" Margin="12,0,0,0" TextTrimming="CharacterEllipsis"
                    ToolTip="独立窗口单独连接。当前标签仍使用原来的网络。"/>
-        <TextBlock x:Name="Security" AutomationProperties.AutomationId="Security" Foreground="#53647B" FontSize="11" TextTrimming="CharacterEllipsis"
+        <TextBlock x:Name="Security" AutomationProperties.AutomationId="Security" AutomationProperties.LiveSetting="Polite" Foreground="#53647B" FontSize="12" TextTrimming="CharacterEllipsis"
                    Text="正在启动网页组件…" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
       </DockPanel>
     </Border>
     <Grid Background="#F9FBFF">
       <Grid x:Name="ViewHost" AutomationProperties.AutomationId="ViewHost"/>
-      <StackPanel x:Name="Welcome" AutomationProperties.AutomationId="Welcome" HorizontalAlignment="Stretch" VerticalAlignment="Center" MaxWidth="620" Margin="35,25,35,56">
-        <TextBlock Text="YNX" FontSize="57" FontWeight="Bold" Foreground="#002FA7" HorizontalAlignment="Center"/>
-        <Border Height="26"/>
-        <Border BorderBrush="#C9D6EB" BorderThickness="1" CornerRadius="30" Background="White" Padding="7">
-          <DockPanel>
-            <Path DockPanel.Dock="Left" Data="{StaticResource SearchIcon}" Stroke="#62799C" StrokeThickness="1.6" Width="20" Height="20" Stretch="Uniform" Margin="10,0,13,0"/>
-            <Button DockPanel.Dock="Right" x:Name="ReviewOpenButton" Visibility="Collapsed" Height="42" Padding="14,6"
-                    Style="{StaticResource PrimaryButton}" AutomationProperties.AutomationId="OpenReviewedAddress"
-                    AutomationProperties.Name="打开待确认网址" Click="OpenReviewedAddress"
-                    ToolTip="重新访问上面的网址，不重发原表单 · Enter">打开网址</Button>
-            <Button DockPanel.Dock="Right" x:Name="HomeSubmitButton" AutomationProperties.AutomationId="HomeSearchGo" Click="HomeGo" Width="42" Height="42" Style="{StaticResource PrimaryButton}" AutomationProperties.Name="搜索或打开网址" ToolTip="搜索或打开网址 · Enter"><Path Style="{StaticResource Glyph}" Data="{StaticResource ArrowIcon}"/></Button>
+      <ScrollViewer x:Name="Welcome" AutomationProperties.AutomationId="Welcome" Focusable="False"
+                    VerticalAlignment="Center" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+        <StackPanel MaxWidth="650" Margin="22,22,22,50" HorizontalAlignment="Stretch">
+          <Path Data="{StaticResource YnxMark}" Width="135" Height="42" Fill="{StaticResource KleinBlue}"
+                AutomationProperties.Name="YNX Browser" HorizontalAlignment="Center" Margin="0,0,0,30"/>
+          <Border Style="{StaticResource HomeFrame}" Padding="7">
             <Grid>
-              <TextBox x:Name="HomeInput" AutomationProperties.AutomationId="HomeSearch" TextChanged="HomeEdited" KeyDown="HomeKey" GotFocus="RememberSearchField" BorderThickness="0" Background="Transparent" FontSize="17" Padding="0,9" VerticalContentAlignment="Center" AutomationProperties.Name="主页网址或搜索内容"/>
-              <TextBlock Text="输入网址，或搜索你想了解的内容" Foreground="#53647B" FontSize="16" VerticalAlignment="Center" IsHitTestVisible="False">
-                <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=HomeInput}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
-              </TextBlock>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <Path Data="{StaticResource SearchIcon}" Stroke="#536987" StrokeThickness="1.75" StrokeStartLineCap="Round"
+                    StrokeEndLineCap="Round" Width="19" Height="19" Stretch="Uniform" Margin="11,0,13,0"/>
+              <Grid Grid.Column="1" Margin="0,0,10,0">
+                <TextBox x:Name="HomeInput" AutomationProperties.AutomationId="HomeSearch" TextChanged="HomeEdited"
+                         KeyDown="HomeKey" GotFocus="RememberSearchField" BorderThickness="0" Background="Transparent"
+                         FontSize="17" Padding="0,7" VerticalContentAlignment="Center" CaretBrush="{StaticResource KleinBlue}"
+                         AutomationProperties.Name="主页网址或搜索内容" AutomationProperties.HelpText="与地址栏共享输入，按 Enter 打开。"/>
+                <TextBlock Text="输入网址，或搜索你想了解的内容" Foreground="#53647B" FontSize="16" Margin="3,0,0,0"
+                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" IsHitTestVisible="False">
+                  <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="Visibility" Value="Collapsed"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding Text, ElementName=HomeInput}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </TextBlock.Style>
+                </TextBlock>
+              </Grid>
+              <Button Grid.Column="2" x:Name="ReviewOpenButton" Visibility="Collapsed" Height="42" Padding="14,6"
+                      Style="{StaticResource PrimaryButton}" AutomationProperties.AutomationId="OpenReviewedAddress"
+                      AutomationProperties.Name="打开待确认网址" Click="OpenReviewedAddress"
+                      ToolTip="重新访问上面的网址，不重发原表单 · Enter">打开网址</Button>
+              <Button Grid.Column="2" x:Name="HomeSubmitButton" AutomationProperties.AutomationId="HomeSearchGo" Click="HomeGo"
+                      Width="42" Height="42" Padding="9" Style="{StaticResource PrimaryButton}" AutomationProperties.Name="搜索或打开网址"
+                      ToolTip="搜索或打开网址 · Enter"><Path Style="{StaticResource Glyph}" Data="{StaticResource ArrowIcon}" Width="19" Height="19"/></Button>
             </Grid>
-          </DockPanel>
-        </Border>
-        <TextBlock x:Name="WelcomeText" AutomationProperties.AutomationId="WelcomeText" Text="" Visibility="Collapsed" TextWrapping="Wrap" TextAlignment="Center" Foreground="#53647B" FontSize="12" Margin="8,14,8,0"/>
-        <WrapPanel HorizontalAlignment="Center" Margin="0,22,0,0">
-          <Button AutomationProperties.AutomationId="HomeBookmarks" ToolTip="查看已保存的普通书签" AutomationProperties.Name="查看已保存的普通书签" Click="ShowBookmarks" Margin="6,0" Padding="12,10" MinWidth="90">
-            <StackPanel><Border Width="44" Height="44" CornerRadius="16" Background="#EAF0FF" Margin="0,0,0,8"><Path Style="{StaticResource Glyph}" Data="{StaticResource BookmarkIcon}" Stroke="#002FA7" Width="21" Height="21"/></Border><TextBlock Text="书签" HorizontalAlignment="Center"/></StackPanel>
-          </Button>
-          <Button AutomationProperties.AutomationId="HomeHistory" ToolTip="查看普通浏览历史；无痕不写入历史" AutomationProperties.Name="查看普通浏览历史；无痕不写入历史" Click="ShowHistory" Margin="6,0" Padding="12,10" MinWidth="90">
-            <StackPanel><Border Width="44" Height="44" CornerRadius="16" Background="#F0EBFF" Margin="0,0,0,8"><Path Style="{StaticResource Glyph}" Data="{StaticResource HistoryIcon}" Stroke="#7861B2" Width="21" Height="21"/></Border><TextBlock Text="历史记录" HorizontalAlignment="Center"/></StackPanel>
-          </Button>
-          <Button AutomationProperties.AutomationId="HomeDownloads" ToolTip="查看已完成的普通下载记录" AutomationProperties.Name="查看已完成的普通下载记录" Click="ShowDownloads" Margin="6,0" Padding="12,10" MinWidth="90">
-            <StackPanel><Border Width="44" Height="44" CornerRadius="16" Background="#E3F4F2" Margin="0,0,0,8"><Path Style="{StaticResource Glyph}" Data="{StaticResource DownloadIcon}" Stroke="#168F8A" Width="21" Height="21"/></Border><TextBlock Text="下载记录" HorizontalAlignment="Center"/></StackPanel>
-          </Button>
-          <Button AutomationProperties.AutomationId="HomeSettings" ToolTip="选择搜索引擎、查看模式说明与清理浏览数据" AutomationProperties.Name="选择搜索引擎、查看模式说明与清理浏览数据" Click="ShowMenu" Margin="6,0" Padding="12,10" MinWidth="90">
-            <StackPanel><Border Width="44" Height="44" CornerRadius="16" Background="#EAF0F5" Margin="0,0,0,8"><Path Style="{StaticResource Glyph}" Data="{StaticResource SettingsIcon}" Stroke="#667A91" Width="21" Height="21"/></Border><TextBlock Text="浏览设置" HorizontalAlignment="Center"/></StackPanel>
-          </Button>
-        </WrapPanel>
-        <TextBlock Text="Enter 打开　·　Ctrl+L 地址栏　·　Ctrl+T 新建　·　Ctrl+Tab 切换" Foreground="#53647B" FontSize="11" TextAlignment="Center" Margin="0,27,0,0"/>
-      </StackPanel>
+          </Border>
+          <TextBlock x:Name="WelcomeText" AutomationProperties.AutomationId="WelcomeText" AutomationProperties.LiveSetting="Polite"
+                     Text="" Visibility="Collapsed" TextWrapping="Wrap" TextAlignment="Center" Foreground="#465C7A" FontSize="13" Margin="8,12,8,0"/>
+          <UniformGrid Columns="4" Rows="1" MaxWidth="456" Margin="0,24,0,0">
+            <UniformGrid.Resources>
+              <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                <Setter Property="Margin" Value="3,0"/>
+                <Setter Property="Padding" Value="4,10"/>
+                <Setter Property="Foreground" Value="#263D61"/>
+              </Style>
+            </UniformGrid.Resources>
+            <Button AutomationProperties.AutomationId="HomeBookmarks" ToolTip="查看普通书签 · Ctrl+Shift+O"
+                    AutomationProperties.Name="查看已保存的普通书签" AutomationProperties.AcceleratorKey="Ctrl+Shift+O" Click="ShowBookmarks">
+              <StackPanel>
+                <Path Style="{StaticResource Glyph}" Data="{StaticResource BookmarkIcon}" Stroke="#002FA7" Width="22" Height="22" Margin="0,0,0,9"/>
+                <TextBlock Text="书签" HorizontalAlignment="Center"/>
+              </StackPanel>
+            </Button>
+            <Button AutomationProperties.AutomationId="HomeHistory" ToolTip="查看普通浏览历史 · Ctrl+H"
+                    AutomationProperties.Name="查看普通浏览历史；无痕不写入历史" AutomationProperties.AcceleratorKey="Ctrl+H" Click="ShowHistory">
+              <StackPanel>
+                <Path Style="{StaticResource Glyph}" Data="{StaticResource HistoryIcon}" Stroke="#002FA7" Width="22" Height="22" Margin="0,0,0,9"/>
+                <TextBlock Text="历史记录" HorizontalAlignment="Center"/>
+              </StackPanel>
+            </Button>
+            <Button AutomationProperties.AutomationId="HomeDownloads" ToolTip="查看已完成的普通下载记录 · Ctrl+J"
+                    AutomationProperties.Name="查看已完成的普通下载记录" AutomationProperties.AcceleratorKey="Ctrl+J" Click="ShowDownloads">
+              <StackPanel>
+                <Path Style="{StaticResource Glyph}" Data="{StaticResource DownloadIcon}" Stroke="#002FA7" Width="22" Height="22" Margin="0,0,0,9"/>
+                <TextBlock Text="下载记录" HorizontalAlignment="Center"/>
+              </StackPanel>
+            </Button>
+            <Button AutomationProperties.AutomationId="HomeSettings" ToolTip="选择搜索引擎、查看模式说明与清理浏览数据"
+                    AutomationProperties.Name="选择搜索引擎、查看模式说明与清理浏览数据" Click="ShowMenu">
+              <StackPanel>
+                <Path Style="{StaticResource Glyph}" Data="{StaticResource SettingsIcon}" Stroke="#002FA7" Width="22" Height="22" Margin="0,0,0,9"/>
+                <TextBlock Text="浏览设置" HorizontalAlignment="Center"/>
+              </StackPanel>
+            </Button>
+          </UniformGrid>
+          <TextBlock Text="Enter 打开　·　Ctrl+L 地址栏　·　Ctrl+K 临时搜索　·　Ctrl+Tab 切换标签页"
+                     Foreground="#53647B" FontSize="12" TextAlignment="Center" TextWrapping="Wrap" Margin="0,22,0,0"/>
+        </StackPanel>
+      </ScrollViewer>
     </Grid>
   </DockPanel>
 </Window>

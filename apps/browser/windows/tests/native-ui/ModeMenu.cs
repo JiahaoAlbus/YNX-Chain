@@ -114,6 +114,72 @@ sealed partial class Probe
         Require(pid == app!.Id && ModeWindow(popup.Window, thread), "ModePopupNoLongerOwned");
     }
 
+    // Two fixed read-only guide commands use UIA patterns, not keyboard or
+    // pointer input. Do not move focus merely to expand an owned menu. No
+    // launcher, tab change or dialog acknowledgement uses this permission.
+    bool GuideControl(A item, ControlType type, string id, string label)
+    {
+        var peer = item.Current;
+        return peer.ProcessId == app!.Id && peer.AutomationId == id && peer.Name == label &&
+            peer.ControlType == type && peer.IsEnabled && !peer.IsOffscreen &&
+            !peer.BoundingRectangle.IsEmpty && peer.BoundingRectangle.Width > 0 && peer.BoundingRectangle.Height > 0;
+    }
+
+    void CheckGuideHost(string tab, bool menuOpen, IntPtr modePopup = default)
+    {
+        vmFocusUnresolved = true;
+        var root = Root();
+        var browser = app!;
+        Require(root.Current.ControlType == ControlType.Window && root.Current.NativeWindowHandle == main.ToInt64() &&
+            root.Current.IsEnabled && !root.Current.IsOffscreen && Matches(browser, Path.Combine(target, "YNXBrowser.exe")) &&
+            LocalModeState(OrdinaryMode, tab, 1, "") && Selected("Engine") == "Bing" &&
+            Selected("Tabs") == "新标签页", "VmGuideOriginChanged");
+        uint thread = GetWindowThreadProcessId(main, out uint pid);
+        Require(thread != 0 && pid == browser.Id, "VmGuideHostThreadChanged");
+        // Only a single WPF menu popup on this dispatcher is admissible.
+        // In particular an owned #32770 or a second dialog must not be active.
+        int others = 0;
+        IntPtr popup = IntPtr.Zero;
+        Require(EnumThreadWindows(thread, (window, _) =>
+        {
+            if (window != main && IsWindowVisible(window))
+            {
+                others++;
+                if (ModeWindow(window, thread)) popup = window;
+            }
+            return true;
+        }, IntPtr.Zero), "VmGuideWindowEnumerationFailed");
+        var active = GetLastActivePopup(main);
+        Require((others == 0 || (menuOpen && others == 1 && popup != IntPtr.Zero)) &&
+            (modePopup == IntPtr.Zero || modePopup == popup) &&
+            (active == main || (active != IntPtr.Zero && (active == popup || !IsWindowVisible(active)))) &&
+            IsWindowEnabled(main) && !IsIconic(main) && Owns(main, browser.Id, MainTitle) &&
+            !expired && watch.ElapsedMilliseconds < phaseEnd, "VmGuideHostBlocked");
+    }
+
+    void ShowModeGuide(string original)
+    {
+        CheckGuideHost(original, menuOpen: false);
+        Require(GuideControl(Field("Mode"), ControlType.Button, "Mode", OrdinaryMode) &&
+            Pattern<ExpandCollapsePattern>(Field("MoreMenu"), ExpandCollapsePattern.Pattern)
+                .Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "VmGuideModeButtonUnavailable");
+        var popup = OpenMode(OrdinaryMode);
+        CaptureModeMenu(popup, original);
+        CheckModeWindow(popup);
+        var verified = InspectMode(popup.Window, OrdinaryMode) ?? throw new Rejected("VmGuidePopupChanged");
+        var entry = verified.Items.Single(x => x.Current.AutomationId == "ModeVmGuide");
+        Require(GuideControl(entry, ControlType.MenuItem, "ModeVmGuide", "Tor / Nym 虚拟机说明…"),
+            "VmGuideModeItemUnavailable");
+        var action = Pattern<InvokePattern>(entry, InvokePattern.Pattern);
+        CheckGuideHost(original, menuOpen: true, modePopup: popup.Window);
+        Metric("modeVmGuideOwnedMenu", true);
+        action.Invoke();
+        AcknowledgeVmGuide("modeVmGuide");
+        vmFocusUnresolved = true;
+        Wait(() => !IsWindowVisible(popup.Window), "ModeMenuStayedOpen", 3000, 60);
+        vmFocusUnresolved = false;
+    }
+
     void InvokeMode(ModePopup popup, string command)
     {
         CheckModeWindow(popup);
@@ -123,7 +189,6 @@ sealed partial class Probe
         var invoke = Pattern<InvokePattern>(item, InvokePattern.Pattern);
         RequireMenuForeground(popup);
         invoke.Invoke();
-        if (command == "ModeVmGuide") AcknowledgeVmGuide("modeVmGuide");
         Wait(() => !IsWindowVisible(popup.Window), "ModeMenuStayedOpen", 3000, 60);
     }
 
@@ -240,12 +305,21 @@ sealed partial class Probe
         long start = watch.ElapsedMilliseconds;
         string initial = ModeFocusState();
         Metric(key + "Initial", initial);
+        static bool Unowned(string value) => value is "unknown" or "external" or "sharedConsole" or
+            "unverifiedConsole" or "probeWindow" or "browserWindow";
+        bool waitForOwner = Unowned(initial);
         Wait(() =>
         {
             string state = ModeFocusState();
             Metric(key + "Last", state);
-            Require(state is not ("unknown" or "external" or "sharedConsole" or "unverifiedConsole" or
-                "probeWindow" or "browserWindow"), "VmForegroundNotOwned");
+            if (Unowned(state))
+            {
+                waitForOwner = true;
+                return false;
+            }
+            // After observing any unrelated foreground only Windows itself
+            // may return it to this browser, within the same finite deadline.
+            if (waitForOwner && state is not ("main" or "noKeyboardFocus")) return false;
             if (state is not ("main" or "noKeyboardFocus") && !BackgroundPermitted(state)) return false;
             if (ModeWindows().Count != 0 || !LocalModeState(mode, tab, count, draft)) return false;
             var button = Field("Mode");
@@ -396,10 +470,8 @@ sealed partial class Probe
         Require(LocalModeState(OrdinaryMode, original, 1, ""), "ModeRequiresSingleEmptyTab");
         initialModeTab = original;
         Metric("modeVmGuideForegroundBefore", ForegroundKind(GetForegroundWindow()));
-        FocusModeButton("modeVmGuideFocus", OrdinaryMode, original, 1, "", prerequisite: false);
-        var popup = OpenMode(OrdinaryMode);
-        CaptureModeMenu(popup, original);
-        InvokeMode(popup, "ModeVmGuide");
+        Metric("modeVmGuideFocusInitial", ModeFocusState());
+        ShowModeGuide(original);
         Wait(() => LocalModeState(OrdinaryMode, original, 1, ""), "ModeGuideChangedLocalTab", 3000);
         FocusModeButton("modeVmGuideReturn", OrdinaryMode, original, 1, "", prerequisite: false);
         Metric("modeVmGuideReadOnly", true);

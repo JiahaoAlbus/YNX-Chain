@@ -11,8 +11,21 @@ namespace System.Windows
         public bool Handled;
     }
     public enum Visibility { Visible, Hidden, Collapsed }
+    public readonly record struct Thickness(double Left, double Top, double Right, double Bottom)
+    {
+        public Thickness(double all) : this(all, all, all, all) { }
+    }
+    public readonly record struct Size(double Width, double Height);
+    public sealed class SizeChangedEventArgs(double width) : RoutedEventArgs
+    {
+        public bool WidthChanged => true;
+        public Size NewSize { get; } = new(width, 640);
+    }
     public class UIElement : Input.IInputElement
     {
+        public int Row, Column, ColumnSpan = 1, TabIndex;
+        public double MaxWidth;
+        public Thickness Margin;
         public virtual bool IsVisible => true;
         public virtual bool Focus() { Input.Keyboard.FocusedElement = this; return true; }
     }
@@ -34,8 +47,14 @@ namespace System.Windows
         public static MessageBoxResult Next = MessageBoxResult.Yes;
         public static string LastText = "", LastTitle = "";
         public static int Calls;
-        public static MessageBoxResult Show(string text, string title, MessageBoxButton buttons = MessageBoxButton.OK)
+        public static Window? LastOwner;
+        public static MessageBoxResult Show(Window owner, string text, string title) =>
+            Record(owner, text, title);
+        public static MessageBoxResult Show(string text, string title, MessageBoxButton buttons = MessageBoxButton.OK) =>
+            Record(null, text, title);
+        static MessageBoxResult Record(Window? owner, string text, string title)
         {
+            LastOwner = owner;
             Calls++;
             LastText = text;
             LastTitle = title;
@@ -53,9 +72,13 @@ namespace System.Windows.Threading
 }
 namespace System.Windows.Input
 {
+    public static class KeyboardNavigation
+    {
+        public static void SetTabIndex(UIElement element, int index) => element.TabIndex = index;
+    }
     public enum Key
     {
-        Enter, L, T, N, W, P, Tab, D1, D2, D3, D4, D5, D6, D7, D8, D9, A, Up, Down, Escape, K, D, H, J, O
+        Enter, L, T, N, W, P, Tab, D1, D2, D3, D4, D5, D6, D7, D8, D9, A, Up, Down, Escape, K, D, H, J, O, F6
     }
     [Flags]
     public enum ModifierKeys
@@ -83,6 +106,12 @@ namespace System.Windows.Automation
 }
 namespace System.Windows.Controls
 {
+    public static class Grid
+    {
+        public static void SetRow(UIElement element, int row) => element.Row = row;
+        public static void SetColumn(UIElement element, int column) => element.Column = column;
+        public static void SetColumnSpan(UIElement element, int span) => element.ColumnSpan = span;
+    }
     public class TextChangedEventArgs : RoutedEventArgs { }
     public class Button : UIElement
     {
@@ -409,6 +438,8 @@ namespace YNXBrowser.Windows
         public FakeText Security = new(), Address = new(), WelcomeText = new(), Identity = new(), TemplateInput = new(), CustomPanel = new(), Welcome = new(), HomeInput = new(), ModeLabel = new();
         public FakeSearchOptions OnceOptions = new();
         public FakeText OnceHint = new(), OnceTemplate = new(), OnceCustom = new(), OnceBar = new();
+        public FakeText TransferCount = new() { Visibility = System.Windows.Visibility.Collapsed };
+        public FakeText AddressSurface = new(), PageActions = new(), OnceCaption = new(), DownloadsCaption = new();
         public FakePopup TabFinder = new();
         public FakeFinderContent FinderContentHost = new();
         public object TabFindPanel = new();
@@ -462,6 +493,7 @@ public static class TestHost
         EnvironmentCalls = 0;
         ProfileClearCalls = 0;
         System.Windows.MessageBox.Next = System.Windows.MessageBoxResult.Yes;
+        System.Windows.MessageBox.LastOwner = null;
         System.Windows.MessageBox.LastText = System.Windows.MessageBox.LastTitle = "";
     }
 }
