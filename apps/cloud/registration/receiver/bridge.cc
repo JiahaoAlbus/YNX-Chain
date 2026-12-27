@@ -1,7 +1,8 @@
 //go:build darwin && arm64 && cgo && ide_installer_review && ide_installer_receiver
 
 #include "bridge.h"
-#include "r3/protected-host.hpp"
+#include "r5-fence/fence.hpp"
+#include "r5-fence/original-data.hpp"
 #include "r4-directory/reviewed-directory.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -19,7 +20,7 @@ struct Lease {
     std::array<Digest,6> fields{};
     ynx_install_snapshot snapshot{};
     int fd=-1;
-    bool acquired=false, failed=false, closed=false;
+    bool entered=false, acquired=false, failed=false, closed=false;
     Lease(uintptr_t h, Purpose p, ReviewedDirectory d) : id(h),purpose(p),directory(d) {}
     bool refresh(bool initial) noexcept;
     bool fail() noexcept {failed=true; return false;}
@@ -70,7 +71,7 @@ bool Lease::refresh(bool initial) noexcept {
     }
     row.installationDecision=decisions.installation.original;
     row.releaseDecision=decisions.release.original;
-    return i==32;
+    return i==32 && matchesOriginalDATA(row,s,copyDigest(next.digest[i]));
 }
 
 Held acquire(Purpose p,const Digest& request) noexcept {
@@ -101,6 +102,27 @@ bool current(Lease& h,Purpose p,const Registration& r,const DecisionSet& d,uint6
        !h.refresh(false)||!h.hold.current(fd))return h.fail();
     now=h.snapshot.now;return true;
 }
+DirectoryHold& directory(Lease& h) noexcept { return h.hold; }
+
+static bool checkFence(Lease& h,const FenceKey& key,bool spend) noexcept {
+    if(active!=&h||!h.acquired||h.closed||h.failed||h.fd<0||!h.hold.current(h.fd)||
+       key.request!=h.row.request||key.operation!=h.decisions.subject.operationID||
+       key.subject!=h.decisions.installation.subjectBinding||key.record!=copyDigest(h.snapshot.digest[32])||
+       !h.refresh(false))return h.fail();
+    if(spend){
+        if(h.entered||h.purpose!=Purpose::initialInstall)return h.fail();
+        h.entered=true;
+    }else if(h.purpose==Purpose::initialInstall&&!h.entered)return h.fail();
+    std::array<uint8_t,128> frame{};
+    auto p=frame.begin();
+    for(const auto* field:{&key.request,&key.operation,&key.subject,&key.record})
+        p=std::copy(field->begin(),field->end(),p);
+    if(ynx_cloud_held_fence(h.id,spend?1:0,frame.data())!=1||
+       !h.hold.current(h.fd)||!h.refresh(false))return h.fail();
+    return true;
+}
+bool spendOriginal(Lease& h,const FenceKey& key) noexcept {return checkFence(h,key,true);}
+bool currentSpend(Lease& h,const FenceKey& key) noexcept {return checkFence(h,key,false);}
 bool finish(Lease& h) noexcept {
     if(active!=&h||h.closed)return false;
     h.closed=true;

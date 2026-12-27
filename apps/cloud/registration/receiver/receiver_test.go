@@ -4,6 +4,7 @@ package developerauthority
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"os"
@@ -33,6 +34,21 @@ func (p *publicInstaller) releaseInstallerOriginals() error {
 	return p.cleanup
 }
 
+// PUBLIC vector only. A real host must already hold this value before
+// opening the receiver and must never derive it from an applicant.
+func publicRecord(t *testing.T, o installerOriginals, h *installReview) [32]byte {
+	subject, e := o.binding()
+	if e != nil {
+		t.Fatal(e)
+	}
+	sum := sha256.New()
+	sum.Write([]byte("YNX-E11-SIGNER-REGISTRATION/v2\x00"))
+	for _, v := range [18][32]byte{o.Review[0], o.reviewHash(), o.SourceCurrent, o.Scope, o.Project, o.Publisher, o.Issuer, o.LedgerCurrent, sha256.Sum256([]byte(h.decisions[0].raw)), sha256.Sum256([]byte(h.decisions[1].raw)), o.SignerProfile, o.JournalIdentity, o.SDKPrefix, o.Overlay, o.OriginalGroup, o.PackagedGroup, o.InstalledImage, subject} {
+		sum.Write(v[:])
+	}
+	return [32]byte(sum.Sum(nil))
+}
+
 func TestHeldInstallerPG(t *testing.T) {
 	if os.Geteuid() == 0 || os.Getenv("YNX_REVIEW_QA_CONTAINER") == "" {
 		t.Fatal("only unprivileged isolated QA")
@@ -41,9 +57,13 @@ func TestHeldInstallerPG(t *testing.T) {
 		review := o.reviewHash()
 		req := hex.EncodeToString(o.Review[0][:])
 		digest := hex.EncodeToString(review[:])
-		for _, name := range []string{"read", "write", "changed", "wrongReview", "purpose", "cancel", "cleanup", "cancelAtRelease", "expiryAtRelease"} {
+		for _, name := range []string{"read", "write", "changed", "wrongReview", "purpose", "cancel", "cleanup", "cancelAtRelease", "expiryAtRelease", "mismatchedRecord"} {
 			p := &publicInstaller{held: heldInstallerOriginals{inputs: o, requestID: "PUBLIC-operation", absolute: "/PUBLIC-unused", directory: [32]byte{2}, initial: name == "write" || name == "purpose"}}
 			r := &originalInstaller{custody: p, reviews: acquire()}
+			p.held.record = publicRecord(t, o, r.reviews)
+			if name == "mismatchedRecord" {
+				p.held.record[15] ^= 1
+			}
 			sub, stop := context.WithCancel(ctx)
 			input := digest
 			switch name {
@@ -72,6 +92,10 @@ func TestHeldInstallerPG(t *testing.T) {
 				t.Fatal(name, err, p.releases, result.Recovery)
 			}
 			switch name {
+			case "mismatchedRecord":
+				if p.reads != 3 || result.Recovery != "unknown" || !errors.Is(err, ErrUnknown) {
+					t.Fatal(name, p.reads, result.Recovery, err)
+				}
 			case "read", "write":
 				if p.reads != 5 || !errors.Is(err, ErrDenied) {
 					t.Fatal(name, p.reads, err)

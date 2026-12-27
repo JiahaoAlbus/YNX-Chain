@@ -1,6 +1,6 @@
 # macOS E11 private receiver
 
-This component is only for the independently admitted installer. It is separate from Cloud, the IDE process and the ledger writer. It requires the original SDK R3 reservation library and SDK R4 directory holder. No socket, command-line installer, key API, trust override or dynamic row loader is provided.
+This component is only for the independently admitted installer. It is separate from Cloud, the IDE process and the ledger writer. It requires the SDK R5 fenced reservation library, R4 directory holder and independent R5 spend store. No socket, command-line installer, key API, trust override or dynamic row loader is provided.
 
 ## Integration
 
@@ -17,6 +17,10 @@ The source assembly checks the parent inventory and both SDK archives and header
 The private operator must supply a retained originalInstallCustody for the authenticated peer. Its currentInstallerOriginals must independently check the selected peer, account, operation, protected signer profile, image, directory review, current issuer and publisher, and anti-rollback fence on every read. It must keep the original installation identity including the separately reviewed directory path and chain digest. A release method must retain any cleanup debt. The operator owns exclusion across processes until release. Neither the IDE request nor a missing directory establishes that authority.
 
 The operator obtains an installReview from acquireInstallReview using its own independently admitted origins. Transfer one exclusive review transaction and one custody object into a single originalInstaller. Call inspectSignerReservation for a read-only lease. Only the privileged operator may call installOriginalSigner on a distinct initial-install lease after actual approval. All three request fields must match the selected originals before SDK dispatch. Any error or uncertain effect must be reconciled read-only under the same original ID. The receiver closes the review transaction and releases custody even on an early failure.
+
+The host retains the previously reviewed record digest and the independent generation alongside the physical directory pin. Provide one installerFenceStore under the same operator with exactly the retained request, operation, subject and record digests. Select the reviewed installation ID and directory chain from this same lease. The operator supplies authenticated primary connections to the independent PostgreSQL authority. Its DBA installs r5-store/installer_fence.sql separately. No part of this receiver creates a slot or resets a spent one. Exclude previous writers before admitting R5. Never link the R3 and R5 archives together.
+
+The initial lease alone may carry a spend pool. Read recovery must omit both spend pool and spend login. A failed spend or uncertain acknowledgment leaves the operation unresolved even if the local directory still contains the original marker. The independent store must survive restoration of that directory. No check inside this module proves external generation continuity.
 
 The native adapter checks SDK framing, retains one directory holder for the synchronous operation, calls the same Go review transaction between current-directory checks and leaves enterOnce to the original SDK. A successful installation does not produce a signed deployment. The IDE consumes only an independent subsequent read. A positive recovery observation requires the original SDK to confirm the stored registration.
 

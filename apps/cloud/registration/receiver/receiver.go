@@ -5,7 +5,7 @@ package developerauthority
 
 /*
 #cgo CXXFLAGS: -std=c++17 -fvisibility=hidden
-#cgo LDFLAGS: ${SRCDIR}/libynx-e11-directory.a ${SRCDIR}/libynx-e11-reservation.a
+#cgo LDFLAGS: ${SRCDIR}/libynx-e11-directory.a ${SRCDIR}/libynx-e11-fenced.a
 #include <stdlib.h>
 #include "bridge.h"
 */
@@ -36,7 +36,8 @@ type originalInstallCustody interface {
 type heldInstallerOriginals struct {
 	inputs              installerOriginals
 	requestID, absolute string
-	directory           [32]byte
+	directory, record   [32]byte
+	generation          int64
 	initial             bool
 }
 
@@ -47,6 +48,8 @@ type receiverCall struct {
 	reviews  *installReview
 	failure  error
 	last     int64
+	fence    *installerFenceStore
+	entered  bool
 }
 
 func (h *receiverCall) live() error {
@@ -115,6 +118,7 @@ func (h *receiverCall) snapshot(out *C.ynx_install_snapshot) error {
 		frame.validity[2*i] = C.uint64_t(s.Issued)
 		frame.validity[2*i+1] = C.uint64_t(s.Expires)
 	}
+	put(h.original.record)
 	if index != len(frame.digest) {
 		return ErrDenied
 	}
@@ -158,8 +162,75 @@ func ynx_cloud_held_current(id C.uintptr_t, out *C.ynx_install_snapshot) (result
 	return 1
 }
 
+// The native SDK supplies only correlation bytes. The separate store
+// must already hold the same operation and a reviewed directory binding.
+func (h *receiverCall) fenceKey() ([4][32]byte, error) {
+	o := h.original.inputs
+	subject, e := o.binding()
+	return [4][32]byte{o.Review[0], o.OperationID, subject, h.original.record}, e
+}
+
+func (h *receiverCall) checkStore() error {
+	f, a := h.fence, h.original
+	key, e := h.fenceKey()
+	if e != nil || f == nil || f.generation <= 0 || f.generation != a.generation || f.installation != a.inputs.InstallationID || f.directory != a.directory || f.original != key || f.readPool == nil || f.readLogin != "ynx_e11_read" || f.db == "" {
+		return ErrUnknown
+	}
+	if !a.initial {
+		if f.spendPool != nil || f.spendLogin != "" {
+			return ErrDenied
+		}
+	} else if f.spendPool == nil || f.spendPool == f.readPool || f.spendLogin != "ynx_e11_spend" {
+		return ErrDenied
+	}
+	return nil
+}
+
+//export ynx_cloud_held_fence
+func ynx_cloud_held_fence(id C.uintptr_t, initial C.int, raw *C.uint8_t) (ok C.int) {
+	if id == 0 || raw == nil || os.Geteuid() != 0 || initial < 0 || initial > 1 {
+		return 0
+	}
+	defer func() {
+		if recover() != nil {
+			ok = 0
+		}
+	}()
+	h, valid := cgo.Handle(id).Value().(*receiverCall)
+	if !valid || h == nil || h.failure != nil || h.fence == nil {
+		return 0
+	}
+	h.failure = ErrUnknown
+	key, err := h.fenceKey()
+	if err != nil || h.checkStore() != nil || key != *(*[4][32]byte)(unsafe.Pointer(raw)) || h.live() != nil || h.checkWindow(time.Now().UnixMilli()) != nil {
+		return 0
+	}
+	if initial == 1 {
+		if !h.original.initial || h.entered {
+			return 0
+		}
+		h.entered = true
+		err = h.fence.spend(h.ctx, key)
+	} else {
+		if h.original.initial && !h.entered {
+			return 0
+		}
+		err = h.fence.current(h.ctx, key)
+	}
+	if err != nil {
+		h.failure = errors.Join(ErrUnknown, err)
+		return 0
+	}
+	if h.live() != nil || h.checkWindow(time.Now().UnixMilli()) != nil {
+		return 0
+	}
+	h.failure = nil
+	return 1
+}
+
 type originalInstaller struct {
 	once    atomic.Bool
+	fence   *installerFenceStore
 	custody originalInstallCustody
 	reviews *installReview
 }
@@ -187,7 +258,7 @@ func (r *originalInstaller) dispatch(ctx context.Context, request, requestSHA, r
 		return out, ErrUnknown
 	}
 	out.Recovery = "unknown"
-	h := receiverCall{ctx: ctx, custody: r.custody, reviews: r.reviews}
+	h := receiverCall{ctx: ctx, fence: r.fence, custody: r.custody, reviews: r.reviews}
 	defer func() {
 		if r.reviews != nil && r.reviews.tx != nil {
 			if e := r.reviews.tx.Rollback(); e != nil {
@@ -243,9 +314,12 @@ func (r *originalInstaller) dispatch(ctx context.Context, request, requestSHA, r
 	if C.ynx_check_held_binding(C.uintptr_t(handle)) != 1 {
 		return out, errors.Join(ErrUnknown, h.failure)
 	}
-	if os.Geteuid() != 0 {
+	if os.Geteuid() != 0 || h.fence == nil {
 		out.Recovery = "unavailable"
 		return out, ErrDenied
+	}
+	if e := h.checkStore(); e != nil {
+		return out, e
 	}
 	path := C.CString(a.absolute)
 	defer C.free(unsafe.Pointer(path))
@@ -257,6 +331,9 @@ func (r *originalInstaller) dispatch(ctx context.Context, request, requestSHA, r
 	result := C.ynx_run_held_install(C.uintptr_t(handle), initial, path, (*C.uint8_t)(&chain[0]), (*C.uint8_t)(&id[0]), (*C.uint8_t)(&review[0]))
 	if result.finished == 0 || result.attempted == 0 || h.failure != nil || ctx.Err() != nil {
 		return out, errors.Join(ErrUnknown, h.failure, ctx.Err(), &installerFault{int(result.fault), int(result.first_error), int(result.cleanup_error)})
+	}
+	if e := h.checkStore(); e != nil {
+		return out, errors.Join(ErrUnknown, e)
 	}
 	var final C.ynx_install_snapshot
 	if e := h.snapshot(&final); e != nil {

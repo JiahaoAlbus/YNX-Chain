@@ -1,4 +1,4 @@
-"""Pin SDK R3 and R4 for a private receiver build in a fresh V13 copy."""
+"""Pin SDK R5 and R4 for a private receiver build in a fresh V13 copy."""
 import hashlib
 import json
 from pathlib import Path
@@ -33,13 +33,16 @@ for name,pin in manifest['files'].items():
     write(source/name,read(base/name,pin))
 for path in [here.parent/'review_common.go',here.parent/'installer_review.go',here/'receiver.go',here/'bridge.cc',here/'bridge.h']:
     write(package/path.name,path.read_bytes())
+write(package/'installer_fence_store.go',read(sdk/'r5-store/installer_fence_store.go','011c529711a1def636d8b45a5b6ed5ee5b3205f33479d716daad6fa9efc0b114'))
 for name,pin in {
  'r3/registration.hpp':'1a79be1b4d34aac0752cca3ecdc0152b14d1e988e4861947f0c42b284fe7299b',
  'r3/protected-host.hpp':'5b8dfa3bf8cde220fc98f3d19b03926d40a7cf4db00996d78cac2b094d584fb6',
  'r3/decision.hpp':'02c479bddebfae580560d93963d074ac087ed1df095cf4e1b22e390fbf15b227',
  'r4-directory/reviewed-directory.hpp':'0d33542d73a1cf842611f2caee5dd33b43edaef5b7581dfadb656fde13505b1b',
  'r4-directory/build.ucHwe28p/libynx-e11-directory.a':'116d14a30ad715e0be3a184b86333f2186f3c264f82028e3354e48692997e3a6',
- 'r3/run.oBOGaXg5/libynx-e11-reservation.a':'63c141edd882a7312bd2219a1ba19bbc67be81c3bea403af0df7be00ba7409ec',
+ 'r5-fence/fence.hpp':'20bb726e6ebc85fa03be6710f5b56dcf6df5ddd5d25200c6a5ffb2abb7e615bd',
+ 'r5-fence/original-data.hpp':'f0c8e18d7524865ff5f829e208547041c0ce1cb98d4246d4d64d3562c802ecf9',
+ 'r5-fence/build.Hg1spJOj/libynx-e11-fenced.a':'e2fbad3d012c4c6f487ad6bb6099909543d4e6b9897c371bdfc9e371d97714a7',
 }.items():
     write(package/(Path(name).name if name.endswith('.a') else name),read(sdk/name,pin))
 (out/'inputs.json').write_text(json.dumps(inputs,indent=2))
