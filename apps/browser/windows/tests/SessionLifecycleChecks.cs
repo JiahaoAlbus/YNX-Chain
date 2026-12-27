@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using YNXBrowser.Windows;
 using Microsoft.Web.WebView2.Core;
+using WebError = Microsoft.Web.WebView2.Core.CoreWebView2WebErrorStatus;
 using System.Windows.Input;
 
 // Await continuations on one thread, like the owning WPF dispatcher. This is not WPF.
@@ -418,12 +419,139 @@ static class Checks
         });
     }
 
+    static async Task CheckNavigationOutcomes()
+    {
+        var failures = new (string name, WebError error, int? http, string message)[]
+        {
+            ("cancel", WebError.OperationCanceled, 0, "加载已取消。"),
+            ("abort-after-headers", WebError.ConnectionAborted, 200, "加载已中断。"),
+            ("timeout-after-headers", WebError.Timeout, 200, "连接超时，请稍后重试。"),
+            ("dns", WebError.HostNameNotResolved, 0, "无法解析域名，请检查网址和网络连接。"),
+            ("offline", WebError.Disconnected, 0, "网络已断开，请检查网络连接。"),
+            ("connection", WebError.CannotConnect, 0, "无法连接到网站，请检查网络连接或稍后重试。"),
+            ("expired", WebError.CertificateExpired, 0, "证书验证失败，无法建立安全连接。"),
+            ("cert-before-http", WebError.CertificateIsInvalid, 403, "证书验证失败，无法建立安全连接。"),
+            ("client-cert", WebError.ClientCertificateContainsErrors, null, "证书验证失败，无法建立安全连接。"),
+            ("site-refused", WebError.Unknown, 403, "网站拒绝访问（HTTP 403）。"),
+            ("missing", WebError.Unknown, 404, "网页不存在（HTTP 404）。"),
+            ("rate-limit", WebError.Unknown, 429, "请求过于频繁（HTTP 429），请稍后重试。"),
+            ("server", WebError.Unknown, 503, "服务器出错（HTTP 503），请稍后重试。"),
+            ("fallback", (WebError)9999, 200, "导航未完成，请核对网址后再重试。")
+        };
+        foreach (var failure in failures)
+        {
+            await Case("navigation-failure-" + failure.name, async file =>
+            {
+                var w = new MainWindow(file);
+                await w.TestOpen(AddressPolicy.Blank);
+                var core = w.TestCore(0);
+                core.AutoComplete = false;
+                await w.TestAddress(0, "https://qa.invalid/target");
+                core.Complete(core.Latest, false, failure.error, failure.http);
+                Assert(w.TestStatus == failure.message && !w.StopButton.IsVisible && w.ReloadButton.IsVisible,
+                    "status not specific to the failed navigation or still busy");
+                w.TestSave();
+                await w.TestWrites();
+                var folder = Path.GetDirectoryName(file)!;
+                Assert(TestHost.NavigatedUrls.Count == 1 && Urls(file).Length == 0 &&
+                    !File.Exists(Path.Combine(folder, "history.jsonl")), "failed page replayed or recorded");
+                Assert(w.TestTabKey(Key.D, ModifierKeys.Control) && !File.Exists(Path.Combine(folder, "bookmarks.jsonl")),
+                    "failed page became a bookmark");
+                await w.TestCloseTab();
+                Assert(w.TestClosedPages == 0, "failed navigation eligible for undo");
+                w.TestClose();
+            });
+        }
+        await Case("navigation-stop-is-bound-to-current-request", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            var core = w.TestCore(0);
+            core.AutoComplete = false;
+            core.Navigate("https://qa.invalid/pending");
+            w.TestStop();
+            Assert(core.StopCalls == 1 && w.StopButton.IsVisible, "Stop was not sent or completion was assumed");
+            core.Complete(core.Latest, false, WebError.OperationCanceled);
+            Assert(w.TestStatus == "已停止加载。" && w.ReloadButton.IsVisible, "user Stop looked like a failed address");
+            core.Navigate("https://qa.invalid/headers");
+            w.TestStop();
+            core.Complete(core.Latest, false, WebError.ConnectionAborted, 200);
+            Assert(w.TestStatus == "已停止加载。", "received headers hid Stop");
+            core.Navigate("https://qa.invalid/old");
+            ulong old = core.Latest;
+            w.TestStop();
+            core.Navigate("https://qa.invalid/current");
+            core.Complete(old, false, WebError.OperationCanceled);
+            Assert(w.StopButton.IsVisible && w.TestStatus == "正在加载…", "late Stop interrupted the new request");
+            core.Complete(core.Latest, false, WebError.OperationCanceled);
+            Assert(w.TestStatus == "加载已取消。" && w.ReloadButton.IsVisible, "new request inherited Stop");
+            core.Navigate("https://qa.invalid/finished");
+            w.TestStop();
+            core.Complete(core.Latest, true, http: 200);
+            await w.TestWrites();
+            Assert(w.TestStatus.StartsWith("HTTPS") && Urls(file).SequenceEqual(new[] { core.Source }) &&
+                File.ReadAllLines(Path.Combine(Path.GetDirectoryName(file)!, "history.jsonl")).Length == 1,
+                "Stop overrode a real success or earlier cancellations persisted");
+            w.TestClose();
+        });
+        await Case("navigation-http-error-document-preserves-last-good-page", async file =>
+        {
+            const string previous = "https://qa.invalid/first";
+            var w = new MainWindow(file);
+            await w.TestOpen(previous);
+            await w.TestWrites();
+            var core = w.TestCore(0);
+            core.AutoComplete = false;
+            core.Navigate("https://qa.invalid/refused");
+            core.Complete(core.Latest, true, http: 403);
+            Assert(w.TestStatus == "网站拒绝访问（HTTP 403）。", "rendered HTTP error promoted to success");
+            w.TestSave();
+            await w.TestWrites();
+            Assert(Urls(file).SequenceEqual(new[] { previous }) &&
+                File.ReadAllLines(Path.Combine(Path.GetDirectoryName(file)!, "history.jsonl")).Length == 1,
+                "failed navigation displaced the previous successful page");
+            w.TestClose();
+        });
+        await Case("navigation-cancel-keeps-policy-warning", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            var core = w.TestCore(0);
+            core.AutoComplete = false;
+            core.Navigate("https://qa.invalid/redirect");
+            Assert(core.ReplayStart(core.Latest, url: "https://blocked.onion/"), "blocked redirect accepted");
+            core.Complete(core.Latest, false, WebError.OperationCanceled);
+            Assert(w.TestStatus == AddressPolicy.OnionWarning && w.ReloadButton.IsVisible,
+                "generic cancellation hid the original policy decision");
+            w.TestClose();
+        });
+        await Case("navigation-private-background-error-stays-local", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            await w.TestOpen(AddressPolicy.Blank, true);
+            var core = w.TestCore(1);
+            core.AutoComplete = false;
+            core.Navigate("https://private.invalid/request");
+            w.TestShow(0);
+            string visible = w.TestStatus;
+            core.Complete(core.Latest, false, WebError.Unknown, 429);
+            Assert(w.TestStatus == visible, "background private failure changed the ordinary tab");
+            w.TestShow(1);
+            Assert(w.TestStatus == "请求过于频繁（HTTP 429），请稍后重试。", "private failure leaked a URL or lost its reason");
+            w.TestClose();
+            Assert(Urls(file).Length == 0 && !File.Exists(Path.Combine(Path.GetDirectoryName(file)!, "history.jsonl")),
+                "private error persisted");
+        });
+    }
+
     static async Task Run()
     {
         root = Path.GetFullPath(Environment.GetCommandLineArgs()[1]);
         Directory.CreateDirectory(root);
         await CheckLibrary();
         await CheckReopening();
+        await CheckNavigationOutcomes();
         await Case("window-tab-finder-privacy-filter-keyboard-and-dismissal", async file =>
         {
             var w = new MainWindow(file);
@@ -1188,6 +1316,8 @@ static class Checks
                 gate.SetResult();
                 await opening;
                 Assert(TestHost.NavigatedUrls.Count == 0 && Urls(file).Length == 0, "cancelled submit escaped the local page");
+                if (action == "stop") Assert(w.TestStatus == "已停止加载。" && !w.StopButton.IsVisible,
+                    "controller readiness erased the cancellation of a queued submit");
                 if (action == "exit") return;
                 if (action == "edit") Assert(w.TestAddressText == "revised draft", "controller replaced an edit");
                 if (action == "switch")

@@ -93,7 +93,7 @@ def evaluate(root):
           '另备并核验 QEMU' in guide and 'TCG 软件模拟较慢，明确同意后再启动' in guide)
     check('identity_privacy_and_refusal_boundaries', all(s in guide for s in (
         '不会启动虚拟机', '不会传送网址、搜索词或个人资料', '不能单独证明发布者身份',
-        '不要运行其他目录的同名程序', '等待来宾实际验证', '遇到系统拒绝时停止', 'Ctrl+Alt+0 正常关机',
+        '不要运行其他目录的同名程序', '等待来宾实际验证', '遇到系统拒绝时停止', 'Ctrl+Alt+0 返回选择页，点“关闭虚拟机”，再点“关闭”',
         'SHA-256', 'PACKAGE.json', 'Ctrl+Alt+2 选择 Tor', 'Ctrl+Alt+3 选择 Nym', '原生无痕仍使用普通网络')))
     menu = by_id.get('VmGuide')
     check('accessible_native_menu', menu is not None and menu.get('Click') == 'ShowVmGuide' and

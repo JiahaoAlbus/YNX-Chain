@@ -19,6 +19,8 @@ sealed class TimingOrigin : IDisposable
     readonly Task service;
     readonly string host, path;
     readonly byte[] page;
+    internal enum Response { StartLink, Forbidden, Pending }
+    readonly Response responseMode;
     public string Url => "http://" + host + path;
     public string Title { get; }
     public string Link { get; }
@@ -26,8 +28,9 @@ sealed class TimingOrigin : IDisposable
     int exactRequests;
     public int ExactRequests => Volatile.Read(ref exactRequests);
 
-    public TimingOrigin()
+    public TimingOrigin(Response response = Response.StartLink)
     {
+        responseMode = response;
         string run = Guid.NewGuid().ToString("N");
         Title = "YNX QA start " + run;
         Link = "Open IANA reference " + run;
@@ -37,7 +40,12 @@ sealed class TimingOrigin : IDisposable
         string html = "<!doctype html><meta charset=utf-8><meta name=referrer content=no-referrer>" +
             "<title>" + Title + "</title><a rel=noreferrer referrerpolicy=no-referrer " +
             "href=\"" + Probe.Iana + "\">" + Link + "</a>";
-        page = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+        // These two cases exercise the installed address bar after the real
+        // HTTPS flows. Neither is an Internet result or a timing benchmark.
+        if (response == Response.Forbidden)
+            html = "<!doctype html><title>Restricted</title><p>Request denied.</p>" + new string(' ', 1024);
+        string status = response == Response.Forbidden ? "403 Forbidden" : "200 OK";
+        page = Encoding.ASCII.GetBytes("HTTP/1.1 " + status + "\r\nContent-Type: text/html; charset=utf-8\r\n" +
             "Content-Security-Policy: default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n" +
             "X-Content-Type-Options: nosniff\r\nX-DNS-Prefetch-Control: off\r\nReferrer-Policy: no-referrer\r\n" +
             "Cache-Control: no-store\r\nConnection: close\r\nContent-Length: " + html.Length + "\r\n\r\n" + html);
@@ -69,6 +77,13 @@ sealed class TimingOrigin : IDisposable
                         lines.Where(s => s.StartsWith("Host:", StringComparison.OrdinalIgnoreCase))
                              .SequenceEqual(new[] { "Host: " + host }, StringComparer.OrdinalIgnoreCase);
                     if (exact) Interlocked.Increment(ref exactRequests);
+                    if (exact && responseMode == Response.Pending)
+                    {
+                        // Until the observer confirms Stop the server sends
+                        // no response. Disposal always releases this task.
+                        await Task.Delay(TimeSpan.FromSeconds(23), stop.Token).ConfigureAwait(false);
+                        break;
+                    }
                     byte[] response = exact ? page :
                         Encoding.ASCII.GetBytes("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
                     await stream.WriteAsync(response, deadline.Token).ConfigureAwait(false);

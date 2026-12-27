@@ -64,6 +64,7 @@ Refused(() => Read(raw with { Version = "0.4.3-windows-qa14" }, rid));
 Refused(() => Read(raw with { Version = "0.4.3-windows-qa15" }, rid));
 Refused(() => Read(raw with { Version = "0.4.3-windows-qa16" }, rid));
 Refused(() => Read(raw with { Version = "0.4.3-windows-qa17" }, rid));
+Refused(() => Read(raw with { Version = "0.4.3-windows-qa18" }, rid));
 Refused(() => Read(raw with { Version = "0.4.3-windows-qa10" }, rid)); // retain the QA10 refusal
 string fail = Path.Combine(parent, "fail");
 File.WriteAllText(Path.Combine(src, "coreclr.dll"), "CORECLR.DLL"); // same size, wrong hash

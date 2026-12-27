@@ -23,7 +23,7 @@ MSYS2 核对 11.2.0-1 的两份搬运包摘要。主包提供模拟器与固件�
 
 正常入口与断网诊断均将本机系统盘的当次写入层和 `virtio-blk-pci` 配对，按 [QEMU 启动优先级](https://www.qemu.org/docs/master/system/bootindex.html) 只给这个设备指定 `addr=0x07,bootindex=1`，保留资料盘序列 `YNXPROFILES1`。按 [QEMU PCI 插槽分配规则](https://raw.githubusercontent.com/qemu/qemu/v11.1.0/hw/pci/pci.c)，若系统盘先占用自动分配的插槽，后续显卡可能占用正常运行网卡保留的 0x04。断网诊断不接网卡，单跑断网模式无法发现该冲突。固件变量始终从已批准的原始模板复制到新目录。不要重用此前会话的变量、指定其他机器的 PCI 地址或更改固件信任。记录中的 `systemBootIndex` 和 `systemPciSlot` 表示请求的启动优先级与系统盘地址，固件实际选择及桌面显示仍需相应主机验证。
 
-## 三套原始 tar 的成品验收
+## 原始 tar 验收与历史版本
 
 使用已审核的原始 tar 即可，无需另装 Linux 或手工解包。离线安装和启动参见 [Windows 首次使用](README.md)。下表保留原三份本地 QA 材料。81.21.1.1、81.23.1.1、81.24.1.1、81.25.1.1、81.27.1.1、81.28.1.1、81.29.1.1 和本版 81.30.1.1 的记录见下节。已有旧包的安装不会自动切换。
 
@@ -212,9 +212,9 @@ python -I -B prepare.py verify --provider msys2 --rid win-arm64 --input D:\Appro
 python -I -B prepare.py aavmf --input D:\ApprovedArchives --output D:\QA\approved-uefi
 ```
 
-## 非交互 TCG 检查
+## 非交互 TCG 检查（固件与旧版分离磁盘示例）
 
-在正常低权用户终端中，使用已核实的原生 QEMU 和固件。先保证可用内存与磁盘各至少 3 GiB，另预留两份变量盘和测试资料盘副本的空间。第一条命令仅验证固件运行。第二条独立执行同样的检查，并附加实际封存镜像核对。运行含镜像检查即可覆盖第一条。不要自动重试被拒请求。
+在正常低权用户终端中，使用已核实的原生 QEMU 和固件。先保证可用内存与磁盘各至少 3 GiB，另预留两份变量盘和测试资料盘副本的空间。第一条命令仅验证固件运行。第二条独立执行同样的检查，另用 **81.20** 的分离磁盘核对封存镜像。该示例只用于兼容性检查，不能将这些文件传给下文的 81.30.1.1 验收。运行含镜像检查即可覆盖第一条。不要自动重试被拒请求。
 
 ```powershell
 $tools = @(
@@ -233,7 +233,7 @@ $sealed = @(
   '--image', 'D:\YNX\81.20\Browser.qcow2',
   '--template', 'D:\YNX\81.20\EmptyProfiles.qcow2'
 )
-.\YNXBrowser.VM.exe probe @tools @sealed --output D:\QA\probe-8119
+.\YNXBrowser.VM.exe probe @tools @sealed --output D:\QA\probe-8120
 if ($LASTEXITCODE -ne 0) { throw '主机或封存输入检查失败' }
 ```
 
@@ -257,7 +257,7 @@ python -I -B prepare.py package --rid win-x64 --feed D:\QA\ynx-win\feed --output
 
 本节仅用于已核实的本机内部 QA 构建。沿用系统正常信任和批准流程。有下载标记的 ZIP、已被系统拒绝的程序不要交给测试脚本。
 
-在源码 `apps/browser/windows/vm` 中使用上一步的 `kit`，并从受信构建记录取得预期 ZIP 摘要。脚本解包到本次新目录下的 `YNX VM, 本机检查`，逐项读回 191 个实际文件，校验两个 PE 架构，运行成品的 `self-check`、本机架构工具目录核对、错误安装包与错误 tar 拒绝、缺少 TCG 同意时的拒绝检查。自检读取本机路由与电源观察接口，不发起联网请求。`localRouteState` 的 up、no-route、changed、suspended 分别代表本地默认路由可用、无可用路由、发生变化、处于休眠。unavailable 表示观察失败，成品检查会报错。up 不能证明外网或匿名网络可用。默认不会启动 QEMU、访问用户资料或打开 GUI。
+在源码 `apps/browser/windows/vm` 中使用上一步的 `kit`，并从受信构建记录取得预期 ZIP 摘要。该目录须包含原始 `PACKAGE.json` 和它记录的单架构 ZIP。请勿把分发目录中的 `win-x64-PACKAGE.json` 或 `win-arm64-PACKAGE.json` 当作脚本已识别的 `PACKAGE.json`，也不要改动原交付目录。普通用户请按 [图形导入流程](README.md) 操作。脚本解包到本次新目录下的 `YNX VM, 本机检查`，逐项读回 191 个实际文件，校验两个 PE 架构，运行成品的 `self-check`、本机架构工具目录核对、错误安装包与错误 tar 拒绝、缺少 TCG 同意时的拒绝检查。自检读取本机路由与电源观察接口，不发起联网请求。`localRouteState` 的 up、no-route、changed、suspended 分别代表本地默认路由可用、无可用路由、发生变化、处于休眠。unavailable 表示观察失败，成品检查会报错。up 不能证明外网或匿名网络可用。默认不会启动 QEMU、访问用户资料或打开 GUI。
 
 ```powershell
 $kit = 'D:\QA\launcher-x64\kit'
@@ -266,17 +266,26 @@ python -I -B tests/installed.py --kit $kit --sha256 $approved --rid win-x64 --ou
 if ($LASTEXITCODE -ne 0) { throw '启动器成品验证失败' }
 ```
 
-在受信工具和原始 81.21.1.1 tar 齐全的独立低权 Windows 环境中，复用前文的 `$bundle`、`$tools`。原包命令会覆盖成品自检。若持有独立的发行记录和两份磁盘，可将 `--bundle $bundle` 替换为前文的 `@sealed`，两种输入不得混用。ARM64 必须切换到对应的已核实安装包、工具和 `win-arm64`。
+### Windows VM QA13 与 81.30.1.1
+
+下例使用 Windows x64 的已审核 QEMU 安装和唯一配套的 EDK2 固件，从原构建记录独立取得与主机架构对应的 ZIP 摘要。只有已明确同意本次慢速软件模拟时才能执行带 `--allow-tcg` 的命令。此步骤已包含成品自检，无需重复执行前一条命令。
 
 ```powershell
-python -I -B tests/installed.py --kit $kit --sha256 $approved --rid win-x64 --output D:\QA\installed-8121 --desktop --expect-guest 81.21.1.1 @tools --bundle $bundle
+$kit = 'D:\QA\launcher-x64\kit'
+$approved = Read-Host '请输入已批准构建记录中的 ZIP SHA-256'
+$bundle = 'D:\YNX\YNX-Browser-Linux-Offline-81.30.1.1.tar'
+python -I -B tests/installed.py --kit $kit --sha256 $approved --rid win-x64 --output D:\QA\installed-8130 --desktop --expect-guest 81.30.1.1 --qemu-dir 'C:\Program Files\qemu' --allow-tcg --bundle $bundle
 if ($LASTEXITCODE -ne 0) { throw '断网来宾桌面未通过' }
 ```
 
+需要手动选择固件时，同时指定 `--firmware-code` 和 `--firmware-vars`，使用上文已核实的一对文件。Windows 11 ARM64 须同步更换 `$kit`、`$approved`、`--rid win-arm64` 和本机原生 QEMU 目录。同一份 81.30.1.1 原包可用于两种主机。
+
+若单独核对旧版 81.21.1.1，请将原包和 `--expect-guest` 一起改为该发行号，另用全新输出目录。核对分离磁盘时，去掉 `--bundle $bundle`，使用目标版本原始的 `--record`、`--image` 和 `--template`。分离磁盘不能证明具体 tar 的来源。不要将旧版示例的 `@sealed` 与新版发行号混用。
+
 - 使用解包后成品的 `desktop` 入口。新建系统写入层、空白资料副本及独立固件变量。只给本次诊断进程一条本地标准输入输出控制管道，移除网卡、网络后端和真实在线通知，使用 `-display none`。不触发 Windows 宿主键鼠，不抓取宿主桌面。
-- 读取 [QEMU 来宾显示缓冲区](https://raw.githubusercontent.com/qemu/qemu/v11.2.0/qapi/ui.json)的 PPM 帧。依据已核实的来宾版本检测其首页。81.19 使用原标签带、工具栏、标识和搜索按钮。81.20/81.21 要求相同 compact 标签带、白色工具栏、分隔线、页面底色、中央标识、输入区、提交按钮和下方四种快捷操作色块同时出现。连接异常条会阻止首页通过。连续两次确认后才算观察到首帧。随后只在来宾内发送左 Ctrl+Alt+0 和左 Ctrl+Alt+1，验证选择页并返回普通首页。`firstObservedMs` 包含离散采样误差，不用作精准性能对标。
-- 请求正常关机，要求 [SHUTDOWN 来宾事件](https://raw.githubusercontent.com/qemu/qemu/v11.2.0/qapi/run-state.json) 为 `guest-shutdown`、进程退出码 0，随后重新核对资料副本。首次显示观察期至多 600 秒，切换各 45 秒，协议总期限 810 秒。失败时先请求正常关机并等待，紧急退出仅限本次全新无网诊断进程，始终记为失败。
-- 验收记录位于输出目录的 `installed.json` 和 `offline-guest/desktop.json`。三份已确认的 `.ppm` 仅保存在本机，可按记录逐张复查。出现 `desktop-failed.json`、无正常退出或缺任一结果时保留未通过。此检查不证明宿主 SDL 的呈现和快捷键、联网或 Tor/Nym 整窗隔离。现有 Windows 受控工作流只执行启动器、管道与解包自检。桌面命令需显式提供全部输入并另外运行。
+- 读取 [QEMU 来宾显示缓冲区](https://raw.githubusercontent.com/qemu/qemu/v11.2.0/qapi/ui.json)的 PPM 帧。81.27、81.28、81.29 和 81.30 先确认选择页 `startup-picker`，在来宾内发送左 Ctrl+Alt+S，确认普通首页 `first-standard`。随后发送左 Ctrl+Alt+0，确认 `window-picker`，再次发送左 Ctrl+Alt+S，确认 `returned-standard`。更早的受支持版本直接检查普通首页，返回普通窗口时用左 Ctrl+Alt+1。每个画面均须连续两次匹配。`firstObservedMs` 含采样误差。
+- 81.30 的启动选择页观察上限为 600 秒，首次普通首页为 150 秒，后两次切换各为 45 秒。整个流程共用 810 秒总期限。请求正常关机后，还需观察到 [SHUTDOWN 来宾事件](https://raw.githubusercontent.com/qemu/qemu/v11.2.0/qapi/run-state.json) 的 `guest-shutdown`、进程退出码 0，并重新核对资料副本。失败时先请求正常关机并等待，紧急退出仅限本次全新无网诊断进程，始终记为失败。
+- `installed.json` 仅记录启动器自检。请同时核对本次 `offline-guest/desktop.json` 与对应的四份 `.ppm`（早期直接进入普通首页的版本为三份）。图像仅留本机。出现 `desktop-failed.json`、退出不明或缺少结果时不能判通过。此项不证明宿主 SDL 呈现、键盘、联网或 Tor/Nym 整窗隔离。受控 Windows 工作流的启动器、管道、解包和选包取消检查不启动来宾。断网桌面检查需要单独提供运行环境和原始介质。
 
 本地磁盘引导保留 UEFI 和正常运行网卡。[virtio-net 默认网络引导 ROM](https://raw.githubusercontent.com/qemu/qemu/v11.1.0/hw/virtio/virtio-net-pci.c) 在部分发行件中缺失，因此按 [PCI 选配 ROM 规则](https://raw.githubusercontent.com/qemu/qemu/v11.2.0/hw/pci/pci.c)设置 `romfile=`，不请求 PXE 启动。正常窗口使用 [SDL 右 Ctrl 抓取键](https://raw.githubusercontent.com/qemu/qemu/v11.2.0/ui/sdl2.c)，左 Ctrl+Alt 交给来宾。请勿改用会抢占快捷键的默认 GTK 宿主组合键。
 

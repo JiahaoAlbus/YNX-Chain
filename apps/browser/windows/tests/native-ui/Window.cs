@@ -212,7 +212,7 @@ sealed partial class Probe
             text.Contains("Ctrl+Alt+2 选择 Tor、Ctrl+Alt+3 选择 Nym", StringComparison.Ordinal) &&
             text.Contains("等待来宾实际验证", StringComparison.Ordinal) &&
             text.Contains("原生无痕仍使用普通网络", StringComparison.Ordinal) &&
-            text.Contains("Ctrl+Alt+0 正常关机", StringComparison.Ordinal), "VmGuideIdentityOrBoundaryMissing");
+            text.Contains("Ctrl+Alt+0 返回选择页，点“关闭虚拟机”，再点“关闭”", StringComparison.Ordinal), "VmGuideIdentityOrBoundaryMissing");
         var buttons = Descendants(root, ControlType.Button).Where(x => x.Current.ProcessId == process.Id &&
             x.Current.IsEnabled && !x.Current.IsOffscreen && (Name(x).Replace("&", "").Trim().ToUpperInvariant() is "OK" or "确定")).ToArray();
         Require(buttons.Length == 1 && Owns(dialog, process.Id, title), "VmGuideAcknowledgementMissingOrAmbiguous");

@@ -153,12 +153,22 @@ namespace Microsoft.Web.WebView2.Core
         public ulong NavigationId { get { TestHost.NavigationIdReads++; return id; } set { id = value; } }
         public bool IsRedirected, IsUserInitiated, Cancel;
     }
+    public enum CoreWebView2WebErrorStatus
+    {
+        Unknown, CertificateCommonNameIsIncorrect, CertificateExpired, ClientCertificateContainsErrors,
+        CertificateRevoked, CertificateIsInvalid, ServerUnreachable, Timeout, ErrorHttpInvalidServerResponse,
+        ConnectionAborted, ConnectionReset, Disconnected, CannotConnect, HostNameNotResolved, OperationCanceled,
+        RedirectFailed, UnexpectedError, ValidAuthenticationCredentialsRequired, ValidProxyAuthenticationRequired
+    }
     public class CoreWebView2NavigationCompletedEventArgs : EventArgs
     {
         ulong id;
         bool success;
         public ulong NavigationId { get { TestHost.NavigationIdReads++; return id; } set { id = value; } }
         public bool IsSuccess { get { TestHost.SuccessReads++; return success; } set { success = value; } }
+        public CoreWebView2WebErrorStatus WebErrorStatus { get; init; }
+        public int? ResponseCode { get; init; }
+        public int HttpStatusCode => ResponseCode ?? throw new NotImplementedException();
     }
     public sealed class Deferral(Action complete) : IDisposable
     {
@@ -255,15 +265,19 @@ namespace Microsoft.Web.WebView2.Core
             if (AutoComplete)
                 Complete(id);
         }
-        public void Complete(ulong id, bool success = true) => NavigationCompleted?.Invoke(this, new() { NavigationId = id, IsSuccess = success });
+        public void Complete(ulong id, bool success = true, CoreWebView2WebErrorStatus error = CoreWebView2WebErrorStatus.Unknown,
+            int? http = 0) => NavigationCompleted?.Invoke(this, new()
+            { NavigationId = id, IsSuccess = success, WebErrorStatus = error, ResponseCode = http });
         public bool ReplayStart(ulong id, bool redirected = true, string? url = null)
         {
             var args = new CoreWebView2NavigationStartingEventArgs { NavigationId = id, Uri = url ?? Source, IsRedirected = redirected, IsUserInitiated = true };
             NavigationStarting?.Invoke(this, args);
             return args.Cancel;
         }
+        public int StopCalls;
         public void Stop()
         {
+            StopCalls++;
         } // No claim about native cancellation timing; old callbacks remain injectable.
         public CoreWebView2NewWindowRequestedEventArgs Popup(string url, bool user = true)
         {

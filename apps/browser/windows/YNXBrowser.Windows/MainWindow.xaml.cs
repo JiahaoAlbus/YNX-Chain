@@ -1,5 +1,6 @@
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
+using WebError = Microsoft.Web.WebView2.Core.CoreWebView2WebErrorStatus;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -43,6 +44,7 @@ public partial class MainWindow : Window
         public Uri? ReviewAddress;
         public bool CanRecordNavigation = true, ExplicitNavigationRequested, NavigationCanRecord;
         public ulong? NavigationId;
+        public ulong? StopRequestedFor;
         public long NavigationGeneration;
         public readonly Dictionary<ulong, long> PendingNavigationGenerations = [];
         public string? Draft;
@@ -111,7 +113,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 18 · WebView2";
+        Title = "YNX Browser · Windows QA 19 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -469,6 +471,8 @@ public partial class MainWindow : Window
     const string Preparing = "正在准备网页标签页…";
     const string Paused = "已暂停保存的网址，按 Enter 主动打开。";
     const string Waiting = "网页组件就绪后打开本次提交；编辑或按停止可取消。";
+    const string Stopped = "已停止加载。";
+    const string UnsupportedScheme = "Only HTTP and HTTPS navigation is available.";
 
     static WebView2 NewView()
     {
@@ -567,6 +571,47 @@ public partial class MainWindow : Window
         return true;
     }
 
+    // A successful HTTP response can still be followed by window.stop() or
+    // a transport failure. Never infer success (or a user action) from HTTP alone.
+    static string? NavigationFailure(CoreWebView2NavigationCompletedEventArgs e, bool stopRequested)
+    {
+        bool success = e.IsSuccess;
+        int http;
+        try { http = e.HttpStatusCode; }
+        catch (NotImplementedException) { http = 0; } // Older WebView2 runtime.
+        if (success && http is not (>= 400 and <= 599)) return null;
+        var error = success ? WebError.Unknown : e.WebErrorStatus;
+        if (error is WebError.OperationCanceled or WebError.ConnectionAborted)
+            return stopRequested ? Stopped : error == WebError.OperationCanceled ? "加载已取消。" : "加载已中断。";
+        if (error is WebError.CertificateCommonNameIsIncorrect or WebError.CertificateExpired or
+            WebError.CertificateRevoked or WebError.CertificateIsInvalid or WebError.ClientCertificateContainsErrors)
+            return "证书验证失败，无法建立安全连接。";
+        if (http is >= 400 and <= 599)
+            return http switch
+            {
+                401 => "网站要求登录（HTTP 401）。",
+                403 => "网站拒绝访问（HTTP 403）。",
+                404 => "网页不存在（HTTP 404）。",
+                407 => "代理服务器要求身份验证（HTTP 407）。",
+                429 => "请求过于频繁（HTTP 429），请稍后重试。",
+                >= 500 => $"服务器出错（HTTP {http}），请稍后重试。",
+                _ => $"网站未接受请求（HTTP {http}）。"
+            };
+        return error switch
+        {
+            WebError.HostNameNotResolved => "无法解析域名，请检查网址和网络连接。",
+            WebError.Disconnected => "网络已断开，请检查网络连接。",
+            WebError.Timeout => "连接超时，请稍后重试。",
+            WebError.ConnectionReset => "连接已重置，请稍后重试。",
+            WebError.ServerUnreachable or WebError.CannotConnect => "无法连接到网站，请检查网络连接或稍后重试。",
+            WebError.ErrorHttpInvalidServerResponse => "网站返回了无效响应。",
+            WebError.RedirectFailed => "网页重定向失败。",
+            WebError.ValidAuthenticationCredentialsRequired => "网站要求登录。",
+            WebError.ValidProxyAuthenticationRequired => "代理服务器要求身份验证。",
+            _ => "导航未完成，请核对网址后再重试。"
+        };
+    }
+
     async Task Attach(RuntimeTab runtime, Func<bool> live, CoreWebView2Environment? popupEnvironment = null)
     {
         var privacy = runtime.State.Private;
@@ -644,7 +689,7 @@ public partial class MainWindow : Window
             {
                 e.Cancel = true;
                 runtime.ExplicitNavigationRequested = false;
-                SetStatus(runtime, AddressPolicy.HasOnion(requested) ? AddressPolicy.OnionWarning : "Only HTTP and HTTPS navigation is available.");
+                SetStatus(runtime, AddressPolicy.HasOnion(requested) ? AddressPolicy.OnionWarning : UnsupportedScheme);
                 return;
             }
             var navigation = e.NavigationId;
@@ -660,6 +705,7 @@ public partial class MainWindow : Window
                     !e.IsRedirected && !runtime.ExplicitNavigationRequested && e.IsUserInitiated)
                     DropOnceSearch(runtime);
                 CancelPopups(runtime);
+                runtime.StopRequestedFor = null;
                 runtime.NavigationId = navigation;
                 runtime.NavigationGeneration = lifecycleGeneration;
                 runtime.NavigationCanRecord = runtime.CanRecordNavigation || runtime.ExplicitNavigationRequested || e.IsUserInitiated;
@@ -684,18 +730,26 @@ public partial class MainWindow : Window
                 runtime.NavigationGeneration != lifecycleGeneration)
                 return;
             UpdateNavigationButton(runtime);
+            var failure = NavigationFailure(e, runtime.StopRequestedFor == navigation);
+            runtime.StopRequestedFor = null;
+            // A policy-cancelled redirect completes under the original navigation ID.
+            if (failure != null && runtime.Status is AddressPolicy.OnionWarning or UnsupportedScheme)
+                failure = runtime.Status;
             var source = view.CoreWebView2.Source;
-            if (!ObserveSource(runtime, source)) return;
-            bool success = e.IsSuccess;
+            if (!ObserveSource(runtime, source))
+            {
+                if (failure != null) SetStatus(runtime, failure);
+                return;
+            }
+            bool success = failure == null;
             if (success) runtime.RendererStopped = false;
             var page = runtime.LivePage;
             string title = page == null ? (runtime.State.Private ? "Private tab" : "New tab") : view.CoreWebView2.DocumentTitle;
             if (string.IsNullOrWhiteSpace(title)) title = page!.IdnHost;
             runtime.TitleUrl = success ? page?.AbsoluteUri : null;
             if (runtime.State.Title != title) runtime.State = runtime.State with { Title = title };
-            SetStatus(runtime, !success ? "导航未完成，请核对网址后再重试。"
-                : page == null ? "就绪" : page.Scheme == "https"
-                ? "HTTPS · 证书由网页组件校验" : "HTTP · 未加密连接");
+            SetStatus(runtime, failure ?? (page == null ? "就绪" : page.Scheme == "https"
+                ? "HTTPS · 证书由网页组件校验" : "HTTP · 未加密连接"));
             if (success && source != AddressPolicy.Blank && runtime.NavigationCanRecord)
             {
                 if (!runtime.State.Private)
@@ -1489,13 +1543,23 @@ public partial class MainWindow : Window
     void Stop(object s, RoutedEventArgs e)
     {
         DiscardPicker();
-        if (active == null) return;
-        CancelWaiting(active);
-        if (active.Engine != EngineState.Available) return;
-        CancelPopups(active);
-        try { active.View.CoreWebView2.Stop(); }
+        if (active is not { } tab) return;
+        bool queued = tab.WaitingTarget != null;
+        CancelWaiting(tab);
+        if (queued) SetStatus(tab, Stopped);
+        if (tab.Engine != EngineState.Available) return;
+        CancelPopups(tab);
+        // Stop can race completion. Mark only this in-flight request; a new
+        // navigation or a genuine completion must keep its own outcome.
+        if (tab.NavigationId is ulong id && tab.PendingNavigationGenerations.TryGetValue(id, out var generation) &&
+            generation == lifecycleGeneration)
+            tab.StopRequestedFor = id;
+        try { tab.View.CoreWebView2.Stop(); }
         catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException)
-        { SetStatus(active, "WebView2 is unavailable."); }
+        {
+            tab.StopRequestedFor = null;
+            SetStatus(tab, "WebView2 is unavailable.");
+        }
     }
 
     async Task BlankTab(bool privacy)
@@ -1875,7 +1939,7 @@ public partial class MainWindow : Window
         + "已有 81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1 可按启动器清单明确选择复用，不必重导入或自动升级。\n"
         + "需另备并核验 QEMU。TCG 软件模拟较慢，明确同意后再启动。\n\n"
         + "在来宾按 Ctrl+Alt+2 选择 Tor、Ctrl+Alt+3 选择 Nym，等待来宾实际验证。原生无痕仍使用普通网络。\n"
-        + "结束时在来宾按 Ctrl+Alt+0 正常关机。缺少同版包或遇到系统拒绝时停止并联系发行方，不替换或绕过。";
+        + "结束时在来宾按 Ctrl+Alt+0 返回选择页，点“关闭虚拟机”，再点“关闭”。请等资料盘检查通过。缺少同版包或遇到系统拒绝时停止并联系发行方，不替换或绕过。";
 
     static string VmGuideFor(Architecture architecture) => architecture switch
     {

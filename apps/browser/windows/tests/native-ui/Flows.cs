@@ -488,6 +488,13 @@ sealed partial class Probe
                     status.StartsWith("HTTPS", StringComparison.Ordinal) ? "https" :
                     status.Contains("popup", StringComparison.OrdinalIgnoreCase) ? "popupFailure" :
                     status.Contains("could not finish", StringComparison.Ordinal) ? "windowFailure" :
+                    status.StartsWith("网站拒绝访问", StringComparison.Ordinal) ? "httpForbidden" :
+                    status.StartsWith("请求过于频繁", StringComparison.Ordinal) ? "httpRateLimited" :
+                    status.StartsWith("服务器出错", StringComparison.Ordinal) ? "serverFailure" :
+                    status.StartsWith("证书验证失败", StringComparison.Ordinal) ? "certificateFailure" :
+                    status.StartsWith("无法解析域名", StringComparison.Ordinal) ? "dnsFailure" :
+                    status.StartsWith("已停止加载", StringComparison.Ordinal) ? "userStop" :
+                    status.Contains("（HTTP ", StringComparison.Ordinal) ? "httpFailure" :
                     status.StartsWith("导航未完成", StringComparison.Ordinal) ? "navigationFailure" :
                     status.StartsWith("网页组件已停止", StringComparison.Ordinal) ? "engineStopped" : "other");
             }
@@ -546,6 +553,51 @@ sealed partial class Probe
         Require(Label("Identity").StartsWith("普通网络 · ", StringComparison.Ordinal), "NotStandard");
         long submitted = Submit(Iana);
         WaitForIana("direct", submitted);
+    }
+
+    void CheckFailedNavigation(bool stop)
+    {
+        var original = SelectedModeTab();
+        Require(TabCountMatches(1) && Label("Mode") == OrdinaryMode && LibraryAddress(Address()),
+                "NoNormalTabBeforeFailureCheck");
+        NewBlank();
+        var probe = SelectedModeTab();
+        Require(TabCountMatches(2) && probe != original && Label("Mode") == OrdinaryMode,
+                "NoSeparateNormalFailureTab");
+        using var origin = new TimingOrigin(stop ? TimingOrigin.Response.Pending : TimingOrigin.Response.Forbidden);
+        long began = Submit(origin.Url);
+        Wait(() => origin.ExactRequests == 1, "OwnedNavigationDidNotStart", 9000);
+        string expected;
+        if (stop)
+        {
+            Wait(() => Label("Security") == "正在加载…" &&
+                Control("Stop") is { Current.IsOffscreen: false, Current.IsEnabled: true },
+                "NoStopDuringPendingResponse", 4500);
+            Require(SelectedModeTab() == probe && Label("Mode") == OrdinaryMode, "StopOwnerChanged");
+            began = watch.ElapsedMilliseconds;
+            Click("Stop");
+            expected = "已停止加载。";
+        }
+        else expected = "网站拒绝访问（HTTP 403）。";
+        Wait(() => Label("Security") == expected &&
+                   Control("Reload") is { Current.IsOffscreen: false, Current.IsEnabled: true } &&
+                   Control("Stop") is not { Current.IsOffscreen: false },
+            stop ? "StopPresentationNotConfirmed" : "RefusalPresentationNotConfirmed", 5800);
+        var kind = stop ? "manualStop" : "http403";
+        Metric(kind + "ToStatusMs", watch.ElapsedMilliseconds - began);
+        Require(SelectedModeTab() == probe && Label("Mode") == OrdinaryMode &&
+                origin.Healthy && origin.ExactRequests == 1, "FailureTabOrRequestCountChanged");
+        Click("CloseTab");
+        Wait(() => TabCountMatches(1) && SelectedModeTab() == original &&
+                   Label("Mode") == OrdinaryMode && LibraryAddress(Address()), "OriginalTabNotPreserved", 4000);
+        foreach (string file in new[] { "history.jsonl", "state.json" })
+        {
+            var rows = ReadProfileRows(file, 512 * 1024);
+            Require(rows is { Length: > 0 } &&
+                rows.All(x => x.GetProperty("Url").GetString() != origin.Url), "FailedRequestSavedAsVisit");
+        }
+        Require(origin.ExactRequests == 1, "UnexpectedAutomaticReplay");
+        Metric(kind + "PreservedPriorTabAndHistory", true);
     }
 
     void NewBlank()
@@ -1137,7 +1189,9 @@ sealed partial class Probe
                     if (!bookmarked) NotTested("bookmarkAfterRestart", "BookmarkNotConfirmed");
                     if (reopened) Step("cancelAndRemoveOwnedBookmark", 14, ClearOwnedBookmark);
                     else NotTested("cancelAndRemoveOwnedBookmark", "BookmarkReopenIncomplete");
-                    Step("historyToIana", 42, () => VisitLibraryReference(false));
+                    if (Step("historyToIana", 42, () => VisitLibraryReference(false)) &&
+                        Step("refusedNavigationOnLocalOrigin", 28, () => CheckFailedNavigation(false)))
+                        Step("stopBeforeHeadersOnLocalOrigin", 28, () => CheckFailedNavigation(true));
                 }
                 else
                 {
