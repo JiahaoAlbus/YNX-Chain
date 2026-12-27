@@ -30,7 +30,7 @@ overlay = out/'overlay.json'
 overlay.write_text(json.dumps({'Replace':files},indent=2))
 tags = 'cloud_auth_v2,cloud_http_v5,cloud_auth_finite_get,cloud_link_finite_get,securelink_openssl,securelink_reviewed_server_tls,ide_ledger_custodian,ide_publisher_review,ide_installer_review,ide_review_intake'
 if receiver:
-    tags+=',ide_installer_receiver'
+    tags+=',ide_installer_receiver,ide_reservation_reader'
 def run(*args, **kw):
     return subprocess.run(args,check=kw.pop("check",True),cwd=src,**kw)
 def output(*args):

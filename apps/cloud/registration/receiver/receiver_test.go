@@ -64,7 +64,7 @@ func TestHeldInstallerPG(t *testing.T) {
 		review := o.reviewHash()
 		req := hex.EncodeToString(o.Review[0][:])
 		digest := hex.EncodeToString(review[:])
-		for _, mode := range []string{"read", "wrongID", "wrongReview", "writeCommand"} {
+		for _, mode := range []string{"read", "wrongID", "wrongReview", "writeCommand", "duplex", "withdraw", "changedPeer", "unprivileged"} {
 			t.Run("wire-"+mode, func(t *testing.T) {
 				frame := append([]byte("E11READ1"), o.Review[0][:]...)
 				frame = append(frame, review[:]...)
@@ -81,8 +81,8 @@ func TestHeldInstallerPG(t *testing.T) {
 					r := &originalInstaller{reviews: acquire(), custody: &retainedPeer{conn: c, expected: pin, owner: p}}
 					p.held.record = publicRecord(t, o, r.reviews)
 					err := r.serveReservationRead(ctx, p.held.requestID)
-					want := map[string]int{"read": 5, "wrongReview": 1}[mode]
-					if !errors.Is(err, ErrDenied) || p.reads != want || p.releases != 1 {
+					want := map[string]int{"read": 5, "wrongReview": 1, "duplex": 5, "withdraw": 5}[mode]
+					if (mode != "changedPeer" && mode != "unprivileged" && !errors.Is(err, ErrDenied)) || err == nil || p.reads != want || p.releases != 1 {
 						t.Fatal(mode, err, p.reads, p.releases)
 					}
 					if !errors.Is(r.serveReservationRead(ctx, p.held.requestID), ErrUnknown) || p.releases != 1 {
@@ -186,6 +186,39 @@ func TestPeerChild(t *testing.T) {
 		frame := make([]byte, 72)
 		if _, err = io.ReadFull(os.Stdin, frame); err != nil {
 			t.Fatal(err)
+		}
+		if mode == "duplex" || mode == "withdraw" || mode == "changedPeer" || mode == "unprivileged" {
+			conn := c.(*net.UnixConn)
+			facts, e := observeMacPeer(conn)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if mode == "changedPeer" {
+				facts.audit[1] ^= 1
+			}
+			checks := 0
+			r := reservationReader{installer: facts, current: func(context.Context) error {
+				checks++
+				if mode == "withdraw" && checks == 2 {
+					return ErrDenied
+				}
+				return nil
+			}}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			inspect := r.exchange
+			if mode == "unprivileged" {
+				inspect = r.inspect
+			}
+			row, e := inspect(ctx, conn, "PUBLIC-operation", [32]byte(frame[40:]))
+			if mode == "duplex" {
+				if e != nil || checks != 3 || row.Recovery != "unavailable" {
+					t.Fatal("duplex", row, e, checks)
+				}
+			} else if e == nil || row != (reservationRead{}) || checks != map[string]int{"changedPeer": 1, "withdraw": 2, "unprivileged": 0}[mode] {
+				t.Fatal(mode, e, checks)
+			}
+			return
 		}
 		if _, err = c.Write(frame); err != nil {
 			t.Fatal(err)

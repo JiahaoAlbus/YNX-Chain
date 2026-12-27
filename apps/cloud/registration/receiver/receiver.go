@@ -234,12 +234,6 @@ type originalInstaller struct {
 	custody originalInstallCustody
 	reviews *installReview
 }
-type reservationRead struct {
-	RequestID  string `json:"requestId"`
-	RequestSHA string `json:"requestIdSHA256"`
-	ReviewSHA  string `json:"reviewSHA256"`
-	Recovery   string `json:"recovery"`
-}
 
 func (o installerOriginals) reviewHash() [32]byte {
 	h := sha256.New()

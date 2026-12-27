@@ -66,3 +66,31 @@ final peer check. The host must retain the independently authenticated channel
 through delivery. Internal errors remain local. The unprivileged two-process
 regression expects unavailable with the original three fields, not an installed
 signer.
+
+### Duplex observation for a protected macOS operator
+
+Use the separate reader.a assembly with ide_reservation_reader in the
+operator's private developerauthority package. Its assembly excludes the
+native installation bridge, spend store, installer review and receiver.
+Do not link receiver.a into the IDE. Only QA enables both tags at once.
+
+The operator supplies a dedicated, connected Unix stream, a bounded context,
+a retained preapproved installer process identity (root UID, exact audit token
+digest and signing CDHash) and an independent current check for the retained
+admission, installation service, project and selection. Do not learn the pin
+from the first connection. Use reservationReader.inspect with the original ID
+and 32-byte review digest. The lower-level exchange is framing only and
+cannot establish a root identity. The operator must keep its lease until
+the result is consumed, check the returned fields against the original P03
+selection, and discard all results on error. No path, pins or operation may
+be chosen by a renderer. This source provides neither commissioning nor a
+Node binding.
+
+The reader requires E11READ2 without fallback. This version replaces the
+eight-byte E11READ1 prefix and keeps both fixed digest fields. The server
+holds the connection open after the JSON line. The reader checks canonical
+bytes, selection, current admission and live server identity before sending
+one ACK byte (0x06). The server checks its retained IDE peer again before
+returning 0x06 and closing. The reader requires that exact byte, EOF and
+current admission before returning the status. This handshake acknowledges
+delivery only. Missing acknowledgments cannot cause installation or replay.

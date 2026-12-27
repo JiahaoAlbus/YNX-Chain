@@ -31,7 +31,7 @@ def write(target,body):
     inputs[str(target.relative_to(source))]=sha(body)
 for name,pin in manifest['files'].items():
     write(source/name,read(base/name,pin))
-for path in [here.parent/'review_common.go',here.parent/'installer_review.go',here/'receiver.go',here/'peer_darwin.go',here/'reservation_wire.go',here/'bridge.cc',here/'bridge.h']:
+for path in [here.parent/'review_common.go',here.parent/'installer_review.go',here/'receiver.go',here/'peer_darwin.go',here/'peer_identity_darwin.go',here/'reservation_result.go',here/'reservation_reader.go',here/'reservation_wire.go',here/'bridge.cc',here/'bridge.h']:
     write(package/path.name,path.read_bytes())
 write(package/'installer_fence_store.go',read(sdk/'r5-store/installer_fence_store.go','011c529711a1def636d8b45a5b6ed5ee5b3205f33479d716daad6fa9efc0b114'))
 for name,pin in {
@@ -52,6 +52,13 @@ tags='cloud_auth_v2,cloud_http_v5,cloud_auth_finite_get,cloud_link_finite_get,se
 def go(*args):
     subprocess.run(['go',*args],check=True,cwd=source,env=env)
 go('build','-p','2','-mod=readonly','-trimpath','-tags',tags,'-o',out/'receiver.a','./internal/developerauthority')
+reader_tags=tags.split(',ide_installer_review')[0]+',ide_reservation_reader'
+listed=json.loads(subprocess.check_output(['go','list','-mod=readonly','-json','-tags',reader_tags,'./internal/developerauthority'],cwd=source,env=env))
+selected=set(listed.get('GoFiles',[])+listed.get('CgoFiles',[])+listed.get('CXXFiles',[]))
+if selected.intersection({'receiver.go','bridge.cc','reservation_wire.go','installer_review.go','installer_fence_store.go','peer_darwin.go'}) or not {'reservation_reader.go','peer_identity_darwin.go','reservation_result.go'} <= selected:
+    raise ValueError('unexpected read-only assembly')
+go('build','-p','2','-mod=readonly','-trimpath','-tags',reader_tags,'-o',out/'reader.a','./internal/developerauthority')
+print('reader archive',sha((out/'reader.a').read_bytes()),flush=True)
 for name,pin in inputs.items():
     read(source/name,pin)
 print('private archive',sha((out/'receiver.a').read_bytes()),flush=True)

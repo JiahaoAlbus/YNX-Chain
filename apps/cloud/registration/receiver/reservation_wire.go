@@ -51,7 +51,8 @@ func (r *originalInstaller) serveReservationRead(ctx context.Context, requestID 
 	if _, e := io.ReadFull(c, frame[:]); e != nil {
 		return errors.Join(ErrUnknown, e)
 	}
-	if string(frame[:8]) != "E11READ1" || [32]byte(frame[8:40]) != sha256.Sum256([]byte(requestID)) {
+	duplex := string(frame[:8]) == "E11READ2"
+	if (!duplex && string(frame[:8]) != "E11READ1") || [32]byte(frame[8:40]) != sha256.Sum256([]byte(requestID)) {
 		return ErrDenied
 	}
 	dispatched = true
@@ -79,6 +80,18 @@ func (r *originalInstaller) serveReservationRead(ctx context.Context, requestID 
 	n, sendErr := c.Write(data)
 	if sendErr != nil || n != len(data) || ctx.Err() != nil {
 		return errors.Join(ErrUnknown, e, sendErr, ctx.Err())
+	}
+	if duplex {
+		var ack [1]byte
+		if _, fault := io.ReadFull(c, ack[:]); fault != nil || ack[0] != 6 {
+			return errors.Join(ErrUnknown, e, fault)
+		}
+		if fact, fault := observeMacPeer(c); fault != nil || fact != p.expected || ctx.Err() != nil {
+			return errors.Join(ErrUnknown, e)
+		}
+		if n, fault := c.Write([]byte{6}); fault != nil || n != 1 {
+			return errors.Join(ErrUnknown, e, fault)
+		}
 	}
 	return e
 }
