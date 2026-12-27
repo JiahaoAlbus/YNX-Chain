@@ -116,7 +116,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 22 · WebView2";
+        Title = "YNX Browser · Windows QA 23 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -1968,19 +1968,19 @@ public partial class MainWindow : Window
         ReferenceEquals(Keyboard.FocusedElement, VmHelpClose);
 
     const string VmGuideTitle = "Tor / Nym 独立虚拟机说明";
-    const string VmX64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa14-win-x64.zip";
-    const string VmArm64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa14-win-arm64.zip";
+    const string VmX64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa15-win-x64.zip";
+    const string VmArm64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa15-win-arm64.zip";
     const string VmX64First = "本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n本机 Windows x64，请选择\n" + VmX64Archive
         + "\n以下仅供 ARM64 系统使用，不能混用\n" + VmArm64Archive;
     const string VmArm64First = "本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n本机 Windows ARM64，请选择\n" + VmArm64Archive
         + "\n以下仅供 x64 系统使用，不能混用\n" + VmX64Archive;
-    const string VmUnsupported = "当前 Windows 系统架构不受 VM-QA14 支持。请停止操作，不要改用其他架构的包或绕过系统限制。";
+    const string VmUnsupported = "当前 Windows 系统架构不受 VM-QA15 支持。请停止操作，不要改用其他架构的包或绕过系统限制。";
     const string VmReadOnly = "\n\n只读说明。本窗口不会启动虚拟机，也不会传送网址、搜索词或个人资料。";
-    const string VmGuide = "\n请按发行方另行提供的 SHA-256 核对同次交付的 VM-QA14 完整包和原始镜像。"
+    const string VmGuide = "\n请按发行方另行提供的 SHA-256 核对同次交付的 VM-QA15 完整包和原始镜像。"
         + "\nPACKAGE.json 是文件清单，不能单独证明发布者身份。不要运行其他目录的同名程序。\n\n"
-        + "单用独立 ZIP 时，完整解压后在该目录双击 YNXBrowser.VM.exe · 0.4.3-windows-vm-qa14\n"
-        + "新系统明确选择 81.31.1.1，首次导入原包\nYNX-Browser-Linux-Offline-81.31.1.1.tar\n"
-        + "已有 81.30.1.1、81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1 可按启动器清单明确选择复用，不必重导入或自动升级。\n"
+        + "单用独立 ZIP 时，完整解压后在该目录双击 YNXBrowser.VM.exe · 0.4.3-windows-vm-qa15\n"
+        + "新系统明确选择 81.32.1.1，首次导入原包\nYNX-Browser-Linux-Offline-81.32.1.1.tar\n"
+        + "已有 81.31.1.1、81.30.1.1、81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1 可按启动器清单明确选择复用，不必重导入或自动升级。\n"
         + "需另备并核验 QEMU。TCG 软件模拟较慢，明确同意后再启动。\n\n"
         + "在来宾按 Ctrl+Alt+2 选择 Tor、Ctrl+Alt+3 选择 Nym，等待来宾实际验证。原生无痕仍使用普通网络。\n"
         + "结束时在来宾按 Ctrl+Alt+0 返回选择页，点“关闭虚拟机”，再点“关闭”。请等资料盘检查通过。缺少同版包或遇到系统拒绝时停止并联系发行方，不替换或绕过。";
@@ -2028,7 +2028,7 @@ public partial class MainWindow : Window
     {
         if (active == null)
         {
-            MessageBox.Show("尚未有已验证的活动标签页。\n\n选择网络菜单中的“打开 Tor / Nym 独立窗口…”使用虚拟机。未就绪的无痕标签不会改为普通标签。\n\n独立 VM-QA14 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");
+            MessageBox.Show("尚未有已验证的活动标签页。\n\n选择网络菜单中的“打开 Tor / Nym 独立窗口…”使用虚拟机。未就绪的无痕标签不会改为普通标签。\n\n独立 VM-QA15 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");
             return;
         }
         string explanation = active.State.Private

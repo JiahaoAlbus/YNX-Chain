@@ -19,6 +19,10 @@ sealed partial class Probe
     // Leave this set on an unresolved focus handoff. The outer stage
     // records the failure but must not continue interacting with the UI.
     bool vmFocusUnresolved;
+    const string ModeDraft = "QA23 本地菜单草稿";
+    sealed record UnsentEscape(string Original, string Ordinary, string Private, IntPtr Foreground);
+    UnsentEscape? unsentEscape;
+    IntPtr blockedBeforeFirstKey;
 
     [StructLayout(LayoutKind.Sequential)]
     struct ModeThreadInfo
@@ -350,12 +354,18 @@ sealed partial class Probe
         vmFocusUnresolved = true;
         bool requested = false;
         long start = watch.ElapsedMilliseconds;
+        IntPtr waitingWindow = GetForegroundWindow();
         string initial = ModeFocusState();
         Metric(key + "Initial", initial);
         if (initial == "external") Metric(key + "ExternalCategory", ExternalForegroundCategory());
         static bool Unowned(string value) => value is "unknown" or "external" or "sharedConsole" or
             "unverifiedConsole" or "probeWindow" or "browserWindow";
         bool waitForOwner = Unowned(initial);
+        // Only the first keyboard prerequisite, before even a SetFocus, can
+        // leave the two known draft tabs eligible for independent retirement.
+        bool sameExternal = initial == "external" && waitingWindow != IntPtr.Zero &&
+            GetForegroundWindow() == waitingWindow && ForegroundKind(waitingWindow) == "external";
+        int observations = 0;
         bool LocalTargetReady()
         {
             if (ModeWindows().Count != 0)
@@ -381,10 +391,12 @@ sealed partial class Probe
             Metric(key + "VerifiedMs", watch.ElapsedMilliseconds - start);
             return true;
         }
-        Wait(() =>
+        bool CheckKeyboardFocus()
         {
             string state = ModeFocusState();
             Metric(key + "Last", state);
+            sameExternal &= state == "external" && GetForegroundWindow() == waitingWindow;
+            observations++;
             if (Unowned(state))
             {
                 waitForOwner = true;
@@ -430,7 +442,21 @@ sealed partial class Probe
                         Field("HomeSearch").Current.HasKeyboardFocus ? "home" : "neither");
             }
             return false;
-        }, prerequisite ? "VmBrowserFocusMissing" : "ModeButtonFocusMissing", prerequisite ? 3800 : 2200, 60);
+        }
+        try
+        {
+            Wait(CheckKeyboardFocus, prerequisite ? "VmBrowserFocusMissing" : "ModeButtonFocusMissing",
+                prerequisite ? 3800 : 2200, 60);
+        }
+        catch (Rejected ex) when (!prerequisite && key == "modePrivateBeforeEscape" && mode == LocalPrivateMode &&
+            count == 3 && draft == Draft && ex.Message == "ModeButtonFocusMissing" && !requested &&
+            sameExternal && observations >= 2 && !expired && watch.ElapsedMilliseconds < phaseEnd &&
+            GetForegroundWindow() == waitingWindow && ForegroundKind(waitingWindow) == "external")
+        {
+            blockedBeforeFirstKey = waitingWindow;
+            Metric("modeFirstKeyboardRequest", "notSentExternalForeground");
+            throw;
+        }
         vmFocusUnresolved = false;
     }
 
@@ -586,9 +612,60 @@ sealed partial class Probe
             "ModeLocalStateNotRestored", 4000);
     }
 
+    bool BrowserForeground() => app != null && GetForegroundWindow() == main && Owns(main, app.Id, MainTitle) &&
+        Matches(app, Path.Combine(target, "YNXBrowser.exe")) && IsWindowEnabled(main) && !IsIconic(main) &&
+        GetLastActivePopup(main) == main && GetForegroundWindow() == main;
+
+    void RetireUnsentModeTabs()
+    {
+        var plan = unsentEscape ?? throw new Rejected("ModeRecoveryNotProven");
+        unsentEscape = null; // Consume before any interaction. No retry after an uncertain close.
+        Require(vmFocusUnresolved && plan.Foreground == blockedBeforeFirstKey && plan.Foreground != IntPtr.Zero &&
+            plan.Original == initialModeTab && plan.Original != plan.Ordinary && plan.Original != plan.Private &&
+            plan.Ordinary != plan.Private, "ModeRecoveryIdentityChanged");
+        blockedBeforeFirstKey = IntPtr.Zero;
+        void CheckBoundary()
+        {
+            RequireEmptyVmProfile();
+            Require(GuideClosed() && !expired && watch.ElapsedMilliseconds < phaseEnd &&
+                (BrowserForeground() || (GetForegroundWindow() == plan.Foreground &&
+                    ForegroundKind(plan.Foreground) == "external")), "ModeRecoveryWindowChanged");
+            Require(ReadProfileRows("state.json", 512 * 1024) is null or { Length: 0 },
+                "ModeRecoveryUnexpectedSession");
+            foreach (string name in new[] { "history.jsonl", "downloads.jsonl", BookmarkLog })
+                MustBeAbsent(Path.Combine(profile, name));
+        }
+        void CloseSelected(string mode, string draft, string[] ids, string expectedDraft)
+        {
+            CheckLocalHost(mode, ids[^1], ids.Length, draft);
+            CheckBoundary();
+            var tabs = Descendants(Field("TabStrip"), ControlType.ListItem);
+            Require(tabs.All(t => t.Current.ProcessId == app!.Id) &&
+                tabs.Select(t => t.Current.AutomationId).SequenceEqual(ids), "ModeRecoveryTabsChanged");
+            var close = TabClose(tabs[^1], selected: true);
+            var action = Pattern<InvokePattern>(close, InvokePattern.Pattern);
+            Require(A.Equals(close, Field("CloseTab")) && A.Equals(tabs[^1], Field(ids[^1])) &&
+                LocalModeState(mode, ids[^1], ids.Length, draft) && ModeWindows().Count == 0 &&
+                (BrowserForeground() || GetForegroundWindow() == plan.Foreground) &&
+                IsWindowEnabled(main) && close.Current.IsEnabled && !close.Current.IsOffscreen &&
+                close.Current.AutomationId == "CloseTab" && !expired && watch.ElapsedMilliseconds < phaseEnd,
+                "ModeRecoveryCloseChanged");
+            action.Invoke();
+            Wait(() => LocalModeState(OrdinaryMode, ids[^2], ids.Length - 1, expectedDraft) &&
+                Control(ids[^1]) == null, "ModeRecoveryCloseNotObserved", 3000, 60);
+        }
+        CloseSelected(LocalPrivateMode, Draft, new[] { plan.Original, plan.Ordinary, plan.Private }, ModeDraft);
+        CloseSelected(OrdinaryMode, ModeDraft, new[] { plan.Original, plan.Ordinary }, "");
+        ConfirmVmSetupIsolation();
+        CheckLocalHost(OrdinaryMode, plan.Original, 1, "");
+        CheckBoundary();
+        vmFocusUnresolved = false;
+        Metric("modeUnsentKeysOriginalTabRestored", true);
+    }
+
     void VerifyModeMenu()
     {
-        const string localDraft = "QA22 本地菜单草稿";
+        const string localDraft = ModeDraft;
         string original = SelectedModeTab();
         Require(LocalModeState(OrdinaryMode, original, 1, ""), "ModeRequiresSingleEmptyTab");
         initialModeTab = original;
@@ -618,6 +695,11 @@ sealed partial class Probe
                 // Both keyboard checks remain mandatory. Execute on the current
                 // private tab first, then on the restored ordinary tab.
                 CheckModeEscape(LocalPrivateMode, privacy, 3, Draft);
+            }
+            catch (Rejected) when (vmFocusUnresolved && blockedBeforeFirstKey != IntPtr.Zero)
+            {
+                unsentEscape = new UnsentEscape(original, standard, privacy, blockedBeforeFirstKey);
+                throw;
             }
             finally
             {

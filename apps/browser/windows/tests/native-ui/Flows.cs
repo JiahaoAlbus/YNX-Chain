@@ -12,6 +12,7 @@ namespace YNXBrowser.NativeUi;
 sealed partial class Probe
 {
     bool searchChallenge;
+    bool independentAfterModeFailure;
 
     string Selected(string id)
     {
@@ -390,7 +391,8 @@ sealed partial class Probe
             previous = id;
             priorBounds = bounds;
             priorKind = match.DestinationKind;
-            if (!focusRequested && anchor.Current.IsKeyboardFocusable)
+            if (!focusRequested && anchor.Current.IsKeyboardFocusable &&
+                (!independentAfterModeFailure || BrowserForeground()))
             {
                 focusRequested = true;
                 Metric("bingFocusRequested", true);
@@ -1172,17 +1174,24 @@ sealed partial class Probe
                 {
                     NotTested("nativeVmSetupCancel", "MenuFocusNotVerified");
                     NotTested("nativeVmArchiveCancel", "InitialPickerExitNotVerified");
-                    return 1;
+                    if (unsentEscape == null || !Step("modeMenuFailureIsolation", 5, RetireUnsentModeTabs))
+                        return 1;
+                    // The mode stage remains FAILED and neither protected
+                    // operation is attempted. Only the ordinary tab recovered.
+                    independentAfterModeFailure = true;
                 }
-                if (!Step("modeMenuFailureIsolation", 5, ConfirmModeIsolation)) return 1;
+                else if (!Step("modeMenuFailureIsolation", 5, ConfirmModeIsolation)) return 1;
             }
-            if (!Step("nativeVmSetupCancel", 38, VerifyVmSetupCancel))
+            if (!independentAfterModeFailure)
             {
-                NotTested("nativeVmArchiveCancel", "InitialPickerExitNotVerified");
-                if (vmFocusUnresolved || !Step("vmSetupFailureIsolation", 5, ConfirmVmSetupIsolation)) return 1;
+                if (!Step("nativeVmSetupCancel", 38, VerifyVmSetupCancel))
+                {
+                    NotTested("nativeVmArchiveCancel", "InitialPickerExitNotVerified");
+                    if (vmFocusUnresolved || !Step("vmSetupFailureIsolation", 5, ConfirmVmSetupIsolation)) return 1;
+                }
+                else if (!Step("nativeVmArchiveCancel", 48, VerifyVmArchiveCancel) &&
+                    (vmFocusUnresolved || !Step("vmArchiveFailureIsolation", 5, ConfirmVmSetupIsolation))) return 1;
             }
-            else if (!Step("nativeVmArchiveCancel", 48, VerifyVmArchiveCancel) &&
-                (vmFocusUnresolved || !Step("vmArchiveFailureIsolation", 5, ConfirmVmSetupIsolation))) return 1;
             if (Step("bingRenderedResult", 36, Bing))
                 Step("bingResultToIana", 46, ClickResult);
             Metric("bingChallengeOrRefusal", searchChallenge);
@@ -1211,12 +1220,19 @@ sealed partial class Probe
                 if (secondary != null && restored && records)
                 {
                     secondaryRetired = Step("deferredTabActivation", 26, () => SelectSecondary(secondary, downloadOk));
-                    if (secondaryRetired)
+                    if (secondaryRetired && independentAfterModeFailure && !BrowserForeground())
+                        NotTested("reopenClosedTabReview", "BrowserKeyboardForegroundUnavailable");
+                    else if (secondaryRetired)
                         secondaryRetired = Step("reopenClosedTabReview", 26, () => VerifyReopenedSecondary(secondary, downloadOk));
                 }
                 if (Env("YNX_WINDOWS_QA_EDGE_COMPARE") == "1" && restored && records)
                 {
-                    if (secondaryRetired)
+                    if (secondaryRetired && independentAfterModeFailure && !BrowserForeground())
+                    {
+                        NotTested("edgePairedIana", "BrowserKeyboardForegroundUnavailable");
+                        NotTested("postComparisonRecords", "ForegroundComparisonNotStarted");
+                    }
+                    else if (secondaryRetired)
                     {
                         Step("edgePairedIana", 105, CompareEdge);
                         Step("postComparisonRecords", 6, () => VerifyRecords(true, downloadOk));
@@ -1247,7 +1263,13 @@ sealed partial class Probe
                 }
                 // Leave the established Bing, restore, IANA and comparison
                 // observations untouched. Only now may we open another site.
-                CheckYnxSearch(restored && records && secondaryRetired);
+                if (independentAfterModeFailure && restored && records && secondaryRetired && !BrowserForeground())
+                {
+                    NotTested("ynxSearchLocal", "BrowserKeyboardForegroundUnavailable");
+                    NotTested("ynxSearchReference", "LocalResultsNotVerified");
+                    NotTested("ynxSearchRetire", "NoOwnedSearchTab");
+                }
+                else CheckYnxSearch(restored && records && secondaryRetired);
                 Step("exitAfterRestart", 13, Close);
             }
             else failed = true;

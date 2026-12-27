@@ -57,6 +57,9 @@ class RouteVM(unittest.TestCase):
             package.write(manifest, body)
             info, archive = vm.receipt(root, rid, sha(raw))
             self.assertEqual(archive, folder / name)
+            self.assertEqual(info["requiredOfflineMedia"]["version"], "81.32.1.1")
+            self.assertEqual(name, f"YNX-Browser-VM-0.4.3-windows-vm-qa15-{rid}.zip")
+            self.assertEqual(info["supportedGuestMedia"]["81.31.1.1"], releases["81.31.1.1"])
             pin = root / "browser" / vm.PINS
             package.write(pin, vm.pins(info))
             self.assertEqual(json.loads(pin.read_bytes()), dict(launcher=vm.VERSION, rid=rid, files=entries))
@@ -66,6 +69,10 @@ class RouteVM(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     vm.binding(root, bad, info)
             for change in ({"rid": "win-x86"}, {"launcher": "qa12"}, {"sealedGuestIncluded": True},
+                           {"launcher": "0.4.3-windows-vm-qa14"}, {"guest": "81.31"},
+                           {"requiredOfflineMedia": releases["81.31.1.1"]},
+                           {"requiredOfflineMedia": releases["81.27.1.1"]},
+                           {"supportedGuestMedia": {k: v for k, v in releases.items() if k != "81.31.1.1"}},
                            {"qemuIncluded": True}, {"signedByPublisher": True}, {"inputs": {}},
                            {"nupkg": {}}, {"files": {}}, {"requiredOfflineMedia": {}},
                            {"filename": "../foreign.zip"}, {"sha256": sha(b"foreign")}):

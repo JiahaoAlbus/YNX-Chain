@@ -17,12 +17,12 @@ sealed partial class Probe
     const string VmProcessName = "YNXBrowser.VM";
     const string VmExecutable = "RouteVM/YNXBrowser.VM.exe";
     const string VmLibrary = "RouteVM/YNXBrowser.VM.dll";
-    const string VmCaption = "YNX Browser VM · Windows QA14";
-    const string VmRelease = "81.31.1.1";
+    const string VmCaption = "YNX Browser VM · Windows QA15";
+    const string VmRelease = "81.32.1.1";
     const string VmArchiveCaption = "选择 " + VmRelease + " 原始离线包（不要解压）";
     const uint ClickTaskButton = 0x0400 + 102, ClickTaskRadio = 0x0400 + 110;
-    // QA14 keeps the original catalog indices even on the filtered first page.
-    const int VmCurrentRadio = 1011, VmContinue = 200, VmExit = 2;
+    // QA15 keeps the original catalog indices even on the filtered first page.
+    const int VmCurrentRadio = 1012, VmContinue = 200, VmExit = 2;
     static readonly string[] VmEntryFiles = { VmExecutable, VmLibrary,
         "RouteVM/YNXBrowser.VM.deps.json", "RouteVM/YNXBrowser.VM.runtimeconfig.json" };
 

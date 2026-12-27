@@ -69,6 +69,7 @@ foreach (var bad in new[] { "RouteVM/nested/runtime.dll", "routevm/runtime.dll",
 Refused(() => Read(raw with { Files = list.Select(f => f.Path == "RouteVM/YNXBrowser.VM.exe"
     ? f with { Path = "RouteVM/different.dll" } : f).ToArray() }, rid));
 Refused(() => Read(raw, "win-x64"));
+Refused(() => Read(raw with { Version = "0.4.3-windows-qa22" }, rid));
 Refused(() => Read(raw with { Version = "0.4.3-windows-qa21" }, rid));
 Refused(() => Read(raw with { Version = "0.4.3-windows-qa20" }, rid));
 Refused(() => Read(raw with { Version = "0.4.3-windows-qa8" }, rid));

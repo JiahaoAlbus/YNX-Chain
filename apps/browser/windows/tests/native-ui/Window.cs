@@ -213,8 +213,8 @@ sealed partial class Probe
         Require(!page.IsEmpty && page.Width > 0 && page.Height > 0 &&
             (page.Right <= area.Left || page.Bottom <= area.Top), "VmGuideOverlapsPage");
         string text = Name(body).Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
-        const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa14-win-x64.zip";
-        const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa14-win-arm64.zip";
+        const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa15-win-x64.zip";
+        const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa15-win-arm64.zip";
         // Preflight resolves rid from the system, even if a process runs under emulation.
         var (local, recommended, other, alternate) = rid switch
         {
@@ -226,10 +226,10 @@ sealed partial class Probe
                                 "无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n";
         Require(text.StartsWith(included + $"本机 Windows {local}，请选择\n{recommended}\n以下仅供 {other} 系统使用，不能混用\n{alternate}\n",
             StringComparison.Ordinal), "VmGuideWrongSystemArchive");
-        Require(text.Contains("VM-QA14", StringComparison.Ordinal) &&
-            text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa14", StringComparison.Ordinal) &&
-            text.Contains("YNX-Browser-Linux-Offline-81.31.1.1.tar", StringComparison.Ordinal) &&
-            text.Contains("已有 81.30.1.1、81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1", StringComparison.Ordinal) &&
+        Require(text.Contains("VM-QA15", StringComparison.Ordinal) &&
+            text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa15", StringComparison.Ordinal) &&
+            text.Contains("YNX-Browser-Linux-Offline-81.32.1.1.tar", StringComparison.Ordinal) &&
+            text.Contains("已有 81.31.1.1、81.30.1.1、81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1", StringComparison.Ordinal) &&
             text.Contains("明确选择复用，不必重导入或自动升级", StringComparison.Ordinal) &&
             text.Contains("另备并核验 QEMU", StringComparison.Ordinal) &&
             text.Contains("TCG 软件模拟较慢，明确同意后再启动", StringComparison.Ordinal),
@@ -279,6 +279,7 @@ sealed partial class Probe
 
     void Install()
     {
+        RecordLaunchForeground("beforeInstaller");
         string file = Path.Combine(bundle, "Install-YNXBrowserQA.exe");
         using var setup = Process.Start(new ProcessStartInfo(file) { WorkingDirectory = bundle, UseShellExecute = false })
             ?? throw new Rejected("SetupLaunchFailed");
@@ -290,6 +291,7 @@ sealed partial class Probe
         Require(setup.ExitCode == 0, "SetupReportedFailure");
         installerPid = 0;
         setupWindow = IntPtr.Zero;
+        RecordLaunchForeground("afterInstaller");
         VerifyPayload(target, false);
         Regular(shortcut, false);
         VerifyShortcut();
@@ -307,6 +309,10 @@ sealed partial class Probe
         void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int size);
         void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string path);
         void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder buffer, int size);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string arguments);
+        void GetHotkey(out ushort key);
+        void SetHotkey(ushort key);
+        void GetShowCmd(out int command);
     }
 
     void VerifyShortcut()
@@ -322,6 +328,8 @@ sealed partial class Probe
             shell.GetPath(path, path.Capacity, IntPtr.Zero, 4);
             shell.GetWorkingDirectory(working, working.Capacity);
             shell.GetArguments(arguments, arguments.Capacity);
+            shell.GetShowCmd(out int show);
+            Metric("shortcutShowCommand", show switch { 1 => "normal", 3 => "maximized", 2 or 7 => "minimized", _ => "other" });
             Require(path.ToString().Equals(Path.Combine(target, "YNXBrowser.exe"), StringComparison.OrdinalIgnoreCase) &&
                 working.ToString().Equals(target, StringComparison.OrdinalIgnoreCase) && arguments.Length == 0, "UnsafeShortcut");
         }
@@ -402,12 +410,20 @@ sealed partial class Probe
         }
     }
 
+    void RecordLaunchForeground(string point)
+    {
+        string kind = ForegroundKind(GetForegroundWindow());
+        Metric(point + "Foreground", kind);
+        if (kind == "external") Metric(point + "ExternalCategory", ExternalForegroundCategory());
+    }
+
     void Launch(bool restart)
     {
         VerifyShortcut();
         _ = SnapshotBrowser(afterShortcut: false);
         string expected = Path.Combine(target, "YNXBrowser.exe");
         Require(Hash(expected).Equals(manifest["YNXBrowser.exe"], StringComparison.OrdinalIgnoreCase), "InstalledExecutableChanged");
+        RecordLaunchForeground(restart ? "restartBeforeShortcut" : "coldBeforeShortcut");
         var timestamp = DateTime.UtcNow;
         var start = watch.ElapsedMilliseconds;
         var launched = Process.Start(new ProcessStartInfo(shortcut) { UseShellExecute = true, WorkingDirectory = target });
@@ -428,11 +444,11 @@ sealed partial class Probe
         app = launched;
         Wait(() => (main = OwnWindow(app, MainTitle, false)) != IntPtr.Zero, "BrowserWindowMissing", 20000);
         Metric(restart ? "restartWindowMs" : "firstWindowMs", watch.ElapsedMilliseconds - start);
-        Metric(restart ? "restartWindowForeground" : "coldWindowForeground", ForegroundKind(GetForegroundWindow()));
+        RecordLaunchForeground(restart ? "restartWindow" : "coldWindow");
         Wait(() => Control("Address") != null && Control("Identity") is { } identity && Name(identity).StartsWith("普通网络 · ", StringComparison.Ordinal),
             "BrowserUiNotReady", 18000);
         Metric(restart ? "restartUiReadyMs" : "firstUiReadyMs", watch.ElapsedMilliseconds - start);
-        Metric(restart ? "restartUiReadyForeground" : "coldUiReadyForeground", ForegroundKind(GetForegroundWindow()));
+        RecordLaunchForeground(restart ? "restartUiReady" : "coldUiReady");
         if (!restart)
         {
             Require(Label("Identity") == "普通网络 · 新标签页" && Address() == "", "InitialStateMismatch");

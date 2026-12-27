@@ -187,7 +187,7 @@ class ProofChecks(unittest.TestCase):
 
     def test_failure_observations_are_specific_to_the_selected_guest(self):
         catalog = kit.reviewed_guests(kit.manifest(kit.HERE / "supply.json", kit.SUPPLY_SHA))
-        for version in ("81.25.1.1", "81.29.1.1", "81.30.1.1", "81.31.1.1"):
+        for version in ("81.25.1.1", "81.29.1.1", "81.30.1.1", "81.31.1.1", "81.32.1.1"):
             with self.subTest(release=version):
                 folder = self.root / version
                 folder.mkdir()
