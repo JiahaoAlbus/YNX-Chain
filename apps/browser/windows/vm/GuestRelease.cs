@@ -7,7 +7,7 @@ namespace YNXBrowser.VM;
 // executable. Never read a catalog from an installation, media or an argument.
 internal sealed class GuestRelease
 {
-    const string CatalogDigest = "0e12d95930e99054350578f7ab563e9771f9a2f8e1ea0289403e5521e78906e8";
+    const string CatalogDigest = "42a342030be220c88381aa771366951e6e6f9dab6ed6691451f29e4bdd510eb5";
     internal string Version { get; }
     internal string Release { get; }
     internal string Prefix => "YNX-Browser-Linux-Offline-" + Release;
@@ -44,7 +44,8 @@ internal sealed class GuestRelease
                       ("81.27", "81.27.1.1") or
                       ("81.28", "81.28.1.1") or
                       ("81.29", "81.29.1.1") or
-                      ("81.30", "81.30.1.1") &&
+                      ("81.30", "81.30.1.1") or
+                      ("81.31", "81.31.1.1") &&
                       data.GetProperty("archive").GetString() == Name &&
                       data.GetProperty("guestArchitecture").GetString() == "aarch64" &&
                       data.GetProperty("profileSchema").GetInt32() == 1, "Incompatible reviewed guest.");
@@ -86,13 +87,14 @@ internal sealed class GuestRelease
             .Select(property => new GuestRelease(property.Name, property.Value))
             .OrderBy(x => x.Release, StringComparer.Ordinal).ToList();
         Guest.Require(root.GetProperty("schema").GetString() == "ynx-windows-vm-public-inputs-v3" &&
-                      items.Count == 11 && items[0].Release == "81.19.1.1" && items[1].Release == "81.19.1.3" &&
+                      items.Count == 12 && items[0].Release == "81.19.1.1" && items[1].Release == "81.19.1.3" &&
                       items[2].Release == "81.20.1.1" && items[3].Release == "81.21.1.1" &&
                       items[4].Release == "81.23.1.1" && items[5].Release == "81.24.1.1" &&
                       items[6].Release == "81.25.1.1" && items[7].Release == "81.27.1.1" &&
                       items[8].Release == "81.28.1.1" &&
                       items[9].Release == "81.29.1.1" &&
                       items[10].Release == "81.30.1.1" &&
+                      items[11].Release == "81.31.1.1" &&
                       items[0].ArchiveHash == "e5c675caa032d602ab5c30058dccd22a0fbc7f71954fbb1b53d46284cbf07f73" &&
                       items[^1].Version == root.GetProperty("guest").GetString() &&
                       items.Select(item => item.ArchiveHash).Distinct().Count() == items.Count &&

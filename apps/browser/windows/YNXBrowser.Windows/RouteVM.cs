@@ -17,6 +17,15 @@ public partial class MainWindow
 {
     bool vmPickerInUse;
 
+    // The companion may be waiting for a choice, validating an image, or
+    // running a guest. Its process state never identifies a protected route.
+    void SetCompanionStatus(string status)
+    {
+        if (closedWindow) return;
+        CompanionStatus.Text = status;
+        CompanionStatus.Visibility = status.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     // This is an explicit companion launch. Never navigate, copy a tab or
     // switch the native WebView's route, even when the companion is refused.
     async void OpenVmSetup(object sender, RoutedEventArgs e)
@@ -29,12 +38,14 @@ public partial class MainWindow
             return;
         }
         vmPickerInUse = true;
+        SetCompanionStatus("正在核对独立窗口组件…");
         long generation = lifecycleGeneration;
         try
         {
             using var kit = await Task.Run(InstalledRouteVM.Verify);
             if (closedWindow || clearing || generation != lifecycleGeneration) return;
             using var child = kit.Start();
+            SetCompanionStatus("独立启动器运行中");
             // No kill on native browser exit. The guest owns its profile and
             // shutdown sequence. The launcher presents all guest errors itself.
             await child.WaitForExitAsync();
@@ -42,6 +53,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             if (closedWindow || clearing) return;
+            SetCompanionStatus("");
             string message = ex switch
             {
                 PlatformNotSupportedException => "请选择与本机 Windows 架构一致的 x64 或 ARM64 安装包。",
@@ -52,7 +64,11 @@ public partial class MainWindow
             MessageBox.Show(this, message + "\n当前标签仍使用原来的网络。", caption,
                             MessageBoxButton.OK, MessageBoxImage.Warning);
         }
-        finally { vmPickerInUse = false; }
+        finally
+        {
+            vmPickerInUse = false;
+            SetCompanionStatus("");
+        }
     }
 }
 
@@ -61,8 +77,8 @@ public partial class MainWindow
 // command line, search text, profile, or URL is an input to this launch.
 internal sealed class InstalledRouteVM : IDisposable
 {
-    const string BrowserVersion = "0.4.3-windows-qa21";
-    const string Launcher = "0.4.3-windows-vm-qa13";
+    const string BrowserVersion = "0.4.3-windows-qa22";
+    const string Launcher = "0.4.3-windows-vm-qa14";
     const string Exe = "YNXBrowser.VM.exe";
     const string Resource = "YNXBrowser.Windows.RouteVM.Pins.json";
     const int Count = 191;

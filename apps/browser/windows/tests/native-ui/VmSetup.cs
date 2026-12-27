@@ -1,5 +1,6 @@
 using Microsoft.Win32.SafeHandles;
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -16,8 +17,12 @@ sealed partial class Probe
     const string VmProcessName = "YNXBrowser.VM";
     const string VmExecutable = "RouteVM/YNXBrowser.VM.exe";
     const string VmLibrary = "RouteVM/YNXBrowser.VM.dll";
-    const string VmCaption = "YNX Browser VM · Windows QA13";
-    const string VmRelease = "81.30.1.1";
+    const string VmCaption = "YNX Browser VM · Windows QA14";
+    const string VmRelease = "81.31.1.1";
+    const string VmArchiveCaption = "选择 " + VmRelease + " 原始离线包（不要解压）";
+    const uint ClickTaskButton = 0x0400 + 102, ClickTaskRadio = 0x0400 + 110;
+    // QA14 keeps the original catalog indices even on the filtered first page.
+    const int VmCurrentRadio = 1011, VmContinue = 200, VmExit = 2;
     static readonly string[] VmEntryFiles = { VmExecutable, VmLibrary,
         "RouteVM/YNXBrowser.VM.deps.json", "RouteVM/YNXBrowser.VM.runtimeconfig.json" };
 
@@ -90,19 +95,40 @@ sealed partial class Probe
         return false;
     }
 
-    static Process? SingleVmCandidate()
+    // Keep terminal identities separate from the browser restart guard.
+    // A process object can remain enumerable after its confirmed exit.
+    readonly Dictionary<int, long> vmExits = new();
+
+    Process? SingleVmCandidate()
     {
         var candidates = Process.GetProcessesByName(VmProcessName);
-        if (candidates.Length <= 1) return candidates.SingleOrDefault();
-        foreach (var item in candidates) item.Dispose();
-        throw new Rejected("AmbiguousVmLaunch");
+        Process? transfer = null;
+        try
+        {
+            var unresolved = candidates.Where(p => !vmExits.TryGetValue(p.Id, out long creation) ||
+                !IsObservedExit(p, p.Id, creation, "vmPriorProcessProbe")).ToArray();
+            Require(unresolved.Length <= 1, "AmbiguousVmLaunch");
+            return transfer = unresolved.SingleOrDefault();
+        }
+        finally
+        {
+            foreach (var item in candidates)
+                if (!ReferenceEquals(item, transfer)) item.Dispose();
+        }
+    }
+
+    bool VmIdle()
+    {
+        using var candidate = SingleVmCandidate();
+        return candidate == null;
     }
 
     void VerifyVmProcess(Process child, long created)
     {
         Root();
         var browser = app!;
-        Require(child.Id != browser.Id && Matches(browser, Path.Combine(target, "YNXBrowser.exe")) &&
+        using var only = SingleVmCandidate();
+        Require(only?.Id == child.Id && child.Id != browser.Id && Matches(browser, Path.Combine(target, "YNXBrowser.exe")) &&
             Matches(child, Path.Combine(target, "RouteVM", VmProcessName + ".exe")) &&
             GetProcessTimes(child.SafeHandle, out long same, out _, out _, out _) && same == created &&
             DirectVmChild(browser, child), "VmChildOwnershipMismatch");
@@ -117,14 +143,15 @@ sealed partial class Probe
         foreach (ProcessThread thread in child.Threads)
             EnumThreadWindows((uint)thread.Id, (window, _) =>
             {
-                if (Owns(window, child.Id, VmCaption)) { found = window; count++; }
+                if (VmWindowClass(window, "#32770") && GetWindowTextLength(window) == VmCaption.Length &&
+                    Owns(window, child.Id, VmCaption)) { found = window; count++; }
                 return true;
             }, IntPtr.Zero);
         Require(count <= 1, "AmbiguousVmPicker");
         return found;
     }
 
-    static bool VmPickerReady(Process child, IntPtr window)
+    static bool VmPickerReady(Process child, IntPtr window, bool selected)
     {
         if (!Owns(window, child.Id, VmCaption)) return false;
         var cls = new StringBuilder(128);
@@ -138,6 +165,8 @@ sealed partial class Probe
         bool Visible(A item) => item.Current.ProcessId == child.Id && !item.Current.IsOffscreen && item.Current.IsEnabled;
         var choices = Descendants(dialog, ControlType.RadioButton).Where(Visible).ToArray();
         if (choices.Length != 1 || Name(choices[0]).Replace(" ", "") != VmRelease + "·需要导入") return false;
+        if (!choices[0].TryGetCurrentPattern(SelectionItemPattern.Pattern, out var state) ||
+            state is not SelectionItemPattern radio || radio.Current.IsSelected != selected) return false;
         var buttons = Descendants(dialog, ControlType.Button).Where(Visible)
             .Select(item => Name(item).Replace("&", "").Trim()).ToArray();
         return new[] { "继续", "所有版本…", "退出" }.All(label => buttons.Count(s => s == label) == 1);
@@ -153,26 +182,142 @@ sealed partial class Probe
     void ConfirmVmSetupIsolation()
     {
         ConfirmModeIsolation();
-        Require(NoInstances(VmProcessName), "VmProcessNotRetired");
+        Require(VmIdle(), "VmProcessNotRetired");
         RequireEmptyVmProfile();
     }
 
-    void VerifyVmSetupCancel()
+    static bool VmFocused(Process child, IntPtr window, uint thread)
     {
-        Metric("vmSetupPhase", "prerequisites");
+        var info = new ModeThreadInfo { Size = (uint)Marshal.SizeOf<ModeThreadInfo>() };
+        return thread != 0 && GetWindowThreadProcessId(window, out uint pid) == thread && pid == child.Id &&
+            GetForegroundWindow() == window && GetGUIThreadInfo(thread, ref info) && info.Active == window &&
+            (info.Focus == window || IsChild(window, info.Focus)) &&
+            GetWindowThreadProcessId(info.Focus, out uint focusPid) != 0 && focusPid == pid;
+    }
+
+    void PostVmPickerAction(Process child, long created, IntPtr window, uint thread, uint message, int id, string failure)
+    {
+        bool next = message == ClickTaskButton && id == VmContinue;
+        Require(next || (message == ClickTaskRadio && id == VmCurrentRadio) ||
+            (message == ClickTaskButton && id == VmExit), "UnexpectedVmAction");
+        RequireEmptyVmProfile();
+        VerifyVmProcess(child, created);
+        Require(VmPicker(child) == window && VmPickerReady(child, window, selected: next) &&
+            VmFocused(child, window, thread) && !expired && watch.ElapsedMilliseconds < phaseEnd &&
+            WaitForSingleObject(child.SafeHandle, 0) == 258 && Owns(window, child.Id, VmCaption) &&
+            PostMessage(window, message, new IntPtr(id), IntPtr.Zero), failure);
+    }
+
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextLength(IntPtr window);
+
+    static bool VmWindowClass(IntPtr window, string expected)
+    {
+        var name = new StringBuilder(64);
+        return GetClassName(window, name, name.Capacity) != 0 && name.ToString() == expected;
+    }
+
+    // IFileDialog.Show(0) does not use the browser as its HWND owner. Limit
+    // discovery to the launcher's original STA. Never inspect shell UIA items,
+    // fields, file names, the current directory or pixels of the file chooser.
+    static IntPtr ArchiveDialog(Process child, uint thread)
+    {
+        if (child.HasExited) throw new Rejected("VmExitedBeforeArchiveCancel");
+        IntPtr found = IntPtr.Zero;
+        int count = 0;
+        EnumThreadWindows(thread, (window, _) =>
+        {
+            if (IsWindowVisible(window) && GetWindowThreadProcessId(window, out uint pid) == thread &&
+                pid == child.Id && VmWindowClass(window, "#32770"))
+            {
+                found = window;
+                count++;
+            }
+            return true;
+        }, IntPtr.Zero);
+        Require(count <= 1, "AmbiguousVmArchiveDialog");
+        return count == 1 && GetWindowTextLength(found) == VmArchiveCaption.Length &&
+            Owns(found, child.Id, VmArchiveCaption) ? found : IntPtr.Zero;
+    }
+
+    static bool VmArchiveReady(Process child, IntPtr window, uint thread)
+    {
+        if (!VmFocused(child, window, thread) || !IsWindowEnabled(window)) return false;
+        var owner = GetWindow(window, 4); // GW_OWNER
+        if (owner != IntPtr.Zero && (GetWindowThreadProcessId(owner, out uint ownerPid) == 0 || ownerPid != child.Id))
+            return false;
+        var cancel = GetDlgItem(window, 2); // IDCANCEL only. Do not inspect the Open control.
+        return cancel != IntPtr.Zero && IsChild(window, cancel) && IsWindowVisible(cancel) && IsWindowEnabled(cancel) &&
+            GetWindowThreadProcessId(cancel, out uint pid) == thread && pid == child.Id && VmWindowClass(cancel, "Button");
+    }
+
+    bool VmCompanionStatus(bool running)
+    {
+        // Resolve only the installed browser's native status. A collapsed WPF
+        // TextBlock may be omitted from the automation tree altogether.
+        var status = Control("CompanionStatus");
+        if (status == null) return !running;
+        if (status.Current.ControlType != ControlType.Text) return false;
+        return running ? !status.Current.IsOffscreen && Name(status) == "独立启动器运行中" :
+            status.Current.IsOffscreen && Name(status).Length == 0;
+    }
+
+    IntPtr OpenVmArchivePicker(Process child, long created, IntPtr picker, uint thread, string original,
+        out bool runningAtPicker)
+    {
+        Metric("vmArchivePhase", "selectRelease");
+        PostVmPickerAction(child, created, picker, thread, ClickTaskRadio, VmCurrentRadio, "VmRadioNotDelivered");
+        Wait(() => VmPicker(child) == picker && VmPickerReady(child, picker, selected: true) &&
+            VmFocused(child, picker, thread), "VmReleaseSelectionNotObserved", 3200, 80);
+        Metric("vmArchiveSelectedRelease", VmRelease);
+        Require(LocalModeState(OrdinaryMode, original, 1, "") && Selected("Engine") == "Bing",
+            "VmSelectionChangedOriginalTab");
+        // The status is a display assertion, never a substitute for ownership.
+        // Report a mismatch after the verified child has been cancelled.
+        runningAtPicker = VmCompanionStatus(running: true);
+        Metric("vmArchiveStatusRunningAtSelection", runningAtPicker);
+        Metric("vmArchivePhase", "continueToArchive");
+        long continued = watch.ElapsedMilliseconds;
+        PostVmPickerAction(child, created, picker, thread, ClickTaskButton, VmContinue, "VmContinueNotDelivered");
+        IntPtr dialog = IntPtr.Zero;
+        Wait(() =>
+        {
+            var candidate = ArchiveDialog(child, thread);
+            if (dialog == IntPtr.Zero) dialog = candidate;
+            Require(dialog == candidate, "VmArchiveDialogChanged");
+            return dialog != IntPtr.Zero && VmArchiveReady(child, dialog, thread);
+        }, "VmArchiveDialogNotVerified", 13000, 100);
+        Metric("vmContinueToArchiveMs", watch.ElapsedMilliseconds - continued);
+        Require(LocalModeState(OrdinaryMode, original, 1, "") && Selected("Engine") == "Bing",
+            "VmArchiveChangedOriginalTab");
+        Metric("vmArchiveDialogOwned", true);
+        return dialog;
+    }
+
+    void VerifyVmSetupCancel() => VerifyVmDialog(archive: false);
+    void VerifyVmArchiveCancel() => VerifyVmDialog(archive: true);
+
+    void VerifyVmDialog(bool archive)
+    {
+        string phase = archive ? "vmArchivePhase" : "vmSetupPhase";
+        Metric(phase, "prerequisites");
         ConfirmVmSetupIsolation();
         string original = SelectedModeTab();
         Require(original == initialModeTab && Selected("Engine") == "Bing", "VmSetupNotOriginalTab");
         CheckInstalledVmEntry();
+        Wait(() => GetForegroundWindow() == main && IsWindowEnabled(main), "VmBrowserFocusMissing", 3800, 80);
+        if (archive)
+            Wait(() => VmCompanionStatus(running: false), "VmPriorStatusNotCleared", 3000, 80);
         var popup = OpenMode(OrdinaryMode);
-        Require(Name(popup.Items[^1]) == "打开 Tor / Nym 独立窗口…" && NoInstances(VmProcessName) &&
+        Require(Name(popup.Items[^1]) == "打开 Tor / Nym 独立窗口…" && VmIdle() &&
+            (GetForegroundWindow() == main || GetForegroundWindow() == popup.Window) &&
             !expired && watch.ElapsedMilliseconds < phaseEnd, "VmSetupCommandChanged");
-        Metric("vmSetupPhase", "invokeInstalledMenu");
+        Metric(phase, "invokeInstalledMenu");
         long started = watch.ElapsedMilliseconds;
         GetSystemTimeAsFileTime(out long before);
         // No direct launcher call, synthetic command line or retry.
         InvokeMode(popup, "ModeVmSetup");
-        Metric("vmSetupPhase", "identifyChild");
+        Metric(phase, "identifyChild");
         Process? observed = null;
         Wait(() => (observed = SingleVmCandidate()) != null, "VmChildMissing", 7500, 80);
         using var child = observed!;
@@ -180,46 +325,78 @@ sealed partial class Probe
         Require(GetProcessTimes(handle, out long created, out _, out _, out _) &&
             before > 0 && created >= before, "VmChildNotFresh");
         VerifyVmProcess(child, created);
-        Metric("vmDirectChildFromInstalledRouteVM", true);
+        Metric(archive ? "vmArchiveDirectChildFromInstalledRouteVM" : "vmDirectChildFromInstalledRouteVM", true);
 
-        Metric("vmSetupPhase", "verifyPicker");
+        Metric(phase, "verifyPicker");
         IntPtr window = IntPtr.Zero;
+        uint thread = 0;
         Wait(() =>
         {
             var candidate = VmPicker(child);
-            if (window == IntPtr.Zero) window = candidate;
+            if (window == IntPtr.Zero && candidate != IntPtr.Zero)
+            {
+                window = candidate;
+                thread = GetWindowThreadProcessId(window, out _);
+            }
             Require(window == candidate, "VmPickerReplaced");
-            return window != IntPtr.Zero && VmPickerReady(child, window);
+            return window != IntPtr.Zero && VmPickerReady(child, window, selected: false) &&
+                VmFocused(child, window, thread);
         }, "VmVersionPickerNotVerified", 18000, 120);
-        Metric("vmSetupToPickerMs", watch.ElapsedMilliseconds - started);
-        Metric("vmPickerReleaseNeedingImport", VmRelease);
+        Metric(archive ? "vmArchiveToPickerMs" : "vmSetupToPickerMs", watch.ElapsedMilliseconds - started);
+        Metric(archive ? "vmArchiveReleaseNeedingImport" : "vmPickerReleaseNeedingImport", VmRelease);
+        Metric(archive ? "vmArchiveInitiallyUnselected" : "vmPickerInitiallyUnselected", true);
         CheckInstalledVmEntry();
         RequireEmptyVmProfile();
         Require(LocalModeState(OrdinaryMode, original, 1, "") && Selected("Engine") == "Bing",
             "VmSetupChangedOriginalTab");
-        VerifyVmProcess(child, created);
-        Require(VmPicker(child) == window && VmPickerReady(child, window), "VmPickerIdentityChanged");
-        Metric("vmSetupPhase", "cancel");
+        bool runningAtPicker = false;
+        if (archive) window = OpenVmArchivePicker(child, created, window, thread, original, out runningAtPicker);
+        Metric(phase, "cancel");
         long cancel = watch.ElapsedMilliseconds;
-        // Same operation as vm/tests/installed.py's initial picker exit.
-        // Never select a release, enter a file chooser, or send Continue.
-        const uint ClickTaskButton = 0x0400 + 102;
-        Require(!expired && cancel < phaseEnd && WaitForSingleObject(handle, 0) == 258 &&
-            Owns(window, child.Id, VmCaption) && PostMessage(window, ClickTaskButton, new IntPtr(2), IntPtr.Zero),
-            "VmPickerCancelNotDelivered");
-        Metric("vmSetupPhase", "confirmExit");
+        if (!archive)
+        {
+            PostVmPickerAction(child, created, window, thread, ClickTaskButton, VmExit, "VmPickerCancelNotDelivered");
+        }
+        else
+        {
+            RequireEmptyVmProfile();
+            VerifyVmProcess(child, created);
+            // Same WM_CLOSE as the independent installed picker test. No
+            // selection, file access, keystrokes or synthetic approval.
+            Require(ArchiveDialog(child, thread) == window && VmArchiveReady(child, window, thread) &&
+                !expired && watch.ElapsedMilliseconds < phaseEnd && WaitForSingleObject(handle, 0) == 258 &&
+                Owns(window, child.Id, VmArchiveCaption) && PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero),
+                "VmArchiveCancelNotDelivered");
+            Metric("vmArchiveClosePosted", true);
+        }
+        Metric(phase, "confirmExit");
         Wait(() => child.WaitForExit(0), "VmPickerExitNotObserved", 10000, 80);
         Require(WaitForSingleObject(handle, 0) == 0 &&
             GetProcessTimes(handle, out long same, out long ended, out _, out _) &&
             same == created && ended >= created && child.ExitCode == 0 &&
-            !Owns(window, child.Id, VmCaption), "VmPickerExitNotConfirmed");
-        Metric("vmPickerCancelToExitMs", watch.ElapsedMilliseconds - cancel);
-        Metric("vmPickerExitCode", child.ExitCode);
+            !Owns(window, child.Id, archive ? VmArchiveCaption : VmCaption), "VmPickerExitNotConfirmed");
+        vmExits[child.Id] = created;
+        Metric(archive ? "vmArchiveCancelToExitMs" : "vmPickerCancelToExitMs", watch.ElapsedMilliseconds - cancel);
+        Metric(archive ? "vmArchiveExitCode" : "vmPickerExitCode", child.ExitCode);
         RequireEmptyVmProfile();
-        Metric("vmPickerNoMediaDirectoryCreated", true);
+        Metric(archive ? "vmArchiveNoMediaDirectoryCreated" : "vmPickerNoMediaDirectoryCreated", true);
         Wait(() => LocalModeState(OrdinaryMode, original, 1, "") && Selected("Engine") == "Bing" &&
-            ModeWindows().Count == 0, "VmPickerDidNotReturnToOriginalTab", 3000, 60);
-        Metric("vmPickerPreservedTabAddressAndMode", true);
-        Metric("vmSetupPhase", "cancelledAndExited");
+            ModeWindows().Count == 0 && GetForegroundWindow() == main && IsWindowEnabled(main),
+            "VmPickerDidNotReturnToOriginalTab", 3800, 60);
+        if (archive)
+        {
+            Wait(() => VmCompanionStatus(running: false), "VmArchiveStatusNotCleared", 3000, 80);
+            Metric("vmArchiveStatusClearedAfterExit", true);
+            // A fresh interaction proves that the original browser still
+            // responds. Dismiss the menu without launching another process.
+            Metric(phase, "checkBrowser");
+            EscapeMode(OpenMode(OrdinaryMode));
+            ConfirmVmSetupIsolation();
+            Require(Selected("Engine") == "Bing", "VmArchiveChangedEngine");
+            Metric("vmArchiveOriginalMenuUsable", true);
+            Require(runningAtPicker, "VmArchiveRunningStatusMissing");
+        }
+        Metric(archive ? "vmArchivePreservedTabAddressAndMode" : "vmPickerPreservedTabAddressAndMode", true);
+        Metric(phase, "cancelledAndExited");
     }
 }

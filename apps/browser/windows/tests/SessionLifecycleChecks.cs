@@ -650,22 +650,22 @@ static class Checks
         });
         await Case("qa11-vm-guide-uses-the-system-architecture-and-rejects-unsupported-hosts", file =>
         {
-            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa13-win-x64.zip";
-            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa13-win-arm64.zip";
+            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa14-win-x64.zip";
+            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa14-win-arm64.zip";
             string x64 = MainWindow.TestVmGuideFor(Architecture.X64);
             string arm64 = MainWindow.TestVmGuideFor(Architecture.Arm64);
             Assert(x64.StartsWith("本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n本机 Windows x64，请选择\n" + x64Zip + "\n以下仅供 ARM64 系统使用，不能混用\n" + arm64Zip + "\n", StringComparison.Ordinal)
                 && arm64.StartsWith("本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n本机 Windows ARM64，请选择\n" + arm64Zip + "\n以下仅供 x64 系统使用，不能混用\n" + x64Zip + "\n", StringComparison.Ordinal),
                 "guide recommends an incompatible archive or omits the cross-architecture warning");
             foreach (string guide in new[] { x64, arm64 })
-                Assert(guide.Contains("YNX-Browser-Linux-Offline-81.30.1.1.tar") &&
-                    guide.Contains("已有 81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1") && guide.Contains("明确选择复用，不必重导入或自动升级") &&
+                Assert(guide.Contains("YNX-Browser-Linux-Offline-81.31.1.1.tar") &&
+                    guide.Contains("已有 81.30.1.1、81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1") && guide.Contains("明确选择复用，不必重导入或自动升级") &&
                     guide.Contains("另备并核验 QEMU") && guide.Contains("TCG 软件模拟较慢，明确同意后再启动") &&
                     guide.Contains("等待来宾实际验证") && guide.Contains("遇到系统拒绝时停止"), "guide omits a VM prerequisite");
             foreach (var architecture in new[] { Architecture.X86, Architecture.Arm, (Architecture)999 })
             {
                 string unavailable = MainWindow.TestVmGuideFor(architecture);
-                Assert(unavailable.Contains("不受 VM-QA13 支持") && unavailable.Contains("请停止操作") &&
+                Assert(unavailable.Contains("不受 VM-QA14 支持") && unavailable.Contains("请停止操作") &&
                     unavailable.Contains("不会启动虚拟机") && !unavailable.Contains(".zip") &&
                     !unavailable.Contains(".exe") && !unavailable.Contains(".tar"),
                     "unsupported host offers an executable or fallback");
@@ -683,9 +683,9 @@ static class Checks
             w.TestVmGuide();
             string text = System.Windows.MessageBox.LastText;
             Assert(text == MainWindow.TestVmGuideFor(RuntimeInformation.OSArchitecture) &&
-                text.Contains("0.4.3-windows-vm-qa13-win-x64.zip") &&
-                text.Contains("0.4.3-windows-vm-qa13-win-arm64.zip") &&
-                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa13") &&
+                text.Contains("0.4.3-windows-vm-qa14-win-x64.zip") &&
+                text.Contains("0.4.3-windows-vm-qa14-win-arm64.zip") &&
+                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa14") &&
                 text.Contains("81.23.1.1") && text.Contains("81.21.1.1") && text.Contains("81.20.1.1") && text.Contains("不会启动虚拟机") &&
                 text.Contains("不能单独证明发布者身份") && !text.Contains(w.TestHomeText),
                 "guide misrepresents identity/launch authority or includes the active query");

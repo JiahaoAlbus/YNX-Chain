@@ -185,8 +185,8 @@ sealed partial class Probe
             .Where(x => x.Current.ProcessId == process.Id).Select(Name)
             .Where(label => label != title && !string.IsNullOrWhiteSpace(label)))
             .Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
-        const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa13-win-x64.zip";
-        const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa13-win-arm64.zip";
+        const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa14-win-x64.zip";
+        const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa14-win-arm64.zip";
         // Preflight resolves rid from the system, even if a process runs under emulation.
         var (local, recommended, other, alternate) = rid switch
         {
@@ -198,9 +198,10 @@ sealed partial class Probe
                                 "无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n";
         Require(text.StartsWith(included + $"本机 Windows {local}，请选择\n{recommended}\n以下仅供 {other} 系统使用，不能混用\n{alternate}\n",
             StringComparison.Ordinal), "VmGuideWrongSystemArchive");
-        Require(text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa13", StringComparison.Ordinal) &&
-            text.Contains("YNX-Browser-Linux-Offline-81.30.1.1.tar", StringComparison.Ordinal) &&
-            text.Contains("已有 81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1", StringComparison.Ordinal) &&
+        Require(text.Contains("VM-QA14", StringComparison.Ordinal) &&
+            text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa14", StringComparison.Ordinal) &&
+            text.Contains("YNX-Browser-Linux-Offline-81.31.1.1.tar", StringComparison.Ordinal) &&
+            text.Contains("已有 81.30.1.1、81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1", StringComparison.Ordinal) &&
             text.Contains("明确选择复用，不必重导入或自动升级", StringComparison.Ordinal) &&
             text.Contains("另备并核验 QEMU", StringComparison.Ordinal) &&
             text.Contains("TCG 软件模拟较慢，明确同意后再启动", StringComparison.Ordinal),
@@ -221,7 +222,7 @@ sealed partial class Probe
         Pattern<InvokePattern>(buttons[0], InvokePattern.Pattern).Invoke();
         Wait(() => !Owns(dialog, process.Id, title), "VmGuideDidNotReturnToBrowser", 4000);
         Metric("nativeVmGuideRecommendedRid", rid);
-        Metric("nativeVmGuideGuest", "81.30.1.1");
+        Metric("nativeVmGuideGuest", VmRelease);
         Metric("nativeVmGuideQemuSeparate", true);
     }
 
@@ -296,28 +297,31 @@ sealed partial class Probe
         finally { foreach (var item in list) item.Dispose(); }
     }
 
-    bool IsObservedExit(Process candidate)
+    bool IsObservedExit(Process candidate) =>
+        IsObservedExit(candidate, closedPid, closedCreation, "priorProcessProbe");
+
+    bool IsObservedExit(Process candidate, int expectedPid, long expectedCreation, string metric)
     {
-        if (closedPid == 0 || closedCreation == 0 || candidate.Id != closedPid) return false;
+        if (expectedPid == 0 || expectedCreation == 0 || candidate.Id != expectedPid) return false;
         using var handle = OpenProcess(0x00100000 | 0x1000, false, candidate.Id); // SYNCHRONIZE | QUERY_LIMITED_INFORMATION
         if (handle.IsInvalid)
         {
             int error = Marshal.GetLastWin32Error();
             // ERROR_INVALID_PARAMETER on the already validated old PID means
             // the process object disappeared between enumeration and open.
-            Metric("priorProcessProbe", error == 87 ? "goneAfterSnapshot" : "cannotQuery");
+            Metric(metric, error == 87 ? "goneAfterSnapshot" : "cannotQuery");
             Require(error == 87, "PriorProcessStateUnknown");
             return true;
         }
         Require(GetProcessTimes(handle, out long started, out long ended, out _, out _),
                 "PriorProcessTimesUnavailable");
-        if (started != closedCreation)
+        if (started != expectedCreation)
         {
-            Metric("priorProcessProbe", "pidReusedNotRetired");
+            Metric(metric, "pidReusedNotRetired");
             return false;
         }
         uint signal = WaitForSingleObject(handle, 0);
-        Metric("priorProcessProbe", signal == 0 && ended > 0 ? "sameExitedInstance" :
+        Metric(metric, signal == 0 && ended > 0 ? "sameExitedInstance" :
                signal == 258 ? "stillRunning" : "unknown");
         Require(signal == 0 && ended > 0, "PriorProcessNotProvenExited");
         return true;
