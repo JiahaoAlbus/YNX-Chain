@@ -1,4 +1,4 @@
-# Windows VM QA12 的本机供件与断网检查
+# Windows VM QA13 的本机供件与断网检查
 
 ## 来源和适用范围
 
@@ -25,7 +25,7 @@ MSYS2 核对 11.2.0-1 的两份搬运包摘要。主包提供模拟器与固件�
 
 ## 三套原始 tar 的成品验收
 
-使用已审核的原始 tar 即可，无需另装 Linux 或手工解包。离线安装和启动参见 [Windows 首次使用](README.md)。下表保留原三份本地 QA 材料。81.21.1.1、81.23.1.1、81.24.1.1、81.25.1.1 和本版 81.29.1.1 的记录见下节。已有旧包的安装不会自动切换。
+使用已审核的原始 tar 即可，无需另装 Linux 或手工解包。离线安装和启动参见 [Windows 首次使用](README.md)。下表保留原三份本地 QA 材料。81.21.1.1、81.23.1.1、81.24.1.1、81.25.1.1、81.27.1.1、81.28.1.1、81.29.1.1 和本版 81.30.1.1 的记录见下节。已有旧包的安装不会自动切换。
 
 | 核对内容 | 81.19.1.1 | 81.19.1.3 | 81.20.1.1 |
 | --- | --- | --- | --- |
@@ -39,14 +39,14 @@ MSYS2 核对 11.2.0-1 的两份搬运包摘要。主包提供模拟器与固件�
 在原发行方本地工作目录可使用下列可选检查。它对同一份原始 tar 顺序只读一次，同时核对整包、两份磁盘和两个 JSON 文件，输出摘要，不复制镜像。仅用于可信原件。Windows 安装入口会自行复核，无需用户执行这一步。
 
 ```powershell
-python -I -B tests/check_offline.py --guest 81.29.1.1 'D:\YNX\YNX-Browser-Linux-Offline-81.29.1.1.tar'
+python -I -B tests/check_offline.py --guest 81.30.1.1 'D:\YNX\YNX-Browser-Linux-Offline-81.30.1.1.tar'
 ```
 
 在没有 Python 的普通用户电脑上，可直接从已批准并解开的启动器运行一次断网验收。下方目录要求全新，导入只发生在本次检查目录。保留源文件和原资料盘。启动器确认存在唯一配套 EDK2 时可省略固件路径，其他情况使用下文完整参数。
 
 ```powershell
-$bundle = 'D:\YNX\YNX-Browser-Linux-Offline-81.29.1.1.tar'
-.\YNXBrowser.VM.exe desktop --bundle $bundle --expect-release 81.29.1.1 --qemu-dir 'C:\Program Files\qemu' --allow-tcg --output 'D:\QA\desktop-8125'
+$bundle = 'D:\YNX\YNX-Browser-Linux-Offline-81.30.1.1.tar'
+.\YNXBrowser.VM.exe desktop --bundle $bundle --expect-release 81.30.1.1 --qemu-dir 'C:\Program Files\qemu' --allow-tcg --output 'D:\QA\desktop-8130'
 if ($LASTEXITCODE -ne 0) { throw '来宾桌面未验收，请保留检查目录' }
 ```
 
@@ -108,6 +108,24 @@ python -I -B tests/check_catalog.py
 默认检查当前九行清单及每版的固定记录、版本选择和篡改拒绝。`--source-only` 不等于核验磁盘正文或 Windows 运行。发行时沿用 `tests/check_prepare.py`、C# Checks、两架构 `prepare.py package` 和 `tests/installed.py --dialogs`。原生成脚本会发布 QA8 文件名，实际工作流版本名由构建负责人同步。
 
 六个 radio 选择项来自同一排序，无默认新版本。新系统只安装到 `media-81.24.1.1`，不覆盖旧介质。启动仍先持有同根 `Session.lock` 再打开 `Profiles-v1.qcow2`；任何版本的 `Active.json` 未解决时，切换版本也不能绕过。跨版本关闭／校验失败回归随原 C# Checks 执行。本次只做离线源码检查；没有将启动器编译、旧来宾或其他平台验收当作同版 Tor／Nym 浏览成功。
+
+## QA13 与 Linux 81.30.1.1
+
+使用原始离线包，保留 81.29.1.1 原介质。新版独立安装到 `media-81.30.1.1`，共用原来的资料盘和会话锁。两版都从模式选择页进入。安装和切换前应先在来宾内正常关机，等待会话结束和资料检查完成。启动器包不含 QEMU、固件或来宾镜像。下列摘要绑定发行材料，Windows 主机上的实际启动与隐私线路须另外验收。
+
+| 文件或字段 | 值 |
+| --- | --- |
+| archive | `YNX-Browser-Linux-Offline-81.30.1.1.tar` |
+| bytes | `794460160` |
+| imageBytes | `789643264` |
+| archiveSHA256 | `4229583e155c0695540debaec8b1c5bfd85cb1000f8cccad1e702514d1e85012` |
+| offlineManifestSHA256 | `30dd4f2b783479d72cf6f7e149123925c0a14e78029abc935612f68e73d0ed31` |
+| applicationDebSHA256 | `16e01975f2300f2e2d828095b2c2ecd83f1f13a00d3036f6d5cc87f7f9db4765` |
+| toolReleaseSHA256 | `d9bd49de468c09c8d7ee55e5e5a0168b16052695171b69434265054463463538` |
+| sourceBuildRecordSHA256 | `044d979dd17e6cc6a5adea4d7441cb1904f9e5def6b82a4c360d72ec92312a6b` |
+| imageSHA256 | `fe5225761adf5d570f69968ec8d539f8c288cbecfb8078fadd2dc972c683aa6a` |
+| templateSHA256 | `8fef20aeef87467e67b710fcbc3476300db4dbca6a7f742962e46b78497b1c9b` |
+| QA13 supply.json | `0e12d95930e99054350578f7ab563e9771f9a2f8e1ea0289403e5521e78906e8` |
 
 ## QA12 与 Linux 81.29.1.1
 

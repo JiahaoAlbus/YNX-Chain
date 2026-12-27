@@ -1,6 +1,6 @@
 {
   "schema": "ynx-windows-vm-public-inputs-v3",
-  "guest": "81.29",
+  "guest": "81.30",
   "winget": {
     "version": "11.1.0",
     "manifest": "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/s/SoftwareFreedomConservancy/QEMU/11.1.0/SoftwareFreedomConservancy.QEMU.installer.yaml",
@@ -259,6 +259,25 @@
       "sourceBuildRecordSHA256": "f7845f85df2797dad9e349305cd3a90ab34c377f4825636dd786fd5b1bcf6c24",
       "releaseBytes": 1610,
       "imageBytes": 789970944,
+      "templateBytes": 4653056,
+      "offlineManifestBytes": 1703
+    },
+    "81.30.1.1": {
+      "guestVersion": "81.30",
+      "archive": "YNX-Browser-Linux-Offline-81.30.1.1.tar",
+      "archiveSHA256": "4229583e155c0695540debaec8b1c5bfd85cb1000f8cccad1e702514d1e85012",
+      "bytes": 794460160,
+      "offlineManifestSHA256": "30dd4f2b783479d72cf6f7e149123925c0a14e78029abc935612f68e73d0ed31",
+      "toolReleaseSHA256": "d9bd49de468c09c8d7ee55e5e5a0168b16052695171b69434265054463463538",
+      "imageSHA256": "fe5225761adf5d570f69968ec8d539f8c288cbecfb8078fadd2dc972c683aa6a",
+      "templateSHA256": "8fef20aeef87467e67b710fcbc3476300db4dbca6a7f742962e46b78497b1c9b",
+      "applicationDebSHA256": "16e01975f2300f2e2d828095b2c2ecd83f1f13a00d3036f6d5cc87f7f9db4765",
+      "version": "81.30.1.1",
+      "guestArchitecture": "aarch64",
+      "profileSchema": 1,
+      "sourceBuildRecordSHA256": "044d979dd17e6cc6a5adea4d7441cb1904f9e5def6b82a4c360d72ec92312a6b",
+      "releaseBytes": 1610,
+      "imageBytes": 789643264,
       "templateBytes": 4653056,
       "offlineManifestBytes": 1703
     }

@@ -5,7 +5,7 @@ static partial class Checks
 {
     sealed class SetupDialogs : ISetupDialogs
     {
-        internal string? Release = "81.29.1.1", Archive = @"D:\资料, 原包\81.29.1.1.tar", Qemu = @"C:\Program Files\QEMU, 本机";
+        internal string? Release = "81.30.1.1", Archive = @"D:\资料, 原包\81.30.1.1.tar", Qemu = @"C:\Program Files\QEMU, 本机";
         internal string Code = @"D:\审核的固件\AAVMF_CODE.fd", Variables = @"D:\审核的固件\AAVMF_VARS.fd";
         internal HostRuntime? ConsentedRuntime;
         internal bool ImportAccepted = true, StartAccepted = true;
@@ -31,13 +31,18 @@ static partial class Checks
                Marshal.OffsetOf<NativeTaskConfig>(nameof(NativeTaskConfig.Callback)).ToInt32() == 140 &&
                Marshal.OffsetOf<NativeTaskButton>(nameof(NativeTaskButton.Text)).ToInt32() == 4,
                "official 64-bit TaskDialog packed ABI, no native call");
-        var latest = GuestRelease.Exact("81.29.1.1")!;
+        var latest = GuestRelease.Exact("81.30.1.1")!;
         var clean = GuestRelease.All.Select(pin => new SetupChoice(pin.Release, false)).ToArray();
         var quick = ReleaseRow.ForPage(clean, false);
         Assert(quick.Length == 1 && quick[0].Choice.Release == latest.Release &&
                quick[0].Id == 999 + clean.Length, "first launch shows latest, keeping the reviewed ID");
         Assert(ReleaseRow.Selected(quick, 0) == null && ReleaseRow.Selected(quick, 1000) == null,
                "neither a missing nor a hidden selection advances");
+        var previous = clean.Select(c => c with { Installed = c.Release == "81.29.1.1" }).ToArray();
+        var upgrade = ReleaseRow.ForPage(previous, false);
+        Assert(upgrade.Length == 2 && ReleaseRow.Selected(upgrade, 1009) == "81.29.1.1" &&
+               upgrade[0].Id == 1009 && ReleaseRow.Selected(upgrade, 1010) == latest.Release,
+               "an existing 81.29 guest stays first and the new medium requires explicit selection");
         var some = clean.Select((c, i) => c with { Installed = i < 2 }).ToArray();
         var common = ReleaseRow.ForPage(some, false);
         Assert(common.Select(row => row.Id).SequenceEqual(new[] { 1001, 1000, quick[0].Id }) &&
@@ -96,7 +101,7 @@ static partial class Checks
         }
         foreach (string unknown in new[] {
             "", "81.19", "latest", "81.20.1.2", "81.21", "81.21.1.2", "../81.21.1.1",
-            "81.23", "81.23.1.2", "../81.23.1.1", "81.24", "81.24.1.2", "../81.24.1.1", "81.26.1.1", "81.29", "81.29.1.2", "../81.29.1.1", "81.28", "81.28.1.2", "../81.28.1.1", "81.27", "81.27.1.2", "81.25", "81.25.1.2", "../81.25.1.1"
+            "81.23", "81.23.1.2", "../81.23.1.1", "81.24", "81.24.1.2", "../81.24.1.1", "81.26.1.1", "81.30", "81.30.1.2", "../81.30.1.1", "81.29", "81.29.1.2", "../81.29.1.1", "81.28", "81.28.1.2", "../81.28.1.1", "81.27", "81.27.1.2", "81.25", "81.25.1.2", "../81.25.1.1"
         })
         {
             var bad = new SetupDialogs { Release = unknown };

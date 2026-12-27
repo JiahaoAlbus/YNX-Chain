@@ -70,6 +70,8 @@ if has_reopen:
     adapted = adapted.replace('async void OpenReviewedAddress(', 'async Task OpenReviewedAddress(', 1)
 (project / 'MainWindow.cs').write_text(adapted)
 shutil.copy2(args.source.with_name('AddressPolicy.cs'), project / 'AddressPolicy.cs')
+if 'DownloadTarget.Fresh(' in source:
+    shutil.copy2(args.source.with_name('DownloadTarget.cs'), project / 'DownloadTarget.cs')
 if 'new LibraryWindow(' in source:
     shutil.copy2(args.source.with_name('LibraryRecords.cs'), project / 'LibraryRecords.cs')
 for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs']:

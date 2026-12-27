@@ -111,7 +111,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 17 · WebView2";
+        Title = "YNX Browser · Windows QA 18 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -752,18 +752,41 @@ public partial class MainWindow : Window
                 var transfer = e.DownloadOperation;
                 var from = Uri.TryCreate(transfer.Uri, UriKind.Absolute, out var location) ? location.IdnHost : "";
                 if (AddressPolicy.HasOnion(from)) return;
-                string notice = runtime.State.Private ? "\nInPrivate downloads create files outside the browser." : "";
-                if (MessageBox.Show($"Download from {from}?\n{e.ResultFilePath}{notice}", "Download review", MessageBoxButton.YesNo) != MessageBoxResult.Yes ||
-                    closedWindow || clearing || !all.Contains(runtime) || started != lifecycleGeneration)
+                if (downloadReviewOpen)
+                {
+                    SetStatus(runtime, "请先完成当前保存操作，再点一次下载链接。");
                     return;
+                }
+                bool Live() => !closedWindow && !clearing && all.Contains(runtime) &&
+                    !runtime.RendererStopped && started == lifecycleGeneration;
+                if (!Live()) return;
+                string proposed = e.ResultFilePath;
+                string? destination;
+                downloadReviewOpen = true;
+                try
+                {
+                    destination = DownloadReviewWindow.Review(this, from, proposed, runtime.State.Private);
+                }
+                finally { downloadReviewOpen = false; }
+                if (destination is null || !Live()) return;
+                if (!string.Equals(proposed, destination, StringComparison.Ordinal))
+                {
+                    if (!DownloadTarget.Fresh(proposed, destination))
+                    {
+                        SetStatus(runtime, "位置已更改或名称已被占用。请重新选择文件。");
+                        return;
+                    }
+                    e.ResultFilePath = destination;
+                }
+                if (!Live()) return;
                 // Preserve the native WebView2 transfer and its progress, cancel
                 // and resume controls. Never replay this request with HttpClient.
                 if (!runtime.State.Private)
                     WatchOrdinaryDownload(transfer, runtime.State, started);
                 e.Cancel = false;
             }
-            catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException or UriFormatException)
-            { SetStatus(runtime, "The transfer is unavailable."); }
+            catch (Exception ex) when (ex is InvalidOperationException or System.Runtime.InteropServices.COMException or UriFormatException or ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
+            { if (!closedWindow && all.Contains(runtime)) SetStatus(runtime, "无法开始下载。请检查保存位置，再试一次。"); }
         };
         view.CoreWebView2.NewWindowRequested += (_, e) =>
         {
@@ -1636,6 +1659,8 @@ public partial class MainWindow : Window
 
     async void CloseTab(object s, RoutedEventArgs e) => await CloseActive();
 
+    bool downloadReviewOpen;
+
     void Downloads(object s, RoutedEventArgs e)
     {
         if (active == null) return;
@@ -1835,19 +1860,19 @@ public partial class MainWindow : Window
     }
 
     const string VmGuideTitle = "Tor / Nym 独立虚拟机说明";
-    const string VmX64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa12-win-x64.zip";
-    const string VmArm64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa12-win-arm64.zip";
+    const string VmX64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa13-win-x64.zip";
+    const string VmArm64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa13-win-arm64.zip";
     const string VmX64First = "本机 Windows x64，请选择\n" + VmX64Archive
         + "\n以下仅供 ARM64 系统使用，不能混用\n" + VmArm64Archive;
     const string VmArm64First = "本机 Windows ARM64，请选择\n" + VmArm64Archive
         + "\n以下仅供 x64 系统使用，不能混用\n" + VmX64Archive;
-    const string VmUnsupported = "当前 Windows 系统架构不受 VM-QA12 支持。请停止操作，不要改用其他架构的包或绕过系统限制。";
+    const string VmUnsupported = "当前 Windows 系统架构不受 VM-QA13 支持。请停止操作，不要改用其他架构的包或绕过系统限制。";
     const string VmReadOnly = "\n\n只读说明。本窗口不会启动虚拟机，也不会传送网址、搜索词或个人资料。";
-    const string VmGuide = "\n请按发行方另行提供的 SHA-256 核对同次交付的 VM-QA12 完整包和原始镜像。"
+    const string VmGuide = "\n请按发行方另行提供的 SHA-256 核对同次交付的 VM-QA13 完整包和原始镜像。"
         + "\nPACKAGE.json 是文件清单，不能单独证明发布者身份。不要运行其他目录的同名程序。\n\n"
-        + "完整解压 ZIP 后，在该目录双击 YNXBrowser.VM.exe · 0.4.3-windows-vm-qa12\n"
-        + "新系统明确选择 81.29.1.1，首次导入原包\nYNX-Browser-Linux-Offline-81.29.1.1.tar\n"
-        + "已有 81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1 可按启动器清单明确选择复用，不必重导入或自动升级。\n"
+        + "完整解压 ZIP 后，在该目录双击 YNXBrowser.VM.exe · 0.4.3-windows-vm-qa13\n"
+        + "新系统明确选择 81.30.1.1，首次导入原包\nYNX-Browser-Linux-Offline-81.30.1.1.tar\n"
+        + "已有 81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1 可按启动器清单明确选择复用，不必重导入或自动升级。\n"
         + "需另备并核验 QEMU。TCG 软件模拟较慢，明确同意后再启动。\n\n"
         + "在来宾按 Ctrl+Alt+2 选择 Tor、Ctrl+Alt+3 选择 Nym，等待来宾实际验证。原生无痕仍使用普通网络。\n"
         + "结束时在来宾按 Ctrl+Alt+0 正常关机。缺少同版包或遇到系统拒绝时停止并联系发行方，不替换或绕过。";
@@ -1869,13 +1894,13 @@ public partial class MainWindow : Window
     {
         if (active == null)
         {
-            MessageBox.Show("尚未有已验证的活动标签页。\n\n此 Windows 版本不提供 Tor 或 Nym，也不会将未就绪的无痕模式当作普通连接使用。\n\n独立 VM-QA12 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");
+            MessageBox.Show("尚未有已验证的活动标签页。\n\n此 Windows 版本不提供 Tor 或 Nym，也不会将未就绪的无痕模式当作普通连接使用。\n\n独立 VM-QA13 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");
             return;
         }
         string explanation = active.State.Private
             ? "当前为无痕标签页。网站数据使用独立的临时本机资料，不写入普通历史、会话或书签。下载文件仍会保留。"
             : "当前为普通网络浏览。普通历史、书签和恢复记录保存在此 Windows QA 资料目录。";
-        MessageBox.Show(explanation + "\n\n此 Windows 原生版本未提供 Tor 或 Nym；无痕不隐藏 IP，也不等于代理线路。\n\nTor / Nym 请使用同次交付的独立 VM-QA12。浏览器菜单 → Tor / Nym 独立虚拟机说明（Ctrl+Shift+P）可查看文件名和步骤。", "当前浏览模式");
+        MessageBox.Show(explanation + "\n\n此 Windows 原生版本未提供 Tor 或 Nym；无痕不隐藏 IP，也不等于代理线路。\n\nTor / Nym 请使用同次交付的独立 VM-QA13。浏览器菜单 → Tor / Nym 独立虚拟机说明（Ctrl+Shift+P）可查看文件名和步骤。", "当前浏览模式");
     }
 
     void HomeEdited(object s, System.Windows.Controls.TextChangedEventArgs e)

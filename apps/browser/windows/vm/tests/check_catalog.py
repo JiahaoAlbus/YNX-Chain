@@ -1,4 +1,4 @@
-"""Offline QA12 source/selector checks; default requires the real pinned catalog.
+"""Offline QA13 source/selector checks; default requires the real pinned catalog.
 
 No substitute payload hashes, guest execution or native dialogs are used here.
 """
@@ -17,7 +17,8 @@ from xml.etree import ElementTree
 
 HERE = Path(__file__).resolve().parents[1]
 EXPECTED = {"81.19.1.1": "81.19", "81.19.1.3": "81.19", "81.20.1.1": "81.20",
-            "81.21.1.1": "81.21", "81.23.1.1": "81.23", "81.24.1.1": "81.24", "81.25.1.1": "81.25", "81.27.1.1": "81.27", "81.28.1.1": "81.28", "81.29.1.1": "81.29"}
+            "81.21.1.1": "81.21", "81.23.1.1": "81.23", "81.24.1.1": "81.24", "81.25.1.1": "81.25", "81.27.1.1": "81.27", "81.28.1.1": "81.28", "81.29.1.1": "81.29",
+            "81.30.1.1": "81.30"}
 ORIGINAL_ROWS = {
     '81.19.1.1': '3c58d76f8e96589b7cbab2e3da624a409d1722dd920e38d4c4a1df9542034fbc',
     '81.19.1.3': '01e639746600746c737faf258440f514de971c8025b10396bcbf75eb15f5e254',
@@ -42,20 +43,21 @@ def load(name, path):
     return module
 
 
-kit = load('qa12_prepare_checks', HERE / 'prepare.py')
-installed = load('qa12_installed_checks', HERE / 'tests/installed.py')
+kit = load('qa13_prepare_checks', HERE / 'prepare.py')
+installed = load('qa13_installed_checks', HERE / 'tests/installed.py')
+offline = load('qa13_offline_checks', HERE / 'tests/check_offline.py')
 
 
 class CatalogSourceChecks(unittest.TestCase):
     def catalog(self):
         return json.loads((HERE / 'supply.json').read_bytes())
 
-    def test_exact_ten_version_bindings(self):
+    def test_exact_eleven_version_bindings(self):
         self.assertEqual(kit.SUPPORTED_GUESTS, EXPECTED)
         code = (HERE / 'GuestRelease.cs').read_text(encoding='utf-8')
-        for version, release in [('81.21', '81.21.1.1'), ('81.23', '81.23.1.1'), ('81.24', '81.24.1.1'), ('81.25', '81.25.1.1'), ('81.27', '81.27.1.1'), ('81.28', '81.28.1.1'), ('81.29', '81.29.1.1')]:
+        for version, release in [('81.21', '81.21.1.1'), ('81.23', '81.23.1.1'), ('81.24', '81.24.1.1'), ('81.25', '81.25.1.1'), ('81.27', '81.27.1.1'), ('81.28', '81.28.1.1'), ('81.29', '81.29.1.1'), ('81.30', '81.30.1.1')]:
             self.assertIn(f'("{version}", "{release}")', code)
-        self.assertIn('items.Count == 10', code)
+        self.assertIn('items.Count == 11', code)
         self.assertIn('items[3].Release == "81.21.1.1"', code)
         self.assertIn('items[4].Release == "81.23.1.1"', code)
         self.assertIn('items[5].Release == "81.24.1.1"', code)
@@ -63,14 +65,15 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertIn('items[7].Release == "81.27.1.1"', code)
         self.assertIn('items[8].Release == "81.28.1.1"', code)
         self.assertIn('items[9].Release == "81.29.1.1"', code)
+        self.assertIn('items[10].Release == "81.30.1.1"', code)
 
     def test_resolver_only_narrows_names_and_never_falls_back(self):
         names = {release: {'guestVersion': version} for release, version in EXPECTED.items()}
         for release in EXPECTED:
             self.assertEqual(kit.resolve_release(names, release), release)
-        for version in ('81.20', '81.21', '81.23', '81.24', '81.25', '81.27', '81.28', '81.29'):
+        for version in ('81.20', '81.21', '81.23', '81.24', '81.25', '81.27', '81.28', '81.29', '81.30'):
             self.assertEqual(kit.resolve_release(names, version), version + '.1.1')
-        for value in (None, '', '81.19', 'latest', '81.21.1.2', '81.23.1.2', '../81.23.1.1', '81.24.1.2', '../81.24.1.1', '81.25.1.2', '../81.25.1.1', '81.26', '81.26.1.1', '81.27.1.2', '../81.27.1.1', '81.28.1.2', '../81.28.1.1', '81.29.1.2', '../81.29.1.1'):
+        for value in (None, '', '81.19', 'latest', '81.21.1.2', '81.23.1.2', '../81.23.1.1', '81.24.1.2', '../81.24.1.1', '81.25.1.2', '../81.25.1.1', '81.26', '81.26.1.1', '81.27.1.2', '../81.27.1.1', '81.28.1.2', '../81.28.1.1', '81.29.1.2', '../81.29.1.1', '81.30.1.2', '../81.30.1.1'):
             with self.assertRaises(ValueError):
                 kit.resolve_release(names, value)
         del names['81.25.1.1']
@@ -144,6 +147,54 @@ class CatalogSourceChecks(unittest.TestCase):
         for key in ('templateSHA256', 'templateBytes', 'profileSchema', 'guestArchitecture'):
             self.assertEqual(new[key], old[key])
 
+    def test_qa13_matches_measured_archive_and_preserves_profile(self):
+        releases = kit.reviewed_guests(self.catalog())
+        old, new = releases['81.29.1.1'], releases['81.30.1.1']
+        row = json.dumps(new, sort_keys=True, separators=(',', ':')).encode()
+        self.assertEqual(hashlib.sha256(row).hexdigest(), '459633fa7e2a9630fd5c6aeb7289ea218cf9ab38b8eb9864008211d40b152764')
+        self.assertEqual((new['bytes'], new['imageBytes']), (794460160, 789643264))
+        self.assertEqual(new['archiveSHA256'], '4229583e155c0695540debaec8b1c5bfd85cb1000f8cccad1e702514d1e85012')
+        for key in ('templateSHA256', 'templateBytes', 'profileSchema', 'guestArchitecture'):
+            self.assertEqual(new[key], old[key])
+        for key in ('archiveSHA256', 'toolReleaseSHA256', 'offlineManifestSHA256', 'imageSHA256',
+                    'sourceBuildRecordSHA256', 'applicationDebSHA256'):
+            with self.subTest(field=key):
+                self.assertNotEqual(new[key], old[key])
+                mixed = self.catalog()
+                mixed['releases']['81.30.1.1'][key] = old[key]
+                with self.assertRaises(ValueError):
+                    kit.reviewed_guests(mixed)
+
+    def test_offline_summary_cannot_mix_previous_guest_components(self):
+        # Field-level contract only. The standalone checker hashes the real tar and both records.
+        releases = self.catalog()['releases']
+        old, pin = releases['81.29.1.1'], releases['81.30.1.1']
+        release = dict(pin, guest=pin['guestVersion'], schema='ynx-linux-host-v1')
+        files = {'tools/release.json': pin['toolReleaseSHA256'],
+                 'payload/Browser.qcow2': pin['imageSHA256'],
+                 'payload/EmptyProfiles.qcow2': pin['templateSHA256']}
+        summary = dict(schema='ynx-linux-offline-v1', version=pin['version'], guestArchitecture='aarch64',
+                       profileSchema=1, personalProfilesIncluded=False,
+                       releaseSHA256=pin['toolReleaseSHA256'], files=files)
+        offline.validate_records(pin, release, summary)
+        for leaf, digest in (('tools/release.json', old['toolReleaseSHA256']),
+                             ('payload/Browser.qcow2', old['imageSHA256']),
+                             ('payload/EmptyProfiles.qcow2', old['imageSHA256'])):
+            changed = deepcopy(summary)
+            changed['files'][leaf] = digest
+            with self.subTest(member=leaf), self.assertRaises(ValueError):
+                offline.validate_records(pin, release, changed)
+        for key, value in (('version', old['version']), ('profileSchema', True),
+                           ('guestArchitecture', 'x64'), ('personalProfilesIncluded', True)):
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                offline.validate_records(pin, release, {**summary, key: value})
+
+    def test_latest_and_previous_desktop_proofs_require_the_mode_picker(self):
+        previous = installed.desktop_frames('81.29')
+        self.assertEqual(previous[0], 'startup-picker')
+        self.assertEqual(installed.desktop_frames('81.30'), previous)
+        self.assertNotIn('startup-picker', installed.desktop_frames('81.25'))
+
     def test_missing_or_relabelled_release_cannot_pass_reviewed_set(self):
         data = self.catalog()
         for release in EXPECTED:
@@ -182,19 +233,19 @@ class CatalogSourceChecks(unittest.TestCase):
 
     def test_new_sealed_record_requires_exact_hash_and_retains_legacy_guard(self):
         code = (HERE / 'Models.cs').read_text(encoding='utf-8')
-        self.assertIn('(release.Version == "81.21" || release.Version == "81.23" || release.Version == "81.24" || release.Version == "81.25" || release.Version == "81.27" || release.Version == "81.28" || release.Version == "81.29") &&', code)
+        self.assertIn('(release.Version == "81.21" || release.Version == "81.23" || release.Version == "81.24" || release.Version == "81.25" || release.Version == "81.27" || release.Version == "81.28" || release.Version == "81.29" || release.Version == "81.30") &&', code)
         self.assertIn('Hash(receipt) == release.BuildHash', code)
         self.assertIn('release.Version == "81.19" ||', code)
         self.assertIn('!metadata.TryGetProperty("version", out _)', code)
 
     def test_compact_rule_remains_version_bound(self):
         code = (HERE / 'DesktopProbe.cs').read_text(encoding='utf-8')
-        self.assertIn('"81.20" or "81.21" or "81.23" or "81.24" or "81.25" or "81.27" or "81.28" or "81.29" => true', code)
+        self.assertIn('"81.20" or "81.21" or "81.23" or "81.24" or "81.25" or "81.27" or "81.28" or "81.29" or "81.30" => true', code)
         self.assertIn('"81.19" => false', code)
         self.assertIn('No reviewed layout for this guest.', code)
         self.assertIn('routeBanner < width', code)
 
-    def test_dialog_indices_preserve_nine_old_versions_and_new_last_entry(self):
+    def test_dialog_indices_preserve_ten_old_versions_and_new_last_entry(self):
         for index, release in enumerate(EXPECTED):
             self.assertEqual(installed.picker_radio_id(EXPECTED, release), 1000 + index)
         with self.assertRaises(ValueError):
@@ -212,18 +263,19 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertIn('Always hold Session.lock.', storage)
         self.assertIn('Path.Combine(root, "Active.json")', storage)
 
-    def test_qa12_versions_architectures_and_python_syntax(self):
+    def test_qa13_versions_architectures_and_python_syntax(self):
         project = ElementTree.parse(HERE / 'YNXBrowser.VM.csproj')
-        self.assertEqual(kit.VERSION, '0.4.3-windows-vm-qa12')
+        self.assertEqual(kit.VERSION, '0.4.3-windows-vm-qa13')
         self.assertEqual(project.findtext('./PropertyGroup/Version'), kit.VERSION)
         for leaf in ['Program.cs', 'Setup.cs', 'NativeSetupDialogs.cs', 'tests/installed.py']:
             code = (HERE / leaf).read_text(encoding='utf-8')
-            self.assertIn('Windows QA12', code)
+            self.assertIn('Windows QA13', code)
+            self.assertNotIn('Windows QA12', code)
             self.assertNotIn('Windows QA11', code)
         self.assertEqual(kit.MACHINE, {'win-x64': 0x8664, 'win-arm64': 0xAA64})
         ns = {'a': 'urn:schemas-microsoft-com:asm.v1'}
         manifest = ElementTree.parse(HERE / 'vm.manifest')
-        self.assertEqual(manifest.find('a:assemblyIdentity', ns).get('version'), '0.4.3.12')
+        self.assertEqual(manifest.find('a:assemblyIdentity', ns).get('version'), '0.4.3.13')
         for path in [*HERE.glob('*.py'), *(HERE / 'tests').glob('*.py')]:
             ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
 
@@ -242,9 +294,9 @@ def main():
     try:
         kit.reviewed_guests(kit.manifest(HERE / 'supply.json', kit.SUPPLY_SHA))
     except (KeyError, ValueError) as error:
-        print('Real reviewed ten-release catalog is missing or inconsistent: ' + str(error), file=sys.stderr)
+        print('Real reviewed eleven-release catalog is missing or inconsistent: ' + str(error), file=sys.stderr)
         return 2
-    print('Real pinned ten-release catalog codec matched. No payload bytes or Windows execution tested.')
+    print('Real pinned eleven-release catalog codec matched. No payload bytes or Windows execution tested.')
     return 0
 
 

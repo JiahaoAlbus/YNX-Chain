@@ -836,9 +836,13 @@ sealed partial class Probe
 
     void Download()
     {
+        string tab = SelectedModeTab();
+        Require(Label("Mode") == OrdinaryMode && DownloadReviewWindow() == IntPtr.Zero,
+            "DownloadRequiresFreshOrdinaryTab");
         MustBeAbsent(download);
+        MustBeAbsent(download + ".crdownload");
         Submit(Csv);
-        Confirm(app!, "Download review", "Download from www.iana.org?", download, 6, 20000);
+        AcceptDownloadReview(tab);
         Wait(() => File.Exists(download) && !File.Exists(download + ".crdownload") && CompletedDownload(),
             "DownloadNotCommitted", 26000);
         Regular(download, false);

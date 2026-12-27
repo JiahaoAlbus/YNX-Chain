@@ -185,6 +185,24 @@ class ProofChecks(unittest.TestCase):
         self.assertEqual(self.check("pins")["stage"], "approved-runtime-pins")
         self.assertEqual(self.calls, [])
 
+    def test_failure_observations_are_specific_to_the_selected_guest(self):
+        catalog = kit.reviewed_guests(kit.manifest(kit.HERE / "supply.json", kit.SUPPLY_SHA))
+        for version in ("81.25.1.1", "81.29.1.1", "81.30.1.1"):
+            with self.subTest(release=version):
+                folder = self.root / version
+                folder.mkdir()
+                pin = catalog[version]
+                kit.write(folder / "desktop-failed.json", dict(accepted=False, guestRelease=version,
+                          imageSHA256=pin["imageSHA256"], phase="startup-picker", exitObserved=False))
+                observed = proof.failure_phase(folder, pin)
+                if version == "81.25.1.1":
+                    self.assertEqual(observed, {"guestExitObserved": None})
+                else:
+                    self.assertEqual(observed["guestStage"], "startup-picker")
+                    self.assertIs(observed["guestExitObserved"], False)
+                if version != self.release:
+                    self.assertEqual(proof.failure_phase(folder, self.pin), {"guestExitObserved": None})
+
     def test_inconsistent_version_or_unknown_exit(self):
         self.args.runtime_pins = self.root / "pins.json"
         kit.write(self.args.runtime_pins, self.tools)

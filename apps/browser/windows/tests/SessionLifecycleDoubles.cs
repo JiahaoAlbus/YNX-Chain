@@ -435,3 +435,16 @@ public static class TestHost
         System.Windows.MessageBox.LastText = System.Windows.MessageBox.LastTitle = "";
     }
 }
+
+namespace YNXBrowser.Windows
+{
+    internal static class DownloadReviewWindow
+    {
+        internal static Func<string, string?>? OnShow;
+        internal static string? Review(MainWindow owner, string host, string proposed, bool isPrivate)
+        {
+            if (OnShow != null) return OnShow(proposed);
+            return System.Windows.MessageBox.Next == System.Windows.MessageBoxResult.Yes ? proposed : null;
+        }
+    }
+}

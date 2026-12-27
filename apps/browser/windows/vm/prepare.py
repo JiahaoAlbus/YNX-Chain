@@ -24,14 +24,15 @@ import zipfile
 from xml.etree import ElementTree
 
 HERE = Path(__file__).resolve().parent
-SUPPLY_SHA = "f4716be140975a79a8f1103fc0564c775fd6d3cdb7934cba3af8c682d0458ce6"
+SUPPLY_SHA = "0e12d95930e99054350578f7ab563e9771f9a2f8e1ea0289403e5521e78906e8"
 NUGET_SHA = "b7cffc8d4d34db26dd1e3c81bf8ed211122df892b26542306e8506b9ea66df89"
 SDK = "8.0.428"
-VERSION = "0.4.3-windows-vm-qa12"
+VERSION = "0.4.3-windows-vm-qa13"
 MACHINE = {"win-x64": 0x8664, "win-arm64": 0xAA64}
 SUPPORTED_GUESTS = {"81.19.1.1": "81.19", "81.19.1.3": "81.19",
                     "81.20.1.1": "81.20", "81.21.1.1": "81.21", "81.23.1.1": "81.23", "81.24.1.1": "81.24",
-                    "81.25.1.1": "81.25", "81.27.1.1": "81.27", "81.28.1.1": "81.28", "81.29.1.1": "81.29"}
+                    "81.25.1.1": "81.25", "81.27.1.1": "81.27", "81.28.1.1": "81.28", "81.29.1.1": "81.29",
+                    "81.30.1.1": "81.30"}
 PROGRAM = ("YNXBrowser.VM.csproj", "vm.manifest", "GuestProcess.cs", "HeadlessProbe.cs", "HostPulse.cs",
            "DiskNames.cs", "DesktopProbe.cs", "OfflineMedia.cs", "Setup.cs", "GuestRelease.cs",
            "Models.cs", "Program.cs", "SetupFlow.cs", "NativeSetupDialogs.cs", "Qemu.cs", "QemuSupply.cs", "RuntimeInputs.cs", "Storage.cs")
@@ -96,7 +97,7 @@ def reviewed_guests(supply):
     supported = SUPPORTED_GUESTS
     require(supply["schema"] == "ynx-windows-vm-public-inputs-v3" and
             releases.keys() == supported.keys() and
-            supply["guest"] == releases[max(releases)]["guestVersion"], "Expected exact reviewed guest set including 81.29.1.1. No disk was installed.")
+            supply["guest"] == releases[max(releases)]["guestVersion"], "Expected exact reviewed guest set including 81.30.1.1. No disk was installed.")
     require(releases["81.19.1.1"]["archiveSHA256"] ==
             "e5c675caa032d602ab5c30058dccd22a0fbc7f71954fbb1b53d46284cbf07f73",
             "Existing 81.19 archive identity changed.")
@@ -117,9 +118,12 @@ def reviewed_guests(supply):
                 item["bytes"], "Unexpected offline media geometry.")
         identity = tuple(item[k] for k in ("imageSHA256", "imageBytes", "applicationDebSHA256", "sourceBuildRecordSHA256"))
         require(guest_identities.setdefault(guest, identity) == identity, "Inconsistent guest identity.")
-    require(len({identity[0] for identity in guest_identities.values()}) == len(guest_identities),
-            "Different guests cannot share an image.")
-    for key in ("archiveSHA256", "toolReleaseSHA256"):
+    # Two packaging revisions of one guest may share its system disk, app and build record.
+    # A different sealed guest must have a distinct identity for each of those components.
+    for key in ("imageSHA256", "applicationDebSHA256", "sourceBuildRecordSHA256"):
+        require(len({media[key] for media in releases.values()}) == len(guest_identities),
+                "Inconsistent sealed guest identity.")
+    for key in ("archiveSHA256", "toolReleaseSHA256", "offlineManifestSHA256"):
         require(len({media[key] for media in releases.values()}) == len(releases), "Ambiguous guest identity.")
     return releases
 

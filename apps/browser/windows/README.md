@@ -18,9 +18,11 @@ Successful ordinary visits queue immutable history and recovery records on one o
 
 Startup reads and validates recovery data while WPF creates the window. All WebView2 operations remain on the UI dispatcher. The first local tab lets pending input run between runtime setup steps. Switching tabs takes inactive controllers out of the layout pass, keeps their original profiles and pages, and avoids replaying requests. This does not suspend background sites or downloads.
 
+The download review shows the source host, filename and absolute destination. Save uses the browser suggestion. Save As returns to the review for a final decision. The picker retains the file suffix and checks for an existing local file, including a second check for custom paths before handing off to WebView2. This does not provide atomic exclusion against a separate writer between review and WebView2 opening the destination. Closing the review cancels the original request. No second HTTP request is made by the host.
+
 The Downloads button opens the current page's WebView2 transfer panel. Menu > Download history lists completed ordinary downloads. A transfer interrupted before completion is not recorded as successful. Clearing site data removes the ordinary recovery snapshot and requests a WebView2 site-data clear. The command preserves the separate bookmark, history, download and search preference files as well as downloaded files.
 
-## Windows QA 17
+## Windows QA 18
 
 The toolbar mode button opens a native menu above WebView2. Its header follows the selected tab. Open a blank standard or InPrivate tab from here, or read the guide for the separate VM. The command never transfers the current page or an address draft. InPrivate still uses the normal network. Press Escape to dismiss the menu.
 
@@ -40,7 +42,7 @@ Ctrl+D saves the successfully opened ordinary page once. Ctrl+Shift+O opens the 
 
 The ordinary library is unavailable in private tabs. Removing a bookmark requires inline confirmation and a byte-for-byte match with the file the user reviewed. An edit keeps unrecognised and malformed rows intact. Lists show 30 matches at a time. History and download views use up to 500 recent entries from the last 4 MiB of each log. The editor refuses to rewrite a bookmark file above 16 MiB.
 
-## QA17 native interface and upgrade
+## QA18 native interface and upgrade
 
 Use Ctrl+Shift+T or the tab menu to review a recently closed Standard address. The app keeps up to ten eligible addresses in memory. Inspect the proposed URL, then press Enter to visit it. Reopening does not replay a form, restore a private tab or restore a previous login. The list is cleared on exit or when clearing browsing data.
 
@@ -52,7 +54,7 @@ The native WPF interface uses a light tab strip, a horizontal toolbar and a loca
 
 `Tabs` remains the native all-tabs ComboBox for accessibility, keyboard selection and the existing prepared-controller path. Its collapsed face shows only an icon and the actual tab count; opening it reveals every full tab title. `TabStrip` exposes the single horizontal selection, with a close button inside each tab. The active close keeps the `CloseTab` automation ID and Ctrl+W action. Closing a background tab preserves the selected controller, draft and scroll position. The new-tab and all-tabs buttons stay visible when the strip overflows. A newly activated tab is requested into view; background navigation and title updates do not request a scroll. Local labels are Chinese. The existing `Standard`/`InPrivate` site identity markers remain explicit, while the mode button explains the current network capability in Chinese. InPrivate is not Tor or Nym.
 
-QA17 installs into its own `0.4.3-windows-qa17-<rid>` folder and creates `YNX Browser Windows QA 17 (<rid>)` in the Start menu. Existing QA15 and earlier files and shortcuts are kept. All QA editions share the existing `WindowsQA` test profile. Exit the previous QA browser before opening QA17. No migration, profile clearing, automatic launch or background update occurs. Unknown recovery records retain the existing fail-closed behavior.
+QA18 installs into its own `0.4.3-windows-qa18-<rid>` folder and creates `YNX Browser Windows QA 18 (<rid>)` in the Start menu. Existing QA15 and earlier files and shortcuts are kept. All QA editions share the existing `WindowsQA` test profile. Exit the previous QA browser before opening QA18. No migration, profile clearing, automatic launch or background update occurs. Unknown recovery records retain the existing fail-closed behavior.
 
 The existing native UI probe also verifies the actual count, selected close-button bounds and background-close draft preservation on owned blank tabs, then exercises the home search button for the same bounded Bing stage and captures `observations/new-tab.png` after opening a new, owned local tab. Capture requires a Standard identity, an empty address and an empty visible home input before and after the capture. It never captures a real browsing page or a personal profile. This source change does not claim that the Windows screenshot or actual installation has run on macOS.
 
@@ -76,20 +78,20 @@ The Windows Wallet boundary now constructs the reviewed `ynx-browser-windows` au
 Updates are deliberately outside the app process: only a future signed MSIX/App Installer feed may update the app. Web content and AI responses cannot replace binaries.
 
 
-## 原生 QA17 的独立 VM 使用说明
+## 原生 QA18 的独立 VM 使用说明
 
 在菜单中选择 **Tor / Nym 独立虚拟机说明…** 或按 **Ctrl+Shift+P**。说明只读取 `RuntimeInformation.OSArchitecture`，即使应用处于模拟环境，也按 Windows 系统架构给出首选包。说明不会查找、下载或启动程序，不读取或传送当前网址、查询和个人资料，也不会切换代理。**Ctrl+Shift+N** 继续新建使用普通网络的本机无痕标签。
 
-| Windows 系统 | 首选 VM-QA12 压缩包 |
+| Windows 系统 | 首选 VM-QA13 压缩包 |
 | --- | --- |
-| x64 | `YNX-Browser-VM-0.4.3-windows-vm-qa12-win-x64.zip` |
-| ARM64 | `YNX-Browser-VM-0.4.3-windows-vm-qa12-win-arm64.zip` |
+| x64 | `YNX-Browser-VM-0.4.3-windows-vm-qa13-win-x64.zip` |
+| ARM64 | `YNX-Browser-VM-0.4.3-windows-vm-qa13-win-arm64.zip` |
 
 其他系统架构不受支持。请勿混用安装包。缺包、身份无法核实或系统拒绝时请停止并联系发行方，保留系统保护。
 
-1. 用发行方单独提供的 SHA-256 核验同次交付的 VM-QA12 完整 ZIP 和来宾原包。包内 `PACKAGE.json` 是文件清单，不能独立证明发布者身份。
+1. 用发行方单独提供的 SHA-256 核验同次交付的 VM-QA13 完整 ZIP 和来宾原包。包内 `PACKAGE.json` 是文件清单，不能独立证明发布者身份。
 2. 将对应 ZIP 完整解压到新目录，在已核验的目录内双击 `YNXBrowser.VM.exe`。原生应用不会通过环境变量、目录搜索、文件选择器或同名程序启动 VM。
-3. 新系统请选择 `81.29.1.1`，首次导入 `YNX-Browser-Linux-Offline-81.29.1.1.tar`。已有 `81.27.1.1`、`81.25.1.1`、`81.24.1.1`、`81.23.1.1`、`81.21.1.1` 或 `81.20.1.1` 可按启动器批准清单明确选择复用，无需重新导入，不隐式升级。资料仍按独立 VM 的原合同保存。
+3. 新系统请选择 `81.30.1.1`，首次导入 `YNX-Browser-Linux-Offline-81.30.1.1.tar`。已有 `81.29.1.1`、`81.28.1.1`、`81.27.1.1`、`81.25.1.1`、`81.24.1.1`、`81.23.1.1`、`81.21.1.1` 或 `81.20.1.1` 可按启动器批准清单明确选择复用，无需重新导入，不隐式升级。资料仍按独立 VM 的原合同保存。
 4. 另备并核验适用的 QEMU。TCG 软件模拟较慢，明确同意后再启动。
 5. 进入来宾后，按 Ctrl+Alt+2 选择 Tor 或 Ctrl+Alt+3 选择 Nym，等待实际连接验证。结束时在来宾按 Ctrl+Alt+0 正常关机。
 

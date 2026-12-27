@@ -24,8 +24,7 @@ spec.loader.exec_module(installed)
 kit = installed.kit
 
 ARCH = {"win-x64": "X64", "win-arm64": "Arm64"}
-FRAMES = installed.desktop_frames("81.29")
-PHASES = (*FRAMES, "sealed-prelaunch", "boot", "guest-poweroff", "process-exit")
+COMMON_PHASES = ("sealed-prelaunch", "boot", "guest-poweroff", "process-exit")
 
 
 class Arguments(argparse.ArgumentParser):
@@ -176,8 +175,9 @@ def failure_phase(folder, pin):
     # Never echo arbitrary device errors, command lines, paths or JSON values.
     try:
         bad = read(folder / "desktop-failed.json")
+        phases = (*installed.desktop_frames(pin["guestVersion"]), *COMMON_PHASES)
         if (bad["accepted"] is False and bad["guestRelease"] == pin["version"] and
-                bad["imageSHA256"] == pin["imageSHA256"] and bad["phase"] in PHASES):
+                bad["imageSHA256"] == pin["imageSHA256"] and bad["phase"] in phases):
             exit_seen, forced = bad.get("exitObserved"), bad.get("emergencyStop")
             return {"guestStage": bad["phase"],
                     "guestExitObserved": exit_seen if type(exit_seen) is bool else None,

@@ -125,16 +125,26 @@ static partial class Checks
         var seventh = GuestRelease.Named("81.25.1.1");
         var eighth = GuestRelease.Named("81.27.1.1");
         var ninth = GuestRelease.Named("81.28.1.1");
-        var newest = GuestRelease.Named("81.29.1.1");
-        Assert(GuestRelease.Default == newest && GuestRelease.Named("81.29") == newest &&
-               newest.Version == "81.29" && newest.Template == baseRelease.Template &&
-               newest.TemplateBytes == baseRelease.TemplateBytes && newest.FolderName == "media-81.29.1.1",
+        var tenth = GuestRelease.Named("81.29.1.1");
+        var newest = GuestRelease.Named("81.30.1.1");
+        Assert(GuestRelease.Default == newest && GuestRelease.Named("81.30") == newest &&
+               newest.Version == "81.30" && newest.Template == baseRelease.Template &&
+               newest.TemplateBytes == baseRelease.TemplateBytes && newest.FolderName == "media-81.30.1.1",
                "new exact release retains the same profile seed with separate system media");
-        foreach (var old in new[] { baseRelease, repack, second, fourth, fifth, sixth, seventh, eighth, ninth })
+        bool Both(GuestRelease candidate) => candidate == tenth || candidate == newest;
+        Assert(GuestRelease.Named("81.29") == tenth && tenth.FolderName == "media-81.29.1.1" &&
+               GuestRelease.SelectInstalled(tenth.Release, Both) == tenth &&
+               GuestRelease.SelectInstalled(newest.Release, Both) == newest,
+               "either installed media may be explicitly opened without changing the other");
+        Refuse<InvalidDataException>(() => GuestRelease.SelectInstalled(null, Both),
+                                     "coinstalled versions require an explicit choice");
+        Refuse<InvalidDataException>(() => GuestRelease.IdentifyArchive(newest.Bytes, newest.ArchiveHash, tenth),
+                                     "new archive cannot satisfy an earlier explicit selection");
+        foreach (var old in new[] { baseRelease, repack, second, fourth, fifth, sixth, seventh, eighth, ninth, tenth })
         {
             Assert(GuestRelease.SelectInstalled(old.Release, _ => true) == old &&
                    GuestRelease.SelectInstalled(null, selected => selected == old) == old,
-                   "all nine old releases remain independently selectable without automatic replacement");
+                   "all ten old releases remain independently selectable without automatic replacement");
             Refuse<InvalidDataException>(() => GuestRelease.SelectInstalled(newest.Release, selected => selected == old),
                                          "missing new media cannot fall back to an old installed system");
             Refuse<InvalidDataException>(() => GuestRelease.FromImage(old.Image, newest.Release), "old disk cannot be relabeled new");
@@ -169,7 +179,7 @@ static partial class Checks
                        "explicit expected archive selection " + release.Release);
         Assert(Options.Parse(["desktop", ..bundle, ..tools, "--expect-release", "81.20.1.1", "--output", "out"])
                .ExpectedRelease == "81.20.1.1", "check exact guest before any diagnostic boot");
-        foreach (var name in new[] { "81.20", "81.19", "81.21", "81.21.1.2", "81.23", "81.23.1.2", "81.24", "81.24.1.2", "81.26.1.1", "81.29", "81.29.1.2", "../81.29.1.1", "81.28", "81.28.1.2", "../81.28.1.1", "81.27", "81.27.1.2", "81.25", "81.25.1.2", "" })
+        foreach (var name in new[] { "81.20", "81.19", "81.21", "81.21.1.2", "81.23", "81.23.1.2", "81.24", "81.24.1.2", "81.26.1.1", "81.30", "81.30.1.2", "../81.30.1.1", "81.29", "81.29.1.2", "../81.29.1.1", "81.28", "81.28.1.2", "../81.28.1.1", "81.27", "81.27.1.2", "81.25", "81.25.1.2", "" })
             Refuse<InvalidDataException>(() => GuestRelease.Exact(name), "no ambiguous or unreviewed import");
         Assert(Options.Parse(["open", ..tools]).Run && Options.Parse(["open", ..tools, ..code]).Run,
                "open needs emulation consent and selected local tools");

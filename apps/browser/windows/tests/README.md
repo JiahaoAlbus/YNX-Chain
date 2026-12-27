@@ -89,18 +89,20 @@ Close buttons are real item-content Buttons, not ComboBox chrome. The probe now 
 
 原 `test-session-lifecycle.py --output <新目录>` 默认包含两项 QA11 处理器回归，使用真实 MainWindow 方法与显式 WPF/WebView2 替身：10 标签前后循环、Ctrl+1/8/9、中文草稿、组合键不抢占、关窗拒绝及无痕不落恢复档。它不是 Windows 运行证据。原 native-ui 默认的 ownedNewTabPreview 在自有空白页中以 UIA 调用 NextTab/PreviousTab，核实际选中项和草稿保留，随后执行原后台关闭检查。Windows 实际物理快捷键与 WebView2 获焦时的行为需同版实机验收。
 
-## QA17 网络菜单
+## QA18 网络菜单
 
 点击标签栏右侧网络按钮，确认当前标签的本机记录策略，再分别打开新的普通和无痕标签页。按 Esc 收起菜单时，原标签和未提交文字应保持原样。虚拟机说明只显示步骤，不会转交网址。实装检查为 `nativeModeMenu`。仅在确认空白标签和同进程菜单窗口归属后，才会生成 `mode-menu.png`。若窗口状态无法确认，探针会停止后续联网步骤。
 
-## QA17 标签查找
+## QA18 标签查找
 
-本版查找快捷键是 Ctrl+Shift+A。生命周期测试覆盖标题、主机匹配、筛选不触发导航、私密范围、草稿保留、上下键、Enter、Esc 和关闭时清空。Windows UIA 探针 `qa17-library-1` 在原窗口菜单打开查找，通过 `TabFindInput` 和结果按钮切换自有空白标签并核对原草稿。成功回读对应 `ownedLocalTabSearchAndSwitch`。两目标架构的实际运行取决于同版 Windows 包。
+本版查找快捷键是 Ctrl+Shift+A。生命周期测试覆盖标题、主机匹配、筛选不触发导航、私密范围、草稿保留、上下键、Enter、Esc 和关闭时清空。Windows UIA 探针 `qa18-download-1` 在原窗口菜单打开查找，通过 `TabFindInput` 和结果按钮切换自有空白标签并核对原草稿。成功回读对应 `ownedLocalTabSearchAndSwitch`。两目标架构的实际运行取决于同版 Windows 包。
 
-## QA17 误关标签恢复
+## QA18 误关标签恢复
 
 Ctrl+Shift+T 与菜单复用同一个入口。只记录当前窗口最近 10 条已完成的普通网页地址，确认前不创建页面控件或发送请求。生命周期测试覆盖关闭时的导航归属、无痕隔离、清除、过期回调和草稿。原生窗口回归的 `reopenClosedTabReview` 只访问测试自有的本地地址，核对恢复后计数仍为 2，明确打开后为 3。此项不测 Tor、Nym 或外部搜索。
 
-## QA17 本地浏览记录
+## QA18 本地浏览记录
 
 生命周期用例覆盖普通书签、无痕隔离、保留无法解释的字节、并发变化时拒绝移除以及下载记录只读。Windows 安装验证从快捷方式打开，记录实际书签标题与目标网址、关闭重启后可见性、新普通页及移除确认，也检查已完成下载记录与历史入口。测试不调用外部程序打开下载文件。
+
+Windows QA 18 checks the real download review before saving the IANA CSV. The custom target, collision, suffix and closure checks use the real C# handlers with a test replacement for the file picker and download operation. The OS picker requires a separate desktop check.

@@ -75,6 +75,23 @@ def measure(path, pins):
     return records, sizes, digests, len(seen)
 
 
+def validate_records(pins, release, summary):
+    # Keep the read-only release check aligned with the native OfflineMedia import.
+    entries = summary["files"]
+    kit.require(release["schema"] == "ynx-linux-host-v1" and summary["schema"] == "ynx-linux-offline-v1" and
+                release["guest"] == pins["guestVersion"] and release["version"] == summary["version"] == pins["version"] and
+                release["sourceBuildRecordSHA256"] == pins["sourceBuildRecordSHA256"] and
+                release["applicationDebSHA256"] == pins["applicationDebSHA256"] and
+                release["imageSHA256"] == entries["payload/Browser.qcow2"] == pins["imageSHA256"] and
+                release["templateSHA256"] == entries["payload/EmptyProfiles.qcow2"] == pins["templateSHA256"] and
+                type(release["profileSchema"]) is int and type(summary["profileSchema"]) is int and
+                release["profileSchema"] == summary["profileSchema"] == pins["profileSchema"] and
+                release["guestArchitecture"] == summary["guestArchitecture"] == pins["guestArchitecture"] and
+                summary["releaseSHA256"] == entries["tools/release.json"] == pins["toolReleaseSHA256"] and
+                summary["personalProfilesIncluded"] is False,
+                "Guest release contract mismatch.")
+
+
 def check(path, guest=None):
     catalog = kit.manifest(kit.HERE / "supply.json", kit.SUPPLY_SHA)
     releases = kit.reviewed_guests(catalog)
@@ -83,13 +100,7 @@ def check(path, guest=None):
     records, _, digests, count = measure(path, pins)
     release = json.loads(records["tools/release.json"])
     summary = json.loads(records["OFFLINE.json"])
-    kit.require(release["guest"] == pins["guestVersion"] and release["version"] == summary["version"] == pins["version"] and
-                release["sourceBuildRecordSHA256"] == pins["sourceBuildRecordSHA256"] and
-                release["applicationDebSHA256"] == pins["applicationDebSHA256"] and
-                release["imageSHA256"] == pins["imageSHA256"] and release["templateSHA256"] == pins["templateSHA256"] and
-                release["profileSchema"] == 1 and release["guestArchitecture"] == "aarch64" and
-                summary["releaseSHA256"] == pins["toolReleaseSHA256"] and summary["personalProfilesIncluded"] is False,
-                "Guest release contract mismatch.")
+    validate_records(pins, release, summary)
     return dict(archiveSHA256=pins["archiveSHA256"], bytes=pins["bytes"], guest=release["guest"],
                 guestRelease=expected, memberCount=count, **digests, installed=False, guestStarted=False)
 
