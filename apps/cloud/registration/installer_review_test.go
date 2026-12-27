@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -82,6 +83,7 @@ func exerciseInstallDecisions(t *testing.T, exercise func(context.Context, insta
 	}
 	subject := hex.EncodeToString(binding[:])
 	var decisions [2]installDecision
+	var selected [2]installStatement
 	var revoke string
 	for i, purpose := range []string{signerInstall, nativeRelease} {
 		k, p, err := ynxbatch.KeyGen()
@@ -106,13 +108,66 @@ func exerciseInstallDecisions(t *testing.T, exercise func(context.Context, insta
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = admin.ExecContext(ctx, `INSERT INTO ynx_review.decision VALUES($1,$2,$3,$4,$5,$6,$7)`, hash(raw), c.authority, c.policy, c.decision, c.revocation, c.submitter, c.until)
-		if err != nil {
-			t.Fatal(err)
-		}
+		selected[i] = st
 		decisions[i] = installDecision{string(raw), c.commitment(purpose), c.height}
 		revoke = c.revocation
 	}
+	writer, observer := connect("public_intake"), connect("public_observer")
+	intake := func() *reviewDesk {
+		return &reviewDesk{pool: writer, database: "public_review", login: "public_intake"}
+	}
+	keys := [2]authorityChoice{{decisions[0].anchor, 9}, {decisions[1].anchor, 9}}
+	originals := [2]string{decisions[0].raw, decisions[1].raw}
+	changed := selected
+	changed[0].Submitter = changed[0].Authority
+	if intake().installation(ctx, o, changed, keys, originals) == nil {
+		t.Fatal("changed selection")
+	}
+	wrongKeys := keys
+	wrongKeys[1].pin = keys[0].pin
+	if intake().installation(ctx, o, selected, wrongKeys, originals) == nil {
+		t.Fatal("wrong authority")
+	}
+	var altered installEnvelope
+	if !deploymentV2Canonical([]byte(originals[1]), &altered) {
+		t.Fatal("test envelope")
+	}
+	proof, err := base64.RawURLEncoding.DecodeString(altered.Certificate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof[len(proof)-1] ^= 1
+	altered.Certificate = base64.RawURLEncoding.EncodeToString(proof)
+	damaged := originals
+	damaged[1] = string(mustIDEJSON(t, altered))
+	if intake().installation(ctx, o, selected, keys, damaged) == nil {
+		t.Fatal("altered certificate")
+	}
+	if _, err = admin.ExecContext(ctx, `ALTER TABLE ynx_review.received ADD CONSTRAINT qa_interrupt CHECK (purpose<>'ide-e11-native-release/v1')`); err != nil {
+		t.Fatal(err)
+	}
+	if err = intake().installation(ctx, o, selected, keys, originals); !errors.Is(err, ErrUnknown) {
+		t.Fatal("second receipt", err)
+	}
+	var n int
+	if err = admin.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM ynx_review.decision)+(SELECT count(*) FROM ynx_review.received)`).Scan(&n); err != nil || n != 0 {
+		t.Fatal("partial write", err, n)
+	}
+	if _, err = admin.ExecContext(ctx, `ALTER TABLE ynx_review.received DROP CONSTRAINT qa_interrupt`); err != nil {
+		t.Fatal(err)
+	}
+	once := intake()
+	if err = once.installation(ctx, o, selected, keys, originals); err != nil {
+		t.Fatal("install intake", err)
+	}
+	if once.installation(ctx, o, selected, keys, originals) == nil {
+		t.Fatal("reentry")
+	}
+	watch := &reviewDesk{pool: observer, database: "public_review", login: "public_observer", observeOnly: true}
+	if err = watch.installation(ctx, o, selected, keys, originals); err != nil {
+		t.Fatal("observe pair", err)
+	}
+	t.Log("two decisions verified, second receipt failure rolled back, observed both read-only")
 	acquire := func(d [2]installDecision, originals installerOriginals, valid bool) *installReview {
 		t.Helper()
 		tx, e := reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelReadCommitted})

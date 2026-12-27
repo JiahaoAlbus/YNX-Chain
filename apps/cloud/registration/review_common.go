@@ -105,3 +105,30 @@ func (c firstCurrent) verify(purpose, certificate string, statement any) bool {
 	}
 	return true
 }
+
+const firstPurpose = "ide-publisher-first-registration/v1"
+
+type firstStatement struct {
+	Purpose    string          `json:"purpose"`
+	Authority  string          `json:"authority"`
+	Decision   string          `json:"decision"`
+	Revocation string          `json:"revocation"`
+	Policy     string          `json:"policy"`
+	Source     string          `json:"source"`
+	Instance   string          `json:"instance"`
+	Operation  string          `json:"operation"`
+	Database   string          `json:"database"`
+	Role       string          `json:"role"`
+	Ref        DeploymentV2Ref `json:"ref"`
+	Epoch      string          `json:"epoch"`
+	Current    string          `json:"current"`
+	Original   string          `json:"originalSHA256"`
+	Submitter  string          `json:"submitter"`
+	Issued     int64           `json:"issuedAtMs"`
+	Expires    int64           `json:"expiresAtMs"`
+}
+
+type firstEnvelope struct {
+	Statement   firstStatement `json:"statement"`
+	Certificate string         `json:"certificate"`
+}

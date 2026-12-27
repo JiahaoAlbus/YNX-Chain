@@ -22,13 +22,13 @@ for name, digest in [
     path = auth/package/name
     pin(path,digest)
     files[str(src/package/name)] = str(path)
-for name in ['review_common.go','publisher_review.go','publisher_review_test.go','installer_review.go','installer_review_test.go']:
+for name in ['review_intake.go','review_common.go','publisher_review.go','publisher_review_test.go','installer_review.go','installer_review_test.go']:
     files[str(src/package/name)] = str(here/name)
 if receiver:
     files[str(src/package/'receiver_test.go')]=str(here/'receiver/receiver_test.go')
 overlay = out/'overlay.json'
 overlay.write_text(json.dumps({'Replace':files},indent=2))
-tags = 'cloud_auth_v2,cloud_http_v5,cloud_auth_finite_get,cloud_link_finite_get,securelink_openssl,securelink_reviewed_server_tls,ide_ledger_custodian,ide_publisher_review,ide_installer_review'
+tags = 'cloud_auth_v2,cloud_http_v5,cloud_auth_finite_get,cloud_link_finite_get,securelink_openssl,securelink_reviewed_server_tls,ide_ledger_custodian,ide_publisher_review,ide_installer_review,ide_review_intake'
 if receiver:
     tags+=',ide_installer_receiver'
 def run(*args, **kw):
@@ -74,7 +74,14 @@ try:
     sql('public_review',"""CREATE ROLE public_reader LOGIN;
         ALTER ROLE public_reader SET default_transaction_read_only=on;
         """ + (here/'review.sql').read_text() + """
-        GRANT USAGE ON SCHEMA ynx_review TO public_reader;
+        """ + (here/'review_intake.sql').read_text() + """
+        CREATE ROLE public_intake LOGIN;
+        CREATE ROLE public_observer LOGIN;
+        ALTER ROLE public_observer SET default_transaction_read_only=on;
+        GRANT USAGE ON SCHEMA ynx_review TO public_reader,public_intake,public_observer;
+        GRANT SELECT ON ynx_review.first_publisher_current,ynx_review.received,ynx_review.authority,
+          ynx_review.withdrawn_decision,ynx_review.withdrawn_authority TO public_intake,public_observer;
+        GRANT INSERT ON ynx_review.decision,ynx_review.received TO public_intake;
         GRANT SELECT ON ynx_review.first_publisher_current,ynx_review.first_publisher_lease TO public_reader;""")
     if receiver:
         run(exe,'-test.v','-test.run','^TestHeldInstallerPG$','-test.timeout','60s',env={**os.environ,'YNX_REVIEW_QA_CONTAINER':cid})
@@ -83,6 +90,9 @@ try:
         sys.exit(0)
     run(exe,'-test.v','-test.run','^TestInstallDecisionsPG$',env={**os.environ,'YNX_REVIEW_QA_CONTAINER':cid})
     exercise('insert')
+    if sql('public_review','SELECT count(*) FROM ynx_review.received')!='3':
+        raise RuntimeError('review receipts')
+    sql('public_review','REVOKE INSERT ON ynx_review.decision,ynx_review.received FROM public_intake')
     sql('public_ledger',"""REVOKE INSERT ON public.auth_ide_deployment_v2_registered_currents FROM public_writer;
       REVOKE INSERT,UPDATE(phase) ON public.auth_ide_publisher_attempts FROM public_writer;
       ALTER ROLE public_writer SET default_transaction_read_only=on;""")

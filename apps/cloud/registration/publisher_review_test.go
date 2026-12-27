@@ -210,9 +210,14 @@ func TestFirstDecisionPG(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = admin.ExecContext(ctx, `INSERT INTO ynx_review.decision VALUES($1,$2,$3,$4,$5,$6,$7)`, hash(raw), c.authority, c.policy, c.decision, c.revocation, c.submitter, c.until)
-		if err != nil {
-			t.Fatal(err)
+		var env firstEnvelope
+		if !deploymentV2Canonical(raw, &env) {
+			t.Fatal("invalid test envelope")
+		}
+		pin("public-independent-selection", mustIDEJSON(t, env.Statement))
+		desk := reviewDesk{pool: open(o.reviewDB, "public_intake"), database: o.reviewDB, login: "public_intake"}
+		if err = desk.publisher(ctx, env.Statement, authorityChoice{o.authorityPin, 7}, string(raw)); err != nil {
+			t.Fatal("review intake", err)
 		}
 	}
 	if phase != "insert" {
@@ -229,6 +234,23 @@ func TestFirstDecisionPG(t *testing.T) {
 		t.Fatal(err)
 	}
 	o.publisherOriginal = string(selectedRole)
+	if phase != "insert" {
+		original, err := os.ReadFile(h.decisionPin.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		selection, err := os.ReadFile(filepath.Join(dir, "public-independent-selection"))
+		var expected firstStatement
+		if err != nil || !deploymentV2Canonical(selection, &expected) {
+			t.Fatal("selection", err)
+		}
+		watch := reviewDesk{pool: open(o.reviewDB, "public_observer"), database: o.reviewDB, login: "public_observer", observeOnly: true}
+		err = watch.publisher(ctx, expected, authorityChoice{o.authorityPin, 7}, string(original))
+		if (phase == "observe") != (err == nil) {
+			t.Fatal("review observation", phase, err)
+		}
+		t.Log("independent decision after restart", phase, err)
+	}
 	if err := bindFirstOwner(ctx, *o, &h); err != nil {
 		t.Fatal("ledger access", err)
 	}
