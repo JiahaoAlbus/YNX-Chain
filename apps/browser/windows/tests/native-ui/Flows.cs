@@ -1199,6 +1199,9 @@ sealed partial class Probe
                     NotTested("cancelAndRemoveOwnedBookmark", "RestoredReferenceUnavailable");
                     NotTested("historyToIana", "RestoredReferenceUnavailable");
                 }
+                // Leave the established Bing, restore, IANA and comparison
+                // observations untouched. Only now may we open another site.
+                CheckYnxSearch(restored && records && secondaryRetired);
                 Step("exitAfterRestart", 13, Close);
             }
             else failed = true;

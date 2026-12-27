@@ -5,6 +5,7 @@ on:
     branches: [codex/p05-browser-routed-suite]
     paths:
       - 'apps/browser/windows/**'
+      - 'apps/browser/linux/search/python-docs.json'
       - '.github/workflows/browser-windows-qa.yml'
   workflow_dispatch:
 
@@ -33,6 +34,7 @@ jobs:
           sparse-checkout: |
             /apps/browser/windows/
             /apps/browser/linux/guest/host_link.py
+            /apps/browser/linux/search/python-docs.json
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '8.0.428'
@@ -58,6 +60,32 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'ynx-win'
           dotnet "$root/test/NativeUi.dll" --bundle "$root/extracted" --output "$root/observations" --timeout-seconds 360
           exit $LASTEXITCODE
+      - name: Check the embedded catalog and tab ownership independently of WebView2
+        if: "!cancelled() && steps.windows_qa_build.outcome == 'success' && runner.environment == 'github-hosted'"
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tests = 'apps/browser/windows/tests'
+          $checks = Join-Path $env:RUNNER_TEMP 'ynx-local-checks'
+          dotnet run --project "$tests/local-docs/LocalDocsChecks.csproj" --configuration Release -p:NuGetAudit=false -p:UseSharedCompilation=false
+          if ($LASTEXITCODE -ne 0) { throw 'Embedded catalog checks failed' }
+          python -IB -X utf8 "$tests/test-session-lifecycle.py" --output $checks > "$checks-summary.txt"
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) {
+            if (Test-Path "$checks/RESULT.json") {
+              $summary = Get-Content -Raw "$checks/RESULT.json" | ConvertFrom-Json
+              $summary.processes | Select-Object name,exit,reaped
+              $summary.observations.checks | Where-Object status -eq 'FAIL' | Select-Object name,reason
+              $summary.xamlContract.status
+              $summary.vmGuideContract.status
+            }
+            if (Test-Path "$checks/build.stdout") {
+              Get-Content "$checks/build.stdout" | Select-String 'error CS[0-9]+' | Select-Object -First 12
+            }
+            throw 'Window controller checks failed'
+          }
+          $report = Get-Content -Raw "$checks/RESULT.json" | ConvertFrom-Json
+          $report.observations.checks | Where-Object name -like "local-docs-*" | Select-Object name,status
       - name: Check Windows VM launcher and private pipe without a guest or network service
         if: "!cancelled() && steps.windows_qa_build.outcome == 'success' && runner.environment == 'github-hosted'"
         timeout-minutes: 3
@@ -125,5 +153,6 @@ jobs:
             ${{ runner.temp }}/ynx-win/observations/new-tab.png
             ${{ runner.temp }}/ynx-win/observations/mode-menu.png
             ${{ runner.temp }}/ynx-win/observations/library-bookmark.png
+            ${{ runner.temp }}/ynx-win/observations/local-search.png
             ${{ runner.temp }}/ynx-win/vm-launcher/YNX-Browser-VM-*.zip
             ${{ runner.temp }}/ynx-win/vm-launcher/PACKAGE.json

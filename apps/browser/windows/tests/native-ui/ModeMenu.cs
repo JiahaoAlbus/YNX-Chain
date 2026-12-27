@@ -264,7 +264,7 @@ sealed partial class Probe
 
     void VerifyModeMenu()
     {
-        const string localDraft = "QA19 本地菜单草稿";
+        const string localDraft = "QA20 本地菜单草稿";
         string original = SelectedModeTab();
         Require(LocalModeState(OrdinaryMode, original, 1, ""), "ModeRequiresSingleEmptyTab");
         initialModeTab = original;

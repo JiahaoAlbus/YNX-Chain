@@ -74,7 +74,7 @@ def main():
     config.write_text('<configuration><packageSources><clear/><add key="pinned" value=' +
                       quoteattr(str(feed)) + '/></packageSources></configuration>', encoding="utf-8")
     def build(project, out, publish):
-        opts = ["-p:EnableWindowsTargeting=true", "-p:YNXWindowsQA=true", "-nr:false",
+        opts = ["-p:EnableWindowsTargeting=true", "-p:YNXWindowsQA=true", "-p:YNXIsolatedCatalog=true", "-nr:false",
                 "-p:UseSharedCompilation=false", "-p:ContinuousIntegrationBuild=true",
                 "-p:DebugType=None", "-p:DebugSymbols=false", "-m:1", "--disable-build-servers"]
         if publish:
@@ -92,6 +92,13 @@ def main():
                 shutil.copyfile(f, target / f.name)
     src, pub, seal = dest / "browser", dest / "published", dest / "seal"
     copy_sources(ROOT / "YNXBrowser.Windows", src)
+    catalog = ROOT.parent / "linux" / "search" / "python-docs.json"
+    if catalog.is_symlink() or not catalog.is_file() or catalog.stat().st_size > 65536:
+        raise ValueError("Missing bundled YNX Search index")
+    raw = catalog.read_bytes().replace(b"\r\n", b"\n")
+    if hashlib.sha256(raw).hexdigest() != "65337250511a9a7024af0543cc7538764ccf837996f7acbd8d1788119b201ea0":
+        raise ValueError("Unreviewed YNX Search index")
+    (src / "python-docs.json").write_bytes(raw)
     inp = {f.name: sha(f) for f in sorted(src.iterdir())}
     build(src / "YNXBrowser.Windows.csproj", pub, True)
     run(sys.executable, "-IB", HERE / "package.py", "prepare", "--rid", a.rid, "--published", pub,

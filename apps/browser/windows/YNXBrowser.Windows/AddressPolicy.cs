@@ -11,7 +11,8 @@ namespace YNXBrowser.Windows;
 // and existing recovery records must already be ordinary web destinations.
 internal sealed record SearchChoice(string Engine, string Template)
 {
-    internal static readonly string[] Engines = ["Bing", "Google", "Yandex", "DuckDuckGo", "Custom"];
+    internal const string LocalName = "YNX Search";
+    internal static readonly string[] Engines = ["Bing", "Google", "Yandex", "DuckDuckGo", LocalName, "Custom"];
     internal static readonly SearchChoice Default = new("Bing", "");
     internal const string Placeholder = "{query}";
     internal string Endpoint => Engine switch
@@ -129,7 +130,14 @@ internal static class AddressPolicy
 
     internal static bool TryResolve(string text, SearchChoice? selected, out string target, out string problem)
     {
+        // Callers that can only navigate must never turn a local query into a URL.
+        return TryInput(text, selected, out target, out var local, out problem) && local == null;
+    }
+
+    internal static bool TryInput(string text, SearchChoice? selected, out string target, out string? local, out string problem)
+    {
         target = "";
+        local = null;
         problem = "Enter a valid HTTP or HTTPS address or a search phrase.";
         string value = text.Trim();
         if (value.Length == 0 || value.Length > 8192 || value.Any(char.IsControl)) return false;
@@ -151,6 +159,13 @@ internal static class AddressPolicy
             (!value.Contains(' ') && value.Contains('@')) ||
             (Uri.CheckSchemeName(value.Split(':')[0]) && value.Contains(':') && !value.Contains(' ')))
             return false;
+        // The common address, scheme, credential and onion rules above have priority.
+        // No synthetic URI can reach WebView2, history or tab restoration.
+        if (selected?.Engine == SearchChoice.LocalName)
+        {
+            local = value;
+            return true;
+        }
         if (selected is null || !SearchChoice.ValidTemplate(selected.Endpoint))
         {
             problem = "Choose a search engine or correct the HTTPS search template. No query was sent.";

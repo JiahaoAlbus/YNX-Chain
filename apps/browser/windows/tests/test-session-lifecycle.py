@@ -40,9 +40,9 @@ else:
         'reason': 'The retained controller snapshot has no XAML companion.'}
 
 raw = args.source.read_bytes()
-source = raw.decode()
+source = raw.decode().replace('\r\n', '\n')
 ui_flow_raw = args.ui_flow_source.read_bytes()
-ui_flow = ui_flow_raw.decode()
+ui_flow = ui_flow_raw.decode().replace('\r\n', '\n')
 # Compile the actual UIA option formatter alongside the production tab title.
 # The retained QA7 preimage has the same expression inline in SelectSecondary.
 formatter = re.search(r'static string DeferredTabTitle\(string title\)\s*=>\s*("(?:\\.|[^"\\])*")\s*\+\s*title;', ui_flow)
@@ -70,6 +70,9 @@ if has_reopen:
     adapted = adapted.replace('async void OpenReviewedAddress(', 'async Task OpenReviewedAddress(', 1)
 (project / 'MainWindow.cs').write_text(adapted)
 shutil.copy2(args.source.with_name('AddressPolicy.cs'), project / 'AddressPolicy.cs')
+if 'new LocalDocsWindow(' in source:
+    shutil.copy2(args.source.with_name('LocalDocSearch.cs'), project / 'LocalDocSearch.cs')
+    shutil.copy2(args.source.parent.parent.parent / 'linux/search/python-docs.json', project / 'python-docs.json')
 if 'DownloadTarget.Fresh(' in source:
     shutil.copy2(args.source.with_name('DownloadTarget.cs'), project / 'DownloadTarget.cs')
 if 'new LibraryWindow(' in source:
@@ -281,6 +284,7 @@ finder_accessors += 'public partial class MainWindow { public bool TestFinderOpe
 
 (project / 'Lifecycle.csproj').write_text('''<Project Sdk="Microsoft.NET.Sdk">
  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><UseSharedCompilation>false</UseSharedCompilation><NuGetAudit>false</NuGetAudit></PropertyGroup>
+ <ItemGroup><EmbeddedResource Condition="Exists('python-docs.json')" Include="python-docs.json" LogicalName="YNXBrowser.Windows.Search.python-docs.json" /></ItemGroup>
 </Project>
 ''')
 (project / 'NuGet.Config').write_text('<configuration><packageSources><clear /></packageSources></configuration>')
@@ -390,7 +394,7 @@ result = {'status': 'PASS' if code == 0 and observed and observed['status'] == '
                              'DOTNET_ADD_GLOBAL_TOOLS_TO_PATH', 'DOTNET_CLI_TELEMETRY_OPTOUT',
                              'DOTNET_MULTILEVEL_LOOKUP', 'NUGET_PACKAGES']},
           'harnessSHA256': {name: hashlib.sha256((project / name).read_bytes()).hexdigest()
-                           for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs', 'TestAccessors.cs', 'UiAccessors.cs', 'AddressPolicy.cs', 'InlineTabAccessors.cs', 'VmGuideAccessors.cs', 'FinderAccessors.cs']}}
+                           for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs', 'TestAccessors.cs', 'UiAccessors.cs', 'AddressPolicy.cs', 'InlineTabAccessors.cs', 'VmGuideAccessors.cs', 'FinderAccessors.cs'] + (['LocalDocSearch.cs', 'python-docs.json'] if (project / 'LocalDocSearch.cs').is_file() else [])}}
 (out / 'RESULT.json').write_text(json.dumps(result, indent=2) + '\n')
 print(json.dumps(result, indent=2))
 raise SystemExit(0 if result['status'] == 'PASS' else 1)

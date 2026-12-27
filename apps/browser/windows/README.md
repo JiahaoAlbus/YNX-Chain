@@ -22,7 +22,24 @@ The download review shows the source host, filename and absolute destination. Sa
 
 The Downloads button opens the current page's WebView2 transfer panel. Menu > Download history lists completed ordinary downloads. A transfer interrupted before completion is not recorded as successful. Clearing site data removes the ordinary recovery snapshot and requests a WebView2 site-data clear. The command preserves the separate bookmark, history, download and search preference files as well as downloaded files.
 
-## Windows QA 19
+## Search in the installed browser
+
+Choose YNX Search as a default in the engine selector, or press Ctrl+K and select
+YNX Search · 本地 for one query. This offline option shares the reviewed Linux catalog at
+`apps/browser/linux/search/python-docs.json`. A normal build links that file and the isolated
+installer build stages a verified LF copy before compiling. Neither needs a port, a daemon,
+a wallet or a running Python interpreter. The catalog contains 11 Python documentation
+titles and URLs as of 2026-12-12. Credit and [license](https://docs.python.org/3/license.html)
+belong to the Python Software Foundation. Beyond 96 hours the interface warns that titles
+can change. At one year entries expire. Refreshing the index requires a reviewed catalog
+and digest in a new build.
+
+The results dialog handles Chinese and English text, zero matches and expired data locally.
+Only a selection with a current catalog URL, still owned by the original tab, can navigate.
+Closing it consumes a one-off query. Entering an ordinary URL opens it as usual. InPrivate
+isolates local browser data and still uses the ordinary network for clicked links.
+
+## Windows QA 20
 
 The toolbar mode button opens a native menu above WebView2. Its header follows the selected tab. Open a blank standard or InPrivate tab from here, or read the guide for the separate VM. The command never transfers the current page or an address draft. InPrivate still uses the normal network. Press Escape to dismiss the menu.
 
@@ -42,7 +59,7 @@ Ctrl+D saves the successfully opened ordinary page once. Ctrl+Shift+O opens the 
 
 The ordinary library is unavailable in private tabs. Removing a bookmark requires inline confirmation and a byte-for-byte match with the file the user reviewed. An edit keeps unrecognised and malformed rows intact. Lists show 30 matches at a time. History and download views use up to 500 recent entries from the last 4 MiB of each log. The editor refuses to rewrite a bookmark file above 16 MiB.
 
-## QA19 native interface and upgrade
+## QA20 native interface and upgrade
 
 Use Ctrl+Shift+T or the tab menu to review a recently closed Standard address. The app keeps up to ten eligible addresses in memory. Inspect the proposed URL, then press Enter to visit it. Reopening does not replay a form, restore a private tab or restore a previous login. The list is cleared on exit or when clearing browsing data.
 
@@ -54,7 +71,7 @@ The native WPF interface uses a light tab strip, a horizontal toolbar and a loca
 
 `Tabs` remains the native all-tabs ComboBox for accessibility, keyboard selection and the existing prepared-controller path. Its collapsed face shows only an icon and the actual tab count; opening it reveals every full tab title. `TabStrip` exposes the single horizontal selection, with a close button inside each tab. The active close keeps the `CloseTab` automation ID and Ctrl+W action. Closing a background tab preserves the selected controller, draft and scroll position. The new-tab and all-tabs buttons stay visible when the strip overflows. A newly activated tab is requested into view; background navigation and title updates do not request a scroll. Local labels are Chinese. The existing `Standard`/`InPrivate` site identity markers remain explicit, while the mode button explains the current network capability in Chinese. InPrivate is not Tor or Nym.
 
-QA19 installs into its own `0.4.3-windows-qa19-<rid>` folder and creates `YNX Browser Windows QA 19 (<rid>)` in the Start menu. Existing QA18 and earlier files and shortcuts are kept. All QA editions share the existing `WindowsQA` test profile. Exit the previous QA browser before opening QA19. No migration, profile clearing, automatic launch or background update occurs. Unknown recovery records retain the existing fail-closed behavior.
+QA20 installs into its own `0.4.3-windows-qa20-<rid>` folder and creates `YNX Browser Windows QA 20 (<rid>)` in the Start menu. Existing QA19 and earlier files and shortcuts are kept. All QA editions share the existing `WindowsQA` test profile. Exit the previous QA browser before opening QA20. No migration, profile clearing, automatic launch or background update occurs. Unknown recovery records retain the existing fail-closed behavior.
 
 The existing native UI probe also verifies the actual count, selected close-button bounds and background-close draft preservation on owned blank tabs, then exercises the home search button for the same bounded Bing stage and captures `observations/new-tab.png` after opening a new, owned local tab. Capture requires a Standard identity, an empty address and an empty visible home input before and after the capture. It never captures a real browsing page or a personal profile. This source change does not claim that the Windows screenshot or actual installation has run on macOS.
 
@@ -78,7 +95,7 @@ The Windows Wallet boundary now constructs the reviewed `ynx-browser-windows` au
 Updates are deliberately outside the app process: only a future signed MSIX/App Installer feed may update the app. Web content and AI responses cannot replace binaries.
 
 
-## 原生 QA19 的独立 VM 使用说明
+## 原生 QA20 的独立 VM 使用说明
 
 在菜单中选择 **Tor / Nym 独立虚拟机说明…** 或按 **Ctrl+Shift+P**。说明只读取 `RuntimeInformation.OSArchitecture`，即使应用处于模拟环境，也按 Windows 系统架构给出首选包。说明不会查找、下载或启动程序，不读取或传送当前网址、查询和个人资料，也不会切换代理。**Ctrl+Shift+N** 继续新建使用普通网络的本机无痕标签。
 

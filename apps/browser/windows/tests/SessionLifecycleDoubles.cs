@@ -351,6 +351,22 @@ namespace YNXBrowser.Windows
         public int ScrollRequests;
         public void ScrollIntoView(object item) { ScrollRequests++; }
     }
+    internal sealed class LocalDocsWindow
+    {
+        public static Func<LocalDocsWindow, bool?>? Visit;
+        public string Query { get; }
+        public bool Privacy { get; }
+        public string? SelectedUrl { get; set; }
+
+        public LocalDocsWindow(MainWindow owner, string query, bool privacy)
+        {
+            Query = query;
+            Privacy = privacy;
+        }
+
+        public bool? ShowDialog() => Visit?.Invoke(this);
+    }
+
     internal sealed class LibraryWindow
     {
         public static Func<LibraryWindow, bool?>? Visit;

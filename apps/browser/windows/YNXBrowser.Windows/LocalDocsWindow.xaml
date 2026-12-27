@@ -1,0 +1,73 @@
+<Window x:Class="YNXBrowser.Windows.LocalDocsWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    x:ClassModifier="internal" Title="YNX Search · 本地文档"
+    AutomationProperties.AutomationId="YnxDocsWindow"
+    WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+    Width="704" Height="446" MinWidth="450" MinHeight="354"
+    FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14"
+    Foreground="#142443" Background="White" UseLayoutRounding="True"
+    SnapsToDevicePixels="True" PreviewKeyDown="DialogKey">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="MinHeight" Value="32"/>
+      <Setter Property="Padding" Value="13,5"/>
+      <Setter Property="Foreground" Value="#002FA7"/>
+      <Setter Property="Background" Value="#F2F5FC"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Face" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}">
+              <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" RecognizesAccessKey="True"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="#91A9DA"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Face" Property="BorderBrush" Value="#4277F1"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Opacity" Value="0.78"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Face" Property="Opacity" Value="0.48"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <Grid Margin="24,18,24,16">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <DockPanel Grid.Row="0" Margin="0,0,0,15" LastChildFill="False">
+      <TextBlock Text="YNX Search" Foreground="#002FA7" FontSize="20" FontWeight="SemiBold"/>
+      <TextBlock DockPanel.Dock="Right" Text="仅搜索本机文档" VerticalAlignment="Center" Foreground="#51627B" FontSize="13"/>
+    </DockPanel>
+    <DockPanel Grid.Row="1">
+      <Button DockPanel.Dock="Right" Content="搜索" Background="#002FA7" Foreground="White" MinWidth="76"
+              Click="Search" AutomationProperties.AutomationId="YnxDocsGo" AutomationProperties.Name="搜索"/>
+      <TextBox x:Name="Query" AutomationProperties.AutomationId="YnxDocsQuery" AutomationProperties.Name="搜索本地文档"
+               KeyDown="QueryKey" TextChanged="OnEdit" VerticalContentAlignment="Center" Padding="9,6" FontSize="15"
+               IsUndoEnabled="False" BorderBrush="#B7C4D7" Margin="0,0,8,0"/>
+    </DockPanel>
+    <StackPanel Grid.Row="2" Margin="0,16,0,8">
+      <TextBlock x:Name="Summary" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"
+                 AutomationProperties.AutomationId="YnxDocsSummary" AutomationProperties.LiveSetting="Polite"/>
+      <TextBlock x:Name="Coverage" Foreground="#53647B" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap"/>
+    </StackPanel>
+    <ScrollViewer Grid.Row="3" x:Name="Pane" HorizontalScrollBarVisibility="Disabled"
+                  VerticalScrollBarVisibility="Auto" Focusable="False">
+      <StackPanel x:Name="Rows" KeyboardNavigation.TabNavigation="Continue"/>
+    </ScrollViewer>
+    <Border Grid.Row="4" Padding="0,12,0,0" BorderBrush="#DBE3EF" BorderThickness="0,1,0,0">
+      <DockPanel>
+        <Button DockPanel.Dock="Right" MinWidth="70" IsCancel="True" AutomationProperties.AutomationId="YnxDocsClose"
+                AutomationProperties.Name="关闭" Content="关闭" Margin="16,0,0,0"/>
+        <StackPanel VerticalAlignment="Center">
+          <TextBlock x:Name="Boundary" TextWrapping="Wrap" FontSize="12" Foreground="#394E6C"/>
+          <TextBlock Text="来源  Python Software Foundation · docs.python.org" FontSize="12" Foreground="#53647B"
+                     TextWrapping="Wrap" Margin="0,2,0,0"/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+  </Grid>
+</Window>

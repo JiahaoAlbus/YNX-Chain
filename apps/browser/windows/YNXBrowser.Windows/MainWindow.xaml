@@ -343,7 +343,7 @@
         <TextBlock DockPanel.Dock="Left" x:Name="OnceHint" AutomationProperties.AutomationId="SearchOnceStatus"
                    VerticalAlignment="Center" Margin="5,0,12,0" FontWeight="SemiBold" Foreground="#002FA7"/>
         <Grid>
-          <StackPanel x:Name="OnceOptions" Orientation="Horizontal" KeyboardNavigation.TabNavigation="Once"
+          <WrapPanel x:Name="OnceOptions" Orientation="Horizontal" KeyboardNavigation.TabNavigation="Once"
                       KeyboardNavigation.DirectionalNavigation="Cycle" AutomationProperties.Name="仅这一次搜索"/>
           <DockPanel x:Name="OnceCustom" Visibility="Collapsed">
             <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="ApplySearchOnceCustom"

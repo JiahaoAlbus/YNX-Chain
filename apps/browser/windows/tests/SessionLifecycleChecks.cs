@@ -1923,6 +1923,85 @@ static class Checks
             w.TestClose();
             Assert(!File.Exists(file), "closing empty tabs wrote a fake recovery entry");
         });
+        await Case("local-docs-cancel-does-not-escape-to-public-default", async file =>
+        {
+            var w = new MainWindow(file);
+            try
+            {
+                await w.TestOpen(AddressPolicy.Blank);
+                w.TestChoose("Yandex");
+                w.TestDraft("时区");
+                w.TestOnceOpen();
+                w.OnceOptions.Children.Single(b => Equals(b.Tag, "YNX Search")).Press();
+                int visits = 0;
+                LocalDocsWindow.Visit = dialog =>
+                {
+                    visits++;
+                    Assert(dialog.Query == "时区" && !dialog.Privacy, "wrong local query or scope");
+                    return false;
+                };
+                await w.TestSubmit();
+                Assert(visits == 1 && w.TestOnceEngine == null && w.TestEngine == "Yandex" &&
+                    !w.TestAddressText.Contains("时区") && !w.TestHomeText.Contains("时区"), "local draft survived cancel");
+                await w.TestSubmit();
+                Assert(TestHost.NavigatedUrls.Count == 0 && visits == 1, "local search or cancel issued a public query");
+                w.TestDraft("https://example.org/");
+                await w.TestSubmit();
+                Assert(TestHost.NavigatedUrls.Single() == "https://example.org/", "cancel lost manual navigation");
+            }
+            finally { LocalDocsWindow.Visit = null; w.TestClose(); }
+        });
+        await Case("local-docs-persistent-choice-uses-only-verified-url", async file =>
+        {
+            var w = new MainWindow(file);
+            try
+            {
+                await w.TestOpen(AddressPolicy.Blank);
+                w.TestChoose("YNX Search");
+                Assert(SearchChoice.Read(Path.Combine(Path.GetDirectoryName(file)!, "search-engine.json"))?.Engine ==
+                    "YNX Search", "local default was not saved");
+                int visits = 0;
+                string result = "https://example.org/not-in-the-local-index";
+                LocalDocsWindow.Visit = dialog =>
+                {
+                    Assert(dialog.Query == "zoneinfo" && !dialog.Privacy, "input classification failed");
+                    visits++;
+                    dialog.SelectedUrl = result;
+                    return true;
+                };
+                await w.TestAddress(0, "http://invalid.onion/");
+                await w.TestAddress(0, "zoneinfo");
+                Assert(visits == 1 && TestHost.NavigatedUrls.Count == 0, "onion or unreviewed URL escaped");
+                result = "https://docs.python.org/3/library/zoneinfo.html";
+                await w.TestAddress(0, "zoneinfo");
+                Assert(visits == 2 && TestHost.NavigatedUrls.Single() == result, "wrong link or a public query was emitted");
+                await w.TestAddress(0, "https://example.org/");
+                Assert(visits == 2 && TestHost.NavigatedUrls.Last() == "https://example.org/", "typed URL became a query");
+            }
+            finally { LocalDocsWindow.Visit = null; w.TestClose(); }
+        });
+        await Case("local-docs-modal-cannot-move-private-click-to-standard-tab", async file =>
+        {
+            var w = new MainWindow(file);
+            try
+            {
+                await w.TestOpen(AddressPolicy.Blank);
+                await w.TestOpen(AddressPolicy.Blank, true);
+                w.TestChoose("YNX Search");
+                bool shown = false;
+                LocalDocsWindow.Visit = dialog =>
+                {
+                    shown = dialog.Privacy && dialog.Query == "sqlite3";
+                    dialog.SelectedUrl = "https://docs.python.org/3/library/sqlite3.html";
+                    w.TestShow(0);
+                    return true;
+                };
+                await w.TestAddress(1, "sqlite3");
+                Assert(shown && TestHost.NavigatedUrls.Count == 0 && w.TestPrivateCount == 1 &&
+                       w.TestEngine == "Bing", "modal confirmation leaked across tabs");
+            }
+            finally { LocalDocsWindow.Visit = null; w.TestClose(); }
+        });
         await Case("once-search-keyboard-draft-unicode-and-default", async file =>
         {
             var w = new MainWindow(file);

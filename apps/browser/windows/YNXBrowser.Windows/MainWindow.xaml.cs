@@ -113,7 +113,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 19 · WebView2";
+        Title = "YNX Browser · Windows QA 20 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -274,9 +274,9 @@ public partial class MainWindow : Window
         System.Windows.Controls.Button? focus = null;
         foreach (string name in SearchChoice.Engines)
         {
-            var label = name == "Custom" ? "自定义…" : name;
+            var label = name switch { "Custom" => "自定义…", SearchChoice.LocalName => "YNX Search · 本地", _ => name };
             var button = new System.Windows.Controls.Button { Content = label, Tag = name };
-            System.Windows.Automation.AutomationProperties.SetAutomationId(button, "SearchOnce" + name);
+            System.Windows.Automation.AutomationProperties.SetAutomationId(button, "SearchOnce" + (name == SearchChoice.LocalName ? "YNXSearch" : name));
             System.Windows.Automation.AutomationProperties.SetName(button, "仅这一次 · " + label);
             button.Click += (_, _) => PickOnceSearch(menu, name);
             OnceOptions.Children.Add(button);
@@ -2029,7 +2029,7 @@ public partial class MainWindow : Window
             return Task.CompletedTask;
         CancelWaiting(active, keepOnce: true);
         var provider = review == null ? active?.OnceSearch ?? Selection : null;
-        if (!AddressPolicy.TryResolve(Address.Text, provider, out var target, out var problem))
+        if (!AddressPolicy.TryInput(Address.Text, provider, out var target, out var local, out var problem))
         {
             Security.Text = problem;
             return Task.CompletedTask;
@@ -2040,6 +2040,48 @@ public partial class MainWindow : Window
             return Task.CompletedTask;
         }
         var tab = Current;
+        if (local != null)
+        {
+            // Consume the one-shot provider together with its text, even on cancel.
+            // An extra Enter must not submit a local phrase to the public default.
+            long generation = lifecycleGeneration;
+            var navigation = tab.NavigationId;
+            bool privacy = tab.State.Private;
+            if (privacy && (tab.Engine != EngineState.Available || tab.RendererStopped))
+            {
+                Security.Text = "无痕标签尚未就绪，请稍后再搜索。";
+                return Task.CompletedTask;
+            }
+            DropOnceSearch(tab);
+            tab.Draft = null;
+            Present(tab);
+            var docs = new LocalDocsWindow(this, local, privacy);
+            bool picked = docs.ShowDialog() == true;
+            // ShowDialog pumps callbacks. A replaced tab, clear, switch or profile
+            // change must invalidate the click instead of opening in another tab.
+            if (closedWindow || clearing || active != tab || !all.Contains(tab) ||
+                generation != lifecycleGeneration || privacy != tab.State.Private ||
+                tab.NavigationId != navigation || tab.Draft != null || tab.OnceSearch != null ||
+                tab.ReviewAddress != null || tab.WaitingTarget != null || onceMenu != null)
+                return Task.CompletedTask;
+            if (!picked)
+            {
+                Address.Focus();
+                return Task.CompletedTask;
+            }
+            var choice = docs.SelectedUrl;
+            if (!LocalDocSearch.IsCatalogUrl(choice) || !AddressPolicy.TryWeb(choice, out var doc))
+            {
+                SetStatus(tab, "本地文档链接无法核实，未打开网页。");
+                return Task.CompletedTask;
+            }
+            if (tab.RendererStopped || (privacy && tab.Engine != EngineState.Available))
+            {
+                SetStatus(tab, "原标签页已停止，请重新搜索。");
+                return Task.CompletedTask;
+            }
+            target = doc.AbsoluteUri;
+        }
         if (tab.Engine == EngineState.Available)
             NavigateSubmitted(tab, target);
         else if (!tab.State.Private && tab.State.Url == AddressPolicy.Blank)
