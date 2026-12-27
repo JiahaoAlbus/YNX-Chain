@@ -680,9 +680,13 @@ static class Checks
             w.TestHomeDraft("QA 私人草稿 不可传送");
             var core = w.TestCore(0);
             int controllers = TestHost.ControllerCalls, navigations = TestHost.NavigatedUrls.Count;
+            int dialogs = System.Windows.MessageBox.Calls;
+            Assert(w.VmHelpPanel.Visibility == System.Windows.Visibility.Collapsed, "unexpected guide at startup");
             w.TestVmGuide();
-            Assert(ReferenceEquals(System.Windows.MessageBox.LastOwner, w), "the VM guide must belong to this window");
-            string text = System.Windows.MessageBox.LastText;
+            Assert(w.VmHelpPanel.Visibility == System.Windows.Visibility.Visible &&
+                w.VmHelpTitle.Text == "Tor / Nym 独立虚拟机说明" && System.Windows.MessageBox.Calls == dialogs,
+                "the read-only guide must be part of this window, without a blocking dialog");
+            string text = w.VmHelpText.Text;
             Assert(text == MainWindow.TestVmGuideFor(RuntimeInformation.OSArchitecture) &&
                 text.Contains("0.4.3-windows-vm-qa14-win-x64.zip") &&
                 text.Contains("0.4.3-windows-vm-qa14-win-arm64.zip") &&
@@ -701,13 +705,66 @@ static class Checks
             await w.TestOpen(AddressPolicy.Blank, true);
             Assert(w.TestHasVmGuide, "VM entry guidance is absent");
             w.TestHomeDraft("无痕资料 不可传送");
-            Assert(w.TestVmGuideKey() && ReferenceEquals(System.Windows.MessageBox.LastOwner, w) &&
-                System.Windows.MessageBox.LastTitle == "Tor / Nym 独立虚拟机说明" &&
-                System.Windows.MessageBox.LastText == MainWindow.TestVmGuideFor(RuntimeInformation.OSArchitecture),
+            w.HomeInput.Focus();
+            int dialogs = System.Windows.MessageBox.Calls;
+            Assert(w.TestVmGuideKey() && w.VmHelpPanel.Visibility == System.Windows.Visibility.Visible &&
+                w.VmHelpTitle.Text == "Tor / Nym 独立虚拟机说明" && System.Windows.MessageBox.Calls == dialogs &&
+                w.VmHelpText.Text == MainWindow.TestVmGuideFor(RuntimeInformation.OSArchitecture) &&
+                ReferenceEquals(Keyboard.FocusedElement, w.VmHelpScroll),
                 "Ctrl+Shift+P did not open the same read-only guide");
+            Assert(w.TestTabKey(Key.Escape, ModifierKeys.None) &&
+                w.VmHelpPanel.Visibility == System.Windows.Visibility.Collapsed &&
+                ReferenceEquals(Keyboard.FocusedElement, w.HomeInput), "guide dismissal lost private editor focus");
             Assert(w.TestCore(0).Profile.IsInPrivateModeEnabled && w.TestHomeText == "无痕资料 不可传送" &&
                 w.TestPrivateCount == 1 && TestHost.NavigatedUrls.Count == 0 && !File.Exists(file) &&
-                !System.Windows.MessageBox.LastText.Contains(w.TestHomeText), "guide exposed or changed private context");
+                !w.VmHelpText.Text.Contains(w.TestHomeText), "guide exposed or changed private context");
+            w.TestClose();
+        });
+        await Case("vm-help-preserves-one-shot-search-draft-and-scroll-through-resize", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            w.TestDraft("未提交的输入");
+            w.TestOnceOpen();
+            w.OnceOptions.Children.Single(b => Equals(b.Tag, "Google")).Press();
+            w.Address.Focus();
+            Assert(w.TestVmGuideKey(), "shortcut unavailable");
+            foreach (int width in new[] { 1200, 880, 879, 515, 940 })
+            {
+                w.TestChromeWidth(width);
+                bool below = width < 880;
+                Assert(w.VmHelpPanel.Side == (below ? System.Windows.Controls.Dock.Bottom : System.Windows.Controls.Dock.Right)
+                    && (below ? double.IsNaN(w.VmHelpPanel.Width) && w.VmHelpPanel.Height == 176 :
+                        w.VmHelpPanel.Width == 356 && double.IsNaN(w.VmHelpPanel.Height)),
+                    "guide took over the remaining page area");
+            }
+            Assert(w.TestVmGuideKey() && w.VmHelpScroll.Resets == 1 && w.VmHelpText.Writes == 1 &&
+                w.TestTabKey(Key.Escape, ModifierKeys.None) && ReferenceEquals(Keyboard.FocusedElement, w.Address) &&
+                w.TestAddressText == "未提交的输入" && w.TestOnceEngine == "Google" && w.TestEngine == "Bing" &&
+                TestHost.NavigatedUrls.Count == 0, "guide reset reading position, submitted or consumed a search");
+            Assert(w.TestTabKey(Key.Escape, ModifierKeys.None) && w.TestOnceEngine == null,
+                "normal escape did not return to the tab after guide dismissal");
+            w.TestClose();
+        });
+        await Case("vm-help-keeps-inactive-window-unfocused-and-rechecks-the-active-tab", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            var before = new FakeText();
+            before.Focus();
+            w.IsActive = false;
+            w.TestVmGuide();
+            Assert(w.VmHelpPanel.Visibility == System.Windows.Visibility.Visible && w.VmHelpScroll.FocusCalls == 0 &&
+                ReferenceEquals(Keyboard.FocusedElement, before), "inactive guide acquired focus");
+            w.IsActive = true;
+            w.Address.Focus();
+            w.TestVmGuide();
+            await w.TestOpen(AddressPolicy.Blank, true);
+            w.TestHomeDraft("仅限这个标签");
+            w.VmHelpClose.Focus();
+            Assert(w.TestTabKey(Key.Escape, ModifierKeys.None) && w.TestPrivateCount == 1 &&
+                !ReferenceEquals(Keyboard.FocusedElement, w.Address) && w.TestHomeText == "仅限这个标签" &&
+                TestHost.NavigatedUrls.Count == 0, "closing guide replayed the previous tab's focus or draft");
             w.TestClose();
         });
         await Case("qa11-vm-guide-is-inert-after-window-retirement", async file =>
@@ -718,7 +775,8 @@ static class Checks
             w.TestClose();
             int calls = System.Windows.MessageBox.Calls;
             w.TestVmGuide();
-            Assert(System.Windows.MessageBox.Calls == calls, "retired window opened a late modal guide");
+            Assert(System.Windows.MessageBox.Calls == calls && w.VmHelpPanel.Visibility == System.Windows.Visibility.Collapsed &&
+                w.VmHelpText.Writes == 0, "retired window opened a late guide");
         });
         await Case("qa8-inline-close-keeps-background-selection-draft-and-controller", async file =>
         {

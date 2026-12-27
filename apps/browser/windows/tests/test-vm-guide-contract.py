@@ -62,6 +62,11 @@ def evaluate(root):
     product = root / 'YNXBrowser.Windows'
     paths = [product / 'MainWindow.xaml.cs', product / 'MainWindow.xaml']
     source, xaml = [p.read_text(encoding='utf-8') for p in paths]
+    chrome_path = product / 'BrowserChrome.cs'
+    chrome = ''
+    if chrome_path.is_file():
+        paths.append(chrome_path)
+        chrome = chrome_path.read_text(encoding='utf-8')
     tree = ET.fromstring(xaml)
     xname = '{http://schemas.microsoft.com/winfx/2006/xaml}Name'
     by_id = {n.get('AutomationProperties.AutomationId'): n for n in tree.iter()
@@ -78,7 +83,31 @@ def evaluate(root):
         tests[name] = {'status': 'PASS' if ok else 'FAIL', **details}
     check('guide_only_displays_fixed_text', fixed and values.get('VmGuideTitle') == 'Tor / Nym 独立虚拟机说明'
           and body is not None and re.sub(r'\s+', '', body[1]) ==
-          'if(closedWindow)return;MessageBox.Show(this,VmGuideFor(RuntimeInformation.OSArchitecture),VmGuideTitle);')
+          'if(closedWindow||clearing)return;if(VmHelpPanel.Visibility!=Visibility.Visible){'
+          'VmHelpTitle.Text=VmGuideTitle;VmHelpText.Text=VmGuideFor(RuntimeInformation.OSArchitecture);'
+          'VmHelpPanel.Visibility=Visibility.Visible;VmHelpScroll.ScrollToTop();}'
+          'if(IsActive&&!VmGuideHasFocus){vmGuideOrigin=active?.State.Id;'
+          'vmGuideEditor=ReferenceEquals(Keyboard.FocusedElement,Address)?Address:'
+          'ReferenceEquals(Keyboard.FocusedElement,HomeInput)?HomeInput:null;VmHelpScroll.Focus();}')
+    panel = by_id.get('VmHelpPanel', ET.Element('none'))
+    scroll = by_id.get('VmHelpScroll', ET.Element('none'))
+    close = by_id.get('VmHelpClose', ET.Element('none'))
+    dock = next((child for child in tree if child.tag.endswith('}DockPanel')), ET.Element('none'))
+    check('vm_guide_reserves_page_space', panel in list(dock)[:-1] and panel.tag.endswith('}GroupBox') and
+          panel.get('DockPanel.Dock') == 'Right' and panel.get('Visibility') == 'Collapsed' and
+          by_id.get('ViewHost') in list(dock[-1].iter()) and by_id.get('Welcome') in list(dock[-1].iter()) and
+          'DockPanel.SetDock(VmHelpPanel, below ? Dock.Bottom : Dock.Right);' in chrome)
+    check('vm_guide_scroll_and_keyboard', scroll in list(panel.iter()) and scroll.tag.endswith('}ScrollViewer') and
+          scroll.get('Focusable') == 'True' and scroll.get('VerticalScrollBarVisibility') == 'Auto' and
+          scroll.get('HorizontalScrollBarVisibility') == 'Disabled' and
+          by_id.get('VmHelpText') in list(scroll) and by_id['VmHelpText'].get('TextWrapping') == 'Wrap' and
+          'VmHelpPanel.Visibility == Visibility.Visible && VmGuideHasFocus' in source and
+          0 <= source.find('CloseVmGuide(s, new());') < source.find('CancelOnceSearch(s, new());'))
+    check('vm_guide_dismiss_only', close in list(panel.iter()) and close not in list(scroll.iter()) and
+          close.get('Click') == 'CloseVmGuide' and close.get('AutomationProperties.AcceleratorKey') == 'Esc' and
+          [item.get('Click') for item in panel.iter() if item.get('Click')] == ['CloseVmGuide'] and
+          not any(node.tag.split('}')[-1] in ('WebView2', 'Hyperlink', 'Popup', 'Frame', 'WebBrowser') or
+                  'Command' in node.attrib or 'NavigateUri' in node.attrib for node in panel.iter()))
     check('exact_vm_version_and_both_architectures',
           values.get('VmX64Archive') == x64 and values.get('VmArm64Archive') == arm64 and
           all(s in guide for s in ('YNXBrowser.VM.exe · 0.4.3-windows-vm-qa14',

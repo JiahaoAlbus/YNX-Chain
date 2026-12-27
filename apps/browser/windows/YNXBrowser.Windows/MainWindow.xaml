@@ -489,6 +489,39 @@
                    Text="正在启动网页组件…" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
       </DockPanel>
     </Border>
+    <!-- A sibling of the page reserves its own space, including for HWND-backed WebView2. -->
+    <GroupBox x:Name="VmHelpPanel" DockPanel.Dock="Right" Width="356" Visibility="Collapsed"
+              AutomationProperties.AutomationId="VmHelpPanel" AutomationProperties.Name="Tor / Nym 独立虚拟机说明"
+              Focusable="False" Background="White">
+      <GroupBox.Template>
+        <ControlTemplate TargetType="GroupBox">
+          <Border Background="{TemplateBinding Background}" BorderBrush="{StaticResource Hairline}" BorderThickness="1,1,0,0">
+            <ContentPresenter/>
+          </Border>
+        </ControlTemplate>
+      </GroupBox.Template>
+      <DockPanel>
+        <Border DockPanel.Dock="Top" Padding="15,9,10,9" Background="{StaticResource SoftBlue}">
+          <DockPanel>
+            <Button x:Name="VmHelpClose" DockPanel.Dock="Right" Content="关闭" Foreground="{StaticResource KleinBlue}"
+                    AutomationProperties.AutomationId="VmHelpClose" AutomationProperties.Name="关闭独立虚拟机说明"
+                    AutomationProperties.AcceleratorKey="Esc" ToolTip="关闭说明 · Esc" Click="CloseVmGuide"/>
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock x:Name="VmHelpTitle" AutomationProperties.AutomationId="VmHelpTitle"
+                         Foreground="#132847" FontWeight="SemiBold" FontSize="15"/>
+              <TextBlock Text="只读帮助 · Page Up / Page Down 翻页" FontSize="12" Foreground="#465C78" Margin="0,2,0,0"/>
+            </StackPanel>
+          </DockPanel>
+        </Border>
+        <ScrollViewer x:Name="VmHelpScroll" AutomationProperties.AutomationId="VmHelpScroll"
+                      AutomationProperties.Name="独立虚拟机使用步骤" AutomationProperties.HelpText="上下翻页阅读，按 Esc 关闭说明。"
+                      Focusable="True" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                      CanContentScroll="False">
+          <TextBlock x:Name="VmHelpText" AutomationProperties.AutomationId="VmHelpText" Margin="15,12,12,18"
+                     TextWrapping="Wrap" Foreground="#253A56" FontSize="14" LineHeight="23"/>
+        </ScrollViewer>
+      </DockPanel>
+    </GroupBox>
     <Grid Background="#F9FBFF">
       <Grid x:Name="ViewHost" AutomationProperties.AutomationId="ViewHost"/>
       <ScrollViewer x:Name="Welcome" AutomationProperties.AutomationId="Welcome" Focusable="False"

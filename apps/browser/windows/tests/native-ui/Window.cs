@@ -173,31 +173,46 @@ sealed partial class Probe
              "DialogDidNotClose", 12000);
     }
 
-    void AcknowledgeVmGuide(string key)
+    bool GuideClosed() => (Control("VmHelpPanel") is not { } panel || panel.Current.IsOffscreen) &&
+        (Control("VmHelpClose") is not { } close || close.Current.IsOffscreen);
+
+    void CheckVmGuidePanel(string key, string original)
     {
-        vmFocusUnresolved = true;
-        var process = app ?? throw new Rejected("OwnedApplicationMissing");
         const string title = "Tor / Nym 独立虚拟机说明";
-        IntPtr dialog = IntPtr.Zero;
-        Wait(() => (dialog = OwnWindow(process, title, true)) != IntPtr.Zero, "VmGuideDialogMissing", 4000);
-        bool OwnedGuide()
+        const string closeLabel = "关闭独立虚拟机说明";
+        const string steps = "独立虚拟机使用步骤";
+        Metric(key + "Presentation", "dockedReadOnly");
+        Wait(() => Control("VmHelpPanel") is { } panel && GuideControl(panel, ControlType.Group, "VmHelpPanel", title) &&
+            Control("VmHelpClose") is { } close && GuideControl(close, ControlType.Button, "VmHelpClose", closeLabel),
+            "VmGuidePanelUnavailable", 3000, 60);
+        CheckGuideHost(original, menuOpen: false);
+        var root = Field("VmHelpPanel");
+        // Field checks the installed main HWND and rejects a rendered page ancestor.
+        // Require each actionable peer to be the unique descendant of this same group.
+        A Part(A parent, string id, ControlType type)
         {
-            uint thread = GetWindowThreadProcessId(main, out uint pid);
-            return thread != 0 && pid == process.Id && Owns(main, process.Id, MainTitle) &&
-                Owns(dialog, process.Id, title) && GetWindow(dialog, 4) == main && // GW_OWNER
-                GetWindowThreadProcessId(dialog, out uint owner) == thread && owner == pid;
+            var matches = parent.FindAll(TreeScope.Descendants, new PropertyCondition(A.AutomationIdProperty, id));
+            var part = Field(id);
+            Require(matches.Count == 1 && A.Equals(matches[0], part) && part.Current.ControlType == type &&
+                part.Current.ProcessId == app!.Id && part.Current.IsEnabled && !part.Current.IsOffscreen,
+                "VmGuidePartMismatch_" + id);
+            return part;
         }
-        bool owned = OwnedGuide();
+        var heading = Part(root, "VmHelpTitle", ControlType.Text);
+        var reader = Part(root, "VmHelpScroll", ControlType.Pane);
+        var body = Part(reader, "VmHelpText", ControlType.Text);
+        var button = Part(root, "VmHelpClose", ControlType.Button);
+        bool owned = GuideControl(root, ControlType.Group, "VmHelpPanel", title) && Name(heading) == title &&
+            GuideControl(reader, ControlType.Pane, "VmHelpScroll", steps) && reader.Current.IsKeyboardFocusable &&
+            GuideControl(button, ControlType.Button, "VmHelpClose", closeLabel) && button.Current.IsKeyboardFocusable;
         Metric(key + "OwnedByMain", owned);
         Metric(key + "ForegroundOpen", ForegroundKind(GetForegroundWindow()));
         Require(owned, "VmGuideNotOwnedByBrowser");
-        var root = A.FromHandle(dialog);
-        Require(root.Current.ProcessId == process.Id && root.Current.NativeWindowHandle == dialog.ToInt64() &&
-            Name(root) == title, "VmGuideDialogOwnerMismatch");
-        string text = string.Join("\n", Descendants(root, ControlType.Text)
-            .Where(x => x.Current.ProcessId == process.Id).Select(Name)
-            .Where(label => label != title && !string.IsNullOrWhiteSpace(label)))
-            .Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
+        var page = Field("HomeSearch").Current.BoundingRectangle;
+        var area = root.Current.BoundingRectangle;
+        Require(!page.IsEmpty && page.Width > 0 && page.Height > 0 &&
+            (page.Right <= area.Left || page.Bottom <= area.Top), "VmGuideOverlapsPage");
+        string text = Name(body).Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
         const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa14-win-x64.zip";
         const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa14-win-arm64.zip";
         // Preflight resolves rid from the system, even if a process runs under emulation.
@@ -229,20 +244,34 @@ sealed partial class Probe
             text.Contains("等待来宾实际验证", StringComparison.Ordinal) &&
             text.Contains("原生无痕仍使用普通网络", StringComparison.Ordinal) &&
             text.Contains("Ctrl+Alt+0 返回选择页，点“关闭虚拟机”，再点“关闭”", StringComparison.Ordinal), "VmGuideIdentityOrBoundaryMissing");
-        var buttons = Descendants(root, ControlType.Button).Where(x => x.Current.ProcessId == process.Id &&
-            x.Current.IsEnabled && !x.Current.IsOffscreen && (Name(x).Replace("&", "").Trim().ToUpperInvariant() is "OK" or "确定")).ToArray();
-        Require(buttons.Length == 1 && Owns(dialog, process.Id, title), "VmGuideAcknowledgementMissingOrAmbiguous");
-        var acknowledge = Pattern<InvokePattern>(buttons[0], InvokePattern.Pattern);
-        Wait(() => OwnedGuide() && !IsWindowEnabled(main) && IsWindowEnabled(dialog) &&
-            GetForegroundWindow() == dialog, "VmGuideNotActiveModal", 1800, 60);
-        Require(!expired && watch.ElapsedMilliseconds < phaseEnd && OwnedGuide() &&
-            GetForegroundWindow() == dialog, "VmGuideForegroundChanged");
-        Metric(key + "ActiveModal", true);
-        acknowledge.Invoke();
-        Wait(() => !Owns(dialog, process.Id, title), "VmGuideDidNotReturnToBrowser", 4000);
+        var scroll = Pattern<ScrollPattern>(reader, ScrollPattern.Pattern);
+        bool overflow = scroll.Current.VerticallyScrollable;
+        Require(!scroll.Current.HorizontallyScrollable, "VmGuideTextClipped");
+        if (overflow)
+        {
+            void MoveTo(double percent)
+            {
+                Require(A.Equals(root, Field("VmHelpPanel")) && A.Equals(reader, Part(root, "VmHelpScroll", ControlType.Pane)) &&
+                    IsWindowEnabled(main) && !expired && watch.ElapsedMilliseconds < phaseEnd, "VmGuideReaderChanged");
+                scroll.SetScrollPercent(ScrollPattern.NoScroll, percent);
+                Wait(() => Math.Abs(scroll.Current.VerticalScrollPercent - percent) < 0.5, "VmGuideScrollFailed", 1400, 60);
+            }
+            MoveTo(100);
+            MoveTo(0);
+        }
+        else Require(body.Current.BoundingRectangle.Height <= reader.Current.BoundingRectangle.Height + 1,
+            "VmGuideNotScrollable");
+        Metric(key + "Reading", overflow ? "endAndBack" : "fitsInViewport");
+        var dismiss = Pattern<InvokePattern>(button, InvokePattern.Pattern);
+        CheckGuideHost(original, menuOpen: false);
+        Require(A.Equals(root, Field("VmHelpPanel")) && A.Equals(button, Part(root, "VmHelpClose", ControlType.Button)) &&
+            GuideControl(button, ControlType.Button, "VmHelpClose", closeLabel) && IsWindowEnabled(main) &&
+            !expired && watch.ElapsedMilliseconds < phaseEnd, "VmGuideCloseChanged");
+        dismiss.Invoke();
+        Wait(GuideClosed, "VmGuidePanelStayedOpen", 2200, 60);
+        CheckGuideHost(original, menuOpen: false);
         Metric(key + "ForegroundAfter", ForegroundKind(GetForegroundWindow()));
-        Wait(() => Owns(main, process.Id, MainTitle) && IsWindowEnabled(main), "VmGuideOwnerNotEnabled", 1800, 60);
-        vmFocusUnresolved = false;
+        Metric(key + "PanelClosed", true);
         Metric("nativeVmGuideRecommendedRid", rid);
         Metric("nativeVmGuideGuest", VmRelease);
         Metric("nativeVmGuideQemuSeparate", true);

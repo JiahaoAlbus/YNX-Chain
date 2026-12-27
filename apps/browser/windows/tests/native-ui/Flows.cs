@@ -879,6 +879,7 @@ sealed partial class Probe
         vmFocusUnresolved = true;
         string original = SelectedModeTab();
         CheckGuideHost(original, menuOpen: false);
+        Require(GuideClosed(), "VmGuideAlreadyVisible");
         string address = Address(), identity = Label("Identity"), tab = Selected("Tabs");
         var menu = Field("MoreMenu");
         var toggle = Pattern<ExpandCollapsePattern>(menu, ExpandCollapsePattern.Pattern);
@@ -897,10 +898,9 @@ sealed partial class Probe
             IsWindowEnabled(main) && !expired && watch.ElapsedMilliseconds < phaseEnd, "VmGuideEntryChanged");
         Metric("vmGuideOwnedMenu", true);
         action.Invoke();
-        AcknowledgeVmGuide("vmGuide");
-        vmFocusUnresolved = true;
         Wait(() => Pattern<ExpandCollapsePattern>(Field("MoreMenu"), ExpandCollapsePattern.Pattern)
             .Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "VmGuideMenuStayedOpen", 1800, 60);
+        CheckVmGuidePanel("vmGuide", original);
         Require(LocalModeState(OrdinaryMode, original, 1, "") &&
             Address() == address && Label("Identity") == identity && Selected("Tabs") == tab,
             "VmGuideChangedCurrentPageOrMode");

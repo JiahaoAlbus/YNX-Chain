@@ -134,6 +134,7 @@ sealed partial class Probe
             root.Current.IsEnabled && !root.Current.IsOffscreen && Matches(browser, Path.Combine(target, "YNXBrowser.exe")) &&
             LocalModeState(OrdinaryMode, tab, 1, "") && Selected("Engine") == "Bing" &&
             Selected("Tabs") == "新标签页", "VmGuideOriginChanged");
+        Require(VmIdle() && VmCompanionStatus(running: false), "VmGuideCompanionActive");
         uint thread = GetWindowThreadProcessId(main, out uint pid);
         Require(thread != 0 && pid == browser.Id, "VmGuideHostThreadChanged");
         // Only a single WPF menu popup on this dispatcher is admissible.
@@ -160,6 +161,7 @@ sealed partial class Probe
     void ShowModeGuide(string original)
     {
         CheckGuideHost(original, menuOpen: false);
+        Require(GuideClosed(), "VmGuideAlreadyVisible");
         Require(GuideControl(Field("Mode"), ControlType.Button, "Mode", OrdinaryMode) &&
             Pattern<ExpandCollapsePattern>(Field("MoreMenu"), ExpandCollapsePattern.Pattern)
                 .Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "VmGuideModeButtonUnavailable");
@@ -174,9 +176,8 @@ sealed partial class Probe
         CheckGuideHost(original, menuOpen: true, modePopup: popup.Window);
         Metric("modeVmGuideOwnedMenu", true);
         action.Invoke();
-        AcknowledgeVmGuide("modeVmGuide");
-        vmFocusUnresolved = true;
         Wait(() => !IsWindowVisible(popup.Window), "ModeMenuStayedOpen", 3000, 60);
+        CheckVmGuidePanel("modeVmGuide", original);
         vmFocusUnresolved = false;
     }
 

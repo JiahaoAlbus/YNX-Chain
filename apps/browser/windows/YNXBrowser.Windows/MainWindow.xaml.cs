@@ -1951,6 +1951,11 @@ public partial class MainWindow : Window
             !FinderIsOpen && onceMenu == null && active.OnceSearch == null) HomeInput.Focus();
     }
 
+    Guid? vmGuideOrigin;
+    UIElement? vmGuideEditor;
+    bool VmGuideHasFocus => ReferenceEquals(Keyboard.FocusedElement, VmHelpScroll) ||
+        ReferenceEquals(Keyboard.FocusedElement, VmHelpClose);
+
     const string VmGuideTitle = "Tor / Nym 独立虚拟机说明";
     const string VmX64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa14-win-x64.zip";
     const string VmArm64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa14-win-arm64.zip";
@@ -1978,8 +1983,33 @@ public partial class MainWindow : Window
 
     void ShowVmGuide(object sender, RoutedEventArgs e)
     {
-        if (closedWindow) return;
-        MessageBox.Show(this, VmGuideFor(RuntimeInformation.OSArchitecture), VmGuideTitle);
+        if (closedWindow || clearing) return;
+        if (VmHelpPanel.Visibility != Visibility.Visible)
+        {
+            VmHelpTitle.Text = VmGuideTitle;
+            VmHelpText.Text = VmGuideFor(RuntimeInformation.OSArchitecture);
+            VmHelpPanel.Visibility = Visibility.Visible;
+            VmHelpScroll.ScrollToTop();
+        }
+        if (IsActive && !VmGuideHasFocus)
+        {
+            vmGuideOrigin = active?.State.Id;
+            vmGuideEditor = ReferenceEquals(Keyboard.FocusedElement, Address) ? Address :
+                ReferenceEquals(Keyboard.FocusedElement, HomeInput) ? HomeInput : null;
+            VmHelpScroll.Focus();
+        }
+    }
+
+    void CloseVmGuide(object sender, RoutedEventArgs e)
+    {
+        if (VmHelpPanel.Visibility != Visibility.Visible) return;
+        bool restore = IsActive && VmGuideHasFocus && !closedWindow && !clearing && active != null;
+        var editor = vmGuideOrigin == active?.State.Id ? vmGuideEditor : null;
+        vmGuideOrigin = null;
+        vmGuideEditor = null;
+        VmHelpPanel.Visibility = Visibility.Collapsed;
+        if (!restore || !IsActive) return;
+        if (editor is not { IsVisible: true } || !editor.Focus()) FocusTabContent();
     }
 
     void ModeInformation(object s, RoutedEventArgs e)
@@ -2438,6 +2468,14 @@ public partial class MainWindow : Window
             return;
         }
         if (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.Escape &&
+            VmHelpPanel.Visibility == Visibility.Visible && VmGuideHasFocus &&
+            !Engine.IsDropDownOpen && !Tabs.IsDropDownOpen && !BrowserMenu.IsSubmenuOpen)
+        {
+            e.Handled = true;
+            CloseVmGuide(s, new());
+            return;
+        }
+        if (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.Escape &&
             (onceMenu != null || active?.OnceSearch != null) && !Engine.IsDropDownOpen &&
             !Tabs.IsDropDownOpen && !BrowserMenu.IsSubmenuOpen)
         {
@@ -2473,6 +2511,7 @@ public partial class MainWindow : Window
         if (e.Cancel) return;
         DismissTabFinder();
         closedWindow = true;
+        CloseVmGuide(this, new());
         closedPages.Clear();
         UpdateReopenItem();
         DiscardPicker();

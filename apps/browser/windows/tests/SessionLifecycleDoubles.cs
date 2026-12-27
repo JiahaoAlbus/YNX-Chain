@@ -106,6 +106,11 @@ namespace System.Windows.Automation
 }
 namespace System.Windows.Controls
 {
+    public enum Dock { Left, Top, Right, Bottom }
+    public static class DockPanel
+    {
+        public static void SetDock(YNXBrowser.Windows.FakeGuidePanel panel, Dock side) => panel.Side = side;
+    }
     public static class Grid
     {
         public static void SetRow(UIElement element, int row) => element.Row = row;
@@ -365,6 +370,16 @@ namespace YNXBrowser.Windows
         {
         }
     }
+    public class FakeGuidePanel : FakeText
+    {
+        public System.Windows.Controls.Dock Side = System.Windows.Controls.Dock.Right;
+        public double Width = 356, Height = double.NaN;
+    }
+    public class FakeGuideScroll : FakeText
+    {
+        public int Resets;
+        public void ScrollToTop() => Resets++;
+    }
     public class FakeSearchOptions
     {
         public System.Windows.Visibility Visibility;
@@ -440,6 +455,10 @@ namespace YNXBrowser.Windows
         public FakeText OnceHint = new(), OnceTemplate = new(), OnceCustom = new(), OnceBar = new();
         public FakeText TransferCount = new() { Visibility = System.Windows.Visibility.Collapsed };
         public FakeText AddressSurface = new(), PageActions = new(), OnceCaption = new(), DownloadsCaption = new();
+        public FakeGuidePanel VmHelpPanel = new() { Visibility = System.Windows.Visibility.Collapsed };
+        public FakeText VmHelpTitle = new(), VmHelpText = new();
+        public FakeGuideScroll VmHelpScroll = new();
+        public System.Windows.Controls.Button VmHelpClose = new();
         public FakePopup TabFinder = new();
         public FakeFinderContent FinderContentHost = new();
         public object TabFindPanel = new();

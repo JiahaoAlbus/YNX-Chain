@@ -23,5 +23,11 @@ public partial class MainWindow
         OnceCaption.Visibility = stacked || width >= 900 ? Visibility.Visible : Visibility.Collapsed;
         DownloadsCaption.Visibility = stacked || width >= 980 ? Visibility.Visible : Visibility.Collapsed;
         Identity.MaxWidth = width < 720 ? 156 : 310;
+        // Keep a usable page beside the guide. At narrow widths dock below it,
+        // without reparenting the WebView or losing the reader's scroll offset.
+        bool below = width < 880;
+        DockPanel.SetDock(VmHelpPanel, below ? Dock.Bottom : Dock.Right);
+        VmHelpPanel.Width = below ? double.NaN : 356;
+        VmHelpPanel.Height = below ? 176 : double.NaN;
     }
 }
