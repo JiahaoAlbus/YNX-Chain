@@ -211,7 +211,14 @@ public partial class MainWindow : Window
     OnceMenu? onceMenu;
     bool homeEditor;
 
-    void RememberSearchField(object sender, RoutedEventArgs e) => homeEditor = ReferenceEquals(sender, HomeInput);
+    void RememberSearchField(object sender, RoutedEventArgs e)
+    {
+        homeEditor = ReferenceEquals(sender, HomeInput);
+        // An editor the user entered after opening the guide takes priority.
+        if (IsActive && VmHelpPanel.Visibility == Visibility.Visible && active != null &&
+            vmGuideOrigin == active.State.Id && (homeEditor || ReferenceEquals(sender, Address)))
+            vmGuideReturnTarget = homeEditor ? HomeInput : Address;
+    }
 
     void RenderOnceSearch()
     {
@@ -398,7 +405,7 @@ public partial class MainWindow : Window
         };
         all.Add(tab);
         Show(tab.State.Id);
-        if (tab.Draft == null) FocusAddress(this, new());
+        if (IsActive && !VmGuideHasFocus && tab.Draft == null) FocusAddress(this, new());
         tab.Startup = StartLocalTab(tab);
         return tab;
     }
@@ -427,6 +434,7 @@ public partial class MainWindow : Window
             await StartStandardTab().Startup;
             return;
         }
+        bool modeHadFocus = NetworkModeButton.IsKeyboardFocused;
         var id = Guid.NewGuid();
         var runtime = new RuntimeTab(new(id, AddressPolicy.Blank, privacy ? "Private tab" : "New tab", privacy))
         {
@@ -470,7 +478,10 @@ public partial class MainWindow : Window
                 throw;
             }
         }
-        else if (active == runtime && runtime.Draft == null)
+        // A private controller may complete after the user entered the
+        // network menu. Do not move focus back to the address field then.
+        else if (IsActive && !VmGuideHasFocus && (modeHadFocus || !NetworkModeButton.IsKeyboardFocused) &&
+            active == runtime && runtime.Draft == null)
             FocusAddress(this, new());
     }
 
@@ -1947,12 +1958,12 @@ public partial class MainWindow : Window
         }
         // A new local tab preserves the existing document, history and forms.
         await BlankTab(active?.State.Private == true);
-        if (!closedWindow && !clearing && active?.State.Url == AddressPolicy.Blank &&
+        if (IsActive && !VmGuideHasFocus && !closedWindow && !clearing && active?.State.Url == AddressPolicy.Blank &&
             !FinderIsOpen && onceMenu == null && active.OnceSearch == null) HomeInput.Focus();
     }
 
     Guid? vmGuideOrigin;
-    UIElement? vmGuideEditor;
+    UIElement? vmGuideReturnTarget;
     bool VmGuideHasFocus => ReferenceEquals(Keyboard.FocusedElement, VmHelpScroll) ||
         ReferenceEquals(Keyboard.FocusedElement, VmHelpClose);
 
@@ -1994,7 +2005,8 @@ public partial class MainWindow : Window
         if (IsActive && !VmGuideHasFocus)
         {
             vmGuideOrigin = active?.State.Id;
-            vmGuideEditor = ReferenceEquals(Keyboard.FocusedElement, Address) ? Address :
+            vmGuideReturnTarget = ReferenceEquals(sender, ModeGuideEntry) ? NetworkModeButton :
+                ReferenceEquals(Keyboard.FocusedElement, Address) ? Address :
                 ReferenceEquals(Keyboard.FocusedElement, HomeInput) ? HomeInput : null;
             VmHelpScroll.Focus();
         }
@@ -2004,12 +2016,12 @@ public partial class MainWindow : Window
     {
         if (VmHelpPanel.Visibility != Visibility.Visible) return;
         bool restore = IsActive && VmGuideHasFocus && !closedWindow && !clearing && active != null;
-        var editor = vmGuideOrigin == active?.State.Id ? vmGuideEditor : null;
+        var target = vmGuideOrigin == active?.State.Id ? vmGuideReturnTarget : null;
         vmGuideOrigin = null;
-        vmGuideEditor = null;
+        vmGuideReturnTarget = null;
         VmHelpPanel.Visibility = Visibility.Collapsed;
         if (!restore || !IsActive) return;
-        if (editor is not { IsVisible: true } || !editor.Focus()) FocusTabContent();
+        if (target is not { IsVisible: true } || !target.Focus()) FocusTabContent();
     }
 
     void ModeInformation(object s, RoutedEventArgs e)

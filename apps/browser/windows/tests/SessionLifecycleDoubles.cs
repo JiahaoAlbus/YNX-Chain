@@ -459,6 +459,8 @@ namespace YNXBrowser.Windows
         public FakeText VmHelpTitle = new(), VmHelpText = new();
         public FakeGuideScroll VmHelpScroll = new();
         public System.Windows.Controls.Button VmHelpClose = new();
+        public System.Windows.Controls.Button NetworkModeButton = new();
+        public System.Windows.Controls.MenuItem ModeGuideEntry = new();
         public FakePopup TabFinder = new();
         public FakeFinderContent FinderContentHost = new();
         public object TabFindPanel = new();

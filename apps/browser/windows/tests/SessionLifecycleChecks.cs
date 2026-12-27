@@ -767,6 +767,72 @@ static class Checks
                 TestHost.NavigatedUrls.Count == 0, "closing guide replayed the previous tab's focus or draft");
             w.TestClose();
         });
+        await Case("vm-network-guide-returns-to-command-unless-the-user-edited", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            w.TestDraft("network menu draft");
+            w.TestNetworkGuide();
+            Assert(ReferenceEquals(Keyboard.FocusedElement, w.VmHelpScroll) &&
+                w.TestTabKey(Key.Escape, ModifierKeys.None) &&
+                ReferenceEquals(Keyboard.FocusedElement, w.NetworkModeButton),
+                "leaving the network guide did not return to its invoking button");
+            w.TestNetworkGuide();
+            w.TestGuideAddressFocus();
+            w.TestDraft("revised while reading");
+            w.TestCloseGuideButton();
+            Assert(ReferenceEquals(Keyboard.FocusedElement, w.Address) && w.TestAddressText == "revised while reading" &&
+                TestHost.NavigatedUrls.Count == 0, "guide closure stole focus or consumed a revised draft");
+            w.TestNetworkGuide();
+            var other = new FakeText();
+            w.IsActive = false;
+            other.Focus();
+            w.TestCloseInactiveGuide();
+            Assert(ReferenceEquals(Keyboard.FocusedElement, other) &&
+                w.VmHelpPanel.Visibility == System.Windows.Visibility.Collapsed, "inactive guide took focus");
+            w.TestClose();
+        });
+        await Case("pending-private-controller-respects-network-control-focus", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            w.Address.Focus();
+            int requests = w.Address.FocusCalls;
+            int count = TestHost.ControllerCalls;
+            var gate = Gate();
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
+            var pending = w.TestOpen(AddressPolicy.Blank, true);
+            await Wait(() => TestHost.ControllerCalls == count + 1);
+            w.NetworkModeButton.Focus();
+            gate.SetResult();
+            await pending;
+            Assert(w.NetworkModeButton.IsKeyboardFocused && w.Address.FocusCalls == requests &&
+                w.TestMode == "无痕 · 普通网络" && w.TestPrivateCount == 1 &&
+                TestHost.NavigatedUrls.Count == 0, "late private controller replaced network button focus");
+            w.TestClose();
+        });
+        await Case("blank-tab-completion-does-not-focus-an-inactive-window", async file =>
+        {
+            var w = new MainWindow(file);
+            var gate = Gate();
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
+            var pending = w.TestOpen(AddressPolicy.Blank, true);
+            await Wait(() => TestHost.ControllerCalls == 1);
+            var other = new FakeText();
+            other.Focus();
+            w.IsActive = false;
+            gate.SetResult();
+            await pending;
+            Assert(w.TestPrivateCount == 1 && ReferenceEquals(Keyboard.FocusedElement, other),
+                "private controller completion stole the other window's focus");
+            await w.TestOpen(AddressPolicy.Blank);
+            Assert(w.TestCount == 2 && ReferenceEquals(Keyboard.FocusedElement, other) &&
+                TestHost.NavigatedUrls.Count == 0, "local ordinary tab took focus in the background");
+            w.IsActive = true;
+            await w.TestOpen(AddressPolicy.Blank);
+            Assert(ReferenceEquals(Keyboard.FocusedElement, w.Address), "active new tab did not focus its editor");
+            w.TestClose();
+        });
         await Case("qa11-vm-guide-is-inert-after-window-retirement", async file =>
         {
             var w = new MainWindow(file);

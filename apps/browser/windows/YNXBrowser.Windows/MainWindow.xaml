@@ -234,7 +234,7 @@
             <ControlTemplate.Triggers><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="#002FA7"/></Trigger></ControlTemplate.Triggers>
           </ControlTemplate></ComboBox.Template>
         </ComboBox>
-          <Button Grid.Column="3" Height="32" Margin="6,2,0,0" AutomationProperties.AutomationId="Mode"
+          <Button x:Name="NetworkModeButton" Grid.Column="3" Height="32" Margin="6,2,0,0" AutomationProperties.AutomationId="Mode"
                   Click="OpenModeMenu" Background="White" BorderBrush="#D5DFF2" Foreground="#002FA7"
                   Tag="{Binding Text, ElementName=ModeLabel}" AutomationProperties.Name="{Binding Text, ElementName=ModeLabel}"
                   AutomationProperties.HelpText="查看连接与标签选项。本窗口使用普通网络。无痕仅隔离本机资料；Tor 和 Nym 使用独立虚拟机。"
@@ -279,7 +279,7 @@
                   <MenuItem.Icon><Path Style="{StaticResource Glyph}" Stroke="{DynamicResource {x:Static SystemColors.MenuTextBrushKey}}" Data="{StaticResource PrivateIcon}"/></MenuItem.Icon>
                 </MenuItem>
                 <Separator/>
-                <MenuItem Header="Tor / Nym 虚拟机说明…" AutomationProperties.AutomationId="ModeVmGuide"
+                <MenuItem x:Name="ModeGuideEntry" Header="Tor / Nym 虚拟机说明…" AutomationProperties.AutomationId="ModeVmGuide"
                           Click="ShowVmGuide" Padding="6,7" InputGestureText="Ctrl+Shift+P"
                           AutomationProperties.HelpText="仅显示独立虚拟机的使用步骤，不会切换网络或传送网址。"/>
                 <MenuItem Header="打开 Tor / Nym 独立窗口…" AutomationProperties.AutomationId="ModeVmSetup"

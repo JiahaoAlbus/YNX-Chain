@@ -87,8 +87,13 @@ def evaluate(root):
           'VmHelpTitle.Text=VmGuideTitle;VmHelpText.Text=VmGuideFor(RuntimeInformation.OSArchitecture);'
           'VmHelpPanel.Visibility=Visibility.Visible;VmHelpScroll.ScrollToTop();}'
           'if(IsActive&&!VmGuideHasFocus){vmGuideOrigin=active?.State.Id;'
-          'vmGuideEditor=ReferenceEquals(Keyboard.FocusedElement,Address)?Address:'
+          'vmGuideReturnTarget=ReferenceEquals(sender,ModeGuideEntry)?NetworkModeButton:'
+          'ReferenceEquals(Keyboard.FocusedElement,Address)?Address:'
           'ReferenceEquals(Keyboard.FocusedElement,HomeInput)?HomeInput:null;VmHelpScroll.Focus();}')
+    check('guide_returns_to_own_network_button', by_name.get('NetworkModeButton') is by_id['Mode'] and
+          by_name.get('ModeGuideEntry') is by_id['ModeVmGuide'] and
+          'vmGuideOrigin == active?.State.Id ? vmGuideReturnTarget : null' in source and
+          'if (!restore || !IsActive) return;' in source and 'vmGuideReturnTarget = homeEditor ? HomeInput : Address;' in source)
     panel = by_id.get('VmHelpPanel', ET.Element('none'))
     scroll = by_id.get('VmHelpScroll', ET.Element('none'))
     close = by_id.get('VmHelpClose', ET.Element('none'))

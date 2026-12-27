@@ -232,6 +232,24 @@ public partial class MainWindow {
 }
 """
 # Keep archived sources compilable without inventing an architecture recommendation.
+if 'ReferenceEquals(sender, ModeGuideEntry)' in source:
+    vm_accessors += """
+public partial class MainWindow {
+ public void TestNetworkGuide()=>ShowVmGuide(ModeGuideEntry,new());
+ public void TestGuideAddressFocus(){Address.Focus();RememberSearchField(Address,new());}
+ public void TestCloseGuideButton(){VmHelpClose.Focus();CloseVmGuide(VmHelpClose,new());}
+ public void TestCloseInactiveGuide()=>CloseVmGuide(VmHelpClose,new());
+}
+"""
+else:
+    vm_accessors += """
+public partial class MainWindow {
+ public void TestNetworkGuide()=>throw new System.NotSupportedException();
+ public void TestGuideAddressFocus()=>throw new System.NotSupportedException();
+ public void TestCloseGuideButton()=>throw new System.NotSupportedException();
+ public void TestCloseInactiveGuide()=>throw new System.NotSupportedException();
+}
+"""
 vm_arch_call = ('VmGuideFor(architecture)' if 'static string VmGuideFor(Architecture architecture)' in source
                 else 'throw new System.NotSupportedException("VM system architecture guide unavailable")')
 vm_accessors += """public partial class MainWindow {
