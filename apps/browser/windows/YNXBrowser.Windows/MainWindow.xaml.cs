@@ -1955,7 +1955,7 @@ public partial class MainWindow : Window
     void ShowVmGuide(object sender, RoutedEventArgs e)
     {
         if (closedWindow) return;
-        MessageBox.Show(VmGuideFor(RuntimeInformation.OSArchitecture), VmGuideTitle);
+        MessageBox.Show(this, VmGuideFor(RuntimeInformation.OSArchitecture), VmGuideTitle);
     }
 
     void ModeInformation(object s, RoutedEventArgs e)

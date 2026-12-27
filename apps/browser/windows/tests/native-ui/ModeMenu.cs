@@ -16,6 +16,9 @@ sealed partial class Probe
     const string OrdinaryMode = "普通网络", LocalPrivateMode = "无痕 · 普通网络";
     static readonly string[] ModeCommands = { "ModeDetails", "ModeNewStandard", "ModeNewPrivate", "ModeVmGuide", "ModeVmSetup" };
     sealed record ModePopup(IntPtr Window, A[] Items);
+    // Leave this set on an unresolved focus handoff. The outer stage
+    // records the failure but must not continue interacting with the UI.
+    bool vmFocusUnresolved;
 
     [StructLayout(LayoutKind.Sequential)]
     struct ModeThreadInfo
@@ -27,6 +30,12 @@ sealed partial class Probe
 
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref ModeThreadInfo info);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref LinkPoint point);
+    [DllImport("user32.dll")] static extern IntPtr GetDesktopWindow();
+    [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll")] static extern IntPtr GetLastActivePopup(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+    [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
+    [DllImport("kernel32.dll")] static extern uint GetConsoleProcessList([Out] uint[] processes, uint capacity);
 
     // WPF hosts ContextMenu in a separate HwndSource. Never walk the desktop
     // UIA tree or search renderer descendants for controls with matching names.
@@ -112,16 +121,20 @@ sealed partial class Probe
         Require(item.Current.ProcessId == app!.Id && !item.Current.IsOffscreen && item.Current.IsEnabled,
             "ModeCommandUnavailable");
         var invoke = Pattern<InvokePattern>(item, InvokePattern.Pattern);
-        if (command == "ModeVmSetup")
-        {
-            CheckModeWindow(popup);
-            var foreground = GetForegroundWindow();
-            Require((foreground == main || foreground == popup.Window) && IsWindowEnabled(main) &&
-                !expired && watch.ElapsedMilliseconds < phaseEnd, "VmSetupForegroundChanged");
-        }
+        RequireMenuForeground(popup);
         invoke.Invoke();
-        if (command == "ModeVmGuide") AcknowledgeVmGuide();
+        if (command == "ModeVmGuide") AcknowledgeVmGuide("modeVmGuide");
         Wait(() => !IsWindowVisible(popup.Window), "ModeMenuStayedOpen", 3000, 60);
+    }
+
+    void RequireMenuForeground(ModePopup popup)
+    {
+        vmFocusUnresolved = true;
+        CheckModeWindow(popup);
+        var foreground = GetForegroundWindow();
+        Require((foreground == main || foreground == popup.Window) && IsWindowEnabled(main) &&
+            !expired && watch.ElapsedMilliseconds < phaseEnd, "VmSetupForegroundChanged");
+        vmFocusUnresolved = false;
     }
 
     void EscapeMode(ModePopup popup)
@@ -133,7 +146,7 @@ sealed partial class Probe
         Wait(() => thread != 0 && pid == app!.Id && GetGUIThreadInfo(thread, ref info) &&
             (info.Focus == main || info.Focus == popup.Window) &&
             (info.Active == main || info.Active == popup.Window), "ModeFocusUnavailable", 2500, 50);
-        CheckModeWindow(popup);
+        RequireMenuForeground(popup);
         Require(GetWindowThreadProcessId(info.Focus, out uint owner) == thread && owner == pid &&
             PostMessage(info.Focus, 0x0100, new IntPtr(0x1B), new IntPtr(0x00010001)), "ModeEscapeNotDelivered");
         // The keydown may already have destroyed the popup. Never send keyup to a replacement.
@@ -158,23 +171,62 @@ sealed partial class Probe
             Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == draft;
     }
 
-    // A closed popup and a restored tab do not establish keyboard ownership.
-    // Classify only our own UI thread. Never inspect an external foreground.
+    // No window titles, PID lists, command lines, handles or screenshots in
+    // diagnostics. Explorer, the taskbar and another console are not desktops.
+    string ForegroundKind(IntPtr window)
+    {
+        if (window == IntPtr.Zero) return "noForeground";
+        if (window == main && app != null && Owns(main, app.Id, MainTitle)) return "browserMain";
+        if (window == GetDesktopWindow()) return "desktop";
+        if (window == GetShellWindow()) return "desktopShell";
+        if (window == GetConsoleWindow())
+        {
+            var attached = new uint[1];
+            uint count = GetConsoleProcessList(attached, 1);
+            if (count == 1 && attached[0] == Environment.ProcessId) return "probeConsole";
+            return count > 1 ? "sharedConsole" : "unverifiedConsole";
+        }
+        if (GetWindowThreadProcessId(window, out uint pid) == 0 || pid == 0) return "unknown";
+        if (app != null && pid == app.Id) return "browserWindow";
+        return pid == Environment.ProcessId ? "probeWindow" : "external";
+    }
+
+    static bool QuietThread(ModeThreadInfo info) =>
+        info.MenuOwner == IntPtr.Zero && info.Capture == IntPtr.Zero && info.MoveSize == IntPtr.Zero &&
+        (info.Flags & 0x1E) == 0; // GUITHREADINFO: no move/size, menu, system menu or popup menu
+
+    static bool IdleForeground(IntPtr window)
+    {
+        var info = new ModeThreadInfo { Size = (uint)Marshal.SizeOf<ModeThreadInfo>() };
+        return IsWindowVisible(window) && IsWindowEnabled(window) && !IsIconic(window) &&
+            GetWindow(window, 4) == IntPtr.Zero && GetLastActivePopup(window) == window &&
+            GetGUIThreadInfo(0, ref info) && info.Active == window && QuietThread(info) &&
+            (info.Focus == IntPtr.Zero || info.Focus == window || IsChild(window, info.Focus)) &&
+            GetForegroundWindow() == window;
+    }
+
+    static bool BackgroundPermitted(string kind) => kind is "desktop" or "desktopShell" or "probeConsole";
+
+    // Only the disposable, hosted UIA process can reach this path. A tracked
+    // application window, even from our own PID, may be a modal dialog.
     string ModeFocusState()
     {
         var foreground = GetForegroundWindow();
-        if (foreground == IntPtr.Zero) return "noForeground";
-        if (foreground != main) return "otherForeground";
+        string kind = ForegroundKind(foreground);
+        bool background = BackgroundPermitted(kind);
+        if (kind != "browserMain" && !background) return kind;
         if (app == null || !Owns(main, app.Id, MainTitle)) return "ownerLost";
         if (!IsWindowEnabled(main)) return "disabled";
+        if (IsIconic(main)) return "minimized";
+        if (background && (GetLastActivePopup(main) != main || !IdleForeground(foreground))) return "notIdle";
         uint thread = GetWindowThreadProcessId(main, out uint pid);
         var info = new ModeThreadInfo { Size = (uint)Marshal.SizeOf<ModeThreadInfo>() };
         if (thread == 0 || pid != app.Id || !GetGUIThreadInfo(thread, ref info)) return "threadUnknown";
-        if (info.Active != main) return "inactive";
-        if (info.MenuOwner != IntPtr.Zero || info.Capture != IntPtr.Zero || info.MoveSize != IntPtr.Zero)
-            return "captureOrMenu";
+        if (info.Active != main && !(background && info.Active == IntPtr.Zero)) return "inactive";
+        if (!QuietThread(info)) return "captureOrMenu";
         if (info.Focus != IntPtr.Zero && info.Focus != main) return "otherFocus";
-        if (GetForegroundWindow() != main) return "foregroundChanged";
+        if (GetForegroundWindow() != foreground) return "foregroundChanged";
+        if (background) return kind;
         return info.Focus == main ? "main" : "noKeyboardFocus";
     }
 
@@ -183,23 +235,24 @@ sealed partial class Probe
         // UIA Invoke alone does not first focus the placement button as a
         // normal click would. Keep focus on a stable WPF element, not a tab
         // about to be retired. No desktop activation or global input.
+        vmFocusUnresolved = true;
         bool requested = false;
         long start = watch.ElapsedMilliseconds;
         string initial = ModeFocusState();
         Metric(key + "Initial", initial);
-        // Only prepare the earlier menu's return target while this window
-        // owns the foreground. VM entry never skips the positive check.
-        if (!prerequisite && initial == "otherForeground") return;
         Wait(() =>
         {
             string state = ModeFocusState();
             Metric(key + "Last", state);
-            if (state is not ("main" or "noKeyboardFocus")) return false;
+            Require(state is not ("unknown" or "external" or "sharedConsole" or "unverifiedConsole" or
+                "probeWindow" or "browserWindow"), "VmForegroundNotOwned");
+            if (state is not ("main" or "noKeyboardFocus") && !BackgroundPermitted(state)) return false;
             if (ModeWindows().Count != 0 || !LocalModeState(mode, tab, count, draft)) return false;
             var button = Field("Mode");
             var peer = button.Current;
             if (peer.ProcessId != app!.Id || peer.ControlType != ControlType.Button ||
-                peer.IsOffscreen || !peer.IsEnabled || !peer.IsKeyboardFocusable || peer.Name != mode)
+                peer.IsOffscreen || !peer.IsEnabled || !peer.IsKeyboardFocusable || peer.Name != mode ||
+                peer.BoundingRectangle.IsEmpty || peer.BoundingRectangle.Width <= 0 || peer.BoundingRectangle.Height <= 0)
                 return false;
             if (peer.HasKeyboardFocus && ModeFocusState() == "main")
             {
@@ -207,14 +260,18 @@ sealed partial class Probe
                 return true;
             }
             if (!requested && !expired && watch.ElapsedMilliseconds < phaseEnd &&
-                (ModeFocusState() is "main" or "noKeyboardFocus"))
+                Matches(app!, Path.Combine(target, "YNXBrowser.exe")) && ModeFocusState() == state)
             {
                 requested = true;
                 Metric(key + "Requested", true);
+                Metric(key + "Source", state);
+                Require(ModeFocusState() == state && !expired && watch.ElapsedMilliseconds < phaseEnd,
+                    "VmForegroundChangedBeforeFocus");
                 button.SetFocus();
             }
             return false;
         }, prerequisite ? "VmBrowserFocusMissing" : "ModeButtonFocusMissing", prerequisite ? 3800 : 2200, 60);
+        vmFocusUnresolved = false;
     }
 
     void CheckModeEscape(string mode, string tab, int count, string draft)
@@ -338,10 +395,13 @@ sealed partial class Probe
         string original = SelectedModeTab();
         Require(LocalModeState(OrdinaryMode, original, 1, ""), "ModeRequiresSingleEmptyTab");
         initialModeTab = original;
+        Metric("modeVmGuideForegroundBefore", ForegroundKind(GetForegroundWindow()));
+        FocusModeButton("modeVmGuideFocus", OrdinaryMode, original, 1, "", prerequisite: false);
         var popup = OpenMode(OrdinaryMode);
         CaptureModeMenu(popup, original);
         InvokeMode(popup, "ModeVmGuide");
         Wait(() => LocalModeState(OrdinaryMode, original, 1, ""), "ModeGuideChangedLocalTab", 3000);
+        FocusModeButton("modeVmGuideReturn", OrdinaryMode, original, 1, "", prerequisite: false);
         Metric("modeVmGuideReadOnly", true);
 
         string standard = NewModeTab("ModeNewStandard", OrdinaryMode, original, 2);
@@ -353,14 +413,14 @@ sealed partial class Probe
             try { CheckModeEscape(LocalPrivateMode, privacy, 3, Draft); }
             finally
             {
-                if (SelectedModeTab() == privacy) Click("CloseTab");
+                if (!vmFocusUnresolved && SelectedModeTab() == privacy) Click("CloseTab");
             }
             Wait(() => LocalModeState(OrdinaryMode, standard, 2, localDraft),
                 "ModePrivateCloseLostStandardDraft", 5000);
         }
         finally
         {
-            if (SelectedModeTab() == standard) Click("CloseTab");
+            if (!vmFocusUnresolved && SelectedModeTab() == standard) Click("CloseTab");
         }
         Wait(() => LocalModeState(OrdinaryMode, original, 1, ""), "ModeOriginalTabNotRestored", 5000);
         Metric("modeMenuCreatedDistinctLocalTabs", true);

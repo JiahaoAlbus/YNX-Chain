@@ -309,6 +309,7 @@ sealed partial class Probe
             Wait(() => VmCompanionStatus(running: false), "VmPriorStatusNotCleared", 3000, 80);
         Metric(phase, "focusBrowser");
         FocusModeButton(archive ? "vmArchiveFocus" : "vmSetupFocus", OrdinaryMode, original, 1, "", prerequisite: true);
+        vmFocusUnresolved = true;
         Require(GetForegroundWindow() == main && IsWindowEnabled(main) && ModeFocusState() == "main",
             "VmBrowserFocusChanged");
         var popup = OpenMode(OrdinaryMode);
@@ -383,6 +384,8 @@ sealed partial class Probe
         Metric(archive ? "vmArchiveExitCode" : "vmPickerExitCode", child.ExitCode);
         RequireEmptyVmProfile();
         Metric(archive ? "vmArchiveNoMediaDirectoryCreated" : "vmPickerNoMediaDirectoryCreated", true);
+        Metric(archive ? "vmArchiveForegroundAfter" : "vmSetupForegroundAfter", ForegroundKind(GetForegroundWindow()));
+        FocusModeButton(archive ? "vmArchiveReturn" : "vmSetupReturn", OrdinaryMode, original, 1, "", prerequisite: true);
         Wait(() => LocalModeState(OrdinaryMode, original, 1, "") && Selected("Engine") == "Bing" &&
             ModeWindows().Count == 0 && GetForegroundWindow() == main && IsWindowEnabled(main),
             "VmPickerDidNotReturnToOriginalTab", 3800, 60);

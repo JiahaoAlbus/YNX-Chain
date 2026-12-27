@@ -173,14 +173,27 @@ sealed partial class Probe
              "DialogDidNotClose", 12000);
     }
 
-    void AcknowledgeVmGuide()
+    void AcknowledgeVmGuide(string key)
     {
+        vmFocusUnresolved = true;
         var process = app ?? throw new Rejected("OwnedApplicationMissing");
         const string title = "Tor / Nym 独立虚拟机说明";
         IntPtr dialog = IntPtr.Zero;
         Wait(() => (dialog = OwnWindow(process, title, true)) != IntPtr.Zero, "VmGuideDialogMissing", 4000);
+        bool OwnedGuide()
+        {
+            uint thread = GetWindowThreadProcessId(main, out uint pid);
+            return thread != 0 && pid == process.Id && Owns(main, process.Id, MainTitle) &&
+                Owns(dialog, process.Id, title) && GetWindow(dialog, 4) == main && // GW_OWNER
+                GetWindowThreadProcessId(dialog, out uint owner) == thread && owner == pid;
+        }
+        bool owned = OwnedGuide();
+        Metric(key + "OwnedByMain", owned);
+        Metric(key + "ForegroundOpen", ForegroundKind(GetForegroundWindow()));
+        Require(owned, "VmGuideNotOwnedByBrowser");
         var root = A.FromHandle(dialog);
-        Require(root.Current.ProcessId == process.Id && Name(root) == title, "VmGuideDialogOwnerMismatch");
+        Require(root.Current.ProcessId == process.Id && root.Current.NativeWindowHandle == dialog.ToInt64() &&
+            Name(root) == title, "VmGuideDialogOwnerMismatch");
         string text = string.Join("\n", Descendants(root, ControlType.Text)
             .Where(x => x.Current.ProcessId == process.Id).Select(Name)
             .Where(label => label != title && !string.IsNullOrWhiteSpace(label)))
@@ -219,8 +232,17 @@ sealed partial class Probe
         var buttons = Descendants(root, ControlType.Button).Where(x => x.Current.ProcessId == process.Id &&
             x.Current.IsEnabled && !x.Current.IsOffscreen && (Name(x).Replace("&", "").Trim().ToUpperInvariant() is "OK" or "确定")).ToArray();
         Require(buttons.Length == 1 && Owns(dialog, process.Id, title), "VmGuideAcknowledgementMissingOrAmbiguous");
-        Pattern<InvokePattern>(buttons[0], InvokePattern.Pattern).Invoke();
+        var acknowledge = Pattern<InvokePattern>(buttons[0], InvokePattern.Pattern);
+        Wait(() => OwnedGuide() && !IsWindowEnabled(main) && IsWindowEnabled(dialog) &&
+            GetForegroundWindow() == dialog, "VmGuideNotActiveModal", 1800, 60);
+        Require(!expired && watch.ElapsedMilliseconds < phaseEnd && OwnedGuide() &&
+            GetForegroundWindow() == dialog, "VmGuideForegroundChanged");
+        Metric(key + "ActiveModal", true);
+        acknowledge.Invoke();
         Wait(() => !Owns(dialog, process.Id, title), "VmGuideDidNotReturnToBrowser", 4000);
+        Metric(key + "ForegroundAfter", ForegroundKind(GetForegroundWindow()));
+        Wait(() => Owns(main, process.Id, MainTitle) && IsWindowEnabled(main), "VmGuideOwnerNotEnabled", 1800, 60);
+        vmFocusUnresolved = false;
         Metric("nativeVmGuideRecommendedRid", rid);
         Metric("nativeVmGuideGuest", VmRelease);
         Metric("nativeVmGuideQemuSeparate", true);
@@ -377,9 +399,11 @@ sealed partial class Probe
         app = launched;
         Wait(() => (main = OwnWindow(app, MainTitle, false)) != IntPtr.Zero, "BrowserWindowMissing", 20000);
         Metric(restart ? "restartWindowMs" : "firstWindowMs", watch.ElapsedMilliseconds - start);
+        Metric(restart ? "restartWindowForeground" : "coldWindowForeground", ForegroundKind(GetForegroundWindow()));
         Wait(() => Control("Address") != null && Control("Identity") is { } identity && Name(identity).StartsWith("普通网络 · ", StringComparison.Ordinal),
             "BrowserUiNotReady", 18000);
         Metric(restart ? "restartUiReadyMs" : "firstUiReadyMs", watch.ElapsedMilliseconds - start);
+        Metric(restart ? "restartUiReadyForeground" : "coldUiReadyForeground", ForegroundKind(GetForegroundWindow()));
         if (!restart)
         {
             Require(Label("Identity") == "普通网络 · 新标签页" && Address() == "", "InitialStateMismatch");

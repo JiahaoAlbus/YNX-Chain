@@ -78,7 +78,7 @@ def evaluate(root):
         tests[name] = {'status': 'PASS' if ok else 'FAIL', **details}
     check('guide_only_displays_fixed_text', fixed and values.get('VmGuideTitle') == 'Tor / Nym 独立虚拟机说明'
           and body is not None and re.sub(r'\s+', '', body[1]) ==
-          'if(closedWindow)return;MessageBox.Show(VmGuideFor(RuntimeInformation.OSArchitecture),VmGuideTitle);')
+          'if(closedWindow)return;MessageBox.Show(this,VmGuideFor(RuntimeInformation.OSArchitecture),VmGuideTitle);')
     check('exact_vm_version_and_both_architectures',
           values.get('VmX64Archive') == x64 and values.get('VmArm64Archive') == arm64 and
           all(s in guide for s in ('YNXBrowser.VM.exe · 0.4.3-windows-vm-qa14',

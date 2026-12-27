@@ -871,6 +871,8 @@ sealed partial class Probe
 
     void VmEntryGuide()
     {
+        Metric("vmGuideForegroundBefore", ForegroundKind(GetForegroundWindow()));
+        FocusModeButton("vmGuideFocus", OrdinaryMode, SelectedModeTab(), 1, "", prerequisite: false);
         string address = Address(), identity = Label("Identity"), tab = Selected("Tabs");
         var menu = Field("MoreMenu");
         Pattern<ExpandCollapsePattern>(menu, ExpandCollapsePattern.Pattern).Expand();
@@ -878,7 +880,7 @@ sealed partial class Probe
         Require(entry.Current.ControlType == ControlType.MenuItem && entry.Current.IsEnabled && !entry.Current.IsOffscreen,
             "VmGuideMenuUnavailable");
         Pattern<InvokePattern>(entry, InvokePattern.Pattern).Invoke();
-        AcknowledgeVmGuide();
+        AcknowledgeVmGuide("vmGuide");
         Require(Address() == address && Label("Identity") == identity && Selected("Tabs") == tab,
             "VmGuideChangedCurrentPageOrMode");
         Metric("nativeVmGuideReadOnly", true);
@@ -1133,17 +1135,32 @@ sealed partial class Probe
             Step("ownedLocalWindowCapture", 6, CaptureLocalTab);
             Step("ownedNewTabPreview", 16, CaptureNewTab);
             Step("nativeVmEntryGuide", 10, VmEntryGuide);
+            if (vmFocusUnresolved)
+            {
+                NotTested("nativeModeMenu", "GuideFocusNotVerified");
+                NotTested("nativeVmSetupCancel", "GuideFocusNotVerified");
+                NotTested("nativeVmArchiveCancel", "InitialPickerExitNotVerified");
+                return 1;
+            }
             // A failed new-menu assertion stays failed. Continue the existing
             // network flows only from the original, empty ordinary tab.
-            if (!Step("nativeModeMenu", 42, VerifyModeMenu) &&
-                !Step("modeMenuFailureIsolation", 5, ConfirmModeIsolation)) return 1;
+            if (!Step("nativeModeMenu", 42, VerifyModeMenu))
+            {
+                if (vmFocusUnresolved)
+                {
+                    NotTested("nativeVmSetupCancel", "MenuFocusNotVerified");
+                    NotTested("nativeVmArchiveCancel", "InitialPickerExitNotVerified");
+                    return 1;
+                }
+                if (!Step("modeMenuFailureIsolation", 5, ConfirmModeIsolation)) return 1;
+            }
             if (!Step("nativeVmSetupCancel", 38, VerifyVmSetupCancel))
             {
                 NotTested("nativeVmArchiveCancel", "InitialPickerExitNotVerified");
-                if (!Step("vmSetupFailureIsolation", 5, ConfirmVmSetupIsolation)) return 1;
+                if (vmFocusUnresolved || !Step("vmSetupFailureIsolation", 5, ConfirmVmSetupIsolation)) return 1;
             }
             else if (!Step("nativeVmArchiveCancel", 48, VerifyVmArchiveCancel) &&
-                !Step("vmArchiveFailureIsolation", 5, ConfirmVmSetupIsolation)) return 1;
+                (vmFocusUnresolved || !Step("vmArchiveFailureIsolation", 5, ConfirmVmSetupIsolation))) return 1;
             if (Step("bingRenderedResult", 36, Bing))
                 Step("bingResultToIana", 46, ClickResult);
             Metric("bingChallengeOrRefusal", searchChallenge);
