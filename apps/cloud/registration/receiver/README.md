@@ -33,3 +33,36 @@ The opt-in test is unprivileged. It uses ephemeral signed PUBLIC decisions, an i
 The private operator retains an already accepted, exclusively owned Unix stream for the entire request. Wrap its original application lease in retainedPeer. The operator supplies the independently selected effective UID, digest of the original process audit token and 20-byte CodeDirectory hash. Never learn these pins from the first connecting process. The audit binding is specific to the live process. A newly admitted process needs its own verified session to read the same historical operation.
 
 The receiver checks the kernel token and dynamic Security.framework guest on both sides of each original read. It does not accept a PID, process name, application path or signing certificate from the applicant. It leaves connection closure and delivery of the result to the operator. Do not allow descriptor transfer or sharing. This check covers the connected process only. The operator still authenticates the application request, live account and scope, selects independently approved code, maintains rollback and revocation evidence and supplies the original installation facts. The component never opens a listening socket.
+
+### Private IDE reservation read over a connected stream
+
+The protected installer may pass one already admitted retainedPeer with exclusive
+ownership of a connected Unix stream to originalInstaller.serveReservationRead.
+Supply a bounded context and the request ID independently selected by the host.
+Use a read lease with no spend login. Each stream serves one inspection and
+closes. Neither a listener nor a new source of authority is installed by this
+method. Do not expose it to a web page or use a socket path as authentication.
+
+The IDE operator must independently authenticate and retain the installer peer
+before transmitting. Write exactly 72 bytes in this order, leaving the stream
+open while reading the reply.
+
+* Eight ASCII bytes E11READ1
+* The 32 decoded bytes of requestIdSHA256
+* The 32 decoded bytes of reviewSHA256
+
+Read one UTF-8 JSON line followed by EOF, bounded to 4096 bytes. Validate
+requestId, requestIdSHA256, reviewSHA256 and recovery against the frozen
+selection in the P03 inspectSignerReservation adapter. Discard the result
+if either original lease or the connection identity is lost. Treat incomplete,
+extra or malformed replies, errors and mismatches as unresolved. Never retry
+an installation. Only registrationObserved allows onward checks and it confers
+no signature or deployment approval.
+
+The server never accepts a request ID, directory, credentials or write selector
+from the wire. It matches the first digest against the selected ID and the
+second against the held originals. The response goes out after release and a
+final peer check. The host must retain the independently authenticated channel
+through delivery. Internal errors remain local. The unprivileged two-process
+regression expects unavailable with the original three fields, not an installed
+signer.

@@ -31,7 +31,7 @@ def write(target,body):
     inputs[str(target.relative_to(source))]=sha(body)
 for name,pin in manifest['files'].items():
     write(source/name,read(base/name,pin))
-for path in [here.parent/'review_common.go',here.parent/'installer_review.go',here/'receiver.go',here/'peer_darwin.go',here/'bridge.cc',here/'bridge.h']:
+for path in [here.parent/'review_common.go',here.parent/'installer_review.go',here/'receiver.go',here/'peer_darwin.go',here/'reservation_wire.go',here/'bridge.cc',here/'bridge.h']:
     write(package/path.name,path.read_bytes())
 write(package/'installer_fence_store.go',read(sdk/'r5-store/installer_fence_store.go','011c529711a1def636d8b45a5b6ed5ee5b3205f33479d716daad6fa9efc0b114'))
 for name,pin in {

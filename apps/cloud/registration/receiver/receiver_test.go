@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -63,6 +64,33 @@ func TestHeldInstallerPG(t *testing.T) {
 		review := o.reviewHash()
 		req := hex.EncodeToString(o.Review[0][:])
 		digest := hex.EncodeToString(review[:])
+		for _, mode := range []string{"read", "wrongID", "wrongReview", "writeCommand"} {
+			t.Run("wire-"+mode, func(t *testing.T) {
+				frame := append([]byte("E11READ1"), o.Review[0][:]...)
+				frame = append(frame, review[:]...)
+				switch mode {
+				case "wrongID":
+					frame[8] ^= 1
+				case "wrongReview":
+					frame[40] ^= 1
+				case "writeCommand":
+					copy(frame, "E11WRITE")
+				}
+				peerCase(t, mode, frame, func(c *net.UnixConn, pin macPeerFacts) {
+					p := &publicInstaller{held: heldInstallerOriginals{inputs: o, requestID: "PUBLIC-operation", absolute: "/PUBLIC-unused", directory: [32]byte{2}}}
+					r := &originalInstaller{reviews: acquire(), custody: &retainedPeer{conn: c, expected: pin, owner: p}}
+					p.held.record = publicRecord(t, o, r.reviews)
+					err := r.serveReservationRead(ctx, p.held.requestID)
+					want := map[string]int{"read": 5, "wrongReview": 1}[mode]
+					if !errors.Is(err, ErrDenied) || p.reads != want || p.releases != 1 {
+						t.Fatal(mode, err, p.reads, p.releases)
+					}
+					if !errors.Is(r.serveReservationRead(ctx, p.held.requestID), ErrUnknown) || p.releases != 1 {
+						t.Fatal("duplicate dispatch")
+					}
+				})
+			})
+		}
 		for _, name := range []string{"read", "write", "changed", "wrongReview", "purpose", "cancel", "cleanup", "cancelAtRelease", "expiryAtRelease", "mismatchedRecord"} {
 			p := &publicInstaller{held: heldInstallerOriginals{inputs: o, requestID: "PUBLIC-operation", absolute: "/PUBLIC-unused", directory: [32]byte{2}, initial: name == "write" || name == "purpose"}}
 			r := &originalInstaller{custody: p, reviews: acquire()}
@@ -154,12 +182,37 @@ func TestPeerChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
+	if mode := os.Getenv("YNX_PUBLIC_WIRE"); mode != "" {
+		frame := make([]byte, 72)
+		if _, err = io.ReadFull(os.Stdin, frame); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = c.Write(frame); err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(io.LimitReader(c, 1024))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode != "read" {
+			if len(data) != 0 {
+				t.Fatal("unexpected response")
+			}
+			return
+		}
+		var result reservationRead
+		if json.Unmarshal(data, &result) != nil || result != (reservationRead{"PUBLIC-operation", hex.EncodeToString(frame[8:40]), hex.EncodeToString(frame[40:]), "unavailable"}) {
+			t.Fatal("unexpected read result")
+		}
+		return
+	}
 	if _, err = io.Copy(io.Discard, os.Stdin); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func exercisePeer(t *testing.T) {
+func exercisePeer(t *testing.T) { peerCase(t, "", nil, nil) }
+func peerCase(t *testing.T, mode string, frame []byte, serve func(*net.UnixConn, macPeerFacts)) {
 	dir, err := os.MkdirTemp("/private/tmp", "e11-peer-")
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +231,7 @@ func exercisePeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestPeerChild$")
-	cmd.Env = append(os.Environ(), "YNX_PUBLIC_TEST_PEER="+path)
+	cmd.Env = append(os.Environ(), "YNX_PUBLIC_TEST_PEER="+path, "YNX_PUBLIC_WIRE="+mode)
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -201,6 +254,17 @@ func exercisePeer(t *testing.T) {
 	pin, err := observeMacPeer(c)
 	if err != nil || pin.uid != uint32(os.Geteuid()) {
 		t.Fatal("peer identity", err)
+	}
+	if mode != "" {
+		if _, err = input.Write(frame); err != nil {
+			t.Fatal(err)
+		}
+		input.Close()
+		serve(c, pin)
+		if err = cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		return
 	}
 	base := &publicInstaller{held: heldInstallerOriginals{requestID: "public"}}
 	p := retainedPeer{conn: c, expected: pin, owner: base}

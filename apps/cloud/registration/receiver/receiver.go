@@ -257,6 +257,11 @@ func (r *originalInstaller) dispatch(ctx context.Context, request, requestSHA, r
 	if r == nil || !r.once.CompareAndSwap(false, true) {
 		return out, ErrUnknown
 	}
+	return r.dispatchOwned(ctx, request, requestSHA, reviewSHA, write)
+}
+
+// Only called after claiming once. Also releases both leases on a rejected frame.
+func (r *originalInstaller) dispatchOwned(ctx context.Context, request, requestSHA, reviewSHA string, write bool) (out reservationRead, err error) {
 	out.Recovery = "unknown"
 	h := receiverCall{ctx: ctx, fence: r.fence, custody: r.custody, reviews: r.reviews}
 	defer func() {
