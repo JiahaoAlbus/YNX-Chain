@@ -94,7 +94,7 @@ REASON = {
     "gateway": "无法连接到网关",
     "directory": "无法获取可用网关",
     **{reason: cause + "。" + action for reason, (cause, action) in DIRECTORY_FAILURES.items()},
-    "directory_rollover": "Nym 节点正在换期，请在名单更新后重新连接",
+    "directory_rollover": "Nym 名单更新时间尚不确定，可稍后手动重新连接核对",
     "directory_rollover_wait_timeout": "Nym 节点列表还未更新，本次连接已停止。请稍后重新连接。",
     "directory_timestamp": "无法核实 Nym 节点的更新时间，请稍后重试",
     "directory_epoch": "Nym 节点列表正在更新，请稍后重试",
@@ -697,8 +697,11 @@ class Controller:
         if self.mode == "nym" and reason == "directory_rollover":
             boundary = self.message.get("next_epoch")
             now = uptime()
-            if type(boundary) in (float, int) and now < boundary <= now + 300:
-                return f"Nym 约 {max(1, math.ceil(boundary - now))} 秒后换期，目录更新后请重试"
+            if type(boundary) in (float, int) and math.isfinite(boundary) and boundary > 0:
+                if now < boundary <= now + 300:
+                    return f"Nym 预计 {math.ceil(boundary - now)} 秒后换期，到点后可手动重新连接核对名单"
+                if boundary <= now:
+                    return "预计换期时间已到，可手动重新连接核对名单；名单可能尚未更新"
         if isinstance(reason, str) and reason.startswith("control_") and reason != "control_lost":
             return REASON.get(reason, REASON["tor_control"]) if self.mode in ("tor", "chain") else "连接控制已中断"
         return REASON.get(reason, "连接中断，请重试")

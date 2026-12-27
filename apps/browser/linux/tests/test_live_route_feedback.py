@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import socket
 import sys
+import time
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -193,3 +194,67 @@ class RouteFeedback(unittest.TestCase):
         c.message = dict(state="blocked", reason="cleanup_unknown", first_stop="transport_unresponsive")
         self.assertIn(route.REASON["transport_unresponsive"], c._stage())
         self.assertIn("确认退出", c._stage())
+
+
+    def test_rollover_countdown_and_elapsed_action_update_on_the_same_broker_hint(self):
+        # Start with a real current monotonic time, then advance without waiting.
+        self.now = time.clock_gettime(getattr(time, 'CLOCK_BOOTTIME', time.CLOCK_MONOTONIC))
+        initial = self.now
+        boundary = broker.rollover_boundary(241, self.now)
+        b = self.open('nym')
+        b.stop('directory_rollover')
+        b.state, b.rollover_at = 'blocked', boundary
+        b.emit()
+        packet = self.packets[-1]
+        self.assertEqual(packet['next_epoch'], boundary)
+        c = object.__new__(route.Controller)
+        c.mode, c.message = 'nym', packet
+        c._connected = c._requested_stop = False
+        c._poll, c.channel = Mock(), Mock()
+        with patch.object(route, 'uptime', lambda: self.now):
+            future_text = c.status()
+            self.assertIn('241 秒', future_text)
+            self.now = boundary - 0.01
+            self.assertIn('1 秒', c.status())
+            for instant in (boundary, boundary + 30, boundary + 600):
+                self.now = instant
+                text = c.status()
+                self.assertIn('预计换期时间已到', text)
+                self.assertIn('手动重新连接', text)
+                self.assertIn('可能尚未更新', text)
+                self.assertNotIn('秒', text)
+                self.assertNotIn('已连接', text)
+                self.assertTrue(c.can_retry())
+                self.assertFalse(c.ready())
+        self.assertIn('手动重新连接', future_text)
+        self.assertIs(c.message, packet)
+        self.assertEqual(packet['next_epoch'], initial + 241)
+        c.channel.send.assert_not_called()
+        self.assertEqual(len(self.packets), 1)
+
+    def test_unknown_or_invalid_rollover_time_gives_no_false_countdown_or_completion(self):
+        self.now = time.monotonic()
+        c = object.__new__(route.Controller)
+        c.mode, c._connected, c._requested_stop = 'nym', False, False
+        c._poll, c.channel = Mock(), Mock()
+        for boundary in (None, True, 0, -1, 'later', float('nan'), float('inf'), self.now + 301):
+            with self.subTest(boundary=boundary), patch.object(route, 'uptime', lambda: self.now):
+                c.message = dict(state='blocked', reason='directory_rollover', next_epoch=boundary)
+                text = c.status()
+                self.assertIn('手动重新连接', text)
+                self.assertNotIn('预计换期时间已到', text)
+                self.assertNotIn('秒', text)
+                self.assertFalse(c.ready())
+        c.channel.send.assert_not_called()
+
+    def test_elapsed_hint_never_overrides_unknown_cleanup_or_another_failure(self):
+        c = object.__new__(route.Controller)
+        c.mode, c._connected, c._requested_stop = 'nym', False, False
+        c._poll = Mock()
+        c.message = dict(state='blocked', reason='cleanup_unknown', first_stop='directory_rollover',
+                         next_epoch=time.monotonic() - 10)
+        self.assertIn('关闭', c.status())
+        self.assertNotIn('手动重新连接', c.status())
+        self.assertFalse(c.can_retry())
+        c.message = dict(state='blocked', reason='directory_connect_failed', next_epoch=1)
+        self.assertEqual(c.status(), route.REASON['directory_connect_failed'])
