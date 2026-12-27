@@ -2,7 +2,9 @@
 from contextlib import contextmanager
 import hashlib
 import importlib.util
+import os
 from pathlib import Path
+import stat
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -32,6 +34,94 @@ class SnapshotWatchdog(unittest.TestCase):
     setUp = cases.PublicDirectoryTests.setUp
     fresh = cases.PublicDirectoryTests.fresh
     save = cases.PublicDirectoryTests.save
+
+    def test_warm_ready_and_retirement_do_not_rebuild_identical_public_seed(self):
+        self.save()
+        before = self.file.stat()
+        warm = self.root / "s-warm"
+        warm.mkdir(mode=0o700)
+        cursor = self.fresh()
+        with patch.object(tor, "public_documents", wraps=tor.public_documents) as validate:
+            cursor.install(warm)
+            self.assertTrue(cursor.seeded)
+            self.assertEqual(validate.call_count, 1)
+            self.assertTrue(cursor.checkpoint(warm, time.monotonic()+1))
+            self.assertTrue(cursor.checkpoint(warm, time.monotonic()+1))
+            self.assertEqual(validate.call_count, 1)
+            self.assertTrue(os.path.samestat(before, self.file.stat()))
+            # Another controller still imports and checks the actual bytes.
+            self.assertEqual(self.fresh().load(), self.docs)
+            self.assertEqual(validate.call_count, 2)
+
+    def test_quiet_cold_checkpoint_does_not_reconsume_descriptor_budget(self):
+        cursor = self.fresh()
+        cursor.load()
+        self.assertTrue(cursor.checkpoint(self.session, time.monotonic()+1))
+        before = self.file.stat()
+        clock = [0.0]
+        with slow_descriptors(clock):
+            self.assertTrue(cursor.checkpoint(self.session, 0.05))
+        self.assertEqual(clock[0], 0.0)
+        self.assertTrue(os.path.samestat(before, self.file.stat()))
+
+    def test_warm_noop_never_conceals_new_journal_or_foreign_replacement(self):
+        self.save()
+        warm = self.root / "s-warm"
+        warm.mkdir(mode=0o700)
+        cursor = self.fresh()
+        cursor.install(warm)
+        journal = warm / "cache" / (tor.MICRODESCS + ".new")
+        cases.write_fixture(journal, b"@private\nonion-key\nother\n")
+        with patch.object(tor, "public_documents", wraps=tor.public_documents) as validate:
+            self.assertTrue(cursor.checkpoint(warm, time.monotonic()+1))
+            self.assertEqual(validate.call_count, 2)
+        self.assertEqual(self.fresh().load(), self.docs)
+        journal.chmod(0o640)
+        self.assertFalse(cursor.checkpoint(warm, time.monotonic()+1))
+        journal.chmod(0o600)
+        self.assertTrue(cursor.checkpoint(warm, time.monotonic()+1))
+        foreign = self.root / "unrecognized"
+        cases.write_fixture(foreign, b"UNKNOWN")
+        foreign.replace(self.file)
+        self.assertFalse(cursor.checkpoint(warm, time.monotonic()+1))
+        self.assertEqual(self.file.read_bytes(), b"UNKNOWN")
+
+    def test_unchanged_files_still_observe_expiry_cancellation_and_boot_binding(self):
+        binding = b"b" * 32
+        cursor = tor.PublicDirectory(self.root, self.lock, binding=binding)
+        with patch.object(tor, "boot_public_binding", return_value=binding):
+            cursor.load()
+            self.assertTrue(cursor.checkpoint(self.session, time.monotonic()+1))
+            stop = tor.StopRequest()
+            stop.set()
+            with self.assertRaises(tor.Cancelled):
+                cursor.checkpoint(self.session, time.monotonic()+1, cancelled=stop)
+        with patch.object(tor, "boot_public_binding", return_value=b"d" * 32):
+            self.assertFalse(cursor.checkpoint(self.session, time.monotonic()+1))
+        with patch.object(tor, "boot_public_binding", return_value=binding), \
+             patch.object(tor.time, "time", return_value=time.time()+2401):
+            self.assertFalse(cursor.checkpoint(self.session, time.monotonic()+1))
+            self.assertFalse(self.file.exists())
+
+    def test_snapshot_hint_never_accepts_a_new_hardlink_or_a_changed_same_size_source(self):
+        cursor = self.fresh()
+        cursor.load()
+        self.assertTrue(cursor.checkpoint(self.session, time.monotonic()+1))
+        previous = self.file.read_bytes()
+        source = self.cache / tor.CONSENSUS
+        os.link(source, self.root / "extra")
+        self.assertFalse(cursor.checkpoint(self.session, time.monotonic()+1))
+        self.assertEqual(self.file.read_bytes(), previous)
+        (self.root / "extra").unlink()
+        self.assertTrue(cursor.checkpoint(self.session, time.monotonic()+1))
+        original = source.stat()
+        # A writer can restore mtime, and tmpfs ctime may share a clock tick.
+        replacement = self.cache / "replacement"
+        cases.write_fixture(replacement, b"!" + source.read_bytes()[1:])
+        os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+        replacement.replace(source)
+        self.assertFalse(cursor.checkpoint(self.session, time.monotonic()+1))
+        self.assertEqual(self.file.read_bytes(), previous)
 
     def test_expired_live_budget_yields_inside_descriptor_work(self):
         cursor = self.fresh()
@@ -85,6 +175,72 @@ class SnapshotWatchdog(unittest.TestCase):
 
 class LiveWatchdog(unittest.TestCase):
     fixture = cases.LifecycleTests.fixture
+
+    def test_late_listener_proof_cannot_release_ready_or_renew_old_lease(self):
+        for during in ("ready", "heartbeat"):
+            session, _, launch, listener, control, events, _ = self.fixture()
+            clock = [0.0]
+            def kernel():
+                if not launch.called:
+                    return None
+                if during == "ready" or control.command.call_count == 2:
+                    clock[0] += tor.CONTROL_SECONDS
+                return 321
+            listener.side_effect = kernel
+            control.command.side_effect = [cases.observation(), cases.observation(), tor.Blocked("control_closed")]
+            with patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]):
+                self.assertEqual(session.supervise(), 1)
+            expected = ["starting", "blocked"] if during == "ready" else ["starting", "ready", "blocked"]
+            self.assertEqual([e[0] for e in events], expected)
+            self.assertEqual(events[-1][1]["reason"], "control_timeout")
+            self.assertEqual(control.command.call_count, 1 if during == "ready" else 2)
+            launch.assert_called_once()
+
+    def test_stop_while_hashing_lyrebird_yields_before_next_block_and_never_launches(self):
+        self.guarded_digest("cancelled", 4)
+
+    def test_owner_lost_while_hashing_lyrebird_stops_without_a_launch(self):
+        self.guarded_digest("owner_closed", 4)
+
+    def test_last_lyrebird_block_still_observes_bootstrap_deadline(self):
+        self.guarded_digest("bridge_bootstrap_timeout", 1)
+
+    def guarded_digest(self, reason, blocks):
+        session, _, launch, _, _, events, previous = self.fixture()
+        clock = [0.0]
+        selection = tor.BridgeSelection("webtunnel", b"test")
+        directory = Mock(st_mode=stat.S_IFDIR | 0o755, st_uid=0)
+        plugin = Mock(st_mode=stat.S_IFREG | 0o755, st_uid=0, st_nlink=1,
+                      st_size=blocks * 256 * 1024, st_dev=1, st_ino=1, st_ctime_ns=1)
+        def lookup(path, **kwargs):
+            return plugin if str(path) == tor.LYREBIRD else directory
+        def chunk(fd, size):
+            if reason == "cancelled":
+                session.cancelled.set()
+            elif reason == "owner_closed":
+                clock[0] = 0.1
+                session.watcher.poll.return_value = [(1, tor.select.POLLHUP)]
+            else:
+                clock[0] = session.timeout
+            return b"x" * size
+        with patch.object(tor, "read_bridge_settings", return_value=selection), \
+             patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(tor, "lock_runtime", return_value=54), \
+             patch.object(tor.os, "stat", side_effect=lookup), \
+             patch.object(tor.os, "access", return_value=True), \
+             patch.object(tor.os, "open", return_value=55), \
+             patch.object(tor.os, "fstat", return_value=plugin), \
+             patch.object(tor.os, "close") as close, \
+             patch.object(tor.os, "read", side_effect=chunk) as read, \
+             patch.object(tor, "check_guest_trust") as trust:
+            result = session.supervise()
+        self.assertEqual(read.call_count, 1)
+        self.assertEqual(result, 0 if reason == "cancelled" else 1)
+        self.assertEqual(events, [("stopped" if reason == "cancelled" else "blocked", {"reason": reason})])
+        self.assertEqual([call.args[0] for call in close.call_args_list], [55, 54])
+        launch.assert_not_called()
+        trust.assert_not_called()
+        self.assertEqual(previous.read_text(), "retain")
 
     def test_link_stop_during_checkpoint_revokes_without_publish_or_replay(self):
         session, child, launch, listener, control, events, _ = self.fixture()

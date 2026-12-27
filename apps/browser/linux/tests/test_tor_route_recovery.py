@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 
 spec = importlib.util.spec_from_file_location("tor_cases", Path(__file__).with_name("test_tor_session.py"))
@@ -261,10 +261,33 @@ class ChainLifecycleTests(unittest.TestCase):
             self.assertNotIn("host.invalid", repr(events))
             self.assertEqual(control.check_chain_config.call_count, 3)
             launch.assert_called_once_with(s.directory, seeded=False, via_nym=True)
-            verify.assert_called_once_with("meek_lite")
+            verify.assert_called_once_with("meek_lite", check=ANY)
+            self.assertTrue(callable(verify.call_args.kwargs["check"]))
             select.assert_called_once_with(chain_only=True)
             self.assertFalse(s.directory.exists())
             self.assertEqual(untouched.read_text(), "retain")
+
+    def test_final_chain_proof_cannot_outlive_bootstrap_or_make_cancelled_poll_publishable(self):
+        for cancelling in (False, True):
+            s, launch, sockets, control, events, _, _, guard, _ = self.fixture()
+            clock = [0.0]
+            sockets.side_effect = [None, 321]
+            control.command.side_effect = [cases.observation(), tor.Blocked("control_closed")]
+            def watch(**options):
+                if options.get("ready"):
+                    if cancelling:
+                        s.cancelled.set()
+                    else:
+                        clock[0] = float(s.timeout)
+            guard.check.side_effect = watch
+            with patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]):
+                self.assertEqual(s.supervise(), 0 if cancelling else 1)
+            self.assertEqual([event["state"] for event in events],
+                             ["starting", "stopped" if cancelling else "blocked"])
+            self.assertEqual(events[-1]["reason"], "cancelled" if cancelling else "bridge_bootstrap_timeout")
+            self.assertFalse(s.bootstrap.ready)
+            self.assertEqual(control.command.call_count, 1)
+            launch.assert_called_once()
 
 
 if __name__ == "__main__":

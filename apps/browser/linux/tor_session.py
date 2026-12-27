@@ -307,7 +307,11 @@ def chain_target() -> tuple[str, int]:
     return chain_bridge().front, 443
 
 
-def verify_lyrebird() -> None:
+def _unlimited():
+    pass
+
+
+def verify_lyrebird(*, check=_unlimited) -> None:
     """Only the pinned, administrator-installed program may be run by Tor."""
     try:
         for parent in Path(LYREBIRD).parents:
@@ -325,11 +329,13 @@ def verify_lyrebird() -> None:
             digest = hashlib.sha256()
             remaining = info.st_size
             while remaining:
+                check()
                 chunk = os.read(fd, min(remaining, 256 * 1024))
                 if not chunk:
                     raise Blocked("bridge_plugin_digest")
                 digest.update(chunk)
                 remaining -= len(chunk)
+            check()
             current = os.stat(LYREBIRD, follow_symlinks=False)
             if (not os.path.samestat(info, current) or current.st_ctime_ns != info.st_ctime_ns
                     or digest.hexdigest() != LYREBIRD_SHA256):
@@ -369,15 +375,16 @@ def verify_obfs4() -> None:
         raise Blocked("bridge_plugin")
 
 
-def prepare_transport(method: str = "obfs4") -> None:
+def prepare_transport(method: str = "obfs4", *, check=_unlimited) -> None:
     """Verify one selected plugin and adopt orphaned transports on Linux."""
     if method == "obfs4":
         verify_obfs4()
     elif method in ("meek_lite", "webtunnel"):
-        verify_lyrebird()
+        verify_lyrebird(check=check)
         check_guest_trust(method)
     else:
         raise Blocked("bridge_config")
+    check()
     # This foreground supervisor is dedicated to exactly one Tor child. If
     # Tor exits first, its managed plugin must be reaped before directory removal.
     import ctypes
@@ -537,10 +544,6 @@ def boot_public_binding() -> bytes | None:
         return None
 
 
-def _unlimited():
-    pass
-
-
 def open_boot_public(binding: bytes | None, *, install_to: Path | None = None, check=_unlimited):
     """Lock the optional public-only tmpfs, never create or repair its root."""
     if binding is None or boot_public_binding() != binding:
@@ -646,6 +649,17 @@ def _public_hash(raw, check):
     return hasher.digest()
 
 
+def _consensus_window(consensus, check):
+    times = next(_matches(_TIMES, consensus, check), None)
+    if not times:
+        raise ValueError
+    start, fresh, end = (datetime.strptime(t.decode("ascii"), "%Y-%m-%d %H:%M:%S")
+                         .replace(tzinfo=timezone.utc).timestamp() for t in times.groups())
+    if not start < fresh < end:
+        raise ValueError
+    return start, end
+
+
 def public_documents(consensus: bytes, certs: bytes, *stores: bytes,
                      check=_unlimited) -> tuple[bytes, bytes, bytes]:
     """Select only public material. Tor remains the signature verifier."""
@@ -654,13 +668,8 @@ def public_documents(consensus: bytes, certs: bytes, *stores: bytes,
             or not consensus.endswith(b"-----END SIGNATURE-----\n")
             or b"\n@" in consensus or b"\0" in consensus or b"PRIVATE KEY" in consensus):
         raise ValueError
-    times = next(_matches(_TIMES, consensus, check), None)
-    if not times:
-        raise ValueError
-    start, fresh, end = (datetime.strptime(t.decode("ascii"), "%Y-%m-%d %H:%M:%S")
-                         .replace(tzinfo=timezone.utc).timestamp() for t in times.groups())
-    now = time.time()
-    if not (start < fresh < end and start <= now < end):
+    start, end = _consensus_window(consensus, check)
+    if not start <= time.time() < end:
         raise ValueError
 
     # Include only public v3 key certificates of the authorities that signed
@@ -697,6 +706,12 @@ def public_documents(consensus: bytes, certs: bytes, *stores: bytes,
     return consensus, b"".join(sorted(approved)), b"".join(found[key] for key in sorted(found))
 
 
+def _file_generation(meta):
+    # Exclude atime, which our own Tor instance changes simply by reading.
+    return (meta.st_dev, meta.st_ino, meta.st_mode, meta.st_uid, meta.st_gid,
+            meta.st_nlink, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns)
+
+
 class PublicDirectory:
     """One opt-in seed in the locked service directory, never trusted state."""
 
@@ -710,6 +725,38 @@ class PublicDirectory:
         self.previous = None
         self.writable = False
         self.seeded = False
+        self._checkpoint_inputs = None
+
+    def _already_saved(self, directory, check):
+        """A same-session no-write hint only. Never used to load or publish data."""
+        if self._checkpoint_inputs is None:
+            return False
+        window, published, inputs = self._checkpoint_inputs
+        try:
+            check()
+            if _file_generation(os.stat(PUBLIC_NAME, dir_fd=self.lock, follow_symlinks=False)) != published:
+                return False
+            parent = os.open(directory / "cache", os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                meta = os.fstat(parent)
+                if meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o700:
+                    return False
+                for name, generation in inputs.items():
+                    check()
+                    try:
+                        current = _file_generation(os.stat(name, dir_fd=parent, follow_symlinks=False))
+                    except FileNotFoundError:
+                        current = None
+                    if current != generation:
+                        return False
+            finally:
+                os.close(parent)
+            if self.binding is not None and boot_public_binding() != self.binding:
+                return False
+            check()
+            return window[0] <= time.time() < window[1]
+        except OSError:
+            return False
 
     def unchanged(self) -> bool:
         try:
@@ -769,6 +816,8 @@ class PublicDirectory:
         if docs is None:
             return
         try:
+            window = _consensus_window(docs[0], check)
+            inputs = {MICRODESCS + ".new": None}
             with tempfile.TemporaryDirectory(dir=directory) as stage:
                 cache = Path(stage) / "cache"
                 cache.mkdir(mode=0o700)
@@ -794,12 +843,16 @@ class PublicDirectory:
                         for offset in range(0, len(view), PUBLIC_IO_BLOCK):
                             check()
                             stream.write(view[offset:offset + PUBLIC_IO_BLOCK])
+                        stream.flush()
+                        inputs[name] = _file_generation(os.fstat(stream.fileno()))
                 check()
                 if (not self.unchanged()
+                        or not window[0] <= time.time() < window[1]
                         or self.binding is not None and boot_public_binding() != self.binding):
                     return
                 cache.rename(directory / "cache")
                 self.seeded = True
+                self._checkpoint_inputs = window, _file_generation(self.previous), inputs
         except OSError:
             # An empty private cache remains available for normal bootstrap.
             pass
@@ -825,10 +878,15 @@ class PublicDirectory:
         # emulated CPUs. Apply one budget to the old seed and live data, and
         # never unlink a good seed just because its validation was interrupted.
         try:
+            if self._already_saved(directory, check):
+                return True
             current = PublicDirectory(self.root, self.lock, binding=self.binding)
             current.load(check=check)
             check()
-            return current.refresh(directory, deadline, check=check)
+            saved = current.refresh(directory, deadline, check=check)
+            if saved:
+                self._checkpoint_inputs = current._checkpoint_inputs
+            return saved
         except _SnapshotExpired:
             return False
 
@@ -843,19 +901,23 @@ class PublicDirectory:
                 if meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o700:
                     return False
                 inputs = []
+                generations = {}
                 names = PUBLIC_FILES + (MICRODESCS + ".new",)
                 for name, limit in zip(names, PUBLIC_LIMITS + (PUBLIC_LIMITS[2],)):
                     check()
                     try:
-                        raw, _ = read_public(parent, name, limit, check=check)
+                        raw, source = read_public(parent, name, limit, check=check)
+                        generations[name] = _file_generation(source)
                     except FileNotFoundError:
                         raw = b""
+                        generations[name] = None
                     inputs.append(raw)
             finally:
                 os.close(parent)
             if len(inputs[2]) + len(inputs[3]) > PUBLIC_LIMITS[2] or time.monotonic() >= deadline:
                 return False
             docs = public_documents(*inputs, check=check)
+            window = _consensus_window(docs[0], check)
             if time.monotonic() >= deadline:
                 return False
             payload = PUBLIC_SIZES.pack(*map(len, docs)) + b"".join(docs)
@@ -869,17 +931,28 @@ class PublicDirectory:
                     for offset in range(0, len(payload), PUBLIC_IO_BLOCK):
                         check()
                         stream.write(memoryview(payload)[offset:offset + PUBLIC_IO_BLOCK])
+                    stream.flush()
+                    written = os.fstat(stream.fileno())
                 if (time.monotonic() < deadline
+                        and window[0] <= time.time() < window[1]
                         and (self.binding is None or boot_public_binding() == self.binding)):
                     check()
                     if self.previous is None:
                         # Atomic create without replacing an unexpected leaf.
                         os.link(name, PUBLIC_NAME, dst_dir_fd=self.lock)
-                        return True
                     elif self.unchanged():
                         os.replace(name, PUBLIC_NAME, dst_dir_fd=self.lock)
-                        return True
-            return False
+                    else:
+                        return False
+                else:
+                    return False
+            # Linking/renaming changes ctime. Compare all other fields, then
+            # retain the final ctime once the temporary link is gone.
+            published = os.stat(PUBLIC_NAME, dir_fd=self.lock, follow_symlinks=False)
+            if _file_generation(published)[:-1] != _file_generation(written)[:-1]:
+                return False
+            self._checkpoint_inputs = window, _file_generation(published), generations
+            return True
         except (ValueError, OverflowError, OSError):
             # Storage is optional. Leave the previous complete seed intact.
             return False
@@ -1348,7 +1421,7 @@ class Bootstrap:
         self.announced = False
         self.problem = None
 
-    def observe(self, fields: dict[str, str], inode: int | None) -> str | None:
+    def observe(self, fields: dict[str, str], inode: int | None, *, defer_ready=False) -> str | None:
         if set(fields) != set(STATUS) or fields["process/pid"] != str(self.pid):
             raise Blocked("control_identity")
         endpoint = fields["net/listeners/socks"]
@@ -1376,7 +1449,10 @@ class Bootstrap:
                 raise Blocked("circuit_lost")
             return None
         if complete:
-            self.ready = True
+            # The supervisor still owes the kernel/chain checks and a successful
+            # notification. Until then the bootstrap deadline remains in force.
+            if not defer_ready:
+                self.ready = True
             return "ready"
         if (self.progress, self.phase, self.problem) != previous or not self.announced:
             self.announced = True
@@ -1543,35 +1619,35 @@ class Session:
             raise Blocked("listener_conflict")
         binding = (boot_public_binding() if self.reuse_public_directory
                    and self.root == TOR_ROOT and not self.via_nym else None)
+        # A private link can be revoked while hashing the pinned transport
+        # (up to 80 MiB) or filtering the directory. Yield at each bounded
+        # block without a parent syscall per descriptor on emulated CPUs.
+        next_owner_check = 0.0
+
+        def check_preflight():
+            nonlocal next_owner_check
+            if self.cancelled.is_set():
+                raise Cancelled
+            now = time.monotonic()
+            if now >= next_owner_check or now >= until:
+                self.check(until)
+                next_owner_check = now + 0.1
+
         selection = chain_bridge() if self.via_nym else read_bridge_settings()
         if selection is not None:
-            prepare_transport(selection.method)
-            self.bridge_options = selection.options
             self.bridged = True
+            prepare_transport(selection.method, check=check_preflight)
+            self.bridge_options = selection.options
         del selection
         self.check(until)
         self.directory = Path(tempfile.mkdtemp(dir=self.root, prefix="s-"))
         if self.reuse_public_directory and private_tmpfs(self.root, self.lock):
-            # A revoked host link can stop the supervisor during the seed
-            # scan. Notice cancellation even inside a descriptor loop, and
-            # bound owner polls without a syscall per descriptor.
-            next_owner_check = 0.0
-
-            def check_seed():
-                nonlocal next_owner_check
-                if self.cancelled.is_set():
-                    raise Cancelled
-                now = time.monotonic()
-                if now >= next_owner_check or now >= until:
-                    self.check(until)
-                    next_owner_check = now + 0.1
-
-            retained = open_boot_public(binding, install_to=self.directory, check=check_seed)
+            retained = open_boot_public(binding, install_to=self.directory, check=check_preflight)
             if retained is not None:
                 self.public, self.public_lock = retained
             else:
                 self.public = PublicDirectory(self.root, self.lock)
-                self.public.install(self.directory, check=check_seed)
+                self.public.install(self.directory, check=check_preflight)
         self.check(until)
         try:
             seeded = bool(self.public and self.public.seeded)
@@ -1598,14 +1674,21 @@ class Session:
                 if self.chain:
                     control.check_chain_config(deadline, active=True)
                 fields = self.query_status(control, until, deadline)
+                received = time.monotonic()
                 self.check(until)
                 inode = kernel_listener()
                 self.check(until)
-                transition = self.bootstrap.observe(fields, inode)
+                transition = self.bootstrap.observe(fields, inode, defer_ready=True)
+                ready_candidate = self.bootstrap.ready or transition == "ready"
                 if self.chain:
-                    self.chain.check(ready=self.bootstrap.ready)
+                    self.chain.check(ready=ready_candidate)
                 self.check(until)
                 now = time.monotonic()
+                # A timely GETINFO can age out while this process is descheduled
+                # during local verification. Never turn it into a new lease or
+                # a checkpoint after a stale kernel/parent observation.
+                if ready_candidate and not 0 <= now - received < CONTROL_SECONDS:
+                    raise Blocked("control_timeout")
                 if self.bootstrap.phase != reported_phase:
                     reported_phase, phase_started = self.bootstrap.phase, now
                 if transition:
@@ -1615,6 +1698,7 @@ class Session:
                     self.notify(transition, **details)
                     last_bootstrap_report = now
                     if transition == "ready":
+                        self.bootstrap.ready = True
                         next_heartbeat = now + HEARTBEAT_SECONDS
                 elif not self.bootstrap.ready and now - last_bootstrap_report >= BOOTSTRAP_REPORT_SECONDS:
                     # Waiting is not progress or a lease. Emit it only after

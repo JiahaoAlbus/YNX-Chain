@@ -1336,7 +1336,7 @@ class RuntimeLease:
         return dict(remainingSeconds=self.remaining, limiter=self.limiter, renewable=False)
 
 
-def emit(state, pid, progress, reason='', phase='', directory=None, port=PORT, terminal=None, freshness=None, lease=None, directory_retry=None, exec_identity=None):
+def emit(state, pid, progress, reason='', phase='', directory=None, port=PORT, terminal=None, freshness=None, lease=None, directory_retry=None, exec_identity=None, before_write=None):
     require_port(port)
     value = dict(state=state, pid=pid, progress=progress, reason=reason)
     if phase:
@@ -1388,6 +1388,10 @@ def emit(state, pid, progress, reason='', phase='', directory=None, port=PORT, t
     raw = encoded(value) + b'\n'
     if len(raw) > 4096:
         raise Blocked('owner_closed')
+    if before_write is not None:
+        if state not in ('ready', 'heartbeat') or not callable(before_write):
+            raise Blocked('runtime_notice_guard')
+        before_write()  # Last synchronous gate after encoding, before the nonblocking pipe write.
     try:
         if os.write(1, raw) != len(raw):
             raise Blocked('owner_closed')
@@ -1619,10 +1623,12 @@ class Session:
         self.owner = select.poll()
         self.owner.register(1, select.POLLHUP | select.POLLERR | select.POLLNVAL)
         self.environment = None
-    def notify(self, state, reason='', phase=''):
-        lease = (self.runtime_lease.notice() if self.ready and state in ('ready', 'heartbeat')
+    def notify(self, state, reason='', phase='', *, before_write=None):
+        lease = (self.runtime_lease.notice() if (self.ready or state == 'ready') and state in ('ready', 'heartbeat')
                  and self.runtime_lease is not None else None)
         extra = {'lease': lease} if lease is not None else {}
+        if before_write is not None:
+            extra['before_write'] = before_write
         if state == 'blocked' and reason == 'backend_executable_mismatch' and self.child is not None:
             observed = getattr(self.child, 'exec_identity', None)
             if observed is not None:
@@ -1631,6 +1637,38 @@ class Session:
              self.last_directory if state == 'blocked' else None, self.port,
              self.terminal_result if state == 'blocked' else None,
              self.last_freshness if state == 'blocked' else None, **extra)
+    def notify_runtime(self, state, child, listener, deadline, wall_end):
+        if state not in ('ready', 'heartbeat'):
+            raise ValueError('runtime notice')
+        self.check(deadline)
+        if child.process.poll() is not None or kernel_listener(child, self.port) != listener:
+            raise Blocked('listener_changed')
+        self.check(deadline)  # Source/control/resource validity may change during the kernel read.
+        def current():
+            # No filesystem walk or listener query after this point. The kernel
+            # read above and JSON encoding may both have consumed the deadline.
+            if self.cancelled.is_set():
+                raise Cancelled
+            if self.child is not child:
+                raise Blocked('listener_changed')
+            if self.parent_pid != os.getppid() or self.owner.poll(0):
+                raise Blocked('owner_closed')
+            child.require_output()
+            with child.lock:
+                if all(child.eof):
+                    raise Blocked('backend_output_closed')
+            if child.process.poll() is not None:
+                raise Blocked('listener_changed')
+            if self.cancelled.is_set():
+                raise Cancelled
+            if time.monotonic() >= deadline:
+                raise Blocked('policy_expired' if self.ready else 'bootstrap_timeout')
+            if time.time() >= wall_end:
+                raise Blocked('policy_expired')
+        current()
+        self.notify(state, 'bootstrap_complete' if state == 'ready' else 'process_listener_live',
+                    before_write=current)
+
     def check(self, deadline, *, timeout_reason=None, directory_wall_end=None):
         if self.cancelled.is_set():
             raise Cancelled
@@ -2251,29 +2289,20 @@ class Session:
                             response += block
                         if response != b'\x05\x00':
                             raise Blocked('socks_handshake')
-                    self.check(min(until, policy_end))
-                    if child.process.poll() is not None or kernel_listener(child, self.port) != inode:
-                        raise Blocked('listener_changed')
+                    self.notify_runtime('ready', child, inode, min(until, policy_end), wall_end)
                     listener = inode
                     self.ready = True
                     self.last_heartbeat = time.monotonic()
-                    self.notify('ready', 'bootstrap_complete')
                 if self.ready and time.monotonic() - self.last_heartbeat >= 1:
                     # This is a lease on the same original process/listener only.
                     # The SDK has no authenticated current-gateway status API.
-                    self.check(policy_end)
-                    if child.process.poll() is not None or kernel_listener(child, self.port) != listener:
-                        raise Blocked('listener_changed')
+                    self.notify_runtime('heartbeat', child, listener, policy_end, wall_end)
                     self.last_heartbeat = time.monotonic()
-                    self.notify('heartbeat', 'process_listener_live')
             self.cancelled.wait(.1)
     def cleanup(self):
         clean = False
         try:
             clean = (self.child is None or self.child.stop()) and not self._directory_cleanup_unknown
-            if not clean and self.lock is not None and not (self.root / 'cleanup-unknown.json').exists():
-                write_new(self.root / 'cleanup-unknown.json', dict(schema='YNX_NYM_CLEANUP_UNKNOWN_1',
-                    pid=self.child.process.pid if self.child else None))
         except (OSError, ValueError, Blocked):
             clean = False
         finally:
@@ -2283,6 +2312,15 @@ class Session:
                 except OSError:
                     clean = False
                 self.supply = None
+            # Exceptions from stop/drain must fence a later explicit reconnect
+            # just like an ordinary False result. Persist under our original lock.
+            if not clean and self.lock is not None:
+                try:
+                    if not (self.root / 'cleanup-unknown.json').exists():
+                        write_new(self.root / 'cleanup-unknown.json', dict(schema='YNX_NYM_CLEANUP_UNKNOWN_1',
+                            pid=self.child.process.pid if self.child else None))
+                except (OSError, ValueError, Blocked):
+                    pass  # Still unconfirmed; never turn a failed write into clean.
             if self.lock is not None:
                 os.close(self.lock)
                 self.lock = None

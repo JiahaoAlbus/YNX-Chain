@@ -2445,5 +2445,228 @@ class DirectoryTransportControls(unittest.TestCase):
             session.check(time.monotonic() + 2, timeout_reason='directory_total_timeout')
 
 
+class CleanupExceptionControls(unittest.TestCase):
+    temporary = ControllerControls.temporary
+
+    def session(self, root=None, *, error=None, clean=True):
+        session = nym.Session(root or self.temporary(), 60)
+        session.lock = nym.lock_runtime(session.root)
+        session.supply = mock.Mock()
+        session.child = mock.Mock()
+        session.child.process.pid = 12345  # DATA only; no PID-based operation is performed.
+        session.child.stop = mock.Mock(side_effect=error, return_value=clean)
+        return session
+
+    def test_stop_exception_records_unknown_before_unlock_without_retry(self):
+        for error in (OSError('DATA'), ValueError('DATA'), nym.Blocked('DATA')):
+            with self.subTest(error=type(error).__name__):
+                session = self.session(error=error)
+                supply, child, original_lock = session.supply, session.child, session.lock
+                write = nym.write_new
+                def persist(path, value):
+                    self.assertEqual(session.lock, original_lock)
+                    os.fstat(original_lock)
+                    with self.assertRaisesRegex(nym.Blocked, '^session_in_use$'):
+                        nym.lock_runtime(session.root)
+                    return write(path, value)
+                with mock.patch.object(nym, 'write_new', side_effect=persist):
+                    self.assertFalse(session.cleanup())
+                marker = session.root / 'cleanup-unknown.json'
+                self.assertEqual(nym.parse_json(marker.read_bytes()),
+                                 dict(schema='YNX_NYM_CLEANUP_UNKNOWN_1', pid=12345))
+                child.stop.assert_called_once()
+                supply.close.assert_called_once()
+                self.assertIsNone(session.lock)
+                self.assertIsNone(session.supply)
+                with self.assertRaises(OSError):
+                    os.fstat(original_lock)
+
+    def test_explicit_reconnect_cannot_pass_unknown_to_supply_or_backend(self):
+        session = self.session(error=OSError('DATA'))
+        self.assertFalse(session.cleanup())
+        retry = nym.Session(session.root, 60)
+        try:
+            with mock.patch.object(nym, 'Supply') as supply, mock.patch.object(nym, 'Child') as child, \
+                    mock.patch.object(nym, 'kernel_listener', side_effect=nym.Blocked('would_start_after_unknown')):
+                with self.assertRaisesRegex(nym.Blocked, '^cleanup_unconfirmed$'):
+                    retry.run()
+                supply.assert_not_called()
+                child.assert_not_called()
+        finally:
+            retry.cleanup()
+
+    def test_original_failure_and_uncertain_exit_are_preserved(self):
+        session = self.session(error=OSError('DATA'))
+        session.run = mock.Mock(side_effect=nym.Blocked('directory_connect_failed'))
+        events = []
+        with mock.patch.object(nym, 'emit', side_effect=lambda *args, **kwargs: events.append(args)):
+            self.assertEqual(session.supervise(), 2)
+        self.assertTrue((session.root / 'cleanup-unknown.json').exists())
+        self.assertEqual([event[3] for event in events], ['directory_connect_failed', 'directory_connect_failed'])
+        self.assertTrue(all(event[0] == 'blocked' for event in events))
+
+    def test_success_and_existing_unknown_record_keep_original_contract(self):
+        session = self.session()
+        self.assertTrue(session.cleanup())
+        self.assertFalse((session.root / 'cleanup-unknown.json').exists())
+        failed = self.session(error=ValueError('DATA'))
+        marker = failed.root / 'cleanup-unknown.json'
+        marker.write_bytes(b'DATA immutable earlier failure')
+        with mock.patch.object(nym, 'write_new') as write:
+            self.assertFalse(failed.cleanup())
+            write.assert_not_called()
+        self.assertEqual(marker.read_bytes(), b'DATA immutable earlier failure')
+
+    def test_source_close_uncertainty_is_recorded_before_lock_release(self):
+        session = self.session()
+        session.supply.close.side_effect = OSError('DATA')
+        self.assertFalse(session.cleanup())
+        self.assertTrue((session.root / 'cleanup-unknown.json').exists())
+        session.child.stop.assert_called_once()
+        self.assertIsNone(session.supply)
+        self.assertIsNone(session.lock)
+
+    def test_marker_write_error_never_becomes_confirmed_cleanup(self):
+        session = self.session(error=OSError('DATA'))
+        child, supply = session.child, session.supply
+        with mock.patch.object(nym, 'write_new', side_effect=OSError('DATA')) as write:
+            self.assertFalse(session.cleanup())
+            write.assert_called_once()
+        child.stop.assert_called_once()
+        supply.close.assert_called_once()
+        self.assertIsNone(session.lock)
+
+
+class RuntimePublicationControls(unittest.TestCase):
+    temporary = ControllerControls.temporary
+
+    def run_case(self, change=None, *, heartbeat=False, during_encoding=False, fail_write=False):
+        session = nym.Session(self.temporary(), 60)
+        clock = [100.0, 1000.0]
+        session.last_resource = clock[0]
+        session.owner = SimpleNamespace(poll=lambda _: [1] if lost[0] else [])
+        session.selection = SimpleNamespace(expires=2000, requester=REQUESTER)
+        session.complete = dict(configSHA256='a' * 64, addressSHA256='b' * 64)
+        session.planned = mock.Mock(return_value=({'profileID': 'DATA'}, b'DATA'))
+        for name in ['prepare_profile', 'ensure_gateway', 'refresh_if_needed', 'prepare_runtime_view']:
+            setattr(session, name, mock.Mock())
+        child = SimpleNamespace(process=mock.Mock(pid=12345), lock=threading.Lock(),
+                                eof=[False, False], require_output=mock.Mock())
+        child.process.poll.return_value = None
+        startup = SimpleNamespace(ready=True)
+        lost, calls, frames = [False], [0], []
+        def invalidate():
+            if change == 'monotonic':
+                clock[0] = 200 if heartbeat else 160
+            elif change == 'fractional':
+                clock[0] = 199.5 if heartbeat else 159.5
+            elif change == 'wall':
+                clock[1] = 2000
+            elif change == 'cancel':
+                session.cancelled.set()
+            elif change == 'exit':
+                child.process.poll.return_value = 1
+            elif change == 'eof':
+                child.eof[:] = [True, True]
+            elif change == 'owner':
+                lost[0] = True
+        def listener(*args, **kwargs):
+            calls[0] += 1
+            if calls[0] == 1:
+                return None
+            if not during_encoding and calls[0] == (5 if heartbeat else 3):
+                invalidate()
+            return 77
+        def adopt(*args):
+            session.child = child
+            return child
+        def write(fd, raw):
+            frame = json.loads(raw)
+            if fail_write and frame['state'] in ('ready', 'heartbeat'):
+                raise BlockingIOError('DATA unavailable owner pipe')
+            frames.append(frame)
+            return len(raw)
+        def encode(value):
+            if during_encoding and value.get('state') == ('heartbeat' if heartbeat else 'ready'):
+                invalidate()
+            return original_encoded(value)
+        def pause(seconds):
+            if frames and frames[-1]['state'] == ('heartbeat' if heartbeat else 'ready'):
+                raise nym.Cancelled  # End this offline loop after observing one publication.
+            clock[0] += 1.1
+            return False
+        socket_peer = mock.MagicMock()
+        socket_peer.__enter__.return_value.recv.return_value = b'\x05\x00'
+        original_encoded = nym.encoded
+        error = None
+        with (mock.patch.object(nym.time, 'monotonic', side_effect=lambda: clock[0]),
+              mock.patch.object(nym.time, 'time', side_effect=lambda: clock[1]),
+              mock.patch.object(Path, 'read_text', return_value='VmRSS: 0 kB\n'),
+              mock.patch.object(nym, 'lock_runtime', return_value=None),
+              mock.patch.object(nym, 'Supply'),
+              mock.patch.object(nym, 'kernel_listener', side_effect=listener),
+              mock.patch.object(nym, 'profile_config', return_value='a' * 64),
+              mock.patch.object(session, 'policy', return_value=([], 200, 2000)),
+              mock.patch.object(nym, 'Startup', return_value=startup),
+              mock.patch.object(nym, 'Child', side_effect=adopt),
+              mock.patch.object(nym.socket, 'create_connection', return_value=socket_peer),
+              mock.patch.object(session.cancelled, 'wait', side_effect=pause),
+              mock.patch.object(nym.os, 'write', side_effect=write),
+              mock.patch.object(nym, 'encoded', side_effect=encode)):
+            try:
+                session.run()
+            except (nym.Blocked, nym.Cancelled) as caught:
+                error = caught
+        return session, frames, error
+
+    def test_ready_does_not_publish_invalidation_during_last_kernel_read(self):
+        for change in ('monotonic', 'wall', 'cancel', 'exit', 'eof', 'owner'):
+            with self.subTest(change=change):
+                session, frames, error = self.run_case(change)
+                self.assertIsNotNone(error)
+                self.assertNotIn('ready', [frame['state'] for frame in frames])
+                self.assertFalse(session.ready)
+
+    def test_heartbeat_does_not_publish_invalidation_during_last_kernel_read(self):
+        for change in ('monotonic', 'wall', 'cancel', 'exit', 'eof', 'owner'):
+            with self.subTest(change=change):
+                _, frames, error = self.run_case(change, heartbeat=True)
+                self.assertIsNotNone(error)
+                self.assertEqual([frame['state'] for frame in frames].count('ready'), 1)
+                self.assertNotIn('heartbeat', [frame['state'] for frame in frames])
+
+    def test_encoding_delay_cannot_publish_late_or_cancelled_frame(self):
+        for heartbeat in (False, True):
+            for change in ('monotonic', 'wall', 'cancel', 'exit'):
+                with self.subTest(heartbeat=heartbeat, change=change):
+                    _, frames, error = self.run_case(change, heartbeat=heartbeat, during_encoding=True)
+                    self.assertIsNotNone(error)
+                    state = 'heartbeat' if heartbeat else 'ready'
+                    self.assertNotIn(state, [frame['state'] for frame in frames])
+
+    def test_failed_ready_pipe_write_does_not_commit_ready(self):
+        session, frames, error = self.run_case(fail_write=True)
+        self.assertEqual(str(error), 'owner_closed')
+        self.assertNotIn('ready', [frame['state'] for frame in frames])
+        self.assertFalse(session.ready)
+
+    def test_fractional_unexpired_lease_is_not_a_new_minimum_duration_gate(self):
+        _, frames, _ = self.run_case('fractional', heartbeat=True)
+        notice = next(frame for frame in frames if frame['state'] == 'heartbeat')
+        self.assertEqual(notice['lease']['remainingSeconds'], 0)
+
+    def test_valid_ready_and_heartbeat_keep_original_success_fields(self):
+        for heartbeat in (False, True):
+            with self.subTest(heartbeat=heartbeat):
+                session, frames, _ = self.run_case(heartbeat=heartbeat)
+                successes = [frame for frame in frames if frame['state'] in ('ready', 'heartbeat')]
+                self.assertEqual([frame['state'] for frame in successes],
+                                 ['ready', 'heartbeat'] if heartbeat else ['ready'])
+                self.assertTrue(session.ready)
+                self.assertTrue(all(frame['host'] == '127.0.0.1' and frame['port'] == 19052
+                                    and frame['remoteDNS'] is True for frame in successes))
+                self.assertTrue(all(frame['lease']['renewable'] is False for frame in successes))
+
+
 if __name__ == '__main__':
     unittest.main()

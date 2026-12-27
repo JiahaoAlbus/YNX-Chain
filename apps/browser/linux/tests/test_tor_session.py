@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 
 def load_session():
@@ -984,7 +984,8 @@ class LifecycleTests(unittest.TestCase):
                     prepare.side_effect = tor.Blocked(outcome)
                 self.assertEqual(session.supervise(), int(outcome != "cancelled"))
                 read.assert_called_once_with()
-                prepare.assert_called_once_with("webtunnel")
+                prepare.assert_called_once_with("webtunnel", check=ANY)
+                self.assertTrue(callable(prepare.call_args.kwargs["check"]))
                 self.assertEqual(launch.call_count, int(not before_launch))
                 self.assertEqual(reaped.call_count, int(not before_launch))
                 if not before_launch:
@@ -1076,7 +1077,8 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(session.supervise(), 2)
         self.assertEqual([event[1].get("reason") for event in events],
                          [None, "bridge_bootstrap_timeout", "cleanup_unconfirmed"])
-        prepare.assert_called_once_with("obfs4")
+        prepare.assert_called_once_with("obfs4", check=ANY)
+        self.assertTrue(callable(prepare.call_args.kwargs["check"]))
         self.assertIsNone(session.bridge_options)
         self.assertEqual(launch.call_count, 1)
         self.assertTrue(session.directory.exists())
