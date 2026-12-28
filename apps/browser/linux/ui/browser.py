@@ -1427,10 +1427,7 @@ class Browser:
             return
         # Compilation only ever sees constant JSON. Neither it nor the timer
         # opens a URL, reads a document, changes the current view or sets a proxy.
-        if self.asset_rules is None:
-            from ui.reduced import AssetRules
-            self.asset_rules = AssetRules()
-        self.asset_rules.prepare(self.W, self.GLib)
+        self._asset_store().prepare(self.W, self.GLib)
         if self.asset_rules.rule is None:
             return
         G = self.Gtk
@@ -1446,6 +1443,47 @@ class Browser:
         tab.slow_action = row
         tab.first_host.pack_start(row, False, False, 0)
         row.show_all()
+
+    def _asset_store(self):
+        if self.asset_rules is None:
+            from ui.reduced import AssetRules
+            self.asset_rules = AssetRules()
+        return self.asset_rules
+
+    def _new_reduced_tab(self, *_):
+        """Open a blank Nym tab. Never borrow the active page's address or method."""
+        if self.route != 'nym' or not self.private or self.destroying or self.revoking:
+            return
+        origin, context = self.current(), self.context
+        if origin is None or context is None or not self._available():
+            self._notice('请先连接 Nym，再打开轻量标签。')
+            return
+        if len(self.tabs) >= MAX_TABS:
+            self._notice('标签数量已达上限，请先关闭部分标签', origin)
+            return
+        store = self._asset_store()
+        requested_at = time.monotonic()
+        pending = '正在准备轻量标签…'
+        if store.rule is None:
+            self._notice(pending, origin)
+
+        def prepared(rule):
+            if (self.destroying or self.revoking or self.route != 'nym' or not self.private
+                    or self.asset_rules is not store or self.context is not context
+                    or self.current() is not origin or origin not in self.tabs):
+                return
+            if rule is None:
+                self._notice('未能准备轻量标签。请稍后重试。', origin)
+                return
+            # A late compilation must not switch the user away from a page.
+            if time.monotonic() - requested_at > 5:
+                self._notice('轻量标签已就绪，请从菜单重新打开。', origin)
+                return
+            if getattr(self, 'notice_tab', None) is origin and self.notice_message == pending:
+                self.notice_until = 0
+            self._append_reduced(context, rule)
+
+        store.request(self.W, self.GLib, prepared)
 
     def _open_reduced(self, tab, row):
         if (row is not tab.slow_action or tab not in self.tabs or row.view is not tab.view
@@ -1464,10 +1502,19 @@ class Browser:
         if (tab not in self.tabs or self.current() is not tab or self.context is not context
                 or not tab.stopped or not self._available() or not self.search.allows(target)):
             return
+        fresh = self._append_reduced(context, rule)
+        if fresh is not None:
+            self._load(fresh, target)
+
+    def _append_reduced(self, context, rule):
+        if (not self.private or self.route != 'nym' or context is None or self.context is not context
+                or not self.asset_rules or rule is None or self.asset_rules.rule is not rule
+                or not self._available()):
+            return None
         fresh = self.new_tab()
         if (fresh is None or fresh is not self.current() or self.context is not context
                 or not self._available() or fresh.view is not None or not fresh.home):
-            return
+            return None
         fresh.reduced = rule
         G = self.Gtk
         bar = G.Box(spacing=8)
@@ -1480,7 +1527,7 @@ class Browser:
         bar.pack_end(bar.restore, False, False, 0)
         fresh.first_host.pack_start(bar, False, False, 0)
         bar.show_all()
-        self._load(fresh, target)
+        return fresh
 
     def _restore_assets(self, tab, bar):
         if (self.destroying or tab not in self.tabs or tab is not self.current()
@@ -3869,6 +3916,8 @@ class Browser:
                 ('返回模式选择页  Ctrl+Alt+0（系统快捷键）', None),
                 ('关闭当前标签  Ctrl+W', lambda *_: self.close_tab(self.current())),
                 ('退出当前窗口  Ctrl+Q', lambda *_: self.window.close())]
+        if self.route == 'nym' and self.private:
+            rows.insert(1, ('新建轻量标签（少加载图片和样式）', self._new_reduced_tab))
         self._popup_menu(button, rows)
 
     def _focus_address(self, *_):

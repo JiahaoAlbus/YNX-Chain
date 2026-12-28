@@ -103,6 +103,107 @@ class SlowDocument(unittest.TestCase):
         b._load.assert_not_called()
 
 
+class EmptyNymTab(unittest.TestCase):
+    def setUp(self):
+        b = self.b = ui.Browser.__new__(ui.Browser)
+        b.context, b.private, b.route = object(), True, 'nym'
+        b.revoking = b.destroying = False
+        b.tabs = [Obj(view=object())]
+        b.current = lambda: b.tabs[-1]
+        b.asset_rules = assets.AssetRules()
+        b.asset_rules.prepare = Mock()
+        b.asset_rules.working = True
+        b.asset_rules._store = self.store = Mock()
+        self.rule = self.store.save_finish.return_value
+        self.rule.get_identifier.return_value = assets.NAME
+        b._available = Mock(return_value=True)
+        b._notice = Mock()
+        b.W, b.Gtk, b.GLib = Mock(), Mock(), Mock()
+        b._button = Mock(return_value=Mock())
+        b.new_tab = Mock(side_effect=self.fresh)
+        b.reload_stop, b._load, b._view = Mock(), Mock(), Mock()
+        self.menu = []
+        b._popup_menu = lambda sender, rows: self.menu.extend(rows)
+
+    def fresh(self):
+        blank = Obj(home=True, view=None, opening=None, reduced=None, first_host=Mock())
+        self.b.tabs.append(blank)
+        return blank
+
+    def test_nym_menu_opens_one_empty_light_tab_without_request_or_replay(self):
+        b = self.b
+        b._menu(None)
+        action, = (act for name, act in self.menu if '轻量标签' in name)
+        action()
+        action()
+        b.new_tab.assert_not_called()
+        b.asset_rules._saved(self.store, object())
+        b.new_tab.assert_called_once_with()
+        self.assertIs(b.current().reduced, self.rule)
+        self.assertIsNotNone(b.current().reduced_bar)
+        self.assertIsNone(b.current().view)
+        b._restore_assets(b.current(), b.current().reduced_bar)
+        self.assertIsNone(b.current().reduced)
+        b.reload_stop.assert_not_called()
+        b._load.assert_not_called()
+        b._view.assert_not_called()
+
+    def test_new_light_tab_never_crosses_tabs_sessions_or_route_loss(self):
+        for mutated in ('route', 'private', 'context', 'revoking', 'destroying', 'tab', 'lost', 'failed', 'closed'):
+            with self.subTest(mutated=mutated):
+                case = EmptyNymTab()
+                case.setUp()
+                b = case.b
+                b._new_reduced_tab()
+                if mutated == 'tab':
+                    case.fresh()
+                elif mutated == 'closed':
+                    b.asset_rules.close()
+                elif mutated == 'lost':
+                    b._available.return_value = False
+                elif mutated == 'failed':
+                    case.store.save_finish.side_effect = ValueError()
+                else:
+                    setattr(b, mutated, {'route': 'tor', 'private': False, 'context': object()}.get(mutated, True))
+                b.asset_rules._saved(case.store, object())
+                b.new_tab.assert_not_called()
+                b._load.assert_not_called()
+                if mutated == 'failed':
+                    self.assertIn('未能', b._notice.call_args[0][0])
+
+    def test_other_modes_do_not_offer_or_prepare_light_tabs(self):
+        for mode in ('tor', 'standard', 'chain'):
+            self.menu.clear()
+            self.b.route = mode
+            self.b._menu(None)
+            self.assertFalse(any('轻量标签' in name for name, _ in self.menu))
+            self.b._new_reduced_tab()
+        self.b.asset_rules.prepare.assert_not_called()
+        self.b.new_tab.assert_not_called()
+
+    def test_late_completion_waits_for_another_explicit_request(self):
+        b = self.b
+        with patch.object(ui.time, 'monotonic', return_value=100):
+            b._new_reduced_tab()
+        with patch.object(ui.time, 'monotonic', return_value=106):
+            b.asset_rules._saved(self.store, object())
+        b.new_tab.assert_not_called()
+        self.assertIn('菜单', b._notice.call_args[0][0])
+        b._new_reduced_tab()
+        b.new_tab.assert_called_once_with()
+        b._load.assert_not_called()
+
+    def test_warm_rule_has_no_extra_activation_or_filter_on_existing_tab(self):
+        b = self.b
+        b.asset_rules._saved(self.store, object())
+        before = b.current()
+        b._new_reduced_tab()
+        self.assertIs(b.current().reduced, self.rule)
+        self.assertFalse(hasattr(before, 'reduced'))
+        b._load.assert_not_called()
+        b.new_tab.assert_called_once_with()
+
+
 class RuleScope(unittest.TestCase):
     def test_only_static_assets(self):
         rule, = json.loads(assets.RULES)

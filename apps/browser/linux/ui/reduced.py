@@ -2,7 +2,8 @@
 
 No networking, proxy changes, HTML rewriting, URL rewriting or content reads.
 Compile only the fixed resource types below. A finished compilation never
-opens any page. A second, explicit GET is owned by the browser's usual policy.
+authorizes a URL. The explicit light-tab command can create a blank tab. Only the
+separate reopen action can issue a GET, subject to the browser's existing policy.
 """
 from __future__ import annotations
 
@@ -30,6 +31,17 @@ class AssetRules:
         self._store = None
         self.closed = False
         self.retry_after = 0.0
+        self._on_ready = None
+
+    def request(self, W, glib, complete):
+        """Coalesce clicks during compilation. The caller may open a blank tab only."""
+        if self.closed:
+            return
+        self.prepare(W, glib)
+        if self.working:
+            self._on_ready = complete
+        else:
+            complete(self.rule)
 
     def prepare(self, W, glib):
         if self.closed or self.rule is not None or self.working or time.monotonic() < self.retry_after:
@@ -57,8 +69,12 @@ class AssetRules:
             self.rule = rule
             self.working = False
         except Exception:
-            if source == self._store:
-                self._failed()
+            if source != self._store:
+                return
+            self._failed()
+        complete, self._on_ready = self._on_ready, None
+        if complete is not None and not self.closed:
+            complete(self.rule)
 
     def _failed(self):
         self.working = False
@@ -77,6 +93,7 @@ class AssetRules:
 
     def close(self):
         self.closed = True
+        self._on_ready = None
         self._cleanup()
 
 

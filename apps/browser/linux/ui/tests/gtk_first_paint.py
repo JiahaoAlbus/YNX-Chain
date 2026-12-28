@@ -4,6 +4,8 @@ Run only inside the isolated Debian desktop (loopback, Xvfb, fresh use).
 These checks do not start or qualify a privacy network.
 Append --manual-reveal to exercise Show, keyboard Stop and the local return
 on the second page instead of stopping it from the initial overlay.
+Append --light-blank to create a blank reduced-assets tab before sending a GET,
+check actual heading pixels and confirm the original tab still requests CSS.
 Append --recovery to exercise two tabs through a simulated route loss,
 unsuccessful reconnect, new session and explicit retry of one document.
 """
@@ -54,7 +56,7 @@ class RecoverySession(Session):
         self.busy, self.ticket, self.text = True, None, '正在连接 Nym 网关'
 
 
-def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=False):
+def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=False, blank=False):
     session = RecoverySession() if recovery else Session()
     browser = Browser('nym', session, Gtk, Gdk, GLib, WebKit2, Search)
     tab = browser.current()
@@ -197,6 +199,22 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
         note('offline_two_tab_recovery', attempts=len(session.attempts), automaticGets=0,
              firstTabGets=1, secondTabGets=2)
 
+    def printed(fresh):
+        # Wait for the GTK frame, not just the WebKit callback. On this
+        # controlled page the only dark pixels at the top are the heading.
+        if (fresh.view.get_title() != 'Awaiting styles' or not fresh.view.get_mapped()
+                or fresh.view.get_allocated_width() < 400):
+            return False
+        x, y = fresh.view.translate_coordinates(window, 0, 0)
+        if x < 0 or y < 0 or x + 388 > width or y + 85 > height:
+            return False
+        area = Gdk.pixbuf_get_from_window(window.get_window(), x, y, 388, 85)
+        raw, stride, channels = area.get_pixels(), area.get_rowstride(), area.get_n_channels()
+        def ink(col, row):
+            offset = row * stride + col * channels
+            return max(raw[offset:offset+3]) < 65
+        return sum(ink(x, y) for y in range(7, 75) for x in range(5, 365)) > 450
+
     def lighter(overlay):
         assert not tab.slow_action and tab.transfers.ended < tab.transfers.total
         original_context, original_view = browser.context, tab.view
@@ -223,22 +241,7 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
         assert browser.private and browser.route == 'nym' and browser.manager.is_ephemeral()
         assert fresh.reduced_bar.get_mapped() and not tab.slow_action
         until(lambda: fresh.reduced_bar.restore.get_allocated_width() > 1)
-        def printed():
-            # Wait for the GTK frame, not just the WebKit callback. On this
-            # controlled page the only dark pixels at the top are the heading.
-            if (fresh.view.get_title() != 'Awaiting styles' or not fresh.view.get_mapped()
-                    or fresh.view.get_allocated_width() < 400):
-                return False
-            x, y = fresh.view.translate_coordinates(window, 0, 0)
-            if x < 0 or y < 0 or x + 388 > width or y + 85 > height:
-                return False
-            area = Gdk.pixbuf_get_from_window(window.get_window(), x, y, 388, 85)
-            raw, stride, channels = area.get_pixels(), area.get_rowstride(), area.get_n_channels()
-            def ink(col, row):
-                offset = row * stride + col * channels
-                return max(raw[offset:offset+3]) < 65
-            return sum(ink(x, y) for y in range(7, 75) for x in range(5, 365)) > 450
-        until(printed, 8)
+        until(lambda: printed(fresh), 8)
         capture('reduced-page')
         fresh.reduced_bar.restore.clicked()
         assert not fresh.reduced_bar and not fresh.reduced and not fresh.view.is_loading()
@@ -251,6 +254,53 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
         until(lambda: observed('peer_closed', '/hidden.css') == 2)
         note('manual_reduced_reopen', width=width, originalRequests=1,
              reducedRequests=1, blockedStyleRequests=0, fullRefreshRequests=1)
+
+    def empty_reduced():
+        # Exercise the same menu handler and filter compilation as a normal
+        # session, on this test's loopback-only GTK/WebKit display.
+        initial = browser.current()
+        context = browser.context
+        assert initial.home and not initial.view and browser.asset_rules is None
+        assert observed('request', '/hidden') == observed('request', '/hidden.css') == 0
+        results = []
+        saved = browser._popup_menu
+        try:
+            browser._popup_menu = lambda _button, rows: results.extend(rows)
+            browser._menu(None)
+        finally:
+            browser._popup_menu = saved
+        open_blank, = (action for name, action in results if '轻量标签' in name)
+        open_blank()
+        until(lambda: browser.current() is not initial and browser.current().reduced is not None
+              and browser.current().reduced_bar.restore.get_allocated_width() > 1)
+        fresh = browser.current()
+        assert fresh.home and fresh.view is None and initial.view is None and initial.reduced is None
+        assert browser.private and browser.route == 'nym' and browser.manager.is_ephemeral()
+        assert observed('request', '/hidden') == observed('request', '/hidden.css') == 0
+        assert fresh.reduced_bar.get_mapped() and window.get_size() == (width, height)
+        capture('empty-light-tab')
+        uri = 'http://' + LANDING + '/hidden'
+        browser.address.set_text(uri)
+        browser.address.emit('activate')
+        until(lambda: fresh.committed and not fresh.opening and fresh.view.get_mapped()
+              and fresh.view.get_sensitive() and not fresh.view.is_loading(), 22)
+        assert fresh.url == uri and fresh.committed_status == 200 and not fresh.failed
+        assert fresh.view.get_context() == context and not fresh.view.get_settings().get_property('enable-webrtc')
+        assert observed('request', '/hidden') == 1 and not observed('request', '/hidden.css')
+        until(lambda: printed(fresh), 8)
+        capture('empty-light-content')
+        fresh.reduced_bar.restore.clicked()
+        assert not fresh.reduced and not fresh.reduced_bar and not fresh.view.is_loading()
+        assert observed('request', '/hidden') == 1
+        browser._select_tab(initial)
+        assert browser.current() is initial and not initial.view and not initial.reduced
+        browser._load(initial, uri)
+        until(lambda: observed('request', '/hidden.css') == 1, 12)
+        assert observed('request', '/hidden') == 2
+        browser.reload_stop(stop_only=True)
+        until(lambda: observed('peer_closed', '/hidden.css') == 1)
+        note('blank_reduced_tab', width=width, automaticRequests=0,
+             reducedRequests=1, blockedStyleRequests=0, originalStyleRequests=1)
 
     def manual_stop(overlay):
         began = tab.transfers.began
@@ -290,6 +340,9 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
 
     style_snapshot.set()
     try:
+        if blank:
+            empty_reduced()
+            return
         if recovery:
             first = tab
             finish_jump.set()
@@ -339,7 +392,7 @@ if __name__ == '__main__':
     assert [name for _, name in socket.if_nameindex()] == ['lo']
     assert Path.home().resolve().parent.is_relative_to(Path('/tmp'))
     assert sys.argv[1:] in (['results'], ['results', '--manual-reveal'], ['results', '--reduced'],
-                            ['results', '--recovery'], ['results', '--surface'])
+                            ['results', '--recovery'], ['results', '--surface'], ['results', '--light-blank'])
     out = Path('results')
     out.mkdir(mode=0o700)
     old = sys.excepthook
@@ -355,7 +408,8 @@ if __name__ == '__main__':
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             exercise(out, manual='--manual-reveal' in sys.argv[2:], reduced='--reduced' in sys.argv[2:],
-                     recovery='--recovery' in sys.argv[2:], surface='--surface' in sys.argv[2:])
+                     recovery='--recovery' in sys.argv[2:], surface='--surface' in sys.argv[2:],
+                     blank='--light-blank' in sys.argv[2:])
         finally:
             server.shutdown()
     if faults:
