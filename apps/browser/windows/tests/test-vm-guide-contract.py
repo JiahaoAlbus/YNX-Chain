@@ -142,6 +142,14 @@ def evaluate(root):
     check('mode_explains_true_network', '无痕不隐藏 IP，也不等于代理线路' in source and
           'Ctrl+Shift+P' in source[source.find('void ModeInformation'):source.find('void HomeEdited')] and
           'Tor 和 Nym 使用独立虚拟机' in by_id['Mode'].get('AutomationProperties.HelpText', ''))
+    # Returning from a dismissed context menu should leave the keyboard
+    # focus ring and automation help, without creating a second popup.
+    check('mode_escape_keeps_keyboard_hint_inline',
+          by_id['Mode'].get('ToolTipService.ShowsToolTipOnKeyboardFocus') == 'False'
+          and by_id['Mode'].get('ToolTipService.IsEnabled', 'True') == 'True'
+          and 'Ctrl+Shift+M' in by_id['Mode'].get('ToolTip', '')
+          and by_id['Mode'].get('AutomationProperties.AcceleratorKey') == 'Ctrl+Shift+M'
+          and 'Enter' in by_id['Mode'].get('AutomationProperties.HelpText', ''))
     mode_menu = by_id.get('ModeMenu')
     commands = [] if mode_menu is None else [
         (item.get('AutomationProperties.AutomationId'), item.get('Click'))

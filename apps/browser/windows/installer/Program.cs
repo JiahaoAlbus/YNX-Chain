@@ -9,7 +9,7 @@ namespace YNXBrowser.Setup;
 
 static class Program
 {
-    const string Caption = "YNX Browser · Windows QA 27";
+    const string Caption = "YNX Browser · Windows QA 28";
     [STAThread]
     static int Main()
     {
@@ -47,7 +47,7 @@ static class Program
             payload.VerifyInstalled(target);
             verified = true;
             SaveShortcut(target, shortcut);
-            MessageBox.Show("Installed for the current user. Start YNX Browser Windows QA 27 from the Start menu.\n\n"
+            MessageBox.Show("Installed for the current user. Start YNX Browser Windows QA 28 from the Start menu.\n\n"
                 + target + "\n\n已安装。请从开始菜单启动。", Caption);
             return 0;
         }

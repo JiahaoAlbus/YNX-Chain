@@ -7,8 +7,8 @@ import re
 import stat
 
 
-VERSION = "0.4.3-windows-qa27"
-PROBE = "qa27-editor-ownership-1"
+VERSION = "0.4.3-windows-qa28"
+PROBE = "qa28-mode-escape-1"
 LAUNCHER = "0.4.3-windows-vm-qa17"
 GUEST = "81.33.1.1"
 REQUIRED = (
@@ -134,6 +134,10 @@ def log_focus(m):
     choices = {phase + "ExternalCategory": categories for phase in
                ("beforeInstaller", "coldBeforeShortcut", "coldUiReady", "modeBlocked", "restartUiReady", "ynxSearchBefore")}
     choices.update(EDITOR_OBSERVATIONS)
+    for phase in ("modePrivate", "modeOrdinary"):
+        choices[phase + "PopupPhase"] = "entry afterEditors"
+        choices[phase + "PopupKind"] = ("dockedGuide toolTip modeMenu otherMenu list multiple "
+                                         "otherWpf noLongerVisible ownerChanged unconfirmed")
     choices.update(shortcutShowCommand="normal maximized minimized other",
                    modeBlockedBrowserSurface="minimized disabled popup visible",
                    modeFirstKeyboardRequest="notSentExternalForeground",
@@ -144,12 +148,49 @@ def log_focus(m):
         if m.get(key) in allowed.split():
             print(key, m[key])
     for key in ("modeBlockedSameAsBeforeInstall", "modeBlockedSameAsBeforeShortcut", "modeUnsentKeysOriginalTabRestored",
-                "modeDraftBlockedBeforeEntry",
+                "modeDraftBlockedBeforeEntry", "modePrivatePopupHandleMatched", "modeOrdinaryPopupHandleMatched",
                 "modeVmGuideReturnKeyboardObserved", "temporarySearchKeyboardFocusObserved", "ynxSearchKeyboardFocusObserved",
                 "ynxSearchOwnedModal", "ynxChineseLocalHit", "ynxEmptyLocalResult", "ynxEnglishLocalHit",
                 "ynxDefaultBingPreserved", "ynxReferenceContentObserved", "ynxSingleVisitCommitted", *EDITORS, *NARROW):
         if type(m.get(key)) is bool:
             print(key, m[key])
+
+
+def log_mode_focus_boundary(report):
+    """Summarize existing samples only. Never infer ownership from a class name."""
+    stage = report["stages"].get("nativeModeMenu", {})
+    if stage.get("status") != "FAILED" or stage.get("reason") != "ModeButtonFocusMissing":
+        return
+    m = report["metrics"]
+
+    def same_owner(point, *, launched=True):
+        # The probe compares HWND, GUI thread and process in memory. No IDs
+        # leave it. These are discrete samples, not a continuous recording.
+        return (m.get(point + "Foreground") == "external" and
+                m.get(point + "SameAsBeforeInstall") is True and
+                (not launched or (m.get(point + "SameAsBeforeShortcut") is True and
+                                  m.get(point + "BrowserSurface") == "visible")))
+
+    samples = m.get("modeFirstKeyboardObservations")
+    before_draft = (
+        m.get("modeFirstKeyboardRequest") == "notSentExternalForeground" and
+        type(samples) is int and samples >= 2 and m.get("modeDraftBlockedBeforeEntry") is True and
+        m.get("modeDraftEntryGuard") == "unownedForeground" and
+        m.get("modeDraftEntryInitial") == m.get("modeDraftEntryLast") == "external" and
+        m.get("modeVmGuideReturnOwnedButton") is True and m.get("modeVmGuideReturnKeyboardObserved") is False and
+        not any(key in m for key in ("modeDraftEntryRequested", "modeStandardTabInvoked", "modePrivateTabInvoked")) and
+        m.get("shortcutShowCommand") == "normal" and m.get("beforeInstallerForeground") == "external" and
+        same_owner("afterInstaller", launched=False) and same_owner("coldBeforeShortcut", launched=False) and
+        all(same_owner(point) for point in ("coldWindow", "coldUiReady", "modeBlocked")))
+    if before_draft:
+        print("modeFocusBoundary", "sameExternalAtStartupAndDraftGate")
+        if (same_owner("restartBeforeShortcut", launched=False) and same_owner("restartWindow") and
+                same_owner("restartUiReady")):
+            print("modeFocusRecheck", "sameExternalAtRestart")
+    else:
+        # Do not label a local button defect, an interrupted ownership
+        # observation or a later menu failure as a runner-wide condition.
+        print("modeFocusBoundary", "externalContinuityUnconfirmed")
 
 
 def check(report):
@@ -193,6 +234,7 @@ if __name__ == "__main__":
         result = bind(args.root, args.rid, args.commit)
         print("Bound observations", VERSION, PROBE, args.rid)
         log_focus(result["metrics"])
+        log_mode_focus_boundary(result)
         check(result)
     except (OSError, KeyError, ValueError, TypeError, AttributeError, RecursionError):
         raise SystemExit("Missing or malformed QA observations") from None

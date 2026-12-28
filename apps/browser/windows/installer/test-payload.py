@@ -57,16 +57,16 @@ var payload = Read(raw, rid);
 foreach (string architecture in new[] { "win-arm64", "win-x64" })
 {
     var edition = Read(raw with { Rid = architecture }, architecture);
-    Check(edition.InstallName == "0.4.3-windows-qa27-" + architecture);
-    Check(edition.ShortcutName == "YNX Browser Windows QA 27 (" + architecture + ").lnk");
-    var previous = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa26-" + architecture));
+    Check(edition.InstallName == "0.4.3-windows-qa28-" + architecture);
+    Check(edition.ShortcutName == "YNX Browser Windows QA 28 (" + architecture + ").lnk");
+    var previous = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa27-" + architecture));
     string marker = Path.Combine(previous.FullName, "keep.txt");
     File.WriteAllText(marker, "previous edition");
     string current = Path.Combine(parent, edition.InstallName);
     edition.InstallFiles(src, parent, current);
     edition.VerifyInstalled(current);
     Refused(() => edition.InstallFiles(src, parent, current));
-    Refused(() => Read(raw with { Version = "0.4.3-windows-qa26", Rid = architecture }, architecture));
+    Refused(() => Read(raw with { Version = "0.4.3-windows-qa27", Rid = architecture }, architecture));
     Check(File.ReadAllText(marker) == "previous edition" && previous.GetFileSystemInfos().Length == 1);
 }
 string good = Path.Combine(parent, "clean");

@@ -238,6 +238,7 @@
                   Click="OpenModeMenu" Background="White" BorderBrush="#D5DFF2" Foreground="#002FA7"
                   Tag="{Binding Text, ElementName=ModeLabel}" AutomationProperties.Name="{Binding Text, ElementName=ModeLabel}"
                   AutomationProperties.AcceleratorKey="Ctrl+Shift+M"
+                  ToolTipService.ShowsToolTipOnKeyboardFocus="False"
                   AutomationProperties.HelpText="按 Ctrl+Shift+M 定位，按 Enter 展开连接与标签选项。本窗口使用普通网络。无痕仅隔离本机资料；Tor 和 Nym 使用独立虚拟机。"
                   ToolTip="连接与标签选项 · Ctrl+Shift+M 定位，Enter 展开&#x0a;可打开 Tor / Nym 独立窗口" Padding="9,5">
             <Button.ContextMenu>

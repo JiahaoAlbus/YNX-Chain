@@ -19,7 +19,7 @@ sealed partial class Probe
     // Leave this set on an unresolved focus handoff. The outer stage
     // records the failure but must not continue interacting with the UI.
     bool vmFocusUnresolved;
-    const string ModeDraft = "QA27 本地菜单草稿";
+    const string ModeDraft = "QA28 本地菜单草稿";
     sealed record UnsentEscape(string Original, string? Ordinary, string? Private, IntPtr Foreground);
     UnsentEscape? unsentEscape;
     IntPtr blockedBeforeFirstKey;
@@ -61,11 +61,11 @@ sealed partial class Probe
         uint thread = GetWindowThreadProcessId(main, out uint pid);
         Require(thread != 0 && pid == app!.Id, "ModeOwnerLost");
         var windows = new HashSet<IntPtr>();
-        EnumThreadWindows(thread, (window, _) =>
+        Require(EnumThreadWindows(thread, (window, _) =>
         {
             if (ModeWindow(window, thread)) windows.Add(window);
             return true;
-        }, IntPtr.Zero);
+        }, IntPtr.Zero), "ModeWindowEnumerationFailed");
         return windows;
     }
 
@@ -492,11 +492,81 @@ sealed partial class Probe
         CheckLocalHost(mode, tab, count, draft);
         string key = mode == OrdinaryMode ? "modeStandard" : "modePrivate";
         FocusModeButton(key + "BeforeEscape", mode, tab, count, draft, prerequisite: false);
-        EscapeMode(OpenMode(mode));
+        var shown = OpenMode(mode);
+        EscapeMode(shown);
         Wait(() => LocalModeState(mode, tab, count, draft), "ModeEscapeChangedTabModeOrDraft", 3000);
         FocusModeButton(key + "AfterEscape", mode, tab, count, draft, prerequisite: false);
         Metric(mode == OrdinaryMode ? "modeStandardEscapePreservedDraft" : "modePrivateEscapePreservedDraft", true);
-        ConfirmDraftEditors(mode, tab, count, draft);
+        ConfirmDraftEditors(mode, tab, count, draft, shown.Window);
+    }
+
+    // Called only after the visibility gate has already failed. The result
+    // is diagnostic only. Never invoke, dismiss, wait for or read text from
+    // an unexpected window, including a transient keyboard tooltip.
+    string DraftPopupKind(IntPtr window)
+    {
+        var browser = app;
+        uint thread = GetWindowThreadProcessId(main, out uint pid);
+        if (browser == null || thread == 0 || pid != browser.Id) return "ownerChanged";
+        bool StillOurs() => !expired && watch.ElapsedMilliseconds < phaseEnd && app == browser &&
+            Owns(main, browser.Id, MainTitle) && ModeWindow(window, thread);
+        if (!IsWindowVisible(window)) return "noLongerVisible";
+        if (!StillOurs()) return "unconfirmed";
+        try
+        {
+            var root = A.FromHandle(window);
+            if (root.Current.ProcessId != browser.Id) return "ownerChanged";
+            if (!IsWindowVisible(window)) return "noLongerVisible";
+            if (!StillOurs()) return "unconfirmed";
+            // Remain on this one popup surface. Do not enumerate application
+            // descendants or page content. Unknown templates stay unknown.
+            var peer = root.FindFirst(TreeScope.Element | TreeScope.Children,
+                new AndCondition(new PropertyCondition(A.ProcessIdProperty, browser.Id),
+                    new PropertyCondition(A.FrameworkIdProperty, "WPF"),
+                    new PropertyCondition(A.IsOffscreenProperty, false),
+                    new OrCondition(new PropertyCondition(A.ControlTypeProperty, ControlType.ToolTip),
+                        new PropertyCondition(A.ControlTypeProperty, ControlType.Menu),
+                        new PropertyCondition(A.ControlTypeProperty, ControlType.List))));
+            string kind = "otherWpf";
+            if (peer != null)
+            {
+                if (!IsWindowVisible(window)) return "noLongerVisible";
+                if (!StillOurs()) return "unconfirmed";
+                if (peer.Current.ProcessId != browser.Id) return "ownerChanged";
+                var type = peer.Current.ControlType;
+                if (type == ControlType.ToolTip) kind = "toolTip";
+                else if (type == ControlType.Menu)
+                    kind = peer.Current.AutomationId == "ModeMenu" ? "modeMenu" : "otherMenu";
+                else if (type == ControlType.List) kind = "list";
+            }
+            if (!IsWindowVisible(window)) return "noLongerVisible";
+            return StillOurs() ? kind : "unconfirmed";
+        }
+        catch (Exception ex) when (ex is ElementNotAvailableException or ElementNotEnabledException or
+            InvalidOperationException or ArgumentException or NotSupportedException or COMException or
+            UnauthorizedAccessException or TimeoutException)
+        {
+            // A disappearing control or an unavailable UIA provider cannot
+            // turn the prior visible window into a successful observation.
+            return IsWindowVisible(window) ? "unconfirmed" : "noLongerVisible";
+        }
+    }
+
+    bool DraftSurfaceClear(string key, string phase, IntPtr dismissed)
+    {
+        if (!GuideClosed())
+        {
+            Metric(key + "PopupPhase", phase);
+            Metric(key + "PopupKind", "dockedGuide");
+            return false;
+        }
+        var visible = ModeWindows();
+        if (visible.Count == 0) return true;
+        Metric(key + "PopupPhase", phase);
+        // Same handle is not proof of the same UI. WPF can reuse a popup.
+        Metric(key + "PopupHandleMatched", visible.Contains(dismissed));
+        Metric(key + "PopupKind", visible.Count == 1 ? DraftPopupKind(visible.Single()) : "multiple");
+        return false;
     }
 
     // Field validates the owner and the full path up to the browser window
@@ -545,12 +615,12 @@ sealed partial class Probe
     // A snapshot is not a transaction across two WPF controls. Bracket both
     // reads with the same active tab, keyboard target and host checks and
     // confirm both live values again. Only fixed categories leave the method.
-    void ConfirmDraftEditors(string mode, string tab, int count, string draft)
+    void ConfirmDraftEditors(string mode, string tab, int count, string draft, IntPtr dismissed)
     {
         vmFocusUnresolved = true;
         string key = mode == OrdinaryMode ? "modeOrdinary" : "modePrivate";
         Metric(key + "EditorGuard", "entry");
-        Require(BrowserForeground() && ModeFocusState() == "main" && GuideClosed() && ModeWindows().Count == 0 &&
+        Require(BrowserForeground() && ModeFocusState() == "main" && DraftSurfaceClear(key, "entry", dismissed) &&
             ((mode == LocalPrivateMode && count == 3 && draft == Draft) ||
              (mode == OrdinaryMode && count == 2 && draft == ModeDraft)),
             "DraftEditorBoundaryChanged");
@@ -578,7 +648,7 @@ sealed partial class Probe
         Guard(a == "verified" && h == "verified", "editors");
         Guard(LocalModeState(mode, tab, count, draft), "returnTab");
         Guard(Selected("Engine") == "Bing", "engine");
-        Guard(GuideClosed() && ModeWindows().Count == 0, "popup");
+        Guard(DraftSurfaceClear(key, "afterEditors", dismissed), "popup");
         Guard(A.Equals(button, Field("Mode")) && button.Current.HasKeyboardFocus, "returnFocus");
         Guard(!expired && watch.ElapsedMilliseconds < phaseEnd, "deadline");
         Guard(ModeFocusState() == "main" && BrowserForeground(), "foreground");
