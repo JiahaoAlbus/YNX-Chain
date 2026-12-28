@@ -1399,7 +1399,7 @@ class UsabilityTests(unittest.TestCase):
 
     def test_ready_label_includes_mode_only_once(self):
         self.assertEqual(ui.connection_status('nym',True,False,False,'Nym · 已连接'),'Nym · 已连接')
-        self.assertEqual(ui.connection_status('standard',True,False,False,'普通网络'),'普通 · 已连接')
+        self.assertEqual(ui.connection_status('standard',True,False,False,'普通网络'),'普通 · 已就绪')
         self.assertEqual(ui.connection_status('tor', False, True, False, 'Tor · 正在验证 HTTPS 连接 · 45 秒'),
                          'Tor · 正在连接 · 可取消 · 正在验证 HTTPS 连接 · 45 秒')
         self.assertIn('Nym · ', ui.connection_status('tor', False, False, False, 'Nym · 独立连接已停止'))
@@ -1420,7 +1420,11 @@ class UsabilityTests(unittest.TestCase):
         summary = ui.connection_status('tor', False, True, False, detail)
         self.assertIn('Tor · 正在连接', summary)
         self.assertIn(detail, summary)
-        self.assertIn('已连接', ui.connection_status('standard', True, False, False, '普通连接就绪'))
+        ordinary = ui.connection_status('standard', True, False, False, '普通连接就绪')
+        self.assertIn('已就绪', ordinary)
+        self.assertNotIn('已连接', ordinary)
+        self.assertIn('已连接', ui.connection_status('tor', True, False, False))
+        self.assertIn('已连接', ui.connection_status('nym', True, False, False))
         self.assertIn('可重新连接', ui.connection_status('nym', False, False, True, '后端已退出'))
         self.assertIn('未连接', ui.connection_status('nym', False, False, False, '已取消'))
 

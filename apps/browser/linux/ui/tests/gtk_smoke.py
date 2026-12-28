@@ -103,7 +103,9 @@ def main():
             controller.status = lambda: long_status
             browser._poll()
             assert long_status in browser.route_label.get_text()
-            assert '已连接' in browser.route_label.get_text()
+            expected = '已就绪' if mode == 'standard' else '已连接'
+            assert expected in browser.route_label.get_text()
+            assert browser.route_badge.get_label() == expected
             assert browser.route_label.get_line_wrap()
             assert int(browser.route_label.get_ellipsize()) == 0
             assert browser.route_label.get_parent() is not browser.mode.get_parent()

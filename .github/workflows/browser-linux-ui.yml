@@ -100,3 +100,4 @@ jobs:
           if-no-files-found: warn
           path: |
             ${{ runner.temp }}/screens/offline-controls.png
+            ${{ runner.temp }}/screens/small/small-standard-recovery.png

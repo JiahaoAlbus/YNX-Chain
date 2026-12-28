@@ -33,10 +33,11 @@ MAX_CONNECT_MS = 600_000  # Saturate the observation only. CLIENT_TIMEOUT govern
 # A standard CONNECT has one wire REP. Keep more specific local observations
 # separate from both the wire and the privacy-backend diagnostic vocabulary.
 STANDARD_FAILURE_REPS = MappingProxyType({
-    "dns_nonpublic": 2, "literal_nonpublic": 2, "dns_empty": 2, "dns_failed": 1,
+    "dns_nonpublic": 2, "dns_benchmark": 2, "literal_nonpublic": 2, "dns_empty": 2, "dns_failed": 1,
     "network_unreachable": 3, "host_unreachable": 4, "connection_refused": 5,
     "deadline": 1, "connect_failed": 1,
 })
+_BENCHMARK_V4 = ipaddress.IPv4Network("198.18.0.0/15")
 
 
 class SocksFailure(OSError):
@@ -153,8 +154,11 @@ async def standard(name, port):
     for family, _, _, _, address in endpoints:
         ip = ipaddress.ip_address(address[0])
         if not ip.is_global or ip.is_multicast:
-            if excluded == "dns_empty":
-                excluded = "dns_nonpublic"
+            # Refine only the all-benchmark IPv4 case. A different exclusion
+            # anywhere in the answer must never be overwritten by a later one.
+            if excluded in ("dns_empty", "dns_benchmark"):
+                benchmark = family == socket.AF_INET and ip in _BENCHMARK_V4
+                excluded = "dns_benchmark" if benchmark else "dns_nonpublic"
         elif getattr(ip, "ipv4_mapped", None):
             # Public IPv4-mapped IPv6 is also excluded, but is not evidence
             # that the system returned only non-public addresses.

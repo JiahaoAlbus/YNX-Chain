@@ -277,6 +277,22 @@ def check(folder):
                     draw()
                     assert last not in ui.tabs and len(ui.tabs) == 9
                     fully_visible(ui.current())
+                    # The same in-page Help action must work at minimum
+                    # size, without submitting the draft or opening a site.
+                    page = ui.current()
+                    ui._error(page, 'SOCKSv5 proxy connection not allowed by ruleset', retry=False)
+                    ui._poll(shell_only=True)
+                    draw()
+                    assert not page.retry_button.get_visible()
+                    assert bounds(page.error_connection)[1] >= bounds(page.error_return)[3]
+                    page.error_connection.grab_focus()
+                    assert window.get_focus() is page.error_connection
+                    capture('standard-recovery')
+                    page.error_connection.clicked()
+                    draw()
+                    assert ui._picker is not None and ui._picker.get_visible()
+                    ui._close_picker()
+                    assert page.failed and page is ui.current()
                     assert ui.context is None and not any(item.view for item in ui.tabs)
             finally:
                 ui._close()

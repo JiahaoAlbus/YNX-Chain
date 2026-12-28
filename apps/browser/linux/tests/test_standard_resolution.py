@@ -89,11 +89,18 @@ class StandardResolution(unittest.IsolatedAsyncioTestCase):
         return qa, dns, connect
 
     async def test_only_nonpublic_results_have_a_specific_observation_before_rep_02(self):
-        for addresses in (["198.18.0.1"], ["198.19.255.254", "198.18.0.1"],
-                          ["10.0.0.1", "127.0.0.1", "::1", "224.0.0.1", "fd00::1"]):
-            with self.subTest(count=len(addresses)):
-                qa, dns, connect = await self.rejection("dns_nonpublic", 2,
-                                                         answers=list(map(answer, addresses)))
+        cases = (
+            ("dns_benchmark", ["198.18.0.1"]),
+            ("dns_benchmark", ["198.19.255.254", "198.18.0.1"]),
+            ("dns_benchmark", ["198.18.0.0", "198.19.255.255", "198.18.0.0"]),
+            ("dns_nonpublic", ["10.0.0.1", "127.0.0.1", "::1", "224.0.0.1", "fd00::1"]),
+            ("dns_nonpublic", ["198.18.0.1", "10.0.0.1"]),
+            ("dns_nonpublic", ["fd00::1", "198.19.0.1"]),
+            ("dns_nonpublic", ["198.18.0.1", "::ffff:198.18.0.1"]),
+        )
+        for index, (cause, addresses) in enumerate(cases):
+            with self.subTest(case=index):
+                qa, dns, connect = await self.rejection(cause, 2, answers=list(map(answer, addresses)))
                 dns.assert_awaited_once_with("sample.invalid", 443, type=socket.SOCK_STREAM)
                 connect.assert_not_called()
                 self.assertEqual(qa, [("connect", "local_policy", 2)])
@@ -173,7 +180,7 @@ class StandardResolution(unittest.IsolatedAsyncioTestCase):
             proxy.Relay("standard", lambda: True, lambda: True, standard_failure=True)
 
     async def test_only_fixed_cause_and_matching_rep_can_cross_the_observer_boundary(self):
-        for cause in ("sensitive", "dns_nonpublic", None, b"dns_failed", ["dns_failed"]):
+        for cause in ("sensitive", "dns_nonpublic", "dns_benchmark", None, b"dns_failed", ["dns_failed"]):
             events, _, _, _, _ = await self.exchange(
                 failure=proxy.SocksFailure(1, "connect_failed", standard_cause=cause))
             self.assertEqual(events, [b"\x05\x00", reply(1)])

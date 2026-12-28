@@ -141,10 +141,16 @@ def route_name(route):
     return 'Nym＋Tor' if route == 'chain' else ROUTES.get(route, str(route))
 
 
+def _route_ready_text(route):
+    # Standard opens its local relay without probing a website. An available
+    # relay is no guarantee that a requested domain has a routable answer.
+    return '已就绪' if route == 'standard' else '已连接'
+
+
 def connection_status(route, ready, connecting, retryable, detail=''):
     """Keep route admission separate from the current website's loading outcome."""
     if ready:
-        state = '已连接'
+        state = _route_ready_text(route)
     elif connecting:
         state = '正在连接 · 可取消'
     elif retryable:
@@ -177,6 +183,8 @@ def display_site_label(host):
 # Human-readable observations only. The broker sees a whole window, so an
 # individual tab cannot claim a specific DNS result from another CONNECT.
 _STANDARD_PROBLEMS = {
+    'dns_benchmark': ('域名只解析到保留测试地址（198.18.0.0/15），已阻止连接。'
+                      '请检查 DNS 或代理的地址映射。普通浏览需要可用的公网地址。'),
     'dns_nonpublic': '域名只解析到非公网地址，已阻止连接。请核对当前网络的 DNS 或代理设置。',
     'literal_nonpublic': '请求使用了非公网 IP 地址，已阻止连接。请核对网址。',
     'dns_empty': '系统没有返回可用地址。请检查网址和网络连接。',
@@ -233,7 +241,7 @@ def friendly_error(message, subject='网页', *, route=None):
             # This is REP 02 from the Standard relay, not an HTTP 403. Do
             # not infer a DNS result from a private backend's refusal.
             if route == 'standard':
-                return '普通模式仅允许访问公网地址。请核对网址，按 Ctrl+Shift+I 查看最近的连接问题。'
+                return '普通浏览仅允许访问公网地址。请核对网址或查看连接详情（Ctrl+Shift+I）。'
             return '代理策略阻止了访问。请检查网址、端口和当前网络的地址解析。'
         if 'not allowed' in lower or 'denied' in lower:
             return '代理拒绝了这次连接，请检查目标地址和端口。'
@@ -908,6 +916,7 @@ class Tab:
     error_label: object = None
     retry_button: object = None
     error_return: object = None
+    error_connection: object = None
     error_headline: object = None
     awaiting_title: bool = False
     reconnect: object = None
@@ -1739,6 +1748,16 @@ class Browser:
         tab.error_return.set_halign(G.Align.CENTER)
         tab.error_return.get_style_context().add_class('error-back')
         actions.pack_start(tab.error_return, False, False, 0)
+        if not self.private:
+            # Show the window's current bounded observation on demand, not
+            # raw errors, nor a copy pinned to an unrelated navigation.
+            check = self._button('查看连接详情', self._show_connection,
+                                 '查看本窗口近期的连接问题 Ctrl+Shift+I')
+            check.set_halign(G.Align.CENTER)
+            check.set_no_show_all(True)
+            check.get_style_context().add_class('connection-help')
+            tab.error_connection = check
+            errorbox.pack_start(check, False, False, 0)
         stack.add_named(errorbox, 'error')
         header = G.Box(spacing=0)
         header.get_style_context().add_class('tab-pill')
@@ -3534,6 +3553,11 @@ class Browser:
         tab.error_label.set_text(readable)
         tab.error_label.set_tooltip_text(str(message))
         self._error_actions(tab, retry)
+        help_button = getattr(tab, 'error_connection', None)
+        if help_button is not None:
+            # Also works after the observation's 30-second lifetime. Opening
+            # it reads current state and never retries or changes a route.
+            help_button.set_visible(self.route == 'standard')
         tab.stack.set_visible_child_name('error')
         self._tabs_changed()
         if self.current() is tab:
@@ -3924,7 +3948,7 @@ class Browser:
             short = self.route_badge.get_label()
             text = summary.removeprefix(route_name(self.route) + ' · ' + short).removeprefix(' · ')
             if not text:
-                text = ('使用普通网络浏览，历史记录保存在本机。' if not self.private else
+                text = ('普通浏览已就绪。能否打开网站还取决于当前网络和目标网站。' if not self.private else
                         '此窗口使用独立会话。关闭后不会保存浏览历史，已下载的文件会保留。')
             if now_ready and not self.private:
                 problem = _standard_problem(self.route, self.controller)
@@ -4661,7 +4685,7 @@ class Browser:
         if badge is not None:
             live = ready and offered and not paused
             waiting = connecting and not paused and offered and not live
-            short = '已连接' if live else ('正在连接' if waiting else '未连接')
+            short = _route_ready_text(self.route) if live else ('正在连接' if waiting else '未连接')
             caption = route_name(self.route) + ' · ' + short
             if badge.get_label() != short:
                 badge.set_label(short)

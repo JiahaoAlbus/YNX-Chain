@@ -141,6 +141,8 @@
 .download-panel button { padding: 4px 10px; border-radius: 8px; background: #fff; color: #002fa7; box-shadow: none; border: 1px solid #dce4f1; }
 .download-panel button:hover { background: #edf2fb; }
 .download-panel label { font-size: 13px; color: #384d70; }
+.connection-help { border: 0; box-shadow: none; padding: 6px 12px; min-height: 22px; color: #002fa7; background: transparent; border-radius: 7px; }
+.connection-help:hover, .connection-help:focus { background: #eef3ff; }
 .error-title { font-size: 22px; font-weight: 600; color: #122846; }
 .recovery-progress { min-width: 19px; min-height: 19px; color: #002fa7; }
 .recovery-phase { color: #203958; font-size: 16px; font-weight: 500; }

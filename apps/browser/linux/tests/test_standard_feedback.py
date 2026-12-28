@@ -110,6 +110,22 @@ class StandardFeedback(unittest.TestCase):
             agent.standard_failure("dns_nonpublic", 2)
             self.assertIsNone(agent.last_standard_issue)
 
+    def test_benchmark_answer_is_a_short_lived_window_hint_not_a_proxy_diagnosis(self):
+        self.agent.standard_failure("dns_benchmark", 2)
+        shown = self.observe()
+        self.assertIn("保留测试地址", shown)
+        self.assertIn("198.18.0.0/15", shown)
+        self.assertIn("本窗口", shown)
+        self.assertIn("其他标签", shown)
+        self.assertNotIn("本页面", shown)
+        self.assertNotIn("已启用代理", shown)
+        self.assertEqual(self.sent[-1]["state"], "ready")
+        self.assertNotIn("198.18", str(self.sent[-1]))
+        self.assertFalse(browser._standard_problem("nym", self.receiver))
+        self.now += 30
+        self.assertEqual(self.observe(), "")
+        self.receiver._poll.assert_not_called()
+
     def test_local_policy_hint_explains_how_to_read_observations(self):
         msg = "SOCKSv5 proxy connection not allowed by ruleset"
         self.assertIn("Ctrl+Shift+I", browser.friendly_error(msg, route="standard"))
