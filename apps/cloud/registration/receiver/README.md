@@ -8,7 +8,7 @@ Build from the original V13 parent into a fresh directory. Set GOCACHE, TMPDIR a
 
     python3 receiver/assemble.py "$V13_R1" "$SDK_E11_INSTALLER" "$NEW_BUILD"
     mkdir "$NEW_TEST"
-    MACOSX_DEPLOYMENT_TARGET=27.2 python3 qa.py "$NEW_BUILD/source" "$AUTH_R3" "$AUTH_R2_PUBLIC_SCHEMA" "$NEW_TEST" "$SDK_E11_INSTALLER/r3" --receiver
+    MACOSX_DEPLOYMENT_TARGET=27.2 python3 qa.py "$NEW_BUILD/source" "$AUTH_R4" "$AUTH_R2_PUBLIC_SCHEMA" "$NEW_TEST" "$SDK_E11_INSTALLER/r3" --receiver
 
 The source assembly checks the parent inventory and both SDK archives and headers. The non-test Go archive depends on the two native libraries in the assembled package directory. Retain the entire assembly for final linking. Use the assembler's exact runtime tags. Do not link the test binary or add ledger tags to the installed service.
 

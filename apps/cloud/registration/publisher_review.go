@@ -1,6 +1,6 @@
 //go:build ide_ledger_custodian && ide_publisher_review
 
-// Private overlay for the R3 custodian only. Never link into cloudd.
+// Private overlay for the R4 custodian only. Never link into cloudd.
 package developerauthority
 
 import (
@@ -31,7 +31,7 @@ func (c firstCurrent) anchor() string { return c.commitment(firstPurpose) }
 var _ publisherDecisionOwner = (*firstOwner)(nil)
 
 // Assess access under the actual login. The pinned pool must use identical
-// sessions and reserve a second connection for R3's rechecks inside a tx.
+// sessions and reserve a second connection for R4's rechecks inside a tx.
 const ledgerAccess = `SELECT current_database(),current_user::text,
  current_setting('transaction_read_only')='on',
  has_table_privilege('public.auth_ide_deployment_v2_registered_currents','SELECT')
@@ -73,8 +73,8 @@ type firstLease struct {
 	reviewSelection
 }
 
-// Enter the review transaction before R3 can reserve anything. Keep the
-// shared transaction locks through R3's COMMIT and final current check.
+// Enter the review transaction before R4 can reserve anything. Keep the
+// shared transaction locks through R4's COMMIT and final current check.
 // A fresh READ COMMITTED snapshot after acquisition closes the lookup gap.
 func installReviewed(ctx context.Context, h *publisherCustody) (result error) {
 	if h == nil || h.recoveryOnly || ctx == nil || ctx.Err() != nil || !approvalHex.MatchString(h.decisionPin.SHA256) {
@@ -174,7 +174,7 @@ func (o *firstOwner) verifyFirstRegistration(ctx context.Context, db *sql.DB, ra
 
 // bindFirstOwner is only for a separately admitted custodian with retained
 // pools, peer identity and release pins. The selected role must also match
-// the exact physical file held again by R3. No command-line factory.
+// the exact physical file held again by R4. No command-line factory.
 func bindFirstOwner(ctx context.Context, selected firstOwner, h *publisherCustody) error {
 	if h == nil || h.owner != nil || h.db != selected.ledger || h.databaseTarget != selected.database ||
 		h.role != selected.role || h.recoveryOnly != selected.recovery ||

@@ -1,12 +1,12 @@
 # First publisher registration for the IDE custodian
 
-This private Cloud candidate attaches to Auth R3 under the V13 877b7aaa source graph. It has no public endpoint, trust rows, installation authority or deployment privileges. Keep both custodian build tags out of ynx-cloudd. The new decision format is proposed for independent review. Acceptance by the actual authority remains outstanding.
+This private Cloud candidate attaches to Auth R4 under the V13 877b7aaa source graph. It has no public endpoint, trust rows, installation authority or deployment privileges. Keep both custodian build tags out of ynx-cloudd. The new decision format is proposed for independent review. Acceptance by the actual authority remains outstanding.
 
 ## Host
 
-Compile the original Auth R3 installation source, review_common.go and publisher_review.go together under internal/developerauthority in a separate custodian build. The test overlay in qa.py gives the exact input mapping. Exclude every test file from the production package.
+Compile the original Auth R4 installation source, review_common.go and publisher_review.go together under internal/developerauthority in a separate custodian build. The test overlay in qa.py gives the exact input mapping. Exclude every test file from the production package.
 
-The admitted host owns both authenticated database pools, the complete selected publisher role bytes, subject identity, original operation, file pins, target, anchor and height floor. It must bind the pools to distinct preselected physical services and login policies. Database names alone cannot establish that identity. No CLI or environment setting selects an authority. Call bindFirstOwner before publishing the private custody object. A recovery-only host calls observe. An independently commissioned first-registration host calls installReviewed with a deadline. It retains the independent review transaction around the entire R3 installOnce call. The writer refuses a verification outside that transaction. A missing response never permits re-entry.
+The admitted host owns both authenticated database pools, the complete selected publisher role bytes, subject identity, original operation, file pins, target, anchor and height floor. It must bind the pools to distinct preselected physical services and login policies. Database names alone cannot establish that identity. No CLI or environment setting selects an authority. Call bindFirstOwner before publishing the private custody object. A recovery-only host calls observe. An independently commissioned first-registration host calls installReviewed with a deadline. It retains the independent review transaction around the entire R4 installOnce call. The writer refuses a verification outside that transaction. A missing response never permits re-entry.
 
 Use the ledger login selected by R3 for the operation. Recovery requires read-only sessions and removal of mutation grants for that login. Each connection must be constrained identically, with no role switching and at least two available ledger connections for transaction-time rechecks. Apply a bounded context. The protected host must fence rollback and operation ownership and set bounded connection and statement timeouts. The read lease serializes changes to the selected decision and authority revision through the ledger commit while the review connection is alive. Cancellation stops the ledger operation. The lease is released only when that call returns. A lost review connection, failover, deadline expiry during commit or a lost commit response cannot be resolved atomically across independent databases. Preserve UNKNOWN and reconcile read-only. Never use this component alone for distributed commit guarantees.
 
@@ -28,11 +28,11 @@ The subject uses SDK R3 reviewDigest and subjectDigest ordering. Both decisions 
 
 ## Isolated regression
 
-With the pinned Go toolchain and dependencies available offline, a local Docker engine and postgres:16-alpine already present, run from this directory with a fresh private output directory and the original V13 source, Auth R3 and Auth R2 public schema fixture.
+With the pinned Go toolchain and dependencies available offline, a local Docker engine and postgres:16-alpine already present, run from this directory with a fresh private output directory and the original V13 source, Auth R4 and Auth R2 public schema fixture.
 
-    python3 -u qa.py "$V13" "$AUTH_R3" "$AUTH_R2_PUBLIC_SCHEMA" "$NEW_OUTPUT" "$SDK_R3"
+    python3 -u qa.py "$V13" "$AUTH_R4" "$AUTH_R2_PUBLIC_SCHEMA" "$NEW_OUTPUT" "$SDK_R3"
 
-The runner pins the Auth and SDK R3 inputs, compares the native C++ and Go subject bytes, overlays source without modifying it, builds a race-enabled test executable and uses one disposable PostgreSQL 16 container with two databases and no network or mapped ports. It uses a transient test signing key, public fixture role and isolated operations only. The original decision remains local to the test output. It pauses an actual deferred ledger commit to check concurrent decision withdrawal, authority withdrawal and policy changes. A separate authority can still be registered during this interval. It checks the signature pair, first insertion, denial of re-entry, restart with write access removed, same-operation recovery, height advance, key change and withdrawal. A successful run must end with one committed row. It removes only its own temporary container and anonymous volume.
+The runner pins the Auth R4 and SDK R3 inputs, compares the native C++ and Go subject bytes, overlays source without modifying it, builds a race-enabled test executable and uses one disposable PostgreSQL 16 container with two databases and no network or mapped ports. It uses a transient test signing key, public fixture role and isolated operations only. The original decision remains local to the test output. It pauses an actual deferred ledger commit to check concurrent decision withdrawal, authority withdrawal and policy changes. A separate authority can still be registered during this interval. It checks the signature pair, first insertion, denial of re-entry, restart with write access removed, same-operation recovery, height advance, key change and withdrawal. A successful run must end with one committed row. It removes only its own temporary container and anonymous volume.
 
 ## Independent signed decision intake
 
@@ -44,6 +44,6 @@ The installation pair commits together. A conflict or uncertain commit requires 
 
 Build the two private component archives separately with the original V13 environment (GOCACHE, TMPDIR, PKG_CONFIG_PATH). Use a fresh destination.
 
-    python3 build_review.py "$V13_R1" "$AUTH_R3" "$NEW_BUILD"
+    python3 build_review.py "$V13_R1" "$AUTH_R4" "$NEW_BUILD"
 
-BUILD.json lists the actual Go inputs of each component. The builder checks that the intake excludes the R3 ledger implementation and the custodian excludes the intake writer. These archives still need the protected operator integration in their respective packages. They do not provide a launcher or install a service.
+BUILD.json lists the actual Go inputs of each component. The builder checks that the intake excludes the R4 ledger implementation and the custodian excludes the intake writer. These archives still need the protected operator integration in their respective packages. They do not provide a launcher or install a service.

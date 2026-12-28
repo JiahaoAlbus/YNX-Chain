@@ -256,7 +256,7 @@ func TestFirstDecisionPG(t *testing.T) {
 	}
 	switch phase {
 	case "insert":
-		// Delay the real COMMIT after R3's last pre-commit validation.
+		// Delay the real COMMIT after R4's last pre-commit validation.
 		ledgerAdmin := open(o.database, "postgres")
 		reviewer := open(o.reviewDB, "postgres")
 		_, err := ledgerAdmin.ExecContext(ctx, `

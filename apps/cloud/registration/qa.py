@@ -17,8 +17,8 @@ pin(schema, '71dfb0dfee289f78aed6b3f6ff76ce3ab54d8a459dcbdea5234e62e1a3df436d')
 package = 'internal/developerauthority'
 files = {}
 for name, digest in [
-    ('deployment_v2_publisher_install.go', 'db1d851168376c78c2751dd852dcea49c0a7e6e0ee3da342c9a5fee4bd46f66f'),
-    ('deployment_v2_publisher_install_test.go', '8f2fa69f32a17ccff5b85bb0fa20052c26afded57d45dc65724e458c83099c51')]:
+    ('deployment_v2_publisher_install.go', '27f5661c0a91f50857c1fbc36a81430e5dc0637c3c71dcbf5623455be8fae677'),
+    ('deployment_v2_publisher_install_test.go', '1293c4865245333083ee3948a8146253cf7b5e010b0f6a11ccbf34b3f8f7bfc8')]:
     path = auth/package/name
     pin(path,digest)
     files[str(src/package/name)] = str(path)

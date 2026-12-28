@@ -1,4 +1,4 @@
-"""Build private decision intake and Auth R3 ledger components separately."""
+"""Build private decision intake and Auth R4 ledger components separately."""
 from hashlib import sha256
 import json
 import os
@@ -37,7 +37,7 @@ def stage(rel, data):
 parent = '877b7aaa8112cf480730a5641cfe9fcfbcaaa0513b52856fa6601195bdd8677b'
 for rel, pin in json.loads(read(base/'V13-LINK-SOURCE.json',parent))['files'].items():
     stage(rel,read(base/rel,pin))
-stage(package/leaf, read(auth/package/leaf,'db1d851168376c78c2751dd852dcea49c0a7e6e0ee3da342c9a5fee4bd46f66f'))
+stage(package/leaf, read(auth/package/leaf,'27f5661c0a91f50857c1fbc36a81430e5dc0637c3c71dcbf5623455be8fae677'))
 components = {
     'intake': ('ide_review_intake,ide_installer_review', {'review_intake.go','installer_review.go'}),
     'custodian': ('ide_ledger_custodian,ide_publisher_review', {leaf,'publisher_review.go'}),
