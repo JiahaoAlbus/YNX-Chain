@@ -410,11 +410,41 @@ sealed partial class Probe
         }
     }
 
+    // Compare observations in memory only. Never store handles, process
+    // identifiers or titles in the evidence or target an external window.
+    readonly struct ForegroundSample
+    {
+        readonly IntPtr window;
+        readonly uint thread, process;
+
+        public ForegroundSample(IntPtr handle)
+        {
+            window = handle;
+            thread = GetWindowThreadProcessId(handle, out uint pid);
+            process = pid;
+        }
+
+        public bool StillForeground() =>
+            window != IntPtr.Zero && thread != 0 && process != 0 && GetForegroundWindow() == window &&
+            GetWindowThreadProcessId(window, out uint pid) == thread && pid == process && GetForegroundWindow() == window;
+    }
+
+    ForegroundSample beforeInstall, beforeLaunch;
+
     void RecordLaunchForeground(string point)
     {
-        string kind = ForegroundKind(GetForegroundWindow());
+        var window = GetForegroundWindow();
+        string kind = ForegroundKind(window);
         Metric(point + "Foreground", kind);
-        if (kind == "external") Metric(point + "ExternalCategory", ExternalForegroundCategory());
+        if (point == "beforeInstaller") beforeInstall = new(window);
+        if (point is "coldBeforeShortcut" or "restartBeforeShortcut") beforeLaunch = new(window);
+        if (kind != "external") return;
+        Metric(point + "ExternalCategory", ExternalForegroundCategory());
+        if (point != "beforeInstaller") Metric(point + "SameAsBeforeInstall", beforeInstall.StillForeground());
+        if (app == null || main == IntPtr.Zero || !Owns(main, app.Id, MainTitle)) return;
+        Metric(point + "SameAsBeforeShortcut", beforeLaunch.StillForeground());
+        Metric(point + "BrowserSurface", IsIconic(main) ? "minimized" : !IsWindowEnabled(main) ? "disabled" :
+            GetLastActivePopup(main) != main ? "popup" : "visible");
     }
 
     void Launch(bool restart)

@@ -18,10 +18,10 @@ sealed class Rejected(string code) : Exception(code) { }
 
 sealed partial class Probe
 {
-    const string Version = "0.4.3-windows-qa23";
-    const string ProbeRevision = "qa23-vm-import-1";
-    const string MainTitle = "YNX Browser · Windows QA 23 · WebView2";
-    const string SetupTitle = "YNX Browser · Windows QA 23";
+    const string Version = "0.4.3-windows-qa24";
+    const string ProbeRevision = "qa24-focus-search-1";
+    const string MainTitle = "YNX Browser · Windows QA 24 · WebView2";
+    const string SetupTitle = "YNX Browser · Windows QA 24";
     internal const string Iana = "https://www.iana.org/domains/reserved";
     const string Csv = "https://www.iana.org/assignments/http-status-codes/http-status-codes-1.csv";
     const string CsvName = "http-status-codes-1.csv";
@@ -248,7 +248,7 @@ sealed partial class Probe
         Require(local.Length > 0 && menu.Length > 0, "NoProfileFolders");
         profile = Path.Combine(local, "YNXBrowser", "WindowsQA");
         target = Path.Combine(local, "Programs", "YNXBrowserQA", Version + "-" + rid);
-        shortcut = Path.Combine(menu, "YNX Browser Windows QA 23 (" + rid + ").lnk");
+        shortcut = Path.Combine(menu, "YNX Browser Windows QA 24 (" + rid + ").lnk");
         download = Path.Combine(DownloadsFolder(), CsvName);
         MustBeAbsent(Path.Combine(local, "YNXBrowser"));
         MustBeAbsent(Path.Combine(local, "Programs", "YNXBrowserQA"));
@@ -257,6 +257,7 @@ sealed partial class Probe
         MustBeAbsent(download + ".crdownload");
         Require(NoInstances("YNXBrowser") && NoInstances("Install-YNXBrowserQA"), "ExistingBrowserProcess");
         Regular(bundle, true);
+        Metric("nativeProbeSha256", Hash(typeof(Probe).Assembly.Location));
         foreach (string name in new[] { "YNXBrowser.exe", "YNXBrowser.dll", "Install-YNXBrowserQA.exe", "Install-YNXBrowserQA.dll" })
         {
             string path = Path.Combine(bundle, name);

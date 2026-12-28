@@ -25,7 +25,10 @@ internal partial class LocalDocsWindow : Window
             : "查询留在本机。只有打开链接时才从原标签访问网站。";
         Query.Text = query;
         Render();
-        Loaded += (_, _) => { Query.Focus(); Query.SelectAll(); };
+        Loaded += (_, _) =>
+        {
+            if (IsActive && Query.Focus()) Query.SelectAll();
+        };
         Closed += (_, _) => { displayed = null; first = null; Rows.Children.Clear(); Query.Clear(); };
     }
 

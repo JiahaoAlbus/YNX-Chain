@@ -60,6 +60,15 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'ynx-win'
           dotnet "$root/test/NativeUi.dll" --bundle "$root/extracted" --output "$root/observations" --timeout-seconds 360
           exit $LASTEXITCODE
+      - name: Bind the installed observations to this package and report focus and search separately
+        if: "!cancelled() && steps.windows_qa_build.outcome == 'success' && runner.environment == 'github-hosted'"
+        timeout-minutes: 1
+        env:
+          TARGET_RID: ${{ matrix.rid }}
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'ynx-win'
+          python -IB apps/browser/windows/tests/read-installed.py --root $root --rid $env:TARGET_RID --commit $env:GITHUB_SHA
+          exit $LASTEXITCODE
       - name: Check the embedded catalog and tab ownership independently of WebView2
         if: "!cancelled() && steps.windows_qa_build.outcome == 'success' && runner.environment == 'github-hosted'"
         timeout-minutes: 5
@@ -86,7 +95,7 @@ jobs:
             throw 'Window controller checks failed'
           }
           $report = Get-Content -Raw "$checks/RESULT.json" | ConvertFrom-Json
-          $report.observations.checks | Where-Object name -like "local-docs-*" | ForEach-Object { Write-Host ("{0} {1}" -f $_.name,$_.status) }
+          $report.observations.checks | Where-Object { $_.name -like "local-docs-*" -or $_.name -eq "once-search-inactive-window-keeps-focus-and-local-query-boundary" } | ForEach-Object { Write-Host ("{0} {1}" -f $_.name,$_.status) }
       - name: Check Windows VM launcher and private pipe without a guest or network service
         if: "!cancelled() && steps.windows_qa_build.outcome == 'success' && runner.environment == 'github-hosted'"
         timeout-minutes: 3

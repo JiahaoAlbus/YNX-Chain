@@ -19,7 +19,7 @@ sealed partial class Probe
     // Leave this set on an unresolved focus handoff. The outer stage
     // records the failure but must not continue interacting with the UI.
     bool vmFocusUnresolved;
-    const string ModeDraft = "QA23 本地菜单草稿";
+    const string ModeDraft = "QA24 本地菜单草稿";
     sealed record UnsentEscape(string Original, string Ordinary, string Private, IntPtr Foreground);
     UnsentEscape? unsentEscape;
     IntPtr blockedBeforeFirstKey;
@@ -317,6 +317,11 @@ sealed partial class Probe
             "ConsoleWindowClass" or "CASCADIA_HOSTING_WINDOW_CLASS" => "terminal",
             "Progman" or "WorkerW" when shell => "shellSurface",
             "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" when shell => "taskbar",
+            "CabinetWClass" or "ExploreWClass" => "fileManager",
+            "ApplicationFrameWindow" or "Windows.UI.Core.CoreWindow" => "appFrame",
+            var name when name.StartsWith("Chrome_WidgetWin_", StringComparison.Ordinal) => "chromiumSurface",
+            var name when name.StartsWith("HwndWrapper[", StringComparison.Ordinal) => "wpfSurface",
+            var name when name.StartsWith("WindowsForms10.", StringComparison.Ordinal) => "formsSurface",
             _ when shell => "otherShellWindow",
             _ => "other"
         };
@@ -455,6 +460,8 @@ sealed partial class Probe
         {
             blockedBeforeFirstKey = waitingWindow;
             Metric("modeFirstKeyboardRequest", "notSentExternalForeground");
+            Metric("modeFirstKeyboardObservations", observations);
+            RecordLaunchForeground("modeBlocked");
             throw;
         }
         vmFocusUnresolved = false;

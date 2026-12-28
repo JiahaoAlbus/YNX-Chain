@@ -391,10 +391,11 @@ sealed partial class Probe
             previous = id;
             priorBounds = bounds;
             priorKind = match.DestinationKind;
-            if (!focusRequested && anchor.Current.IsKeyboardFocusable &&
-                (!independentAfterModeFailure || BrowserForeground()))
+            if (!focusRequested && anchor.Current.IsKeyboardFocusable && BrowserForeground())
             {
                 focusRequested = true;
+                Require(BrowserForeground() && !expired && watch.ElapsedMilliseconds < phaseEnd,
+                    "BingForegroundChangedBeforeFocus");
                 Metric("bingFocusRequested", true);
                 anchor.SetFocus();
                 return false;
@@ -761,12 +762,12 @@ sealed partial class Probe
     }
 
     // An owned local tab only. Never submit this draft or invoke a renderer.
-    void VerifyOnceSearch(string draft)
+    void VerifyOnceSearch(string draft, string tab, int count)
     {
         string original = Selected("Engine");
-        var address = Field("Address");
+        var address = DocsPeer("Address", ControlType.Edit, "网址或搜索内容");
         var bounds = address.Current.BoundingRectangle;
-        var button = Field("SearchOnce");
+        var button = DocsPeer("SearchOnce", ControlType.Button, "仅这一次搜索");
         Require(original == "Bing", "UnexpectedFreshSearchEngine");
         Require(address.Current.IsKeyboardFocusable && button.Current.IsKeyboardFocusable &&
             button.Current.AcceleratorKey == "Ctrl+K", "TemporarySearchEntryUnavailable");
@@ -774,37 +775,69 @@ sealed partial class Probe
         var boundsOnce = button.Current.BoundingRectangle;
         Require(!button.Current.IsOffscreen && !boundsOnce.IsEmpty && boundsOnce.Right <= bounds.Left &&
             boundsOnce.Bottom > bounds.Top && boundsOnce.Top < bounds.Bottom, "TemporarySearchPlacement");
-        address.SetFocus();
-        Wait(() => address.Current.HasKeyboardFocus, "AddressFocusNotAcquired", 3000);
-        Click("SearchOnce");
-        bool cancelled = false;
+        RecordLaunchForeground("previewSearch");
+        ForegroundSample? background = null;
+        if (!BrowserForeground())
+        {
+            background = new ForegroundSample(GetForegroundWindow());
+            NotTested("temporarySearchKeyboardFocus", "BrowserKeyboardForegroundUnavailable");
+            Require(SameSearchBackground(background), "TemporarySearchOwnerUnknown");
+        }
+        void VerifyEntry()
+        {
+            Require(LocalModeState(OrdinaryMode, tab, count, draft) && Selected("Engine") == original,
+                "TemporarySearchTabChanged");
+            CheckSearchMain(background);
+        }
+        void InvokeChoice(string id, string label)
+        {
+            var target = DocsPeer(id, ControlType.Button, label);
+            var action = Pattern<InvokePattern>(target, InvokePattern.Pattern);
+            VerifyEntry();
+            action.Invoke();
+        }
+        bool FocusObserved(A peer) => BrowserForeground() && peer.Current.HasKeyboardFocus;
+        if (background == null)
+        {
+            VerifyEntry();
+            Require(BrowserForeground(), "TemporarySearchFocusLost");
+            address.SetFocus();
+            Wait(() => FocusObserved(address), "AddressFocusNotAcquired", 3000);
+        }
+        InvokeChoice("SearchOnce", "仅这一次搜索");
+        bool cancelRequested = false;
         try
         {
-            Wait(() => Control("SearchOnceBing") is { Current.HasKeyboardFocus: true } &&
+            Wait(() => Control("SearchOnceBing") is { Current.IsKeyboardFocusable: true } bing &&
+                GuideControl(bing, ControlType.Button, "SearchOnceBing", "仅这一次 · Bing") &&
+                (background.HasValue || FocusObserved(bing)) &&
                 Control("SearchOnceGoogle") is { Current.IsOffscreen: false, Current.IsKeyboardFocusable: true },
                 "TemporarySearchChoiceUnavailable", 3500);
-            Click("SearchOnceGoogle");
+            InvokeChoice("SearchOnceGoogle", "仅这一次 · Google");
             Wait(() => Control("SearchOnceStatus") is { Current.IsOffscreen: false } hint &&
-                Name(hint).StartsWith("本次 · Google", StringComparison.Ordinal) && address.Current.HasKeyboardFocus,
+                Name(hint).StartsWith("本次 · Google", StringComparison.Ordinal) &&
+                (background.HasValue || FocusObserved(address)),
                 "TemporarySearchSelectionNotReflected", 3500);
             Require(Selected("Engine") == original && Address() == draft &&
                 Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == draft &&
                 Label("Identity") == "普通网络 · 新标签页" &&
                 address.Current.BoundingRectangle.Width >= bounds.Width - 1,
                 "TemporarySearchChangedDefaultDraftOrAddressWidth");
-            Click("CancelSearchOnce");
-            cancelled = true;
+            cancelRequested = true;
+            InvokeChoice("CancelSearchOnce", "取消本次搜索引擎");
             Wait(() => Control("CancelSearchOnce") is not { Current.IsOffscreen: false } &&
-                address.Current.HasKeyboardFocus && Address() == draft && Selected("Engine") == original &&
+                (background.HasValue || FocusObserved(address)) && Address() == draft && Selected("Engine") == original &&
                 Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == draft,
                 "TemporarySearchCancelDidNotRestoreEditor", 3500);
+            VerifyEntry();
+            if (!background.HasValue) Metric("temporarySearchKeyboardFocusObserved", true);
             Metric("ownedTemporarySearchSelectionAndCancellation", true);
         }
         finally
         {
             // A failed assertion must not leave a live override for the later Bing flow.
-            if (!cancelled && Control("CancelSearchOnce") is { Current.IsOffscreen: false, Current.IsEnabled: true })
-                Click("CancelSearchOnce");
+            if (!cancelRequested && Control("CancelSearchOnce") is { Current.IsOffscreen: false, Current.IsEnabled: true })
+                InvokeChoice("CancelSearchOnce", "取消本次搜索引擎");
         }
     }
 
@@ -838,7 +871,7 @@ sealed partial class Probe
         Wait(() => Address() == localDraft &&
             Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == localDraft,
             "LocalTabDraftNotAccepted", 4000);
-        VerifyOnceSearch(localDraft);
+        VerifyOnceSearch(localDraft, selectedId, entries.Length);
         FindOwnedLocalTab(selected, background, localDraft);
         // Exercise the real menu actions on owned local tabs without issuing a request.
         foreach (string command in new[] { "NextTab", "PreviousTab" })
@@ -1263,13 +1296,7 @@ sealed partial class Probe
                 }
                 // Leave the established Bing, restore, IANA and comparison
                 // observations untouched. Only now may we open another site.
-                if (independentAfterModeFailure && restored && records && secondaryRetired && !BrowserForeground())
-                {
-                    NotTested("ynxSearchLocal", "BrowserKeyboardForegroundUnavailable");
-                    NotTested("ynxSearchReference", "LocalResultsNotVerified");
-                    NotTested("ynxSearchRetire", "NoOwnedSearchTab");
-                }
-                else CheckYnxSearch(restored && records && secondaryRetired);
+                CheckYnxSearch(restored && records && secondaryRetired);
                 Step("exitAfterRestart", 13, Close);
             }
             else failed = true;

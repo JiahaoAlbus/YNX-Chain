@@ -1,0 +1,145 @@
+"""Read this runner's QA observations without opening any application or profile."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import stat
+
+
+VERSION = "0.4.3-windows-qa24"
+PROBE = "qa24-focus-search-1"
+LAUNCHER = "0.4.3-windows-vm-qa15"
+REQUIRED = (
+    "freshRunnerAndPayload installAndVerifyShortcut coldStart coldNativeEntry ownedLocalWindowCapture "
+    "ownedNewTabPreview nativeVmEntryGuide "
+    "nativeModeMenu nativeVmSetupCancel nativeVmArchiveCancel bingRenderedResult bingResultToIana "
+    "retireSearchTabs ianaDirectHttps bookmarkVisibleOnSave newStandardTab downloadCsv completedDownloadLibrary "
+    "privateTabSwitchAndClose onionAddressBoundary saveOwnedSecondaryTab exit closedProfile restartFromShortcut "
+    "restoredIanaDocument restoredRecords deferredTabActivation reopenClosedTabReview edgePairedIana "
+    "postComparisonRecords bookmarkAfterRestart cancelAndRemoveOwnedBookmark historyToIana "
+    "refusedNavigationOnLocalOrigin stopBeforeHeadersOnLocalOrigin "
+    "ynxSearchLocal ynxSearchReference ynxSearchRetire exitAfterRestart"
+).split()
+
+
+class Rejected(Exception):
+    """Only static local reason codes may be sent to the runner log."""
+
+
+def require(ok, field):
+    if not ok:
+        raise Rejected(field)
+
+
+def unique(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), "duplicate field")
+    return result
+
+
+def regular(path, limit):
+    for entry in (path.parent.parent, path.parent, path):
+        info = entry.lstat()
+        require(not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                and (stat.S_ISREG if entry == path else stat.S_ISDIR)(info.st_mode), "redirected input")
+    require(0 < info.st_size <= limit, "unexpected input size")
+    return path
+
+
+def digest(path):
+    with regular(path, 512 * 1024 * 1024).open("rb") as stream:
+        sha = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            sha.update(block)
+        return sha.hexdigest()
+
+
+def load(path):
+    return json.loads(regular(path, 1024 * 1024).read_bytes(), object_pairs_hook=unique)
+
+
+def bind(root, rid, commit):
+    seal = root / "seal"
+    package, source = load(seal / "PACKAGE.json"), load(seal / "SOURCE.json")
+    report = load(root / "observations/result.json")
+    archive = f"YNX-Browser-{VERSION}-{rid}.zip"
+    require(re.fullmatch("[a-f0-9]{40}", commit) and source["commit"] == commit and
+            source["sdk"] == "8.0.428" and source["rid"] == package["rid"] == report["architecture"] == rid
+            and package["version"] == report["version"] == VERSION and report["schema"] == 1
+            and report["probeRevision"] == PROBE, "checkout, package, architecture or probe mismatch")
+    require(package["archive"] == archive and package["signedByYNX"] is False and
+            package["sha256"] == source["archive"] == digest(seal / archive) and
+            package["bytes"] == (seal / archive).stat().st_size, "archive mismatch")
+    vm = package["routeVM"]
+    require(vm == source["routeVM"] and vm["rid"] == rid and vm["launcher"] == LAUNCHER
+            and vm["archive"] == f"YNX-Browser-VM-{LAUNCHER}-{rid}.zip"
+            and vm["pinsSHA256"] == source["inputs"]["RouteVM.Pins.json"], "launcher mismatch")
+    m = report["metrics"]
+    require(m["nativeProbeSha256"] == digest(root / "test/NativeUi.dll") and m["bundledVmRid"] == rid
+            and m["manifestSha256"] == package["installerPayloadSHA256"], "probe or manifest mismatch")
+    for suffix in ("exe", "dll"):
+        for name in ("YNXBrowser." + suffix, "Install-YNXBrowserQA." + suffix):
+            require(m[name + ".sha256"] == package["files"][name], "binary mismatch")
+        require(m["bundledVm" + suffix.title() + "Sha256"] == package["files"]["RouteVM/YNXBrowser.VM." + suffix],
+                "bundled launcher mismatch")
+    return report
+
+
+def log_focus(m):
+    # Emit only known categories and boolean observations. Never log free-form window data.
+    categories = "dialog terminal shellSurface taskbar fileManager appFrame chromiumSurface wpfSurface formsSurface otherShellWindow other changed unknown"
+    choices = {phase + "ExternalCategory": categories for phase in
+               ("beforeInstaller", "coldBeforeShortcut", "coldUiReady", "modeBlocked", "restartUiReady", "ynxSearchBefore")}
+    choices.update(shortcutShowCommand="normal maximized minimized other",
+                   modeBlockedBrowserSurface="minimized disabled popup visible",
+                   modeFirstKeyboardRequest="notSentExternalForeground",
+                   modePrivateBeforeEscapeGuard="visibleWpfPopup tabOrDraftChanged verified unownedForeground waitingForBrowser checkingLocalTab checkingButton awaitingKeyboardFocus checkingFocusTarget",
+                   ynxSearchInput="keyboardFocusAndUia ownedUiaPatterns")
+    for key, allowed in choices.items():
+        if m.get(key) in allowed.split():
+            print(key, m[key])
+    for key in ("modeBlockedSameAsBeforeInstall", "modeBlockedSameAsBeforeShortcut", "modeUnsentKeysOriginalTabRestored",
+                "modeVmGuideReturnKeyboardObserved", "temporarySearchKeyboardFocusObserved", "ynxSearchKeyboardFocusObserved",
+                "ynxSearchOwnedModal", "ynxChineseLocalHit", "ynxEmptyLocalResult", "ynxEnglishLocalHit",
+                "ynxDefaultBingPreserved", "ynxReferenceContentObserved", "ynxSingleVisitCommitted"):
+        if type(m.get(key)) is bool:
+            print(key, m[key])
+
+
+def check(report):
+    m, stages = report["metrics"], report["stages"]
+    statuses = {name: value["status"] for name, value in stages.items()}
+    if m.get("ynxSearchInput") == "ownedUiaPatterns":
+        require(statuses.get("nativeModeMenu") == "FAILED" and statuses.get("modeMenuFailureIsolation") == "PASSED"
+                and m.get("modeUnsentKeysOriginalTabRestored") is True
+                and all(statuses.get(k) == "NOT_TESTED" for k in
+                        ("nativeVmSetupCancel", "nativeVmArchiveCancel", "ynxSearchKeyboardFocus"))
+                and "ynxSearchKeyboardFocusObserved" not in m, "unverified keyboard boundary")
+    if statuses.get("ynxSearchLocal") == "PASSED":
+        require(all(m.get(k) is True for k in ("ynxSearchOwnedModal", "ynxChineseLocalHit",
+                                               "ynxEmptyLocalResult", "ynxEnglishLocalHit")), "local result incomplete")
+    if statuses.get("ynxSearchReference") == "PASSED":
+        require(statuses.get("ynxSearchLocal") == "PASSED" and all(m.get(k) is True for k in
+                ("ynxDefaultBingPreserved", "ynxReferenceContentObserved", "ynxSingleVisitCommitted")), "reference incomplete")
+    require(report["state"] == "PASSED" and statuses.keys() == set(REQUIRED)
+            and set(statuses.values()) == {"PASSED"}, "installed flow incomplete")
+    require(m.get("ynxSearchInput") == "keyboardFocusAndUia" and m.get("ynxSearchKeyboardFocusObserved") is True
+            and m.get("temporarySearchKeyboardFocusObserved") is True, "keyboard focus unverified")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--rid", choices=["win-arm64", "win-x64"], required=True)
+    parser.add_argument("--commit", required=True)
+    args = parser.parse_args()
+    try:
+        result = bind(args.root, args.rid, args.commit)
+        print("Bound observations", VERSION, PROBE, args.rid)
+        log_focus(result["metrics"])
+        check(result)
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, RecursionError):
+        raise SystemExit("Missing or malformed QA observations") from None
+    except Rejected as error:
+        raise SystemExit(str(error)) from None

@@ -2154,6 +2154,49 @@ static class Checks
             }
             finally { LocalDocsWindow.Visit = null; w.TestClose(); }
         });
+        await Case("once-search-inactive-window-keeps-focus-and-local-query-boundary", async file =>
+        {
+            var w = new MainWindow(file);
+            try
+            {
+                await w.TestOpen(AddressPolicy.Blank);
+                var other = new FakeText();
+                w.IsActive = false;
+                other.Focus();
+                w.TestOnceOpen();
+                Assert(ReferenceEquals(Keyboard.FocusedElement, other), "inactive chooser stole focus");
+                w.OnceOptions.Children.Single(b => Equals(b.Tag, "Custom")).Press();
+                w.TestOnceTemplate("未完成的模板");
+                w.TestOnceOpen();
+                Assert(w.OnceTemplate.Text == "未完成的模板" && ReferenceEquals(Keyboard.FocusedElement, other),
+                    "inactive custom editor lost the draft or requested focus");
+                w.TestOnceCancel();
+                w.TestOnceOpen();
+                w.OnceOptions.Children.Single(b => Equals(b.Tag, "YNX Search")).Press();
+                w.TestDraft("时区");
+                Assert(ReferenceEquals(Keyboard.FocusedElement, other) && w.TestOnceEngine == "YNX Search" &&
+                    w.TestEngine == "Bing" && w.TestHomeText == "时区", "inactive one-shot choice changed focus or default");
+                int visits = 0;
+                LocalDocsWindow.Visit = dialog =>
+                {
+                    Assert(dialog.Query == "时区" && !dialog.Privacy, "wrong inactive query");
+                    visits++;
+                    return false;
+                };
+                await w.TestSubmit();
+                Assert(visits == 1 && w.TestOnceEngine == null && w.TestEngine == "Bing" &&
+                    !w.TestAddressText.Contains("时区") && !w.TestHomeText.Contains("时区") &&
+                    TestHost.NavigatedUrls.Count == 0 && ReferenceEquals(Keyboard.FocusedElement, other),
+                    "inactive cancel retained the local query, navigated or forced focus");
+                w.IsActive = true;
+                w.TestOnceOpen();
+                Assert(ReferenceEquals(Keyboard.FocusedElement, w.OnceOptions.Children.Single(b => Equals(b.Tag, "Bing"))),
+                    "active chooser no longer focuses the default");
+                w.TestOnceCancel();
+                Assert(ReferenceEquals(Keyboard.FocusedElement, w.Address), "active cancel did not return to address");
+            }
+            finally { LocalDocsWindow.Visit = null; w.TestClose(); }
+        });
         await Case("local-docs-persistent-choice-uses-only-verified-url", async file =>
         {
             var w = new MainWindow(file);

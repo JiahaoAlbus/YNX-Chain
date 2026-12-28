@@ -116,7 +116,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 23 · WebView2";
+        Title = "YNX Browser · Windows QA 24 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -263,13 +263,13 @@ public partial class MainWindow : Window
         }
         if (CustomPanel.Visibility == Visibility.Visible)
         {
-            TemplateInput.Focus();
+            if (IsActive) TemplateInput.Focus();
             Security.Text = "请先保存或取消正在编辑的默认搜索模板。";
             return;
         }
         if (onceMenu is { } current && CurrentMenu(current) && OnceCustom.Visibility == Visibility.Visible)
         {
-            OnceTemplate.Focus(); // Ctrl+K must not erase an unsaved template.
+            if (IsActive) OnceTemplate.Focus(); // Ctrl+K must not erase an unsaved template.
             return;
         }
         // Opening the chooser never resumes a stored address or submits a draft.
@@ -292,7 +292,9 @@ public partial class MainWindow : Window
             OnceOptions.Children.Add(button);
             if (focus == null || name == (tab.OnceSearch ?? Selection)?.Engine) focus = button;
         }
-        if (focus != null && !focus.Focus()) _ = FocusOnceAfterLayout(menu, focus);
+        // An accessibility client can invoke an owned control on an inactive
+        // window. Display the choices without taking focus from another app.
+        if (IsActive && focus != null && !focus.Focus()) _ = FocusOnceAfterLayout(menu, focus);
     }
 
     async Task FocusOnceAfterLayout(OnceMenu menu, System.Windows.Controls.Button button)
@@ -314,8 +316,11 @@ public partial class MainWindow : Window
             OnceCustom.Visibility = Visibility.Visible;
             OnceTemplate.Text = menu.Owner.OnceSearch?.Engine == "Custom"
                 ? menu.Owner.OnceSearch.Template : Selection?.Template ?? "";
-            OnceTemplate.Focus();
-            OnceTemplate.SelectAll();
+            if (IsActive)
+            {
+                OnceTemplate.Focus();
+                OnceTemplate.SelectAll();
+            }
             return;
         }
         ArmOnceSearch(menu, new SearchChoice(name, ""));
@@ -328,7 +333,7 @@ public partial class MainWindow : Window
         if (!SearchChoice.ValidTemplate(value))
         {
             OnceHint.Text = "模板无效 · 需 HTTPS 和一个 {query}";
-            OnceTemplate.Focus();
+            if (IsActive) OnceTemplate.Focus();
             return;
         }
         ArmOnceSearch(menu, new SearchChoice("Custom", value));
@@ -343,7 +348,7 @@ public partial class MainWindow : Window
 
     void ReturnSearchFocus(RuntimeTab tab, bool home)
     {
-        if (closedWindow || clearing || active != tab) return;
+        if (closedWindow || clearing || active != tab || !IsActive) return;
         if (home && Welcome.Visibility == Visibility.Visible) HomeInput.Focus();
         else
         {
@@ -2136,7 +2141,7 @@ public partial class MainWindow : Window
                 return Task.CompletedTask;
             if (!picked)
             {
-                Address.Focus();
+                if (IsActive) Address.Focus();
                 return Task.CompletedTask;
             }
             var choice = docs.SelectedUrl;

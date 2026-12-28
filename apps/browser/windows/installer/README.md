@@ -1,4 +1,4 @@
-# Windows QA 23 packaging
+# Windows QA 24 packaging
 
 Use a fresh local output directory outside the source tree. From the installer source directory on an authorized Windows QA machine, run the following commands with .NET SDK 8.0.428 and Python 3.
 
@@ -16,11 +16,21 @@ Use `win-arm64` for a native ARM64 build. The normal entry point downloads the p
 
 Run `Install-YNXBrowserQA.exe` only after checking the full archive against an independent SHA-256 and following Windows application policy. This unsigned internal QA build cannot establish publisher identity through its own hashes. The installer does not elevate, register protocols, start an application, fetch runtime tools, change profiles or update a previous installation.
 
+## Installed observations
+
+On the disposable Windows runner the existing install step still returns the exit code from `NativeUi.dll`. The next step reads that run's `observations/result.json`, even after a failure. To repeat only that readback on the same runner, use the following command from this directory with the matching RID and GitHub commit.
+
+```powershell
+python -IB ../tests/read-installed.py --root $root --rid win-x64 --commit $env:GITHUB_SHA
+```
+
+The reader checks QA24, probe `qa24-focus-search-1`, the combined ZIP, the installer inventory, the launcher and the probe binary. A full pass requires all 39 ordinary stages. If the foreground remains external, the probe can use verified controls in its own window to check local search after the mode test has safely restored the ordinary tab. In that case `ynxSearchKeyboardFocus` stays untested and the run stays incomplete. The separate `ynxSearchReference` step requires the actual HTTPS document and a single committed visit. No browser profile or desktop capture is needed by the reader.
+
 ## Offline checks
 
 ```powershell
 python -IB test-route-vm.py
-python -IB test-payload.py --output (Join-Path $env:RUNNER_TEMP 'ynx-qa23-copy-check')
+python -IB test-payload.py --output (Join-Path $env:RUNNER_TEMP 'ynx-qa24-copy-check')
 ```
 
 These checks use synthetic files and an isolated .NET 8 console project. Windows user consent, shortcut creation, the installed program and the VM menu require the real Windows QA run. The menu opens a separate launcher. Only a verified, explicitly started guest can test Tor or Nym. Respect all Windows policy denials.

@@ -21,18 +21,80 @@ sealed partial class Probe
         public JsonElement[] History = [];
         public IntPtr Window;
         public A? Dialog;
+        public ForegroundSample? Background;
+        public bool ControlsOnly => Background.HasValue;
     }
 
     void CheckYnxSearch(bool ready)
     {
         var run = new DocsRun();
         if (!ready) NotTested("ynxSearchLocal", "RestoredReferenceUnavailable");
+        else if (independentAfterModeFailure && !BrowserForeground())
+        {
+            // Only after the two unsubmitted tabs were positively retired.
+            // No focus request, keyboard input, pointer event or retry here.
+            NotTested("ynxSearchKeyboardFocus", "BrowserKeyboardForegroundUnavailable");
+            run.Background = new ForegroundSample(GetForegroundWindow());
+            ready = SameSearchBackground(run.Background);
+            if (!ready) NotTested("ynxSearchLocal", "UnresolvedSearchWindowBoundary");
+        }
         if (ready && Step("ynxSearchLocal", 28, () => SearchLocalIndex(run)))
             Step("ynxSearchReference", 37, () => OpenIndexedDocument(run));
         else NotTested("ynxSearchReference", "LocalResultsNotVerified");
         if (run.Tab.Length != 0)
             Step("ynxSearchRetire", 12, () => RetireDocsTab(run));
         else NotTested("ynxSearchRetire", "NoOwnedSearchTab");
+    }
+
+    bool SameSearchBackground(ForegroundSample? background) => background is { } seen &&
+        ForegroundKind(GetForegroundWindow()) == "external" && seen.StillForeground();
+
+    // No desktop traversal. Check the installed main window's own dispatcher
+    // before each action, including when a different app has keyboard focus.
+    bool DocsDispatcher(IntPtr dialog)
+    {
+        uint thread = GetWindowThreadProcessId(main, out uint pid);
+        if (thread == 0 || app == null || pid != app.Id || IsIconic(main) ||
+            !Matches(app, Path.Combine(target, "YNXBrowser.exe")) || !Owns(main, app.Id, MainTitle) ||
+            IsWindowEnabled(main) != (dialog == IntPtr.Zero)) return false;
+        bool unexpected = false;
+        return EnumThreadWindows(thread, (hwnd, _) =>
+        {
+            if (hwnd != main && hwnd != dialog && IsWindowVisible(hwnd)) unexpected = true;
+            return true;
+        }, IntPtr.Zero) && !unexpected && !expired && watch.ElapsedMilliseconds < phaseEnd;
+    }
+
+    void CheckSearchMain(ForegroundSample? background)
+    {
+        Require(DocsDispatcher(IntPtr.Zero) && GetLastActivePopup(main) == main &&
+            (BrowserForeground() || SameSearchBackground(background)), "SearchMainWindowChanged");
+    }
+
+    A DocsPeer(string id, ControlType type, string label)
+    {
+        var peer = Field(id); // verified ancestor chain, excluding renderer content
+        Require(GuideControl(peer, type, id, label) && peer.Current.FrameworkId == "WPF" &&
+            peer.Current.IsKeyboardFocusable, "DocsPeerUnavailable_" + id);
+        return peer;
+    }
+
+    bool DocsTabPair(DocsRun run)
+    {
+        var tabs = Descendants(Field("TabStrip"), ControlType.ListItem);
+        return tabs.Length == 2 && tabs.All(t => t.Current.ProcessId == app!.Id) &&
+            tabs[0].Current.AutomationId == run.Original && tabs[1].Current.AutomationId == run.Tab &&
+            run.Tab != run.Original && SelectedModeTab() == run.Tab;
+    }
+
+    void InvokeDocsButton(DocsRun run, string id, string label, string draft)
+    {
+        var button = DocsPeer(id, ControlType.Button, label);
+        var invoke = Pattern<InvokePattern>(button, InvokePattern.Pattern);
+        Require(LocalModeState(OrdinaryMode, run.Tab, 2, draft) && Selected("Engine") == "Bing" &&
+            DocsRecords(run, false) && A.Equals(button, Field(id)), "DocsTargetMoved");
+        CheckSearchMain(run.Background);
+        invoke.Invoke();
     }
 
     // A separate modal HWND, never an element supplied by a rendered document.
@@ -42,6 +104,7 @@ sealed partial class Probe
         uint thread = GetWindowThreadProcessId(main, out uint pid);
         var info = root.Current;
         return thread != 0 && pid == app!.Id && ModeWindow(run.Window, thread) &&
+            IsWindowEnabled(run.Window) && !IsIconic(run.Window) && DocsDispatcher(run.Window) &&
             GetWindow(run.Window, 4) == main && Owns(run.Window, app.Id, DocsTitle) &&
             info.ProcessId == app.Id && info.NativeWindowHandle == run.Window.ToInt64() &&
             info.FrameworkId == "WPF" && info.ControlType == ControlType.Window &&
@@ -126,6 +189,8 @@ sealed partial class Probe
         Require(DocsVisible(field, ControlType.Edit, "搜索本地文档"), "DocsQueryFieldMissing");
         var input = Pattern<ValuePattern>(field!, ValuePattern.Pattern);
         Require(!input.Current.IsReadOnly, "DocsSearchNotEditable");
+        Require(DocsOwner(run, run.Dialog!) && !expired && watch.ElapsedMilliseconds < phaseEnd,
+            "DocsQueryOwnerChanged");
         input.SetValue(text);
         Wait(() => input.Current.Value == text, "DocsInputNotApplied", 1800, 60);
         var go = DocsItem(run, "YnxDocsGo");
@@ -136,6 +201,8 @@ sealed partial class Probe
 
     void SearchLocalIndex(DocsRun run)
     {
+        Metric("ynxSearchInput", run.ControlsOnly ? "ownedUiaPatterns" : "keyboardFocusAndUia");
+        RecordLaunchForeground("ynxSearchBefore");
         run.Original = SelectedModeTab();
         Require(TabCountMatches(1) && LibraryAddress(Address()) && Label("Mode") == OrdinaryMode &&
             Selected("Engine") == "Bing" && OwnWindow(app!, DocsTitle, false) == IntPtr.Zero,
@@ -143,30 +210,53 @@ sealed partial class Probe
         run.History = ReadProfileRows("history.jsonl", 512 * 1024) ?? throw new Rejected("DocsHistoryMissing");
         Require(run.History.Length > 0 && DocsRecords(run, false), "DocsInitialRecordsUnexpected");
         Metric("ynxLocalPhase", "newTab");
+        Require(GuideClosed() && DocsPeer("NewTab", ControlType.Button, "新建标签页").Current.AcceleratorKey == "Ctrl+T",
+            "DocsTabEntryMissing");
+        CheckSearchMain(run.Background);
         NewBlank();
         Wait(() => SelectedModeTab() != run.Original && TabCountMatches(2), "DocsTabNotCreated", 3000, 60);
         run.Tab = SelectedModeTab();
-        Require(run.Tab != run.Original && LocalModeState(OrdinaryMode, run.Tab, 2, "") &&
+        Require(DocsTabPair(run) && LocalModeState(OrdinaryMode, run.Tab, 2, "") &&
             Field("SearchOnce").Current.AcceleratorKey == "Ctrl+K", "DocsRequiresNewOrdinaryTab");
-        // Use the owned Ctrl+K button's UIA action. Never send global keys.
-        var editor = Field("Address");
-        editor.SetFocus();
-        Wait(() => editor.Current.HasKeyboardFocus, "DocsAddressNotFocused", 2000, 60);
+        // Choose once via its native button. The keyboard checks remain
+        // mandatory on the original path. Never retry with a different path.
+        var editor = DocsPeer("Address", ControlType.Edit, "网址或搜索内容");
+        if (!run.ControlsOnly)
+        {
+            CheckSearchMain(run.Background);
+            Require(BrowserForeground(), "DocsKeyboardForegroundMissing");
+            editor.SetFocus();
+            Wait(() => BrowserForeground() && editor.Current.HasKeyboardFocus,
+                "DocsAddressNotFocused", 2000, 60);
+        }
         Metric("ynxLocalPhase", "oneUseSelection");
-        Click("SearchOnce");
-        Wait(() => Control("SearchOnceBing") is { Current.HasKeyboardFocus: true } &&
+        InvokeDocsButton(run, "SearchOnce", "仅这一次搜索", "");
+        Wait(() => Control("SearchOnceBing") is { Current.IsKeyboardFocusable: true } bing &&
+            GuideControl(bing, ControlType.Button, "SearchOnceBing", "仅这一次 · Bing") &&
+            (run.ControlsOnly || (BrowserForeground() && bing.Current.HasKeyboardFocus)) &&
             Control("SearchOnceYNXSearch") is { Current.IsOffscreen: false, Current.IsKeyboardFocusable: true },
             "DocsOneUseChoiceMissing", 2600, 60);
-        Click("SearchOnceYNXSearch");
+        InvokeDocsButton(run, "SearchOnceYNXSearch", "仅这一次 · YNX Search · 本地", "");
         bool Armed() => Control("SearchOnceStatus") is { Current.IsOffscreen: false } hint &&
-            Name(hint).StartsWith("本次 · YNX Search", StringComparison.Ordinal) &&
-            Control("CancelSearchOnce") is { Current.IsOffscreen: false } && Selected("Engine") == "Bing";
-        Wait(() => Armed() && editor.Current.HasKeyboardFocus, "DocsOverrideNotSelected", 2600, 60);
-        Pattern<ValuePattern>(editor, ValuePattern.Pattern).SetValue("时区");
+            Name(hint) == "本次 · YNX Search    默认设置不变" &&
+            Control("CancelSearchOnce") is { } cancel &&
+            GuideControl(cancel, ControlType.Button, "CancelSearchOnce", "取消本次搜索引擎") &&
+            Selected("Engine") == "Bing";
+        Wait(() => Armed() && (run.ControlsOnly || (BrowserForeground() && editor.Current.HasKeyboardFocus)),
+            "DocsOverrideNotSelected", 2600, 60);
+        if (!run.ControlsOnly) Metric("ynxSearchKeyboardFocusObserved", true);
+        var value = Pattern<ValuePattern>(editor, ValuePattern.Pattern);
+        Require(!value.Current.IsReadOnly && A.Equals(editor, DocsPeer("Address", ControlType.Edit, "网址或搜索内容")) &&
+            LocalModeState(OrdinaryMode, run.Tab, 2, "") && Armed(), "DocsDraftContextChanged");
+        CheckSearchMain(run.Background);
+        value.SetValue("时区");
         Wait(() => LocalModeState(OrdinaryMode, run.Tab, 2, "时区"), "DocsAddressNotApplied", 2000, 60);
-        Require(Armed() && !expired && watch.ElapsedMilliseconds < phaseEnd, "DocsOverrideLostBeforeSubmit");
         Metric("ynxLocalPhase", "addressInvoke");
-        Click("Go");
+        var go = Pattern<InvokePattern>(DocsPeer("Go", ControlType.Button, "打开或搜索"), InvokePattern.Pattern);
+        Require(DocsRecords(run, false) && LocalModeState(OrdinaryMode, run.Tab, 2, "时区") && Armed(),
+            "DocsOverrideLostBeforeSubmit");
+        CheckSearchMain(run.Background);
+        go.Invoke();
         Metric("ynxLocalPhase", "awaitOwnedDialog");
         Wait(() => (run.Window = OwnWindow(app!, DocsTitle, false)) != IntPtr.Zero, "DocsDialogNotShown", 4000, 60);
         Wait(() =>
@@ -176,6 +266,7 @@ sealed partial class Probe
             run.Dialog = root;
             return true;
         }, "DocsPeerNotReady", 2400, 60);
+        Metric("ynxSearchOwnedModal", true);
         Metric("ynxLocalPhase", "firstResult");
         VerifyLocalResult(run, "时区", true, "ynxChineseLocalHit");
         Metric("ynxLocalPhase", "clientCapture");
@@ -304,10 +395,15 @@ sealed partial class Probe
             Pattern<InvokePattern>(close!, InvokePattern.Pattern).Invoke();
             Wait(() => !IsWindow(run.Window), "DocsCloseNotAcknowledged", 3300, 60);
         }
-        Require(run.Tab != run.Original && TabCountMatches(2) && SelectedModeTab() == run.Tab &&
+        Require(DocsTabPair(run) && TabCountMatches(2) &&
             Label("Mode") == OrdinaryMode && !expired && watch.ElapsedMilliseconds < phaseEnd,
             "DocsTabOwnershipChanged");
-        Click("CloseTab");
+        var closeTab = TabClose(Field(run.Tab), selected: true);
+        var retire = Pattern<InvokePattern>(closeTab, InvokePattern.Pattern);
+        Require(A.Equals(closeTab, Field("CloseTab")) && SelectedModeTab() == run.Tab,
+            "DocsCloseTabTargetChanged");
+        CheckSearchMain(run.Background);
+        retire.Invoke();
         Wait(() => TabCountMatches(1) && SelectedModeTab() == run.Original && LibraryAddress(Address()) &&
             Label("Mode") == OrdinaryMode && Selected("Engine") == "Bing" && SnapshotHasIana(soleTab: true),
             "DocsOriginalReferenceNotRestored", 5600, 80);

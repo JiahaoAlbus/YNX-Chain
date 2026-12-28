@@ -11,7 +11,7 @@ namespace YNXBrowser.Setup;
 internal sealed record Entry(string Path, long Bytes, string SHA256);
 internal sealed record Payload(string Version, string Rid, Entry[] Files)
 {
-    public const string ExpectedVersion = "0.4.3-windows-qa23";
+    public const string ExpectedVersion = "0.4.3-windows-qa24";
     const string RoutePrefix = "RouteVM/";
     // Same fixed .NET 8.0.34 set as the standalone VM QA15 kit on both RIDs.
     const int RouteFileCount = 191;
