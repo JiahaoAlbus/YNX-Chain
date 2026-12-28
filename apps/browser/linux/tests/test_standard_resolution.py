@@ -40,6 +40,12 @@ class StandardResolution(unittest.IsolatedAsyncioTestCase):
         events, qa, private = [], [], []
         writer = Mock()
         writer.drain = AsyncMock()
+        # A request-side EOF is a half-close. The reply path remains open
+        # until the relay closes it, as with an asyncio StreamWriter.
+        closed = asyncio.Event()
+        writer.is_closing.side_effect = closed.is_set
+        writer.wait_closed = AsyncMock(side_effect=closed.wait)
+        writer.close.side_effect = closed.set
         writer.write.side_effect = events.append
 
         def observe(cause, rep):
@@ -68,6 +74,9 @@ class StandardResolution(unittest.IsolatedAsyncioTestCase):
         if mode == "standard":
             backend.assert_not_called()
             self.assertEqual(private, [])
+        if mode == 'nym' and not revoked:
+            backend.assert_awaited_once()
+            self.assertTrue(closed.is_set())
         self.assertNotIn("sample.invalid", repr((events, qa, private)))
         self.assertNotIn("sensitive", repr((events, qa, private)))
         return events, qa, dns, connect, relay
