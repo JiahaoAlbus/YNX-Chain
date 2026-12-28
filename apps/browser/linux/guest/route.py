@@ -247,6 +247,14 @@ def uptime():
     return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
+def _remaining_label_seconds(boundary, now):
+    # Compare in the same clock domain as the original addition. In binary
+    # floating point, (128.1 + 241) - 128.1 is slightly *more* than 241.
+    # This affects display only. Never shift the retry or lease boundary.
+    whole = int(boundary - now)
+    return whole + (now + whole < boundary)
+
+
 def directory_status(hint):
     generic = "正在获取 Nym 节点目录"
     if not isinstance(hint, dict):
@@ -861,7 +869,7 @@ class Controller:
                 if self.mode == "nym" and type(retry_at) in (int, float):
                     now = uptime()
                     if now < retry_at <= now + 110:
-                        return f"Nym 节点列表正在更新，约 {math.ceil(retry_at - now)} 秒后自动重试"
+                        return f"Nym 节点列表正在更新，约 {_remaining_label_seconds(retry_at, now)} 秒后自动重试"
                     if now - 110 <= retry_at <= now:
                         return "正在等待新的 Nym 节点列表…"
                 return directory_status(self.message.get("directory"))
@@ -895,7 +903,7 @@ class Controller:
             now = uptime()
             if type(boundary) in (float, int) and math.isfinite(boundary) and boundary > 0:
                 if now < boundary <= now + 300:
-                    return f"Nym 预计 {math.ceil(boundary - now)} 秒后换期，到点后可手动重新连接核对名单"
+                    return f"Nym 预计 {_remaining_label_seconds(boundary, now)} 秒后换期，到点后可手动重新连接核对名单"
                 if boundary <= now:
                     return "预计换期时间已到，可手动重新连接核对名单；名单可能尚未更新"
         if isinstance(reason, str) and reason.startswith("control_") and reason != "control_lost":

@@ -325,6 +325,26 @@ class RouteFeedback(unittest.TestCase):
         c.channel.send.assert_not_called()
         self.assertEqual(len(self.packets), 1)
 
+    def test_countdown_does_not_round_a_whole_second_up_again(self):
+        # Boot timestamps near a change of exponent can round on addition.
+        c = object.__new__(route.Controller)
+        c.mode = 'nym'
+        c._connected = c._requested_stop = False
+        c._poll, c.channel = Mock(), Mock()
+        for now in (128.1, 4095.1, 1048336.1):
+            with self.subTest(now=now), patch.object(route, 'uptime', return_value=now):
+                c.connect_started = now
+                for delay, expected in ((241, 241), (241.001, 242), (0.01, 1)):
+                    c.message = dict(state='blocked', reason='directory_rollover',
+                                     next_epoch=broker.rollover_boundary(delay, now))
+                    self.assertIn(f'{expected} 秒', c.status())
+                    self.assertFalse(c.ready())
+                c.message = dict(state='bootstrapping', phase='directory',
+                                 directory_retry_at=now + 95)
+                self.assertIn('95 秒', c.status())
+                self.assertFalse(c.ready())
+        c.channel.send.assert_not_called()
+
     def test_unknown_or_invalid_rollover_time_gives_no_false_countdown_or_completion(self):
         self.now = time.monotonic()
         c = object.__new__(route.Controller)
