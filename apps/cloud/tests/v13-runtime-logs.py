@@ -52,7 +52,9 @@ for name,digest in parent['files'].items():
         if logErr!=nil||!bytes.Contains(liveLogs,[]byte("inventory-v2 ready"))||!bytes.Contains(liveLogs,[]byte("inventory-v2 inventory read")){t.Fatal("missing original instance logs",logErr)}
         t.Logf("isolated executor instance=%s state=%s HEAD=204 GET=200 catalog=%s original_logs=%s",op.DeploymentID,state.State,raw,liveLogs)
         """+start)
-        b=b.replace(b't.Fatalf("PUBLIC service read',b't.Errorf("PUBLIC service read')
+        left=b.index(b'for _, suffix := range []string{"", "/logs"}')
+        right=b.index(b'readScript :=',left)
+        b=b[:left]+(here/'tests/v13-inventory-readback.go.inc').read_bytes()+b[right:]
         old=b'await c.inspectRuntime(s)'
         new=b"""await (async()=>{const {runOriginalCloudDeploymentCommand}=await import('./deployment-command-session.mjs');
         const {createHash}=await import('node:crypto');
@@ -102,9 +104,15 @@ subprocess.run(['go','test','-c','-mod=readonly','-p','2','-tags',tags,'-o',exe,
 test='TestP04ActualOCIInventoryV2'
 result=subprocess.run([exe,'-test.v','-test.run','^'+test+'$','-test.timeout','4m'],cwd=source,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
 print(result.stdout,flush=True)
+for rel,pin in inputs.items():
+    pinned(out/rel,pin)
+reports=[json.loads(line.split('READBACK ',1)[1]) for line in result.stdout.splitlines() if ' READBACK {' in line]
+if len(reports)==1:
+    (out/'readback.json').write_text(json.dumps(dict(reports[0],exitCode=result.returncode,
+        inputsSHA256=sha((out/'inputs.json').read_bytes()),inputCount=len(inputs)),indent=2))
 result.check_returncode()
 if '--- PASS: '+test+' (' not in result.stdout:
     raise RuntimeError('OCI test was not executed')
-for rel,pin in inputs.items():
-    pinned(out/rel,pin)
+if len(reports)!=1:
+    raise RuntimeError('missing readback')
 print('PUBLIC only, HEAD /, GET /inventory, running, matching resource logs and unchanged receipt',len(inputs))

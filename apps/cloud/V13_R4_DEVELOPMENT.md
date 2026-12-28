@@ -79,3 +79,29 @@ The local-only successor builds a read-only TLS checker alongside the daemon. It
 The build checks the 556-file parent, incorporates four pinned runtime sources with one replacement and excludes LINK test overlays. The stage accepts only the recorded same-build pair and checks that both private TLS libraries load from the component. The inspector expects the original 13.4.1 development archive. It does not install it. The package has no scripts, credentials, independent reviewer, ledger writer or activation.
 
 The command bin/ynx-ide-tls-review takes no arguments. It reports public input status only. The current empty selectors yield exit 78 before any protected material is opened. An eventual zero means only that the public files match. Live identity, V4 and V5 approval, signing and deployment remain separate requirements.
+
+## Same-instance inventory readback
+
+Run only with the original pinned V13 R1 and cli-v2-read directories, inventory-v2
+artifact, offline Go environment, local Docker and the already present pinned
+image. Use a fresh private absolute output path. Preserve stdout and stderr.
+
+    python3 apps/cloud/tests/v13-runtime-logs.py "$V13_R1" "$CLI_V2_READ" "$ARTIFACT" "$NEW_OUTPUT"
+
+The isolated PUBLIC harness creates one disposable no-network instance. It
+compares the request and runtime handle lookups against the executor and
+artifact before and after the reads. It sends the original runtime Host to
+the loopback Cloud handler without resolving the test domain. The four
+independent API GETs diagnose every route even if the first is unavailable.
+The actual receipt command runs separately and stops on its first failure.
+No request submits the operation again.
+
+Inspect readback.json together with the exit status and original output.
+RuntimeURL names the tested route only. State records the executor observation,
+not a successful authenticated GET. The wrapper requires the concrete
+AuthIDEDeploymentV2Authority with the same original owner. The deployment
+routes separately need the original finite GET owner attached to the server
+catalog. The PUBLIC harness supplies neither. Preserve both failures and
+the nonzero exit. Never use this harness to create a trusted owner or infer
+a live deployment. The host-side IDE adapter directory and V13 reviewed
+Source selections must be verified separately on the intended installation.
