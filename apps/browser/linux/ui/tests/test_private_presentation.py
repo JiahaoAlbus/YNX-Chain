@@ -30,6 +30,9 @@ class Widget(fixture.Widget):
     def add(self, child): self.children.append(child);child.parent=self
     def add_overlay(self, child): self.add(child)
     def add_named(self, child, name): self.add(child);child.name=name
+    def child_set_property(self, child, prop, value):
+        assert child.parent is self and prop == 'name'
+        child.name=value
     def pack_start(self, child, *args): self.add(child)
     def set_overlay_pass_through(self, child, value): child.pass_through=value
     def remove(self, child): self.children.remove(child);child.parent=None
@@ -116,8 +119,41 @@ class PresentationTests(unittest.TestCase):
         view.respond(True)
         self.assertIsNone(tab.opening);self.assertEqual(old.destroyed,1)
         self.assertEqual(tab.url,view.uri);self.assertEqual(tab.title,'Owned document')
-        self.assertTrue(view.sensitive);self.assertIs(view.parent,tab.stack)
+        self.assertTrue(view.sensitive)
+        self.assertIs(view.parent.parent,tab.stack)
+        self.assertEqual((view.parent.name,view.parent.children),('web',[view]))
         self.assertEqual(tab.committed_status,200)
+
+    def test_promoted_surface_survives_cancel_and_only_one_layer_survives_replacement(self):
+        browser,tab,first,old=self.browser()
+        pending=tab.opening.presentation
+        self.commit(browser,tab,first)
+        first.respond(True)
+        frame=first.parent
+        self.assertIs(frame,pending.stage)
+        self.assertEqual((pending.hint.destroyed,old.destroyed),(1,1))
+        for cancel in (True,False):
+            view=tab.view=View('https://second.example/')
+            tab.stack.add_named(view,'opening')
+            tab.pending_url=tab.response_url=view.uri
+            tab.opening=ui.PrivateNavigation(view.uri,first,16,admitted=True)
+            browser._mount_private_presentation(tab,view,tab.opening)
+            self.assertIs(first.parent,frame)
+            self.assertIs(frame.parent,tab.opening.presentation.stage)
+            self.commit(browser,tab,view)
+            if cancel:
+                browser._discard_opening(tab)
+                view.respond(True)
+                self.assertIs(tab.view,first)
+                self.assertIs(first.parent,frame)
+                self.assertIs(frame.parent,tab.stack)
+                self.assertTrue(first.sensitive)
+                self.assertEqual((view.destroyed,frame.destroyed,first.destroyed),(1,0,0))
+            else:
+                view.respond(True)
+                self.assertEqual((frame.destroyed,first.destroyed),(1,1))
+                self.assertEqual(tab.stack.children,[view.parent])
+                self.assertEqual(view.parent.children,[view])
 
     def test_false_paint_and_finished_do_not_promote_or_destroy_old(self):
         browser,tab,view,old=self.browser();self.commit(browser,tab,view)

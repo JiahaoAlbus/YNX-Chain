@@ -2,8 +2,10 @@
 import asyncio
 import errno
 import ipaddress
+import select
 import socket
 import ssl
+import sys
 import time
 from contextlib import suppress
 from types import MappingProxyType
@@ -559,21 +561,207 @@ async def transfer(reader, writer, allowed, observe=None):
         raise
 
 
-async def _nym_data_phase(upstream, downstream):
-    # The pinned Nym SDK joins both socket halves before returning/dropping
-    # its local SOCKS connection. Its EOF terminates this backend stream;
-    # it is not a generic TCP peer advertising only a read half-close.
-    done, _ = await asyncio.wait((upstream, downstream), return_when=asyncio.FIRST_COMPLETED)
-    for task in done:
-        task.result()  # Preserve either direction's actual error first.
-    if downstream not in done:
-        # A browser half-close still needs the remaining backend response.
-        await downstream
-        return
-    retired = upstream.cancel() if not upstream.done() else False
-    result, = await asyncio.gather(upstream, return_exceptions=True)
-    if isinstance(result, BaseException) and not (retired and isinstance(result, asyncio.CancelledError)):
-        raise result  # Do not conceal an I/O error racing with normal EOF.
+class _NymKernelObservationFailed(OSError):
+    """A local observation failed; never evidence of peer reset or route loss."""
+
+
+class _NymBackendTransportLost(OSError):
+    """The owned backend TCP socket has both terminal HUP and an I/O error."""
+
+
+class _NymKernelTerminal:
+    """Linux TCP-only cancellation observation; never reads socket bytes.
+
+    A separate epoll FD watches duplicated, anchored sockets. asyncio watches
+    that epoll FD, so the transport retains its own FD callbacks/read policy.
+    """
+    def __init__(self, client, backend):
+        self.loop = asyncio.get_running_loop()
+        self.done = self.loop.create_future()
+        self.targets = {}
+        self.poller = None
+        self.watching = False
+        self.cleanup_failed = False
+        try:
+            for role, writer in (("client", client), ("backend", backend)):
+                metadata = getattr(writer, "get_extra_info", None)
+                original = metadata("socket") if callable(metadata) else None
+                if (original is None or original.family not in (socket.AF_INET, socket.AF_INET6)
+                        or original.type != socket.SOCK_STREAM):
+                    # In-memory/non-TCP streams keep their original close and
+                    # I/O behavior; TCP HUP semantics do not apply to them.
+                    continue
+                if not (ipaddress.ip_address(original.getsockname()[0]).is_loopback
+                        and ipaddress.ip_address(original.getpeername()[0]).is_loopback):
+                    raise _NymKernelObservationFailed
+                owned = original.dup()
+                self.targets[owned.fileno()] = role, owned
+            if self.targets:
+                self.poller = select.epoll()
+                for descriptor in self.targets:
+                    # ERR/HUP are unmaskable; omit IN/OUT/RDHUP. ET prevents
+                    # a persistent ERR-only condition from causing busy wakes.
+                    self.poller.register(descriptor, select.EPOLLET)
+                self.watching = True
+                self.loop.add_reader(self.poller.fileno(), self.ready)
+        except Exception:
+            self.close()
+            raise _NymKernelObservationFailed("local terminal observation unavailable") from None
+
+    def release(self):
+        if self.watching:
+            self.watching = False
+            try:
+                self.loop.remove_reader(self.poller.fileno())
+            except Exception:
+                self.cleanup_failed = True
+        for descriptor, (_, owned) in tuple(self.targets.items()):
+            try:
+                if self.poller is not None:
+                    self.poller.unregister(descriptor)
+            except Exception:
+                self.cleanup_failed = True
+            finally:
+                try:
+                    owned.close()
+                except Exception:
+                    self.cleanup_failed = True
+                self.targets.pop(descriptor)
+        if self.poller is not None:
+            try:
+                self.poller.close()
+            except Exception:
+                self.cleanup_failed = True
+
+    def settle(self, *, error=None):
+        self.release()
+        if not self.done.done():
+            if error is None:
+                self.done.set_result("client")
+            else:
+                self.done.set_exception(error)
+
+    def retire_backend(self):
+        try:
+            for descriptor, (role, owned) in tuple(self.targets.items()):
+                if role == "backend":
+                    self.targets.pop(descriptor)
+                    try:
+                        self.poller.unregister(descriptor)
+                    finally:
+                        owned.close()
+            if not self.targets:
+                self.release()
+        except Exception:
+            self.cleanup_failed = True
+            self.settle(error=_NymKernelObservationFailed("local terminal observation failed"))
+
+    def ready(self):
+        if not self.watching or self.done.done():
+            return
+        try:
+            events = self.poller.poll(0, len(self.targets))
+            notices = []
+            for descriptor, mask in events:
+                if descriptor not in self.targets or mask & ~(select.EPOLLHUP | select.EPOLLERR):
+                    raise _NymKernelObservationFailed
+                notices.append((descriptor, self.targets[descriptor][0], mask))
+            # Retain an actual backend failure over cancellation in the same
+            # batch; the caller checks already-completed transfer errors first.
+            if any(role == "backend" and mask & select.EPOLLHUP and mask & select.EPOLLERR
+                   for _, role, mask in notices):
+                self.settle(error=_NymBackendTransportLost("owned backend transport ended with error"))
+                return
+            if any(role == "client" and mask & select.EPOLLHUP for _, role, mask in notices):
+                self.settle()
+                return
+            if any(role == "backend" and mask & select.EPOLLHUP for _, role, mask in notices):
+                # Orderly closure can still have unread response bytes. Drop
+                # the duplicate and let the original reader/EOF deliver them.
+                self.retire_backend()
+        except Exception:
+            self.settle(error=_NymKernelObservationFailed("local terminal observation failed"))
+
+    def close(self):
+        self.release()
+        if not self.done.done():
+            self.done.cancel()
+        elif not self.done.cancelled():
+            self.done.exception()  # Own even an exception racing with caller cancellation.
+
+
+def _nym_kernel_terminal(client, backend):
+    if not sys.platform.startswith("linux"):
+        return None
+    if not callable(getattr(select, "epoll", None)):
+        raise _NymKernelObservationFailed("local terminal observation unavailable")
+    observer = _NymKernelTerminal(client, backend)
+    if not observer.targets:
+        observer.close()
+        return None
+    return observer
+
+
+async def _nym_backend_close(backend):
+    try:
+        await backend.wait_closed()
+    except OSError:
+        # Return a fixed result so a shielded observer that outlives the data
+        # phase can never emit an unowned exception containing local details.
+        return "error"
+    return "closed"
+
+
+async def _nym_data_phase(upstream, downstream, client, backend):
+    # Observe definite local transport loss even when neither transfer can
+    # reach its next read (for example an upload blocked in backend.drain).
+    # Read EOF alone is a legal half-close, never this terminal notification.
+    closed = asyncio.ensure_future(asyncio.shield(_client_transport_closed(client)))
+    pending = {upstream, downstream, closed}
+    kernel = backend_closed = None
+    try:
+        kernel = _nym_kernel_terminal(client, backend)
+        if kernel is not None:
+            pending.add(kernel.done)
+            backend_closed = asyncio.ensure_future(asyncio.shield(_nym_backend_close(backend)))
+            pending.add(backend_closed)
+        while True:
+            done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for task in (upstream, downstream):
+                if task in done:
+                    task.result()  # Preserve a real I/O error racing with closure.
+            if backend_closed is not None and backend_closed.done():
+                if backend_closed.result() == "error":
+                    raise _NymBackendTransportLost("owned backend transport ended with error")
+                pending.discard(backend_closed)  # Normal closure still permits buffered reads.
+                kernel.retire_backend()  # A duplicate must not prolong the closed original socket.
+            if kernel is not None and kernel.done.done():
+                kernel.done.result()  # Backend error or observation failure is not cancellation.
+                if downstream not in done:
+                    raise _ClientClosed
+            if closed.done():
+                closed.result()  # Do not hide cancellation or an unexpected fault.
+            if closed.done() or client.is_closing():
+                raise _ClientClosed
+            if downstream not in done:
+                # A browser half-close still needs the remaining response;
+                # continue observing terminal loss while that response waits.
+                pending.discard(upstream)
+                continue
+            # The pinned Nym SDK joins both socket halves before returning:
+            # its EOF terminates this backend, not just a generic read half.
+            retired = upstream.cancel() if not upstream.done() else False
+            result, = await asyncio.gather(upstream, return_exceptions=True)
+            if isinstance(result, BaseException) and not (
+                    retired and isinstance(result, asyncio.CancelledError)):
+                raise result
+            return
+    finally:
+        if kernel is not None:
+            kernel.close()
+        if backend_closed is not None:
+            backend_closed.cancel()  # Shield only, never the shared protocol future.
+        closed.cancel()  # Only the shield; leave the shared close waiter intact.
 
 
 class _PrivateConnect:
@@ -752,7 +940,7 @@ class Relay:
                          asyncio.create_task(transfer(r, wr, allowed, down))]
             # TLS, WebSocket and downloads stream until EOF or cancellation.
             if self.mode == "nym":
-                await _nym_data_phase(*tasks)
+                await _nym_data_phase(*tasks, wr, upstream)
                 backend_terminal = True
             else:
                 await asyncio.gather(*tasks)

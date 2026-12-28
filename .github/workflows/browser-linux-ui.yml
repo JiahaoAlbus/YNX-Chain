@@ -19,6 +19,8 @@ on:
       - 'apps/browser/linux/tests/test_nym_live_flow.py'
       - 'apps/browser/linux/tests/test_nym_flow_readback.py'
       - 'apps/browser/linux/tests/test_nym_connect_retirement.py'
+      - 'apps/browser/linux/tests/test_nym_active_retirement.py'
+      - 'apps/browser/linux/tests/test_nym_kernel_terminal.py'
       - 'apps/browser/linux/tests/test_chain_relay.py'
       - 'apps/browser/linux/tests/test_standard_*.py'
       - 'apps/browser/linux/tests/test_seat_*.py'
@@ -67,12 +69,13 @@ jobs:
           for test in test_guest_events test_live_route_feedback test_route_shutdown test_tor_checkpoint_watchdog test_tor_bootstrap_feedback \
                       test_tor_session test_tor_reopen test_tor_boot_public_cache test_nym_exec_identity \
                       test_host_chain test_host_link_diagnostics test_proxy_failures test_nym_relay_progress test_nym_proof_cleanup test_nym_data_failure test_nym_backend_eof \
-                      test_nym_live_flow test_nym_flow_readback test_nym_connect_retirement \
+                      test_nym_live_flow test_nym_flow_readback test_nym_connect_retirement test_nym_active_retirement \
                       test_chain_relay test_standard_resolution \
                       test_standard_feedback test_startup_responsiveness test_seat_return test_seat_shutdown; do
             /usr/bin/python3 -IB -m unittest discover -s tests -p "$test.py" -v
           done
-          /usr/bin/python3 -IB -m unittest discover -s tests -p test_nym_session.py -k GatewayPreflight -k RuntimeLeaseControls -k RuntimeSummaryControls -k DirectoryWindowControls -k Rollover -v
+          /usr/bin/python3 -IB tests/test_nym_kernel_terminal.py --require-linux -v
+          /usr/bin/python3 -IB -m unittest discover -s tests -p test_nym_session.py -k GatewayPreflight -k GatewayHandshakeControls -k RuntimeLeaseControls -k RuntimeSummaryControls -k DirectoryWindowControls -k Rollover -v
       - name: Exercise the offline controls without launching a renderer
         working-directory: apps/browser/linux
         env:

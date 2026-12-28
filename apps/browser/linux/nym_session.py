@@ -51,10 +51,10 @@ ROOTS = [
 BOOTSTRAP_SOURCE = '596d541b58fdfe26082f858437165969a3933316482c279efbd21f5494b55a7b'
 PINS = dict(schema='P05_NYM_LINUX_RUNTIME_INPUTS_V3', clientVersion='1.1.88',
     sourceCommit='f92749c5f45bf1fdaacb824f9796bca2d641c6f9',
-    sourceTreeSHA256='f383133399aac156c7153dbb79dce0d3a1df6447fb39d3f6918b48305b7d65b4',
+    sourceTreeSHA256='21a3fa9d79927343d2d2a68972a64db7058d76117aa0932ed68d346131ad9890',
     directoryRecoveryPatchSHA256='48435e0e6bc434c974ec03d622976c52bd745e9e985218165a8e29e8ae5278b1',
-    runtimeDiagnosticsPatchSHA256='9c9eae83176c5547cbd6b1a02400ba6b66a19bb0906fcb17fde087392bd9bd22',
-    sourceFiles=6614, cargoLockSHA256='29275bf9e41f6d6acad87f4737b5640e89ada39e0d7752a9211d04fec7871558',
+    runtimeDiagnosticsPatchSHA256='54fa64e3ea9b9c8e36464c126ccf2ed68eccd02b07ab5bd974b19e84da5eb6e4',
+    sourceFiles=6615, cargoLockSHA256='29275bf9e41f6d6acad87f4737b5640e89ada39e0d7752a9211d04fec7871558',
     baseOverlaySHA256='382895ca68660776a0d92ad99e448c4289c8234e8075d24fb4c199cdbb6e69a3',
     successorPatchSHA256='bd7e793d89ad0beb0647be9de00be1e147ae462229a3a7fe9be1258502aae761',
     runtimeContract='ynx-protected-numeric-v2')
@@ -67,6 +67,26 @@ MAX_RSS = 1024**3
 
 # Only a local diagnostic launch may request these totals. No provider name,
 # destination, payload, request or client identifier is accepted by this parser.
+# Each private client emits at most 32 of these fixed, opt-in frames.
+# A secure-upgrade timeout says nothing about which TLS or HTTP step stalled.
+GATEWAY_STEP_LINE = re.compile(
+    rb'YNX_GATEWAY_STEP phase=(tcp|secure_upgrade) event=(start|complete|timeout|policy_expired|failed) '
+    rb'elapsed_ms=(0|[1-9][0-9]{0,5}) limit_ms=(0|[1-9][0-9]{0,3}) class=(none|tls|http|io|protocol|other)')
+
+
+def gateway_step_record(line):
+    match = GATEWAY_STEP_LINE.fullmatch(line)
+    if match is None:
+        return None
+    phase, state, elapsed, limit, kind = (field.decode('ascii') for field in match.groups())
+    if (int(elapsed) > 600000 or (state == 'failed') != (kind != 'none')
+            or phase == 'tcp' and (limit != '2000' or kind not in ('none', 'io'))
+            or phase == 'secure_upgrade' and int(limit) > 8000):
+        return None
+    return dict(event='nym_gateway_step', phase=phase, state=state, elapsed_ms=int(elapsed),
+                limit_ms=int(limit), failure_class=kind)
+
+
 RUNTIME_STAGES = frozenset("""
     socks_accepted connect_queued local_data_queued local_close_queued
     anonymous_prepared anonymous_pipeline_returned real_queue_accepted real_queue_closed
@@ -460,6 +480,43 @@ def identity_bytes(value: str) -> list[int]:
         raise Blocked('gateway_identity')
     return list(raw)
 
+
+GATEWAY_TCP_SECONDS = 2.0
+GATEWAY_SECURE_SECONDS = 8.0
+GATEWAY_CONTACT_SECONDS = GATEWAY_TCP_SECONDS + GATEWAY_SECURE_SECONDS
+GATEWAY_PREFLIGHT_SECONDS = 18.0
+_PREFLIGHT_DIAGNOSTIC_LOCK = threading.Lock()
+_PREFLIGHT_DIAGNOSTIC_FRAMES = 0
+
+
+def _gateway_preflight_report(phase, event, started, limit, failure_class='none'):
+    """Best-effort closed-schema metadata only, never a current/permission check."""
+    global _PREFLIGHT_DIAGNOSTIC_FRAMES
+    if os.environ.get('YNX_RUNTIME_DIAGNOSTICS') != '1':
+        return
+    with _PREFLIGHT_DIAGNOSTIC_LOCK:
+        if _PREFLIGHT_DIAGNOSTIC_FRAMES >= 32:
+            return
+        _PREFLIGHT_DIAGNOSTIC_FRAMES += 1
+    try:
+        elapsed = min(600000, max(0, round((time.monotonic() - started) * 1000)))
+        cap = min(8000, max(0, round(limit * 1000)))
+        raw = (f'YNX_GATEWAY_STEP phase={phase} event={event} elapsed_ms={elapsed} '
+               f'limit_ms={cap} class={failure_class}').encode('ascii')
+        value = gateway_step_record(raw)
+        if value is not None:
+            value['boottime'] = round(time.clock_gettime(time.CLOCK_BOOTTIME), 3)
+            # Reuse the existing bounded nonblocking diagnostic writer. No
+            # new destination, raw SDK logging, readiness or deadline action.
+            write_runtime_summary(encoded(value) + b'\n')
+    except (Cancelled, Blocked):
+        raise
+    except Exception:
+        # This helper calls no authority/identity/cancellation function. An
+        # observation failure cannot replace the actual handshake outcome.
+        return
+
+
 def _gateway_websocket_upgrade(tls, host, port, until, check):
     """One unauthenticated HTTP upgrade; never send or consume Nym frames."""
     key = base64.b64encode(os.urandom(16))
@@ -533,20 +590,19 @@ def gateway_handshake(endpoint, until, check):
             or not DNS.fullmatch(host) or host != host.lower()
             or type(port) is not int or not 1 <= port <= 65535):
         raise Blocked('gateway_binding')
-    # Context is private to this gateway, never inherit web cookies,
-    # environment key logging or a user's browser/proxy settings.
+    # One contact window across numeric addresses; never recreate it per peer.
+    end = min(until, time.monotonic() + GATEWAY_CONTACT_SECONDS)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.load_verify_locations(cafile='/etc/ssl/certs/ca-certificates.crt')
     for literal in endpoint['addresses']:
         check()
-        if time.monotonic() >= until:
+        if time.monotonic() >= end:
             break
         ip = ipaddress.ip_address(literal)
         if (not ip.is_global or ip.is_multicast or '%' in literal
                 or getattr(ip, 'ipv4_mapped', None) is not None):
             raise Blocked('gateway_binding')
-        end = min(until, time.monotonic() + 5.)
-        connect_end = min(end, time.monotonic() + 2.)
+        connect_end = min(end, time.monotonic() + GATEWAY_TCP_SECONDS)
         def wait(sock, read, deadline):
             while True:
                 check()
@@ -557,18 +613,32 @@ def gateway_handshake(endpoint, until, check):
                 if r or w or x:
                     return
         connected = False
+        phase, started, cap = 'tcp', time.monotonic(), GATEWAY_TCP_SECONDS
         try:
             with socket.socket(socket.AF_INET if ip.version == 4 else socket.AF_INET6, socket.SOCK_STREAM) as sock:
                 sock.setblocking(False)
+                _gateway_preflight_report(phase, 'start', started, cap)
+                check()
+                if time.monotonic() >= connect_end:
+                    continue
                 error = sock.connect_ex((str(ip), port))
                 if error in (errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EINTR):
                     wait(sock, False, connect_end)
                     error = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
                 if error or time.monotonic() >= connect_end:
+                    event = 'timeout' if time.monotonic() >= connect_end else 'failed'
+                    _gateway_preflight_report(phase, event, started, cap, 'none' if event == 'timeout' else 'io')
                     continue
                 connected = True
+                _gateway_preflight_report(phase, 'complete', started, cap)
                 check()
-                secure_end = min(end, time.monotonic() + 3.)
+                phase, started = 'secure_upgrade', time.monotonic()
+                secure_end = min(end, started + GATEWAY_SECURE_SECONDS)
+                cap = max(0., secure_end - started)
+                _gateway_preflight_report(phase, 'start', started, cap)
+                check()
+                if time.monotonic() >= secure_end:
+                    return False
                 with ctx.wrap_socket(sock, server_hostname=host, do_handshake_on_connect=False) as tls:
                     while time.monotonic() < secure_end:
                         check()
@@ -580,16 +650,23 @@ def gateway_handshake(endpoint, until, check):
                             wait(tls, False, secure_end)
                         else:
                             if time.monotonic() >= secure_end:
+                                _gateway_preflight_report(phase, 'timeout', started, cap)
                                 return False
-                            return _gateway_websocket_upgrade(tls, host, port, secure_end, check)
+                            valid = _gateway_websocket_upgrade(tls, host, port, secure_end, check)
+                            _gateway_preflight_report(phase, 'complete' if valid else 'failed', started, cap,
+                                                      'none' if valid else 'http')
+                            check()
+                            return valid and time.monotonic() < secure_end
+                    _gateway_preflight_report(phase, 'timeout', started, cap)
                     return False
-        except OSError:
-            # Match the real client: after TCP connected, TLS/HTTP failure
-            # rejects this endpoint. Do not repeat its Upgrade on another IP.
-            # Cancellation/policy errors propagate unchanged.
+        except OSError as error:
+            timeout = isinstance(error, TimeoutError)
+            failure_class = 'none' if timeout else ('tls' if isinstance(error, ssl.SSLError) else 'io')
+            _gateway_preflight_report(phase, 'timeout' if timeout else 'failed', started, cap, failure_class)
+            # Once TCP connected, reject TLS/HTTP failure without repeating an
+            # Upgrade on another address. Cancellation/policy errors propagate.
             if connected:
                 return False
-            continue
     return False
 
 
@@ -1099,6 +1176,7 @@ class Child:
         self.startup = startup
         self.diagnostics = Diagnostics()
         self.diagnostic_budget = (512 if owner.environment.get('YNX_RUNTIME_DIAGNOSTICS') == '1' else 0)
+        self.gateway_step_budget = 32 if self.diagnostic_budget else 0
         self.runtime_summary = RuntimeSummary() if self.diagnostic_budget and startup is not None else None
         self.data = bytearray()
         self.failure = None
@@ -1193,6 +1271,19 @@ class Child:
                 self.data.clear()
                 return
             if terminated:
+                if index == 1 and line.startswith(b'YNX_GATEWAY_STEP '):
+                    if getattr(self, 'diagnostic_budget', 0) and self.gateway_step_budget:
+                        item = gateway_step_record(line)
+                        if item is not None:
+                            self.diagnostic_budget -= 1
+                            self.gateway_step_budget -= 1
+                            item['boottime'] = round(time.clock_gettime(time.CLOCK_BOOTTIME), 3)
+                            # Never block the reader or change route status on a full journal.
+                            try:
+                                write_runtime_summary(encoded(item) + b'\n')
+                            except OSError:
+                                pass
+                    return
                 if index == 1 and line.startswith(b'YNX_GATEWAY_WRITE_PENDING '):
                     item = gateway_write_pending_record(line)
                     if item is not None and getattr(self, 'diagnostic_budget', 0):
@@ -2077,13 +2168,13 @@ class Session:
             selected.require_current()
         current()
         self.notify('bootstrapping', 'gateway_preflight', 'checking_gateway')
-        end = min(until, time.monotonic() + 18.)
+        end = min(until, time.monotonic() + GATEWAY_PREFLIGHT_SECONDS)
         for entry, endpoint in selected.initial_entries:
             current()
             if time.monotonic() >= end:
                 break
             identity_bytes(entry)
-            if gateway_handshake(endpoint, min(end, time.monotonic() + 6.), current):
+            if gateway_handshake(endpoint, min(end, time.monotonic() + GATEWAY_CONTACT_SECONDS), current):
                 current()
                 if time.monotonic() >= end:
                     break

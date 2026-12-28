@@ -988,6 +988,53 @@ class DirectoryDeadlineControls(unittest.TestCase):
         self.assertIsNone(session.child.diagnostics.first_failure)
 
 
+class GatewayHandshakeControls(unittest.TestCase):
+    child_reader = ControllerControls.child_reader
+    sample = b'YNX_GATEWAY_STEP phase=secure_upgrade event=timeout elapsed_ms=8001 limit_ms=8000 class=none'
+
+    def test_bounded_upgrade_including_deadline_clamped_below_one_ms(self):
+        self.assertEqual(nym.gateway_step_record(self.sample), dict(
+            event='nym_gateway_step', phase='secure_upgrade', state='timeout', elapsed_ms=8001,
+            limit_ms=8000, failure_class='none'))
+        self.assertIsNotNone(nym.gateway_step_record(self.sample.replace(b'limit_ms=8000', b'limit_ms=0')))
+        tcp = self.sample.replace(b'secure_upgrade', b'tcp').replace(b'limit_ms=8000', b'limit_ms=2000')
+        self.assertIsNotNone(nym.gateway_step_record(tcp))
+        fail = self.sample.replace(b'timeout', b'failed').replace(b'none', b'tls')
+        self.assertEqual(nym.gateway_step_record(fail)['failure_class'], 'tls')
+        for raw in (self.sample + b' host=example.org', b' ' + self.sample, self.sample + b'\n',
+                    self.sample.replace(b'8001', b'08001'), self.sample.replace(b'8001', b'600001'),
+                    self.sample.replace(b'8000', b'8001'), self.sample.replace(b'none', b'tls'),
+                    self.sample.replace(b'timeout', b'failed'), fail.replace(b'tls', b'other_wrong'),
+                    tcp.replace(b'2000', b'2001'), tcp.replace(b'timeout', b'failed').replace(b'none', b'http')):
+            self.assertIsNone(nym.gateway_step_record(raw))
+
+    def test_only_complete_opted_in_stderr_and_no_admission_side_effect(self):
+        child = self.child_reader(nym.Startup(selection(), nym.digest(ADDRESS.encode())))
+        child.gateway_step_budget = 2
+        child.diagnostic_budget = 0
+        with mock.patch.object(nym, 'write_runtime_summary') as write, \
+                mock.patch.object(nym.time,'clock_gettime',return_value=6.125,create=True), \
+                mock.patch.object(nym.time,'CLOCK_BOOTTIME',7,create=True):
+            child.line(1, self.sample, True)
+            child.diagnostic_budget = 3
+            child.line(1, self.sample, False)
+            child.line(1, self.sample+b' extra', True)
+            child.line(0, self.sample, True)
+            write.assert_not_called()
+            child.line(1, self.sample, True)
+            self.assertEqual(json.loads(write.call_args.args[0]),
+                             dict(nym.gateway_step_record(self.sample), boottime=6.125))
+            write.side_effect = BlockingIOError
+            child.line(1, self.sample, True)
+            child.line(1, self.sample, True)
+            self.assertEqual(write.call_count, 2)
+            self.assertEqual((child.diagnostic_budget,child.gateway_step_budget), (1,0))
+        self.assertIsNone(child.failure)
+        self.assertIsNone(child.diagnostics.reason)
+        self.assertIsNone(child.startup.failure)
+        self.assertFalse(child.startup.ready)
+
+
 class GatewayWritePendingControls(unittest.TestCase):
     child_reader = ControllerControls.child_reader
 
@@ -1786,8 +1833,8 @@ class GatewayPreflight(unittest.TestCase):
                 mock.patch.object(nym.time, 'monotonic', side_effect=lambda: now[0]):
             socket.return_value.__enter__.return_value.connect_ex.return_value = 0
             tls = context.return_value.wrap_socket.return_value.__enter__.return_value
-            tls.do_handshake.side_effect = lambda: now.__setitem__(0, 103.1)
-            self.assertFalse(nym.gateway_handshake(selection().endpoints[-1], 105.0, lambda: None))
+            tls.do_handshake.side_effect = lambda: now.__setitem__(0, 108.1)
+            self.assertFalse(nym.gateway_handshake(selection().endpoints[-1], 110.0, lambda: None))
             tls.send.assert_not_called()
 
     def test_late_tcp_success_never_sends_tls_or_upgrade(self):
@@ -1861,6 +1908,146 @@ class GatewayPreflight(unittest.TestCase):
                     self.prepare()
                 self.assertFalse(self.intent.exists())
                 self.s.command.assert_not_called()
+
+    def test_delayed_tls_and_upgrade_share_new_window_without_replay(self):
+        now = [100.0]
+        with mock.patch.object(nym.socket, 'socket') as socket, mock.patch.object(nym.ssl, 'SSLContext') as context, \
+                mock.patch.object(nym.time, 'monotonic', side_effect=lambda: now[0]):
+            socket.return_value.__enter__.return_value.connect_ex.return_value = 0
+            tls = context.return_value.wrap_socket.return_value.__enter__.return_value
+            request, _ = self.websocket_fixture(tls)
+            tls.do_handshake.side_effect = lambda: now.__setitem__(0, 103.2)
+            recv = tls.recv.side_effect
+            advanced = [False]
+            def delayed_recv(size):
+                if not advanced[0]:
+                    advanced[0] = True
+                    now[0] += 1
+                return recv(size)
+            tls.recv.side_effect = delayed_recv
+            self.assertTrue(nym.gateway_handshake(selection().endpoints[-1], 110.0, lambda: None))
+            self.assertEqual(bytes(request).count(b'GET '), 1)
+            self.assertFalse(self.intent.exists())
+            self.s.command.assert_not_called()
+
+    def test_short_original_deadline_still_wins_over_new_allowance(self):
+        now = [100.0]
+        with mock.patch.object(nym.socket, 'socket') as socket, mock.patch.object(nym.ssl, 'SSLContext') as context, \
+                mock.patch.object(nym.time, 'monotonic', side_effect=lambda: now[0]):
+            socket.return_value.__enter__.return_value.connect_ex.return_value = 0
+            tls = context.return_value.wrap_socket.return_value.__enter__.return_value
+            tls.do_handshake.side_effect = lambda: now.__setitem__(0, 103.2)
+            self.assertFalse(nym.gateway_handshake(selection().endpoints[-1], 103.0, lambda: None))
+            tls.send.assert_not_called()
+            self.assertFalse(self.intent.exists())
+
+    def test_fresh_stage_still_has_one_eighteen_second_total(self):
+        self.s.directory(130.0)
+        now = [100.0]
+        ends = []
+        def preflight(endpoint, until, check):
+            ends.append(until)
+            now[0] = until
+            return False
+        with mock.patch.object(nym.time, 'monotonic', side_effect=lambda: now[0]), \
+                mock.patch.object(nym, 'gateway_handshake', side_effect=preflight):
+            with self.assertRaisesRegex(nym.Blocked, 'gateway_preflight_unreachable'):
+                self.s.initial_gateway(130.0)
+        self.assertEqual(ends, [110.0, 118.0])
+        self.assertEqual(now[0], 118.0)
+        self.assertFalse(self.intent.exists())
+        self.s.command.assert_not_called()
+
+    def test_new_preflight_does_not_relax_current_cohort_configuration(self):
+        value = dict(nym.PINS, runtimeSHA256='1' * 64)
+        self.assertEqual(nym.runtime_configuration(value), value)  # DATA, not supply approval.
+        old = dict(value, sourceFiles=6614,
+            sourceTreeSHA256='f383133399aac156c7153dbb79dce0d3a1df6447fb39d3f6918b48305b7d65b4',
+            runtimeDiagnosticsPatchSHA256='9c9eae83176c5547cbd6b1a02400ba6b66a19bb0906fcb17fde087392bd9bd22')
+        with self.assertRaises(nym.Blocked):
+            nym.runtime_configuration(old)
+
+    def test_contact_budget_is_not_restarted_after_a_failed_numeric_address(self):
+        now = [100.0]
+        endpoint = dict(selection().endpoints[-1], addresses=['1.1.1.1', '8.8.8.8'])
+        with mock.patch.object(nym.socket, 'socket') as socket, mock.patch.object(nym.ssl, 'SSLContext') as context, \
+                mock.patch.object(nym.time, 'monotonic', side_effect=lambda: now[0]), \
+                mock.patch.object(nym, '_gateway_websocket_upgrade', return_value=True) as upgrade:
+            raw = socket.return_value.__enter__.return_value
+            calls = [0]
+            def connect(address):
+                calls[0] += 1
+                now[0] += 1.9
+                return nym.errno.ECONNREFUSED if calls[0] == 1 else 0
+            raw.connect_ex.side_effect = connect
+            tls = context.return_value.wrap_socket.return_value.__enter__.return_value
+            tls.do_handshake.side_effect = lambda: now.__setitem__(0, 108.5)
+            self.assertTrue(nym.gateway_handshake(endpoint, 200.0, lambda: None))
+            self.assertEqual(raw.connect_ex.call_count, 2)
+            self.assertEqual(upgrade.call_args.args[3], 110.0)
+            self.assertFalse(self.intent.exists())
+
+    def test_observation_delay_cannot_start_a_late_tcp_attempt(self):
+        now = [100.0]
+        def delayed(*args):
+            now[0] = 120.0
+        with mock.patch.object(nym.socket, 'socket') as socket, mock.patch.object(nym.ssl, 'SSLContext'), \
+                mock.patch.object(nym.time, 'monotonic', side_effect=lambda: now[0]), \
+                mock.patch.object(nym, '_gateway_preflight_report', side_effect=delayed):
+            self.assertFalse(nym.gateway_handshake(selection().endpoints[-1], 130.0, lambda: None))
+            socket.return_value.__enter__.return_value.connect_ex.assert_not_called()
+            self.assertFalse(self.intent.exists())
+
+    def test_observation_after_valid_upgrade_cannot_return_late_success(self):
+        now = [100.0]
+        def delayed(phase, event, *args):
+            if phase == 'secure_upgrade' and event == 'complete':
+                now[0] = 109.0
+        with mock.patch.object(nym.socket, 'socket') as socket, mock.patch.object(nym.ssl, 'SSLContext') as context, \
+                mock.patch.object(nym.time, 'monotonic', side_effect=lambda: now[0]), \
+                mock.patch.object(nym, '_gateway_preflight_report', side_effect=delayed):
+            socket.return_value.__enter__.return_value.connect_ex.return_value = 0
+            tls = context.return_value.wrap_socket.return_value.__enter__.return_value
+            request, _ = self.websocket_fixture(tls)
+            self.assertFalse(nym.gateway_handshake(selection().endpoints[-1], 110.0, lambda: None))
+            self.assertEqual(bytes(request).count(b'GET '), 1)
+            self.assertFalse(self.intent.exists())
+
+    def test_preflight_observation_is_opt_in_bounded_and_uses_the_existing_codec(self):
+        with mock.patch.object(nym, '_PREFLIGHT_DIAGNOSTIC_FRAMES', 0), \
+                mock.patch.object(nym, 'write_runtime_summary', return_value=True) as output, \
+                mock.patch.object(nym.time, 'monotonic', return_value=101.25), \
+                mock.patch.object(nym.time, 'CLOCK_BOOTTIME', 7, create=True), \
+                mock.patch.object(nym.time, 'clock_gettime', return_value=12.125):
+            with mock.patch.dict(nym.os.environ, {'YNX_RUNTIME_DIAGNOSTICS': '0'}):
+                nym._gateway_preflight_report('tcp', 'start', 100.0, 2.0)
+            output.assert_not_called()
+            self.assertEqual(nym._PREFLIGHT_DIAGNOSTIC_FRAMES, 0)
+            with mock.patch.dict(nym.os.environ, {'YNX_RUNTIME_DIAGNOSTICS': '1'}):
+                for _ in range(40):
+                    nym._gateway_preflight_report('secure_upgrade', 'timeout', 100.0, 8.0)
+            self.assertEqual(output.call_count, 32)
+            self.assertEqual(nym._PREFLIGHT_DIAGNOSTIC_FRAMES, 32)
+            item = json.loads(output.call_args.args[0])
+            expected = nym.gateway_step_record(b'YNX_GATEWAY_STEP phase=secure_upgrade event=timeout elapsed_ms=1250 limit_ms=8000 class=none')
+            self.assertEqual(item, dict(expected, boottime=12.125))
+            self.assertLess(len(output.call_args.args[0]), 256)
+            self.assertTrue(set(item).isdisjoint({'host', 'profile', 'identity', 'endpoint', 'address'}))
+
+    def test_observation_failures_are_silent_but_known_cancellation_is_not_swallowed(self):
+        with mock.patch.object(nym, '_PREFLIGHT_DIAGNOSTIC_FRAMES', 0), \
+                mock.patch.dict(nym.os.environ, {'YNX_RUNTIME_DIAGNOSTICS': '1'}), \
+                mock.patch.object(nym.time, 'CLOCK_BOOTTIME', 7, create=True), \
+                mock.patch.object(nym.time, 'clock_gettime', return_value=12.0), \
+                mock.patch.object(nym, 'write_runtime_summary', side_effect=RuntimeError('local fixture')):
+            nym._gateway_preflight_report('tcp', 'start', time.monotonic(), 2.0)
+        with mock.patch.object(nym, '_PREFLIGHT_DIAGNOSTIC_FRAMES', 0), \
+                mock.patch.dict(nym.os.environ, {'YNX_RUNTIME_DIAGNOSTICS': '1'}), \
+                mock.patch.object(nym.time, 'CLOCK_BOOTTIME', 7, create=True), \
+                mock.patch.object(nym.time, 'clock_gettime', return_value=12.0), \
+                mock.patch.object(nym, 'write_runtime_summary', side_effect=nym.Cancelled):
+            with self.assertRaises(nym.Cancelled):
+                nym._gateway_preflight_report('tcp', 'start', time.monotonic(), 2.0)
 
     def test_existing_unknown_is_not_replayed_or_contacted(self):
         original = b'DATA retain unresolved init'

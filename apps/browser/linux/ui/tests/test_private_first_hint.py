@@ -46,7 +46,10 @@ class FirstPageHintTests(unittest.TestCase):
         self.browser._request_private_paint(self.tab, self.view, self.tab.opening, now=340)
         self.view.respond(True, index=1)
         self.assertTrue(self.panel.retired)
-        self.assertEqual(self.panel.stage.destroyed, 1)
+        self.assertEqual(self.panel.hint.destroyed, 1)
+        self.assertEqual(self.panel.stage.destroyed, 0)
+        self.assertIs(self.panel.stage.parent, self.tab.stack)
+        self.assertEqual(self.panel.stage.children, [self.view])
         self.assertTrue(self.view.sensitive)
         self.assertIsNone(self.tab.opening)
 

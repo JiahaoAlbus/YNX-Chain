@@ -4,6 +4,8 @@ Run only inside the isolated Debian desktop (loopback, Xvfb, fresh use).
 These checks do not start or qualify a privacy network.
 Append --manual-reveal to exercise Show, keyboard Stop and the local return
 on the second page instead of stopping it from the initial overlay.
+Append --recovery to exercise two tabs through a simulated route loss,
+unsuccessful reconnect, new session and explicit retry of one document.
 """
 import os
 from pathlib import Path
@@ -16,11 +18,45 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gtk_link_wait import (Browser, Proxy, Session, Gtk, Gdk, GLib, WebKit2, Search, faults,
-                           note, until, observed, LANDING, finish_style, style_snapshot)
+                           note, until, observed, LANDING, finish_jump, finish_style, style_snapshot)
 
 
-def exercise(folder, *, manual=False, reduced=False):
-    browser = Browser('nym', Session(), Gtk, Gdk, GLib, WebKit2, Search)
+class RecoverySession(Session):
+    """Offline UI state only. The same loopback-only WebKit and SOCKS guards apply."""
+    def __init__(self):
+        self.attempts = []
+        self.restore()
+
+    def restore(self):
+        self.online, self.busy, self.ticket, self.text = True, False, None, 'Nym · 已连接'
+
+    def fail(self, text, ticket):
+        self.online, self.busy, self.ticket, self.text = False, False, ticket, text
+
+    def ready(self):
+        return self.online
+
+    def status(self):
+        return self.text
+
+    def is_connecting(self):
+        return self.busy
+
+    def can_retry(self):
+        return self.ticket is not None and not self.busy and not self.online
+
+    def new_reply_offer(self):
+        return self.ticket
+
+    def reconnect(self, *, new_reply):
+        assert self.can_retry() and self.ticket == new_reply
+        self.attempts.append(new_reply)
+        self.busy, self.ticket, self.text = True, None, '正在连接 Nym 网关'
+
+
+def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=False):
+    session = RecoverySession() if recovery else Session()
+    browser = Browser('nym', session, Gtk, Gdk, GLib, WebKit2, Search)
     tab = browser.current()
     window = browser.window
     until(lambda: browser.context is not None and window.get_mapped())
@@ -34,10 +70,15 @@ def exercise(folder, *, manual=False, reduced=False):
         assert frame.get_width() == width and frame.get_height() == height
         frame.savev(str(folder / (name + '.png')), 'png', [], [])
 
-    def waiting(path):
-        browser._load(tab, 'http://' + LANDING + '/' + path)
+    def waiting(path, *, via_retry=False):
+        if via_retry:
+            assert tab.retry_button.get_mapped() and tab.retry_button.get_sensitive()
+            tab.retry_button.clicked()
+        else:
+            browser._load(tab, 'http://' + LANDING + '/' + path)
         css = '/style.css' if path == 'styled' else '/hidden.css'
-        until(lambda: observed('request', css) and tab.opening and tab.opening.presentation
+        count = 2 if via_retry else 1
+        until(lambda: observed('request', css) == count and tab.opening and tab.opening.presentation
               and tab.opening.presentation.committed and tab.transfers and tab.transfers.main_ended)
         overlay = tab.opening.presentation
         until(lambda: overlay.reveal.get_mapped() and overlay.message.get_mapped()
@@ -54,9 +95,107 @@ def exercise(folder, *, manual=False, reduced=False):
             assert 0 < x < x + w < width and 0 < y < y + h < height
             if item is overlay.hint:
                 assert abs(x + w / 2 - width / 2) < 8 and height * .34 < y + h / 2 < height * .73
-        assert observed('request', '/' + path) == observed('request', css) == 1
-        capture(path + '-pending')
+        assert observed('request', '/' + path) == observed('request', css) == count
+        capture(path + ('-retry-pending' if via_retry else '-pending'))
         return overlay
+
+    def watch_exposure():
+        # This samples only this test's controlled, solid navy heading inside
+        # the isolated Xvfb. No capture, pixel test or script in the application.
+        view = tab.view
+        events = []
+        clock = window.get_frame_clock()
+        assert view.get_realized() and view.get_mapped()
+        remaps = []
+        loss = view.connect('unrealize', lambda *_: remaps.append('unrealized'))
+
+        def frame(*_):
+            if tab.opening or not tab.committed or not view.get_mapped() or len(events) >= 32:
+                return
+            x, y = view.translate_coordinates(window, 0, 0)
+            pixels = Gdk.pixbuf_get_from_window(window.get_window(), x, y, 320, 100)
+            assert pixels is not None and pixels.get_n_channels() == 3
+            b = bytes(pixels.get_pixels())
+            ink = b.count(b'\x00\x00\x80')
+            if not events:
+                capture('surface-first')
+            events.append(ink)
+
+        paint = clock.connect_after('after-paint', frame)
+        def check():
+            try:
+                until(lambda: any(value > 60 for value in events), 5)
+            finally:
+                clock.disconnect(paint)
+                view.disconnect(loss)
+                note('webview_exposure', remaps=len(remaps), heading_pixels=events)
+            assert not remaps, 'presenting a painted WebView unmapped its native surface'
+            assert tab.stack.get_visible_child_name() == 'web' and view.get_sensitive()
+        return check
+
+    def two_tabs(first):
+        def counts():
+            return tuple(observed('request', path) for path in ('/visible', '/styled', '/style.css'))
+
+        def checkpoint(name, control):
+            until(lambda: control.get_mapped() and control.get_allocated_width() > 1)
+            # Sample the GTK frame after the requested control was laid out.
+            clock = window.get_frame_clock()
+            frames = []
+            watch = clock.connect('after-paint', lambda _: frames.append(True))
+            try:
+                window.queue_draw()
+                until(lambda: frames)
+            finally:
+                clock.disconnect(watch)
+            assert browser.current() is tab and counts() == (1, 1, 1)
+            assert all(item.view is None and item.opening is None for item in (first, tab))
+            assert control.get_sensitive() and window.get_size() == (width, height)
+            capture('recovery-' + name)
+
+        assert first.safe_restore and tab.safe_restore and browser.manager.is_ephemeral()
+        finish_style.clear()
+        session.fail('宿主报告网络暂不可用。恢复网络后请重新连接', 17)
+        browser._poll()
+        checkpoint('interrupted', tab.reconnect)
+        assert browser.context is None and '主机网络' in tab.error_headline.get_text()
+        assert all(item.lost_route and not item.retry_button.get_visible() for item in (first, tab))
+        assert tab.reconnect.get_label() == '新会话重连'
+        tab.reconnect.clicked()
+        browser._poll()
+        checkpoint('connecting', tab.recovery.cancel)
+        assert session.attempts == [17] and tab.recovery.phase.get_text() == session.status()
+        session.fail('连接网关时，安全握手或 WebSocket 升级超时', 18)
+        browser._poll()
+        checkpoint('gateway-error', tab.reconnect)
+        assert not browser.route_label.get_visible() and not tab.recovery.cancel.get_visible()
+        assert '安全连接超时' in tab.recovery.phase.get_text() and '网关' in tab.error_headline.get_text()
+        assert tab.recovery.disclosure.get_mapped() and not tab.recovery.disclosure.get_expanded()
+        tab.recovery.disclosure.set_expanded(True)
+        checkpoint('gateway-details', tab.recovery.reason)
+        assert 'WebSocket' in tab.recovery.reason.get_text()
+        tab.reconnect.clicked()
+        browser._poll()
+        assert session.attempts == [17, 18] and tab.recovery.busy and counts() == (1, 1, 1)
+        assert not tab.recovery.disclosure.get_visible() and not tab.recovery.reason.get_text()
+        session.restore()
+        browser._poll()
+        checkpoint('connected', tab.retry_button)
+        assert browser.manager.is_ephemeral()
+        assert all(not item.lost_route and item.error_headline.get_text() == '连接已恢复'
+                   and item.retry_button.get_visible() and not item.reconnect.get_visible()
+                   and not item.recovery.phase.get_visible() for item in (first, tab))
+        # A new context still has to wait for styles. A response, a title
+        # and a successful reconnect are not evidence of first paint.
+        pending = waiting('styled', via_retry=True)
+        finish_style.set()
+        until(lambda: pending.retired and not tab.opening and tab.committed and tab.view
+              and tab.view.get_sensitive() and not tab.view.is_loading())
+        assert tab.safe_restore and tab.url == 'http://' + LANDING + '/styled'
+        assert not first.view and not first.opening and first.retry_button.get_visible()
+        assert counts() == (1, 2, 2)
+        note('offline_two_tab_recovery', attempts=len(session.attempts), automaticGets=0,
+             firstTabGets=1, secondTabGets=2)
 
     def lighter(overlay):
         assert not tab.slow_action and tab.transfers.ended < tab.transfers.total
@@ -151,13 +290,27 @@ def exercise(folder, *, manual=False, reduced=False):
 
     style_snapshot.set()
     try:
+        if recovery:
+            first = tab
+            finish_jump.set()
+            browser._load(first, 'http://' + LANDING + '/visible')
+            until(lambda: first.committed and not first.opening and first.view and first.safe_restore
+                  and first.view.get_sensitive() and not first.view.is_loading())
+            tab = browser.new_tab()
+            assert browser.current() is tab and tab is not first
         overlay = waiting('styled')
+        check = watch_exposure() if surface else None
         finish_style.set()
         until(lambda: overlay.retired and not tab.opening and tab.committed
               and tab.view.get_sensitive() and not tab.view.is_loading())
         note('first_paint_after_blocker', width=width, height=height)
         assert observed('request', '/styled') == 1
+        if check:
+            check()
         capture('ready')
+        if recovery:
+            two_tabs(first)
+            return
         browser.new_tab()
         tab = browser.current()
         overlay = waiting('hidden')
@@ -185,7 +338,8 @@ if __name__ == '__main__':
     assert __debug__ and os.getuid() != 0 and os.getenv('YNX_TEMPORARY_DISPLAY') == '1'
     assert [name for _, name in socket.if_nameindex()] == ['lo']
     assert Path.home().resolve().parent.is_relative_to(Path('/tmp'))
-    assert sys.argv[1:] in (['results'], ['results', '--manual-reveal'], ['results', '--reduced'])
+    assert sys.argv[1:] in (['results'], ['results', '--manual-reveal'], ['results', '--reduced'],
+                            ['results', '--recovery'], ['results', '--surface'])
     out = Path('results')
     out.mkdir(mode=0o700)
     old = sys.excepthook
@@ -200,7 +354,8 @@ if __name__ == '__main__':
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            exercise(out, manual='--manual-reveal' in sys.argv[2:], reduced='--reduced' in sys.argv[2:])
+            exercise(out, manual='--manual-reveal' in sys.argv[2:], reduced='--reduced' in sys.argv[2:],
+                     recovery='--recovery' in sys.argv[2:], surface='--surface' in sys.argv[2:])
         finally:
             server.shutdown()
     if faults:

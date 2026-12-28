@@ -222,12 +222,15 @@ class NavigationTests(TestCase):
             # COMMITTED alone no longer replaces the prior web view.
             prior.destroy.assert_not_called()
             self.assertTrue(t.opening.presentation.committed)
+            stage = t.opening.presentation.stage
             b._present_private(t, view, t.opening, t.opening.presentation, confirmed=True)
             prior.destroy.assert_called_once_with()
             self.assertIsNone(t.opening)
             self.assertTrue(t.committed)
             self.assertEqual((t.url, t.committed_status), (target, 200))
-            t.stack.add_named.assert_any_call(view, 'web')
+            t.stack.child_set_property.assert_any_call(stage, 'name', 'web')
+            t.stack.set_visible_child_name.assert_any_call('web')
+            stage.destroy.assert_not_called()
             self.assertIsNone(b.store)
 
     def test_back_forward_during_handoff_cancels_without_replay(self):

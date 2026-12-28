@@ -7,6 +7,20 @@ stdout is an untrusted-data-free JSON lines lease, never a Tor log stream.
 """
 from __future__ import annotations
 
+import signal
+
+# A close or link loss can reach the controller while the emulated guest
+# is still importing the standard library. Only the standalone controller
+# may take these signals: the isolated uplink also imports this module.
+_startup_cancelled = False
+if __name__ == "__main__":
+    def _remember_stop(*_):
+        global _startup_cancelled
+        _startup_cancelled = True
+
+    signal.signal(signal.SIGTERM, _remember_stop)
+    signal.signal(signal.SIGINT, _remember_stop)
+
 import argparse
 import base64
 from contextlib import ExitStack
@@ -22,7 +36,6 @@ import re
 import select
 import shlex
 import shutil
-import signal
 import socket
 import stat
 import struct
@@ -100,6 +113,14 @@ class StopRequest:
 
     def set(self):
         self.requested = True
+
+    def take_signals(self):
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(signum, lambda *_: self.set())
+        # Read the old latch only after both replacements. A stop during
+        # handoff is then covered by either the old or the new handler.
+        if _startup_cancelled:
+            self.set()
 
     def is_set(self):
         return self.requested
@@ -1815,8 +1836,7 @@ def main() -> int:
     if stat.S_ISFIFO(mode) or (args.via_nym and stat.S_ISSOCK(mode)):
         os.set_blocking(1, False)
     session = Session(args.runtime_dir, args.bootstrap_timeout, args.reuse_public_directory, via_nym=args.via_nym)
-    for signum in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(signum, lambda *_: session.cancelled.set())
+    session.cancelled.take_signals()
     return session.supervise()
 
 

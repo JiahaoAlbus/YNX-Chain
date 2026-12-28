@@ -74,6 +74,69 @@ def check(folder):
         frame = Gdk.pixbuf_get_from_window(window.get_window(), 0, 0, width, height)
         frame.savev(str(folder / ('small-' + name + '.png')), 'png', [], [])
 
+    def recovery_states():
+        controls = tab.recovery
+
+        def render():
+            ui._poll(shell_only=True)
+            draw()
+            assert not ui.route_label.get_visible()
+            assert not tab.retry_button.get_visible()
+            assert bounds(tab.error_headline)[3] <= bounds(controls.phase)[1]
+            assert bounds(controls.phase)[3] <= bounds(tab.error_label)[1]
+            assert bounds(tab.error_label)[3] <= bounds(tab.error_return)[1]
+
+        controller.status = lambda: '宿主报告网络暂不可用。恢复网络后请重新连接'
+        controller.new_reply_offer = lambda: 17
+        render()
+        assert '主机网络' in tab.error_headline.get_text()
+        assert tab.reconnect.get_label() == '新会话重连'
+        assert bounds(tab.reconnect)[2] < bounds(tab.error_return)[0]
+        capture('nym-offline')
+        controller.can_retry = lambda: False
+        controller.is_connecting = lambda: True
+        controller.status = lambda: '正在获取节点详情 · 已读 975 KiB · 27 秒'
+        render()
+        ui._select_tab(ui.tabs[0])
+        draw()
+        assert ui.route_label.get_mapped() and controller.status() in ui.route_label.get_text()
+        ui._select_tab(tab)
+        render()
+        assert not tab.reconnect.get_visible()
+        assert bounds(controls.spinner)[2] <= bounds(tab.error_headline)[0]
+        assert bounds(controls.cancel)[2] < bounds(tab.error_return)[0]
+        controls.cancel.grab_focus()
+        controller.status = lambda: '正在获取节点详情 · 已读 990 KiB · 28 秒'
+        render()
+        assert window.get_focus() is controls.cancel and controls.phase.get_text() == controller.status()
+        capture('nym-progress')
+        controller.can_retry = lambda: True
+        controller.is_connecting = lambda: False
+        failure = '连接网关时，安全握手或 WebSocket 升级超时'
+        controller.status = lambda: failure
+        render()
+        assert '安全连接超时' in controls.phase.get_text() and '网关' in tab.error_headline.get_text()
+        assert 'WebSocket' not in controls.phase.get_text()
+        assert controls.disclosure.get_mapped() and not controls.disclosure.get_expanded()
+        assert controls.reason.get_text() == failure, (controls.reason.get_text(), failure)
+        assert not controls.reason.get_mapped(), "technical cause visible before expanding"
+        assert not controls.spinner.get_visible() and not controls.cancel.get_visible()
+        assert bounds(tab.reconnect)[2] < bounds(tab.error_return)[0]
+        capture('nym-gateway-error')
+        controls.disclosure.set_expanded(True)
+        render()
+        assert controls.reason.get_mapped() and controls.disclosure.get_expanded()
+        assert bounds(tab.error_return)[3] <= bounds(controls.disclosure)[1]
+        assert bounds(controls.reason)[3] < height
+        capture('nym-gateway-details')
+        controller.retry_hold = lambda: '上次网关注册结果尚未确认，已暂停重连。请保留现有资料并核对原注册结果。'
+        controller.status = lambda: failure + '。' + controller.retry_hold()
+        render()
+        assert not tab.reconnect.get_visible() and not ui.reconnect_button.get_visible()
+        assert controller.retry_hold() == tab.error_label.get_text()
+        assert '安全连接超时' in controls.phase.get_text() and controls.reason.get_text() == failure
+        capture('nym-unknown')
+
     try:
         for route in ('tor', 'nym', 'standard'):
             controller = ControllerFixture()
@@ -164,6 +227,8 @@ def check(folder):
                     assert window.get_focus() is tab.reconnect
                     draw()
                     capture(route + '-recovery')
+                    if route == 'nym':
+                        recovery_states()
                     ui._notice('独立控件提示', tab)
                     ui._sync_status()
                     assert ui.status.get_visible() and ui.status.get_text() == '独立控件提示'

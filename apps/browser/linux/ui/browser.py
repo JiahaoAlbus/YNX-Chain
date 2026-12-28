@@ -421,6 +421,7 @@ class PrivatePresentation:
     reveal: object = None
     spinner: object = None
     old_sensitive: bool = True
+    covered: object = None
     committed: bool = False
     finished: bool = False
     retired: bool = False
@@ -824,6 +825,46 @@ class LocalStore:
 
 
 @dataclass(eq=False)
+class RouteFeedback:
+    """Native status controls. They hold no URL, reply ticket or route authority."""
+    phase: object
+    spinner: object
+    cancel: object
+    heading: str = ''
+    detail: str = ''
+    busy: bool = False
+    disclosure: object = None
+    reason: object = None
+    diagnosis: str = ''
+
+    def update(self, heading='', detail='', busy=False, diagnosis=''):
+        # Directory progress can change every second. Only replace its text,
+        # never the action widgets, tab title or current keyboard focus.
+        changed = self.heading != heading
+        self.heading = heading
+        if self.diagnosis != diagnosis:
+            self.diagnosis = diagnosis
+            if self.disclosure is not None:
+                self.disclosure.set_expanded(False)
+                self.reason.set_text(diagnosis)
+                self.disclosure.set_visible(bool(diagnosis))
+        if self.detail != detail:
+            self.detail = detail
+            self.phase.set_text(detail)
+            self.phase.set_visible(bool(detail))
+        if self.busy != busy:
+            self.busy = busy
+            if busy:
+                self.spinner.start()
+            else:
+                self.spinner.stop()
+            self.spinner.set_visible(busy)
+            self.cancel.set_sensitive(busy)
+            self.cancel.set_visible(busy)
+        return changed
+
+
+@dataclass(eq=False)
 class Tab:
     page: object
     stack: object
@@ -871,6 +912,7 @@ class Tab:
     awaiting_title: bool = False
     reconnect: object = None
     reconnect_offer: object = NO_RECONNECT_ACTION
+    recovery: RouteFeedback | None = None
     first_host: object = None
     link_hint: LinkHint | None = None
     first: FirstPage | None = None
@@ -1630,7 +1672,24 @@ class Browser:
         headline = G.Label(label='暂时无法打开此页面')
         tab.error_headline = headline
         headline.get_style_context().add_class('error-title')
-        errorbox.pack_start(headline, False, False, 0)
+        if self.private:
+            heading = G.Box(spacing=9)
+            heading.set_halign(G.Align.CENTER)
+            progress = G.Spinner()
+            progress.set_no_show_all(True)
+            progress.get_style_context().add_class('recovery-progress')
+            heading.pack_start(progress, False, False, 0)
+            heading.pack_start(headline, False, False, 0)
+            errorbox.pack_start(heading, False, False, 0)
+            phase = G.Label(wrap=True, max_width_chars=50, xalign=0.5)
+            phase.set_no_show_all(True)
+            phase.set_line_wrap_mode(2)
+            phase.set_justify(G.Justification.CENTER)
+            phase.get_style_context().add_class('recovery-phase')
+            phase.get_accessible().set_description('当前连接阶段或中断原因')
+            errorbox.pack_start(phase, False, False, 0)
+        else:
+            errorbox.pack_start(headline, False, False, 0)
         tab.error_label = G.Label(wrap=True, max_width_chars=54)
         tab.error_label.set_line_wrap_mode(2)
         tab.error_label.set_justify(G.Justification.CENTER)
@@ -1654,6 +1713,28 @@ class Browser:
         tab.reconnect.get_style_context().add_class('retry')
         tab.reconnect.set_halign(G.Align.CENTER)
         actions.pack_start(tab.reconnect, False, False, 0)
+        if self.private:
+            cancel = self._button('取消连接', lambda *_: self._cancel_from_error(tab),
+                                  '停止此窗口正在进行的连接')
+            cancel.set_no_show_all(True)
+            cancel.set_sensitive(False)
+            cancel.get_style_context().add_class('error-back')
+            actions.pack_start(cancel, False, False, 0)
+            disclosure = G.Expander(label='连接详情')
+            disclosure.set_halign(G.Align.CENTER)
+            disclosure.set_no_show_all(True)
+            disclosure.get_style_context().add_class('recovery-detail')
+            reason = G.Label(wrap=True, max_width_chars=46, xalign=0.5)
+            reason.set_line_wrap_mode(2)
+            reason.set_justify(G.Justification.CENTER)
+            reason.get_style_context().add_class('muted')
+            reason.set_margin_top(4)
+            reason.set_no_show_all(True)
+            disclosure.add(reason)
+            disclosure.connect('notify::expanded',
+                               lambda expander, *_: reason.set_visible(expander.get_expanded()))
+            errorbox.pack_start(disclosure, False, False, 0)
+            tab.recovery = RouteFeedback(phase, progress, cancel, disclosure=disclosure, reason=reason)
         tab.error_return = self._button('返回上一页', lambda *_: self._leave_error(tab))
         tab.error_return.set_halign(G.Align.CENTER)
         tab.error_return.get_style_context().add_class('error-back')
@@ -1900,6 +1981,7 @@ class Browser:
         tab = self.current()
         if not tab:
             return False
+        self._sync_route_line(tab)
         self.syncing = True
         value = tab.draft if tab.editing else '' if tab.home else tab.pending_url or tab.url
         if self.address.get_text() != value:
@@ -2179,6 +2261,15 @@ class Browser:
             if parent is not None:
                 parent.remove(widget)
 
+    @staticmethod
+    def _web_container(tab, view):
+        # A promoted private document stays in its original GtkOverlay. A
+        # popup or a WebView created without a presentation is a direct child.
+        parent = view.get_parent() if hasattr(view, 'get_parent') else None
+        if parent is not None and parent is not tab.stack and parent.get_parent() is tab.stack:
+            return parent
+        return view
+
     def _mount_private_presentation(self, tab, view, opening):
         G = self.Gtk
         previous = opening.previous
@@ -2189,12 +2280,13 @@ class Browser:
         presentation.stage.add(view)
         if previous is not None:
             presentation.old_sensitive = previous.get_sensitive()
-            self._unparent(previous)
+            covered = presentation.covered = self._web_container(tab, previous)
+            self._unparent(covered)
             previous.set_sensitive(False)
-            previous.set_halign(G.Align.FILL)
-            previous.set_valign(G.Align.FILL)
-            presentation.stage.add_overlay(previous)
-            presentation.stage.set_overlay_pass_through(previous, False)
+            covered.set_halign(G.Align.FILL)
+            covered.set_valign(G.Align.FILL)
+            presentation.stage.add_overlay(covered)
+            presentation.stage.set_overlay_pass_through(covered, False)
         if previous is None:
             hint = G.Box(orientation=G.Orientation.VERTICAL, spacing=10)
             hint.get_style_context().add_class('first-page-hint')
@@ -2395,18 +2487,20 @@ class Browser:
         if presentation.spinner is not None:
             presentation.spinner.stop()
         if presentation.stage is not None:
-            self._unparent(view)
-            self._unparent(opening.previous)
-            self._unparent(presentation.stage)
-            presentation.stage.destroy()
-            tab.stack.add_named(view, 'web')
+            # Detaching the WebView here unrealizes the very surface whose
+            # first paint we waited for. Promote the mapped stage in place.
+            # Tear down the cover, not the new document's backing window.
+            self._unparent(presentation.covered)
+            presentation.hint.destroy()
+            tab.stack.child_set_property(presentation.stage, 'name', 'web')
         else:
             tab.stack.child_set_property(view, 'name', 'web')
         previous = opening.previous
         tab.opening = None
         self._drop_private_wait(tab, opening=opening, view=view)
         if previous is not None:
-            previous.destroy()
+            (presentation.covered or previous).destroy()
+            presentation.covered = None
         if hasattr(view, 'set_sensitive'):
             view.set_sensitive(True)
         tab.response_method, tab.response_url, tab.response_status = presentation.method, presentation.response_url, presentation.status
@@ -2453,11 +2547,12 @@ class Browser:
                 presentation.spinner.stop()
             if presentation.stage is not None:
                 self._unparent(candidate)
-                self._unparent(opening.previous)
+                self._unparent(presentation.covered)
                 self._unparent(presentation.stage)
                 presentation.stage.destroy()
                 if opening.previous is not None:
-                    tab.stack.add_named(opening.previous, 'web')
+                    tab.stack.add_named(presentation.covered, 'web')
+                    presentation.covered = None
                     opening.previous.set_sensitive(presentation.old_sensitive)
         if candidate is not None:
             if download and not revoke:
@@ -3413,6 +3508,8 @@ class Browser:
     def _error(self, tab, message, retry=True):
         if tab not in self.tabs:
             return
+        if tab.recovery is not None:
+            tab.recovery.update()
         self._drop_private_wait(tab)
         if tab.link_hint is not None and tab.link_hint.manual:
             # The promoted WebView itself failed. It isn't a previous page
@@ -3500,6 +3597,8 @@ class Browser:
     def show_home(self):
         tab = self.current()
         if tab:
+            if tab.recovery is not None:
+                tab.recovery.update()
             returning = self.private and ((tab.link_hint is not None and tab.link_hint.manual)
                                           or (tab.failed and tab.first_retry))
             tab.restore_target = ''
@@ -4382,26 +4481,85 @@ class Browser:
         self._show_reconnect(tab, False)
         self._reconnect()
 
-    def _show_route_loss(self, tab, connecting, hold=None):
+    def _cancel_from_error(self, tab):
+        if (not self.destroying and not self.revoking and tab in self.tabs and tab is self.current()
+                and tab.lost_route and tab.failed and not tab.home and tab.recovery is not None
+                and tab.recovery.busy and self.cancel_button.get_visible()):
+            self._cancel()  # Rechecks the live controller, including a just-completed connection.
+
+    def _sync_route_line(self, tab):
+        if not hasattr(self, '_route_line_needed'):
+            return
+        centered = (tab.lost_route and tab.failed and not tab.home and not self._route_live
+                    and tab.recovery is not None and bool(tab.recovery.heading))
+        self.route_label.set_visible(self._route_line_needed and not centered)
+
+    def _show_route_loss(self, tab, connecting, hold=None, *, stage='', retryable=True, context_state=''):
         # The interrupted request remains sealed in memory. Only presentation
         # changes here. A new context and an explicit user action are required.
         if not tab.lost_route or not tab.failed:
             return
-        if hold:
+        detail = stage.removeprefix(route_name(self.route) + ' · ').strip()
+        paused = getattr(self, 'user_disconnected', False)
+        has_page = tab.pending_method == 'GET' and bool(tab.pending_url)
+        if context_state:
+            headline, detail = context_state, ''
+            message = '网页仍暂停，未重发之前的请求。'
+        elif hold:
             headline = '连接已暂停'
             message = hold
+            # A gateway timeout during registration carries both the first
+            # cause and an unknown outcome. Preserve each statement once.
+            cleanup = '。上次连接尚未确认退出，请关闭此窗口后重新打开。'
+            if detail.endswith(cleanup):
+                # The first stop predates the unresolved cleanup. Its cause
+                # is still valid, but its original retry advice is obsolete.
+                detail = detail.removesuffix(cleanup).removesuffix('，请重新连接')
+                detail = detail.removesuffix('。请确认宿主网络稳定后重新连接')
+            else:
+                detail = detail.removesuffix(hold).rstrip('。')
         elif connecting:
             headline = '正在重新连接 ' + route_name(self.route)
             message = '网页已暂停。连接恢复后，由你决定是否重新打开。'
+            if self.private:
+                message = ('此页已暂停。连接恢复后，可手动重试。' if has_page
+                           else '不会重发之前的操作。连接恢复后，请重新输入网址或搜索词。')
         else:
             headline = '连接已中断'
             message = self._interrupted_message(tab)
-        if tab.message == message:
+            # Match the existing localized controller observations for copy
+            # only. No button or permission is inferred from a string.
+            if self.private:
+                if paused:
+                    headline = '此窗口已断开连接'
+                    detail = getattr(self, 'disconnect_issue', '') or ('' if retryable else '正在等待连接退出。')
+                elif detail.rstrip('。') == '宿主报告网络暂不可用。恢复网络后请重新连接':
+                    headline = '等待主机网络恢复'
+                    detail = '主机报告网络暂不可用。请检查电脑的网络连接。'
+                elif self.route == 'nym' and detail.rstrip('。') == '连接网关时，安全握手或 WebSocket 升级超时':
+                    headline = '无法连接 Nym 网关'
+                elif detail.rstrip('。') == '已取消连接':
+                    headline, detail = '已取消连接', ''
+                if not retryable:
+                    message = '网页已暂停，未重发之前的请求。'
+                elif getattr(self, 'reply_offer', None) is not None:
+                    message = ('点「新会话重连」恢复网络，再点「重试」打开此页。' if has_page
+                               else '新会话不会重发之前的操作。连接后，请重新输入网址或搜索词。')
+        # Only the known, fixed controller cause may be disclosed. Keep a
+        # registration/cleanup hold visible even with details collapsed.
+        diagnosis = ''
+        if (self.route == 'nym' and not connecting and
+                detail.rstrip('。') == '连接网关时，安全握手或 WebSocket 升级超时'):
+            diagnosis, detail = detail.rstrip('。'), '与网关建立安全连接超时。'
+        changed = False
+        if tab.recovery is not None:
+            changed = tab.recovery.update(headline, detail, connecting and not hold, diagnosis)
+        if not changed and tab.message == message:
             return
         if getattr(self, 'notice_tab', None) is tab and getattr(self, 'notice_message', '') == tab.message:
             self.notice_until = 0
         if self.private:
-            tab.title = headline if connecting else '私密连接已停止'
+            tab.title = headline if connecting or context_state else '私密连接已停止'
             self._tabs_changed()
             tab.label.set_text(tab.title)
             tab.label.set_tooltip_text(tab.title)
@@ -4425,12 +4583,16 @@ class Browser:
         allowed = (tab.pending_method == 'GET' and web_address(tab.pending_url) and
                    self.search.allows(tab.pending_url))
         tab.lost_route = False
+        if tab.recovery is not None:
+            tab.recovery.update()
         if self.private:
             tab.title = '连接已恢复'
             self._tabs_changed()
             tab.label.set_text(tab.title)
             tab.label.set_tooltip_text(tab.title)
         detail = '点「重试」重新打开网页。' if allowed else '请重新输入网址或搜索词，之前的操作未重发。'
+        if self.private and allowed:
+            detail = '网页尚未重新打开。点「重试」只打开当前标签页。'
         tab.message = '连接已恢复。' + detail
         if getattr(tab, 'error_headline', None) is not None:
             tab.error_headline.set_text('连接已恢复')
@@ -4473,6 +4635,9 @@ class Browser:
             waiting = '已停止此窗口联网；等待连接退出，未自动重试。'
             retry = '已停止此窗口联网；可点击重新连接，之后手动重试网页。'
             text = getattr(self, 'disconnect_issue', '') or (retry if retryable and not connecting else waiting)
+        # This is the controller's existing localized phase, before adding
+        # window-level button guidance to the detailed summary.
+        stage = text if isinstance(text, str) else ''
         ticket = None
         if self.route == 'nym' and not ready and retryable and not connecting and offered:
             ticket = getattr(self.controller, 'new_reply_offer', lambda: None)()
@@ -4507,8 +4672,10 @@ class Browser:
                 if not live:
                     state.add_class('connecting' if waiting else 'blocked')
             badge.set_tooltip_text(summary + '\n点击查看连接详情')
-            # Keep every failure and actionable warning readable below the toolbar.
-            self.route_label.set_visible(not live or summary != caption)
+            # The active recovery view owns its cause and progress. Other
+            # tabs still need the original full line, including live warnings.
+            self._route_live = live
+            self._route_line_needed = not live or summary != caption
         self.mode.set_tooltip_text(summary + '\n新模式在独立环境打开')
         self.cancel_button.set_visible(not ready and connecting and not getattr(self, 'user_disconnected', False))
         self.reconnect_button.set_visible(not ready and not connecting and retryable)
@@ -4518,6 +4685,7 @@ class Browser:
         refresh = getattr(getattr(self, '_picker', None), 'route_changed', None)
         if refresh:
             refresh(summary, ready and offered and not paused)
+        context_state = ''
         if not ready and (self.context is not None or any(tab.private_wait is not None for tab in self.tabs)):
             self._revoke()
         elif ready and self.context is not None:
@@ -4548,13 +4716,22 @@ class Browser:
                 if current is not None and current.restore_target:
                     self._resume_selected(current)
             except Exception as error:
+                context_state = '无法创建浏览环境'
                 self._notice('无法创建浏览上下文：' + str(error))
             if not self.private:
                 self.GLib.idle_add(self._warm_standard_view)
-        if not ready:
+        if ready and self.private and self.context is None:
+            # The route can be ready before WebKit. Do not leave a stale
+            # reconnect or cancel control on any tab while waiting for it.
             for tab in self.tabs:
                 if getattr(tab, 'lost_route', False):
-                    self._show_route_loss(tab, connecting and offered and not paused, hold)
+                    self._show_reconnect(tab, False)
+                    self._show_route_loss(tab, False, context_state=context_state or '正在准备浏览环境')
+        elif not ready:
+            for tab in self.tabs:
+                if getattr(tab, 'lost_route', False):
+                    self._show_route_loss(tab, connecting and offered and not paused, hold,
+                                          stage=stage, retryable=offered and retryable and not connecting)
                     self._show_reconnect(tab, bool(offered and retryable and not connecting
                                                    and tab.failed and not tab.home))
         self._sync()
@@ -4585,7 +4762,7 @@ class Browser:
             if tab.view is not None:
                 tab.view.stop_loading()
                 tab.view.terminate_web_process()
-                tab.view.destroy()
+                self._web_container(tab, tab.view).destroy()
                 tab.view = None
             candidate = tab.pending_url if tab.pending_method == 'GET' else ''
             if not candidate and tab.safe_restore and web_address(tab.url):

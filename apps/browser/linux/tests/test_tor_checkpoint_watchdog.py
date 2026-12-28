@@ -2,9 +2,12 @@
 from contextlib import contextmanager
 import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import stat
+import subprocess
+import sys
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -175,6 +178,54 @@ class SnapshotWatchdog(unittest.TestCase):
 
 class LiveWatchdog(unittest.TestCase):
     fixture = cases.LifecycleTests.fixture
+
+    def test_early_term_during_script_import_is_not_a_killed_controller(self):
+        # Only the isolated test interpreter signals itself. A relative
+        # runtime is invalid even if the cancellation were lost.
+        exercise = """
+import runpy, signal, sys
+script = sys.argv[1]
+def cancel(event, args):
+    if event == 'import' and args[0] == 'argparse':
+        print('term', file=sys.stderr, flush=True)
+        signal.raise_signal(signal.SIGTERM)
+sys.addaudithook(cancel)
+sys.argv = [script, '--runtime-dir', 'invalid-relative-path']
+runpy.run_path(script, run_name='__main__')
+"""
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", exercise, tor.__file__],
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        self.assertEqual(result.stderr, b"term\n")
+        if sys.platform.startswith("linux"):
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(json.loads(result.stdout),
+                             dict(state="stopped", pid=None, progress=0, reason="cancelled"))
+        else:
+            # The early handler must not bypass the platform gate.
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(json.loads(result.stdout),
+                             dict(state="blocked", pid=None, progress=0, reason="unsupported_runtime"))
+
+    def test_imported_uplink_does_not_replace_handlers_and_stop_handoff_is_lossless(self):
+        with patch.object(tor.signal, "signal") as install:
+            cases.load_session()
+            install.assert_not_called()
+        for when in ("before", "between", "after"):
+            session, _, launch, _, _, events, _ = self.fixture()
+            handlers = {}
+            def install_handler(signum, callback):
+                if when == "between" and signum == tor.signal.SIGINT:
+                    tor._startup_cancelled = True
+                handlers[signum] = callback
+            with patch.object(tor, "_startup_cancelled", when == "before"), \
+                 patch.object(tor.signal, "signal", side_effect=install_handler):
+                session.cancelled.take_signals()
+                self.assertEqual(set(handlers), {tor.signal.SIGINT, tor.signal.SIGTERM})
+                if when == "after":
+                    handlers[tor.signal.SIGTERM](tor.signal.SIGTERM, None)
+                self.assertEqual(session.supervise(), 0)
+            launch.assert_not_called()
+            self.assertEqual(events, [("stopped", {"reason": "cancelled"})])
 
     def test_late_listener_proof_cannot_release_ready_or_renew_old_lease(self):
         for during in ("ready", "heartbeat"):

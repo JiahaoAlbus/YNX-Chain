@@ -4,7 +4,7 @@ import argparse, hashlib, json, os, re, shutil, subprocess, tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 NYM_BASE_RECEIPT = "5f8c250db82131833f04105d7c7215b6c61448183280e1fcbda10351ff5e3b8b"
-NYM_OBSERVATION_INPUTS = "ce732cf1203c6b397ffcb590bd734d175e3a6d1d4b9c387990afe16279b70bdd"
+NYM_OBSERVATION_INPUTS = "90a9986e936aa434036c2a2c3ff7d1c9fb0cdbcf6b70d3501ab3ba2db1df6011"
 NYM_TEMPLATE_HASH = "9a13560304c4b2cbd1f65ce83232794aaebebf54633242edd451cfd2518dd658"
 FILES = (
     "guest/broker.py", "guest/proxy.py", "guest/route.py", "guest/install-console.sh",
