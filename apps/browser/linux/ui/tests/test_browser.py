@@ -866,6 +866,36 @@ class InteractionCompletionTests(unittest.TestCase):
         browser.retry(tab)
         self.assertEqual(len(loads), 1)
 
+    def test_registration_hold_removes_every_retry_but_keeps_the_document(self):
+        from unittest.mock import Mock
+        browser = ControlTests().browser()
+        browser.route = 'nym'
+        browser.context = None
+        browser.user_disconnected = True
+        browser.route_label = Widget()
+        browser.cancel_button, browser.reconnect_button = Widget(), Widget()
+        browser._sync = Mock()
+        hold = '网关注册结果未确认。请保留现有资料。'
+        browser.controller = types.SimpleNamespace(ready=lambda: False, status=lambda: hold,
+            is_connecting=lambda: False, can_retry=lambda: False, retry_hold=lambda: hold,
+            reconnect=Mock(), new_reply_offer=Mock())
+        browser.tabs = [ui.Tab(None, Widget(), Widget(), home=False, failed=True, lost_route=True,
+                              pending_url='https://example.org/', pending_method='GET',
+                              error_label=Widget(), error_headline=Widget(), retry_button=Widget(),
+                              reconnect=Widget()) for _ in range(2)]
+        for tab in browser.tabs:
+            browser._error_actions(tab, False)
+        browser._poll()
+        self.assertIn(hold, browser.route_label.text)
+        self.assertFalse(browser.reconnect_button.is_visible)
+        for tab in browser.tabs:
+            self.assertEqual(tab.error_label.text, hold)
+            self.assertFalse(tab.reconnect.is_visible or tab.retry_button.is_visible)
+            self.assertEqual(tab.pending_url, 'https://example.org/')
+            browser._reconnect_from_error(tab)
+        browser.controller.reconnect.assert_not_called()
+        browser.controller.new_reply_offer.assert_not_called()
+
     def test_reconnecting_updates_revoked_tabs_without_enabling_network_or_replaying(self):
         for route in ('tor', 'nym'):
             browser = ControlTests().browser()
@@ -1293,6 +1323,23 @@ class UsabilityTests(unittest.TestCase):
         browser._retry_from_panel(picker, tab, browser.reply_offer)
         browser._reconnect.assert_called_once()
         picker.destroy.assert_called_once()
+
+    def test_connection_panel_shows_blocked_stage_without_inspecting_a_page(self):
+        from unittest.mock import Mock
+        browser = ControlTests().browser()
+        tab = ui.Tab(None, Widget(), Widget(), view=Mock(), committed=True)
+        browser.tabs = [tab]
+        picker = browser._picker = Mock()
+        browser.controller.connection_details = Mock()
+        browser.controller.connection_stage = Mock(return_value='Nym 首次注册网关\ngateway_tls_or_wss_timeout')
+        extra = Widget()
+        browser._read_route_detail(picker, tab, extra, False)
+        browser.controller.connection_stage.assert_not_called()
+        browser._read_route_detail(picker, tab, extra, True)
+        self.assertIn('gateway_tls_or_wss_timeout', extra.text)
+        self.assertNotIn('再展开', extra.text)
+        browser.controller.connection_details.assert_not_called()
+        tab.view.evaluate_javascript.assert_not_called()
 
     def test_route_panel_discards_late_interface_readback(self):
         from unittest.mock import Mock

@@ -23,6 +23,7 @@ SUCCESS = b"\x05\x00\x00\x01" + bytes(6)
 class Writer:
     def __init__(self, pause=None):
         self.data = bytearray()
+        self.close_event = asyncio.Event()
         self.closed = self.eof = False
         self.pause = pause
         self.failure = None
@@ -51,6 +52,13 @@ class Writer:
 
     def close(self):
         self.closed = True
+        self.close_event.set()
+
+    def is_closing(self):
+        return self.closed
+
+    async def wait_closed(self):
+        await self.close_event.wait()
 
 
 def reader(data=b"", *, eof=False):

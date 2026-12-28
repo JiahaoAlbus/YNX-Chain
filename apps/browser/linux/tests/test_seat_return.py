@@ -47,6 +47,68 @@ def event(change, identity=100, app='ynx-standard'):
     return dict(change=change, container=view(identity, app, change == 'focus'))
 
 
+class LaunchNoticeTests(unittest.TestCase):
+    def setUp(self):
+        self.active = True
+        self.sensitive = True
+        self.handlers, self.timers, self.calls = {}, {}, []
+        def schedule(delay, callback):
+            self.assertEqual(delay, 8)
+            self.timers[len(self.calls)] = callback
+            return len(self.calls)
+        window = NS(connect=self.handlers.__setitem__, is_active=lambda: self.active)
+        shutdown = NS(get_sensitive=lambda: self.sensitive)
+        loop = NS(timeout_add_seconds=schedule, source_remove=self.timers.pop)
+        self.note = dict(text="back", name="message")
+        note = NS(get_name=lambda: self.note["name"], set_name=lambda name: self.note.update(name=name),
+                  set_text=lambda text: self.note.update(text=text))
+        self.enterContext(patch.object(seat, "open_window", self.calls.append))
+        self.start = seat._bind_launch(window, shutdown, note, "back", seat.MODES, loop)
+
+    def test_leaving_and_returning_clears_only_launch_notice(self):
+        self.start(None, "nym")
+        self.start(None, "nym")
+        self.assertEqual(self.calls, ["nym"])
+        self.assertIn("Nym", self.note["text"])
+        self.active = False
+        self.handlers["focus-out-event"](None, None)
+        self.assertFalse(self.timers)
+        self.active = True
+        self.handlers["focus-in-event"](None, None)
+        self.assertEqual(self.note["text"], "back")
+        self.start(None, "nym")
+        self.assertEqual(self.calls, ["nym", "nym"])
+        self.sensitive = False
+        self.note.update(text="shutdown", name="message")
+        self.handlers["focus-out-event"](None, None)
+        self.handlers["focus-in-event"](None, None)
+        self.assertEqual(self.note["text"], "shutdown")
+
+    def test_timeout_only_suggests_retry_while_still_at_chooser(self):
+        self.start(None, "tor")
+        self.active = False
+        self.assertFalse(self.timers.pop(1)())
+        self.assertEqual(self.note["text"], "back")
+        self.active = True
+        self.start(None, "tor")
+        self.assertFalse(self.timers.pop(2)())
+        self.assertIn("重试", self.note["text"])
+        self.assertEqual(self.calls, ["tor", "tor"])
+        self.handlers["focus-in-event"](None, None)
+        self.assertEqual(self.note["text"], "back")
+
+    def test_failed_request_and_shutdown_are_not_overridden(self):
+        with patch.object(seat, "open_window", side_effect=OSError("not available")):
+            self.start(None, "standard")
+        self.assertIn("未能打开", self.note["text"])
+        self.assertFalse(self.timers)
+        self.handlers["focus-in-event"](None, None)
+        self.assertIn("未能打开", self.note["text"])
+        self.sensitive = False
+        self.start(None, "standard")
+        self.assertFalse(self.calls)
+
+
 class DesktopModeTests(unittest.TestCase):
     def test_small_firmware_display_selects_only_a_reported_pair(self):
         current = dict(width=640, height=505)

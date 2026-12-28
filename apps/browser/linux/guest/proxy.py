@@ -46,6 +46,10 @@ class SocksFailure(OSError):
         self.standard_cause = standard_cause
 
 
+class _ClientClosed(Exception):
+    """The local stream ended before ownership of a Nym CONNECT transferred."""
+
+
 def direct_failure(error):
     # These are destination connect errors, never errors reaching our proxy.
     # DNS and local deadlines have no unambiguous RFC 1928 REP of their own.
@@ -209,7 +213,7 @@ async def standard(name, port):
 def _close_owned_stream(writer, *, discard=False):
     if discard:
         # close() may retain a write buffer until a stalled peer reads again.
-        # Only cancellation/revocation discards it; normal EOF still flushes.
+        # Failed or cancelled streams discard it; normal EOF still flushes.
         transport = getattr(writer, "transport", None)
         if transport is not None:
             with suppress(Exception):
@@ -279,6 +283,52 @@ async def backend(mode, name, port, current, phase=lambda _step: None):
         raise
 
 
+async def _client_transport_closed(client):
+    try:
+        await client.wait_closed()
+    except OSError:
+        # Terminal local I/O errors carry no useful identifying diagnostic.
+        # A shielded waiter may outlive CONNECT; never leave its error unowned.
+        pass
+
+
+async def _nym_connect_for_client(name, port, current, phase, client):
+    # A real connection_lost is terminal. Read EOF alone may be a valid
+    # half-close and must not cancel a CONNECT or its reverse response.
+    # Shield the shared writer-close waiter: retiring this observation must
+    # not cancel the protocol's future used by other cleanup observers.
+    if client.is_closing():
+        raise _ClientClosed
+    closed = asyncio.ensure_future(asyncio.shield(_client_transport_closed(client)))
+    operation = asyncio.create_task(backend("nym", name, port, current, phase))
+    handed_off = False
+    try:
+        await asyncio.wait((operation, closed), return_when=asyncio.FIRST_COMPLETED)
+        if closed.done() or client.is_closing():
+            if closed.done():
+                closed.result()  # Preserve cancellation or an unexpected fault.
+            raise _ClientClosed
+        result = operation.result()
+        handed_off = True
+        return result
+    finally:
+        closed.cancel()  # Only the shield, never the protocol's shared future.
+        if operation.done():
+            result = None
+            if not operation.cancelled():
+                with suppress(Exception):
+                    result = operation.result()
+        else:
+            operation.cancel()
+            result, = await asyncio.gather(operation, return_exceptions=True)
+        if not handed_off and isinstance(result, tuple):
+            # CONNECT may have completed in the same turn as client closure or
+            # cancellation. Its returned socket never acquired another owner.
+            _close_owned_stream(result[1], discard=True)
+        # No await follows successful handoff: cancellation at such an await
+        # could otherwise orphan a socket before the caller receives it.
+
+
 async def verify_https(mode, host, uri, current, phase=lambda _stage: None):
     # Only used in the separate Linux preview. The public server is an
     # ordinary connectivity check and never signs or attests a route.
@@ -328,10 +378,14 @@ class _RelayStreams:
     """Optional attachment totals. No target, payload, peer or stream identifier."""
     STAGES = ("client_read", "backend_write", "backend_read", "client_write")
     LIMIT = 2**53 - 1
+    CONNECT_STAGES = (*sorted(CONNECT_PHASES), "client_ack")
+    LIVE_COUNT_LIMIT = 65535
+    LIVE_AGE_LIMIT = 86400000
 
     def __init__(self):
         self.clock = time.monotonic
         self.active = set()
+        self.connecting = set()
         self.counts = dict.fromkeys((
             "opened", "closed", "client_read_bytes", "backend_read_bytes",
             "backend_queued_bytes", "client_queued_bytes", "client_eof", "backend_eof",
@@ -361,9 +415,63 @@ class _RelayStreams:
                     max_wait_ms=maximum, max_no_payload_ms=quiet)
 
 
+    def live_snapshot(self, generation):
+        now = self.clock()
+        connecting = dict.fromkeys(self.CONNECT_STAGES, 0)
+        connection_age = dict.fromkeys(self.CONNECT_STAGES, 0)
+        counts = dict.fromkeys(("no_client_bytes", "waiting_first_backend", "backend_bytes_seen",
+                               "client_read_wait", "backend_read_wait", "backend_write_wait", "client_write_wait"), 0)
+        ages = dict.fromkeys(("first_backend", "backend_after_bytes", "backend_write", "client_write"), 0)
+        def increment(target, key):
+            target[key] = min(self.LIVE_COUNT_LIMIT, target[key] + 1)
+        def age(target, key, since):
+            target[key] = min(self.LIVE_AGE_LIMIT, max(target[key], self.milliseconds(now - since)))
+        for item in self.connecting:
+            if item.generation == generation:
+                increment(connecting, item.phase)
+                age(connection_age, item.phase, item.since)
+        active = 0
+        for flow in self.active:
+            if flow.generation != generation:
+                continue
+            active = min(self.LIVE_COUNT_LIMIT, active + 1)
+            if flow.first_client is None:
+                increment(counts, "no_client_bytes")
+            elif flow.first_backend is None:
+                increment(counts, "waiting_first_backend")
+                age(ages, "first_backend", flow.first_client)
+            if flow.first_backend is not None:
+                increment(counts, "backend_bytes_seen")
+            for stage, since in flow.waiting.values():
+                increment(counts, stage + "_wait")
+                if stage in ("backend_write", "client_write"):
+                    age(ages, stage, since)
+                elif stage == "backend_read" and flow.first_backend is not None:
+                    age(ages, "backend_after_bytes", since)
+        return dict(schema=1, state="observed", connecting=connecting,
+                    maxConnectingWaitMs=connection_age, activeStreams=active,
+                    streamCounts=counts, maxWaitMs=ages)
+
+
+class _RelayConnect:
+    def __init__(self, totals, generation):
+        self.totals, self.generation = totals, generation
+        self.phase, self.since = "backend_open", totals.clock()
+        totals.connecting.add(self)
+
+    def enter(self, phase):
+        if phase in self.totals.CONNECT_STAGES:
+            self.phase, self.since = phase, self.totals.clock()
+
+    def finish(self):
+        self.totals.connecting.discard(self)
+
+
 class _RelayFlow:
-    def __init__(self, totals):
+    def __init__(self, totals, generation=0):
         self.totals = totals
+        self.generation = generation
+        self.first_client = self.first_backend = None
         self.waiting = {}
         self.last_payload = totals.clock()
         totals.active.add(self)
@@ -381,6 +489,11 @@ class _RelayFlow:
             stage = source + "_read" if event == "read_wait" else destination + "_write"
             self.waiting[source] = stage, now
         elif event in ("read", "queued"):
+            if event == "read" and amount > 0:
+                if source == "client" and self.first_client is None:
+                    self.first_client = now
+                elif source == "backend" and self.first_backend is None:
+                    self.first_backend = now
             totals.add(source + "_read_bytes" if event == "read" else destination + "_queued_bytes", amount)
             totals.max_no_payload = max(totals.max_no_payload, totals.milliseconds(now - self.last_payload))
             self.last_payload = now
@@ -446,6 +559,23 @@ async def transfer(reader, writer, allowed, observe=None):
         raise
 
 
+async def _nym_data_phase(upstream, downstream):
+    # The pinned Nym SDK joins both socket halves before returning/dropping
+    # its local SOCKS connection. Its EOF terminates this backend stream;
+    # it is not a generic TCP peer advertising only a read half-close.
+    done, _ = await asyncio.wait((upstream, downstream), return_when=asyncio.FIRST_COMPLETED)
+    for task in done:
+        task.result()  # Preserve either direction's actual error first.
+    if downstream not in done:
+        # A browser half-close still needs the remaining backend response.
+        await downstream
+        return
+    retired = upstream.cancel() if not upstream.done() else False
+    result, = await asyncio.gather(upstream, return_exceptions=True)
+    if isinstance(result, BaseException) and not (retired and isinstance(result, asyncio.CancelledError)):
+        raise result  # Do not conceal an I/O error racing with normal EOF.
+
+
 class _PrivateConnect:
     """One deadline per private CONNECT. Never shared across concurrent streams."""
     def __init__(self, budget):
@@ -506,7 +636,8 @@ class Relay:
             raise ValueError("standard observer")
         if type(observe_streams) is not bool or observe_streams and mode != "nym":
             raise ValueError("Nym stream observer")
-        self.streams = _RelayStreams() if observe_streams else None
+        self._progress = _RelayStreams() if mode == "nym" else None
+        self.streams = self._progress if observe_streams else None
         self._standard_failure = standard_failure if mode == "standard" else None
         self._qa_failure = qa_failure
         self._connect_failure = connect_failure
@@ -518,6 +649,11 @@ class Relay:
         self.generation = 0
         self.server = None
         self.total = self.rejected = 0
+
+    def nym_flow_snapshot(self):
+        if self._progress is None:
+            return None
+        return self._progress.live_snapshot(self.generation)
 
     async def serve(self, listener):
         self.server = await asyncio.start_server(self.accept, sock=listener, limit=65536)
@@ -548,7 +684,8 @@ class Relay:
         upstream = None
         tasks = []
         active = cancelled = False
-        attempt = report = flow = None
+        completed = backend_terminal = False
+        attempt = report = flow = connection = None
         standard_deadline = None
         stage = "client"
         def allowed():
@@ -569,8 +706,19 @@ class Relay:
                     r, upstream = await standard(host, port)
             elif self.mode in PORTS:
                 attempt = _PrivateConnect(CLIENT_TIMEOUT[self.mode])
+                if self._progress is not None:
+                    with suppress(Exception):
+                        connection = _RelayConnect(self._progress, generation)
+                def phase(value):
+                    attempt.enter(value)  # Original deadline always runs first.
+                    if connection is not None:
+                        with suppress(Exception):
+                            connection.enter(value)
                 async with attempt.timer:
-                    r, upstream = await backend(self.mode, host, port, current, attempt.enter)
+                    if self.mode == "nym":
+                        r, upstream = await _nym_connect_for_client(host, port, current, phase, wr)
+                    else:
+                        r, upstream = await backend(self.mode, host, port, current, phase)
             else:
                 raise ValueError("mode")
             if not current():
@@ -583,11 +731,17 @@ class Relay:
                 raise TimeoutError
             active = True
             self.total += 1
+            if connection is not None:
+                with suppress(Exception):
+                    connection.enter("client_ack")
             wr.write(_OK)
             await wr.drain()
-            if self.streams is not None:
+            if connection is not None:
                 with suppress(Exception):
-                    flow = _RelayFlow(self.streams)
+                    connection.finish()
+            if self._progress is not None:
+                with suppress(Exception):
+                    flow = _RelayFlow(self._progress, generation)
             up = (lambda event, amount: flow.note("client", event, amount)) if flow else None
             down = (lambda event, amount: flow.note("backend", event, amount)) if flow else None
             if flow is None:
@@ -596,8 +750,16 @@ class Relay:
             else:
                 tasks = [asyncio.create_task(transfer(rd, upstream, allowed, up)),
                          asyncio.create_task(transfer(r, wr, allowed, down))]
-            # TLS, WebSocket and downloads can all stream until EOF or cancellation.
-            await asyncio.gather(*tasks)
+            # TLS, WebSocket and downloads stream until EOF or cancellation.
+            if self.mode == "nym":
+                await _nym_data_phase(*tasks)
+                backend_terminal = True
+            else:
+                await asyncio.gather(*tasks)
+            completed = True
+        except _ClientClosed:
+            # A local cancellation is not a backend failure or a SOCKS reply.
+            cancelled = True
         except asyncio.CancelledError:
             cancelled = True
             raise
@@ -632,9 +794,17 @@ class Relay:
                         with suppress(OSError):
                             wr.write(b"\x05" + bytes([rep]) + b"\x00\x01" + bytes(6))
         finally:
-            discard = self.mode == "nym" and (cancelled or generation != self.generation)
+            if connection is not None:
+                with suppress(Exception):
+                    connection.finish()
+            # A failed data stream must not leave its other direction flushing.
+            # Preserve normal EOF and pre-CONNECT SOCKS rejection replies.
+            discard = self.mode == "nym" and (
+                cancelled or generation != self.generation or active and not completed)
             if upstream is not None:
-                _close_owned_stream(upstream, discard=discard)
+                # The ended SDK cannot consume more queued client bytes.
+                # Keep the browser response's normal flush separate below.
+                _close_owned_stream(upstream, discard=discard or backend_terminal)
             for t in tasks:
                 t.cancel()
             _close_owned_stream(wr, discard=discard)

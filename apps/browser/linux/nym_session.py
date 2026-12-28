@@ -5,6 +5,7 @@ browser traffic. This process never publishes a system proxy or a direct fallbac
 """
 from __future__ import annotations
 import argparse
+import base64
 import datetime as dt
 import errno
 import fcntl
@@ -459,8 +460,74 @@ def identity_bytes(value: str) -> list[int]:
         raise Blocked('gateway_identity')
     return list(raw)
 
+def _gateway_websocket_upgrade(tls, host, port, until, check):
+    """One unauthenticated HTTP upgrade; never send or consume Nym frames."""
+    key = base64.b64encode(os.urandom(16))
+    authority = host if port == 443 else f'{host}:{port}'
+    request = (f'GET / HTTP/1.1\r\nHost: {authority}\r\nConnection: Upgrade\r\n'
+               'Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ').encode('ascii') + key + b'\r\n\r\n'
+    def wait(read):
+        while True:
+            check()
+            delay = min(.1, until - time.monotonic())
+            if delay <= 0:
+                raise TimeoutError()
+            ready = select.select([tls] if read else [], [] if read else [tls], [tls], delay)
+            if any(ready):
+                return
+    def operation(call):
+        while True:
+            check()
+            if time.monotonic() >= until:
+                raise TimeoutError()
+            try:
+                return call()
+            except ssl.SSLWantReadError:
+                wait(True)
+            except ssl.SSLWantWriteError:
+                wait(False)
+    pending = memoryview(request)
+    while pending:
+        sent = operation(lambda: tls.send(pending))
+        if not 0 < sent <= len(pending):
+            raise OSError('gateway upgrade write failed')
+        pending = pending[sent:]
+    response = bytearray()
+    # Read just the headers. An immediately following gateway frame must
+    # remain unread; this connection never starts Nym authentication.
+    while len(response) < 16384 and not response.endswith(b'\r\n\r\n'):
+        byte = operation(lambda: tls.recv(1))
+        if not byte:
+            raise OSError('gateway upgrade closed')
+        response.extend(byte)
+    if not response.endswith(b'\r\n\r\n'):
+        return False
+    lines = bytes(response[:-4]).split(b'\r\n')
+    status = lines[0].split(b' ', 2)
+    if len(status) < 2 or status[:2] != [b'HTTP/1.1', b'101']:
+        return False
+    if len(lines) - 1 > 124:  # tungstenite's MAX_HEADERS
+        return False
+    headers = {}
+    for line in lines[1:]:
+        name, separator, value = line.partition(b':')
+        if (not separator or not re.fullmatch(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name)
+                or any(byte < 32 and byte != 9 or byte == 127 for byte in value)):
+            return False
+        headers.setdefault(name.lower(), []).append(value.strip(b' \t'))
+    expected = base64.b64encode(hashlib.sha1(key + b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest())
+    if (len(headers.get(b'upgrade', [])) != 1 or headers[b'upgrade'][0].lower() != b'websocket'
+            or len(headers.get(b'connection', [])) != 1
+            or headers[b'connection'][0].lower() != b'upgrade'
+            or headers.get(b'sec-websocket-accept') != [expected]
+            or b'sec-websocket-protocol' in headers or b'sec-websocket-extensions' in headers):
+        return False
+    check()
+    return time.monotonic() < until
+
+
 def gateway_handshake(endpoint, until, check):
-    """No application data or profile. Numeric dial, verified WSS host, finite lifetime."""
+    """Numeric TCP + verified TLS + one WSS upgrade, without profile/auth data."""
     host, port = endpoint['host'], endpoint['port']
     if (endpoint.get('purpose') != 'gatewayWSS' or endpoint.get('scheme') != 'wss'
             or not DNS.fullmatch(host) or host != host.lower()
@@ -479,39 +546,49 @@ def gateway_handshake(endpoint, until, check):
                 or getattr(ip, 'ipv4_mapped', None) is not None):
             raise Blocked('gateway_binding')
         end = min(until, time.monotonic() + 5.)
-        def wait(sock, read):
+        connect_end = min(end, time.monotonic() + 2.)
+        def wait(sock, read, deadline):
             while True:
                 check()
-                delay = min(.1, end - time.monotonic())
+                delay = min(.1, deadline - time.monotonic())
                 if delay <= 0:
                     raise TimeoutError()
                 r, w, x = select.select([sock] if read else [], [] if read else [sock], [sock], delay)
                 if r or w or x:
                     return
+        connected = False
         try:
             with socket.socket(socket.AF_INET if ip.version == 4 else socket.AF_INET6, socket.SOCK_STREAM) as sock:
                 sock.setblocking(False)
                 error = sock.connect_ex((str(ip), port))
                 if error in (errno.EINPROGRESS, errno.EWOULDBLOCK, errno.EINTR):
-                    wait(sock, False)
+                    wait(sock, False, connect_end)
                     error = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
-                if error:
+                if error or time.monotonic() >= connect_end:
                     continue
+                connected = True
                 check()
+                secure_end = min(end, time.monotonic() + 3.)
                 with ctx.wrap_socket(sock, server_hostname=host, do_handshake_on_connect=False) as tls:
-                    while time.monotonic() < end:
+                    while time.monotonic() < secure_end:
                         check()
                         try:
                             tls.do_handshake()
                         except ssl.SSLWantReadError:
-                            wait(tls, True)
+                            wait(tls, True, secure_end)
                         except ssl.SSLWantWriteError:
-                            wait(tls, False)
+                            wait(tls, False, secure_end)
                         else:
-                            return time.monotonic() < end
+                            if time.monotonic() >= secure_end:
+                                return False
+                            return _gateway_websocket_upgrade(tls, host, port, secure_end, check)
+                    return False
         except OSError:
-            # A network or TLS failure rejects this address. Never retry it
-            # without verification. Cancellation/policy errors propagate.
+            # Match the real client: after TCP connected, TLS/HTTP failure
+            # rejects this endpoint. Do not repeat its Upgrade on another IP.
+            # Cancellation/policy errors propagate unchanged.
+            if connected:
+                return False
             continue
     return False
 

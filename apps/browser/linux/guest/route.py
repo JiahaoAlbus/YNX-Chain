@@ -137,7 +137,7 @@ REASON = {
     "backend_signalled": "网络客户端意外终止，网页请求已暂停",
     "backend_exited": "网络客户端提前退出，网页请求已暂停",
     "initialization_failed": "Nym 未能完成首次连接",
-    "provisioning_unknown": "上次网关注册结果尚未确认，已停止重复注册",
+    "provisioning_unknown": "上次网关注册结果尚未确认，已暂停重连。请保留现有资料并核对原注册结果。",
     "proof": "线路已建立，但未能确认 HTTPS 响应",
     "backend_parent_identity": "Nym 进程不属于当前连接，已停止",
     "backend_executable_unconfirmed": "无法确认正在运行的 Nym 组件，已停止",
@@ -318,6 +318,61 @@ def cookie(s):
     return s.getsockopt(socket.SOL_SOCKET, _NETNS_COOKIE, 8)
 
 
+# The broker exposes counts only when a verified Nym window opens its local
+# details. These fixed names are not a list of hosts or individual transfers.
+_NYM_CONNECT = ('backend_open', 'method_write', 'method_reply', 'connect_write',
+                'connect_reply', 'bound_address', 'client_ack')
+_NYM_COUNTS = ('no_client_bytes', 'waiting_first_backend', 'backend_bytes_seen',
+               'client_read_wait', 'backend_read_wait', 'backend_write_wait', 'client_write_wait')
+_NYM_WAITS = ('first_backend', 'backend_after_bytes', 'backend_write', 'client_write')
+
+
+def nym_flow_note(value):
+    """Translate a bounded, instantaneous summary. Never use it to grant access."""
+    def bounded(n, upper):
+        return type(n) is int and 0 <= n <= upper
+
+    def counters(name, keys, maximum):
+        c = value.get(name)
+        return (type(c) is dict and c.keys() == set(keys)
+                and all(bounded(n, maximum) for n in c.values()))
+
+    if (type(value) is not dict
+            or value.keys() != {'schema', 'state', 'activeStreams', 'streamCounts',
+                                'connecting', 'maxConnectingWaitMs', 'maxWaitMs'}
+            or type(value['schema']) is not int or value['schema'] != 1
+            or value['state'] != 'observed' or not bounded(value['activeStreams'], 65535)
+            or not counters('connecting', _NYM_CONNECT, 65535)
+            or not counters('streamCounts', _NYM_COUNTS, value['activeStreams'])
+            or not counters('maxConnectingWaitMs', _NYM_CONNECT, 86400000)
+            or not counters('maxWaitMs', _NYM_WAITS, 86400000)):
+        return None
+    c, w, k = value['streamCounts'], value['maxWaitMs'], value['connecting']
+    active = value['activeStreams']
+    phases = sum(c[name] for name in _NYM_COUNTS[:3])
+    if phases != active or sum(k.values()) > 65535:
+        return None
+    description = []
+    if sum(k.values()):
+        age = max(value['maxConnectingWaitMs'][p] for p in k if k[p]) // 1000
+        description.append(f'正在建立 {sum(k.values())} 条连接，最长 {age} 秒')
+    if c['waiting_first_backend']:
+        elapsed = w['first_backend'] // 1000
+        description.append(f"等待 Nym 首次回传 {c['waiting_first_backend']} 条，最长 {elapsed} 秒")
+    if c['backend_bytes_seen']:
+        elapsed = w['backend_after_bytes'] // 1000
+        description.append(f"已有回传 {c['backend_bytes_seen']} 条，最长静默 {elapsed} 秒")
+    if c['no_client_bytes']:
+        description.append(f"等待浏览器发送 {c['no_client_bytes']} 条")
+    if c['client_write_wait'] or c['backend_write_wait']:
+        delay = max(w['client_write'], w['backend_write']) // 1000
+        if delay:
+            description.append(f'本机写入等待最长 {delay} 秒')
+    if not description:
+        return 'Nym 此刻没有页面连接。'
+    return 'Nym 窗口 · ' + '。'.join(description) + '。传输字节不代表网页已显示。'
+
+
 def _serialized(method):
     """Make the nonblocking control read and its decision one operation."""
     @wraps(method)
@@ -356,10 +411,10 @@ class Controller:
 
     @_serialized
     def _drop(self, cause):
+        self._forget_nym_flow()
         # The broker may send its final denial immediately before closing
-        # the socket. HUP must not convert unknown cleanup into a retry.
-        if (cause == "control_lost" and self.message.get("state") == "blocked"
-                and self.message.get("reason") == "cleanup_unknown"):
+        # the socket. Losing a channel cannot resolve an unknown operation.
+        if self.retry_hold():
             self._connected = False
         else:
             self._block(cause)
@@ -433,6 +488,15 @@ class Controller:
                         or not math.isfinite(stamp) or stamp < self.last or stamp > now + 0.1):
                     self._drop("expired")
                     return
+                if self.retry_hold():
+                    # A late packet cannot authorize another operation. Keep
+                    # reading ordinary repeated denials until the channel ends.
+                    if (msg.get("state") != "blocked" or msg.get("reason") != self.message.get("reason")
+                            or now - stamp >= STALE):
+                        self._drop("control_lost")
+                        return
+                    self.last = stamp
+                    continue
                 catching_up = catching_up or now - stamp >= STALE
                 if catching_up:
                     if self.mode != "standard":
@@ -442,6 +506,9 @@ class Controller:
                             reason = msg.get("reason")
                             detail = msg.get("host_detail")
                             self._drop(reason if isinstance(reason, str) and reason in REASON else "expired")
+                            if (self.mode == "nym" and msg.get("phase") == "initializing"
+                                    and reason in ("gateway_tls_or_wss_timeout", "gateway_tls_or_wss_failed")):
+                                self.message["phase"] = "initializing"
                             if (reason == "host_link_lost" and isinstance(detail, str)
                                     and detail in HOST_DETAIL):
                                 self.message["host_detail"] = detail
@@ -465,6 +532,7 @@ class Controller:
                 if self._connected and msg["state"] != "ready":
                     self._had_loss = True
                 self._connected = msg["state"] == "ready" and not self._requested_stop and not self._had_loss
+                self._observe_nym_flow(msg)
                 self.message = msg
             if uptime() - self.last >= STALE:
                 self._drop("expired")
@@ -595,6 +663,57 @@ class Controller:
         self._poll()
         return self._connected
 
+    def _forget_nym_flow(self):
+        self._nym_sample = self._nym_pending = None
+
+    def _observe_nym_flow(self, msg):
+        # Run only after the ordinary state/age checks. An optional sample
+        # cannot refresh authority, extend a deadline, or survive a new route.
+        sample = msg.pop('nym_flow', None)
+        if (not self._connected or self.mode != 'nym'
+                or type(msg.get('nym_flow_version')) is not int or msg.get('nym_flow_version') != 1):
+            self._forget_nym_flow()
+            return
+        pending = getattr(self, '_nym_pending', None)
+        if sample is None or pending is None:
+            return
+        channel, requested = pending
+        self._nym_pending = None
+        stamp = msg['stamp']
+        self._nym_sample = None
+        if channel is self.channel and 0 <= stamp - requested < STALE:
+            note = nym_flow_note(sample)
+            if note:
+                self._nym_sample = (channel, stamp, note)
+
+    @_serialized
+    def nym_flow_details(self):
+        """Called by the expanded details panel, never by a navigation."""
+        if self.mode != 'nym':
+            return None
+        self._poll()
+        if (not self._connected or self.channel is None or self.message.get('state') != 'ready'
+                or self._requested_stop or self._had_loss
+                or type(self.message.get('nym_flow_version')) is not int
+                or self.message.get('nym_flow_version') != 1):
+            self._forget_nym_flow()
+            return None
+        now = uptime()
+        got, pending = getattr(self, '_nym_sample', None), getattr(self, '_nym_pending', None)
+        if got and (got[0] is not self.channel or not 0 <= now - got[1] < STALE):
+            self._nym_sample = got = None
+        if pending and (pending[0] is not self.channel or not 0 <= now - pending[1] < STALE):
+            self._nym_pending = pending = None
+        if not pending and (not got or now - got[1] >= 2):
+            try:
+                if self.channel.send(b'nym-flow') == len(b'nym-flow'):
+                    self._nym_pending = (self.channel, now)
+            except OSError:
+                # Observation is optional. Let the ordinary monitor deal
+                # with control socket health, without ever issuing a retry.
+                pass
+        return got[2] if got else None
+
     @_serialized
     def connection_details(self):
         self._poll()
@@ -604,6 +723,41 @@ class Controller:
                 or type(count) is not int or not 0 <= count <= 2**53):
             return None
         return count, [name for _, name in socket.if_nameindex()] == ['lo']
+
+    @_serialized
+    def connection_stage(self):
+        """Display the last accepted phase only. No I/O or admission decisions."""
+        if self._connected:
+            return None
+        state, phase, reason = (self.message.get(k) for k in ("state", "phase", "reason"))
+        phase = phase if isinstance(phase, str) else ""
+        reason = reason if isinstance(reason, str) and reason in REASON else ""
+        stage = ""
+        if state == "checking" or reason == "proof":
+            stage = "HTTPS 连通性验证"
+        elif self.mode == "nym" and reason == "provisioning_unknown":
+            stage = "核对 Nym 网关注册结果"
+        elif self.mode == "nym" or self.mode == "chain" and phase.startswith("nym_"):
+            stage = {"directory": "读取 Nym 节点目录", "checking_gateway": "Nym 网关预检",
+                     "initializing": "首次注册 Nym 网关", "gateway": "连接 Nym 网关",
+                     "proof": "Nym 出口验证"}.get(phase.removeprefix("nym_"), "")
+            if not stage and reason.startswith("gateway_"):
+                stage = "Nym 网关"
+        elif self.mode in ("tor", "chain"):
+            stage = {"bridge": "连接 Tor 网桥", "relay": "连接 Tor 中继", "handshake": "Tor 握手",
+                     "directory": "读取 Tor 目录", "consensus": "更新 Tor 网络信息",
+                     "certificates": "验证 Tor 目录签名", "descriptors": "读取 Tor 中继信息",
+                     "circuit": "建立 Tor 线路", "initializing": "启动 Tor"}.get(phase, "")
+        lines = ["阶段 · " + (stage or ("启动连接" if state == "starting" else "暂无可核对的阶段"))]
+        if state in ("blocked", "stopping") and reason:
+            lines.append("原因码 · " + reason)
+            if reason == "gateway_preflight_unreachable":
+                lines.append("网关预检未通过，尚未发起注册。")
+            elif reason in ("gateway_tls_or_wss_timeout", "gateway_tls_or_wss_failed"):
+                lines.append("无法确认 TLS 握手或 WebSocket 升级已完成。")
+            elif reason == "provisioning_unknown":
+                lines.append("无法判断上次注册是否完成。未再次提交。")
+        return "\n".join(lines)
 
     @_serialized
     def recent_standard_issue(self):
@@ -626,9 +780,25 @@ class Controller:
         return cause
 
     @_serialized
+    def retry_hold(self):
+        """A terminal unknown result is not permission to start another run."""
+        if self.message.get("state") != "blocked":
+            return None
+        reason = self.message.get("reason")
+        if reason in ("cleanup_unknown", "provisioning_unknown"):
+            return REASON[reason]
+        # The existing init command runs only after the registration intent
+        # has been recorded. Never apply this to checking_gateway or runtime.
+        if (self.mode == "nym" and self.message.get("phase") == "initializing"
+                and reason in ("gateway_tls_or_wss_timeout", "gateway_tls_or_wss_failed")
+                and "new_reply" not in self.message):
+            return REASON["provisioning_unknown"]
+        return None
+
+    @_serialized
     def can_retry(self):
         self._poll()
-        return self.message.get("state") == "blocked" and self.message.get("reason") != "cleanup_unknown"
+        return self.message.get("state") == "blocked" and not self.retry_hold()
 
     @_serialized
     def is_connecting(self):
@@ -697,6 +867,8 @@ class Controller:
         if state == "checking":
             return LABEL[self.mode] + " · 正在验证 HTTPS 连接"
         reason = self.message.get("reason", "")
+        if reason in ("gateway_tls_or_wss_timeout", "gateway_tls_or_wss_failed") and self.retry_hold():
+            return REASON[reason] + "。" + REASON["provisioning_unknown"]
         if reason == "cleanup_unknown":
             first = first_stop_summary(self.mode, self.message.get("first_stop"))
             if first:
@@ -737,6 +909,7 @@ class Controller:
 
     @_serialized
     def cancel(self):
+        self._forget_nym_flow()
         self._connected = False
         self._requested_stop = True
         if self.channel is not None:
@@ -750,7 +923,7 @@ class Controller:
     @_serialized
     def new_reply_offer(self):
         if (self.mode != "nym" or self.channel is None or self.message.get("state") != "blocked"
-                or self.message.get("reason") == "cleanup_unknown"):
+                or self.retry_hold()):
             return None
         ticket = self.message.get("new_reply")
         return ticket if type(ticket) is int and 0 < ticket < 10**13 else None
@@ -758,8 +931,9 @@ class Controller:
     @_serialized
     def reconnect(self, *, new_reply=None):
         self._poll()
-        if self.message.get("reason") == "cleanup_unknown":
-            raise RuntimeError(REASON["cleanup_unknown"])
+        hold = self.retry_hold()
+        if hold:
+            raise RuntimeError(hold)
         if (new_reply != self.new_reply_offer() or new_reply is not None and type(new_reply) is not int
                 or "new_reply" in self.message and new_reply is None):
             raise RuntimeError("连接状态已改变，请核对后重试")
@@ -769,6 +943,7 @@ class Controller:
         if self.message.get("state") != "blocked":
             return
         try:
+            self._forget_nym_flow()
             self._had_loss = self._requested_stop = self._connected = False
             self.connect_started = uptime()
             self.message = {"state": "starting"}

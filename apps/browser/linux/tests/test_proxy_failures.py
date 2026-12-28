@@ -30,6 +30,10 @@ def request(name="fixture.invalid", port=443, *, command=1, atyp=3):
 def writer():
     result = Mock()
     result.drain = AsyncMock()
+    closed = asyncio.Event()
+    result.close.side_effect = closed.set
+    result.is_closing.side_effect = closed.is_set
+    result.wait_closed = AsyncMock(side_effect=closed.wait)
     return result
 
 

@@ -151,3 +151,38 @@
 .error-back:hover, .render-hint button:hover { background: #edf3ff; border-color: #6280b0; }
 .error-back:active, .render-hint button:active { background: #d9e6ff; }
 .render-hint spinner { color: #002fa7; }
+/* A compact GTK overlay for a private tab with no previous page. */
+.render-hint.first-page-hint {
+  min-width: 254px; padding: 16px 20px; border-radius: 12px;
+  background: #f7faff; border-color: #c8d7ef; color: #374d68;
+}
+.first-page-hint .first-page-site { color: #132c54; font-size: 16px; font-weight: 600; }
+.first-page-hint spinner { min-width: 18px; min-height: 18px; }
+.first-page-hint button { padding: 5px 16px; min-height: 24px; }
+.first-page-hint button.first-page-show { background: #002fa7; border-color: #002fa7; color: #fff; }
+.first-page-hint button.first-page-show:hover { background: #0a3db8; }
+.first-page-hint button.first-page-show:active { background: #062472; }
+.first-page-hint button.first-page-show:focus { outline: 2px solid #fff; outline-offset: -4px; }
+.render-hint button.reveal-home { padding: 4px 14px; background: #002fa7; border-color: #002fa7; color: #fff; }
+.render-hint button.reveal-home:hover { background: #0a3db8; }
+.render-hint button.reveal-home:active { background: #062472; }
+.render-hint button.reveal-home:focus { outline: 2px solid #fff; outline-offset: -4px; }
+.asset-choice {
+  padding: 4px 10px;
+  background: #f1f6ff;
+  color: #243960;
+  border-top: 1px solid #d6e3fb;
+  border-bottom: 1px solid #d6e3fb;
+  font-size: 13px;
+}
+.asset-choice button {
+  color: #002fa7;
+  background: #fff;
+  border: 1px solid #c0d1f3;
+  border-radius: 6px;
+  padding: 3px 11px;
+  min-height: 22px;
+  font-weight: 600;
+}
+.asset-choice button:hover { background: #e1ecff; }
+.asset-choice button:focus { outline: 2px solid #002fa7; outline-offset: -3px; }

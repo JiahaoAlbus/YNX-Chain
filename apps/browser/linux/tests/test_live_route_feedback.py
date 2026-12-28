@@ -17,6 +17,83 @@ def hint(seconds, limiter="directory_epoch", renewable=False, **extra):
                       "renewable": renewable, **extra}}
 
 
+class GatewayFeedback(unittest.TestCase):
+    def controller(self, reason, phase="", **fields):
+        c = object.__new__(route.Controller)
+        c.mode = "nym"
+        c._requested_stop = c._connected = c._had_loss = False
+        c.last = c.connect_started = 99
+        c.channel = Mock()
+        c.channel.recv.side_effect = BlockingIOError()
+        self.enterContext(patch.object(route, "uptime", return_value=100))
+        c.message = dict(state="blocked", mode="nym", reason=reason, phase=phase, **fields)
+        c._start = Mock()
+        return c
+
+    def test_unknown_registration_blocks_retries_even_after_channel_loss(self):
+        for reason, phase in [("provisioning_unknown", "directory"),
+                              ("gateway_tls_or_wss_timeout", "initializing")]:
+            with self.subTest(reason=reason):
+                c = self.controller(reason, phase)
+                channel = c.channel
+                self.assertFalse(c.can_retry())
+                self.assertIn("未确认", c.status())
+                self.assertIn("注册", c.connection_stage())
+                self.assertIn(reason, c.connection_stage())
+                self.assertNotIn("重新连接", c.status())
+                with self.assertRaises(RuntimeError):
+                    c.reconnect()
+                c._drop("control_lost")
+                self.assertEqual(c.message["reason"], reason)
+                self.assertIsNone(c.channel)
+                self.assertFalse(c.can_retry())
+                with self.assertRaises(RuntimeError):
+                    c.reconnect()
+                c._start.assert_not_called()
+                channel.send.assert_not_called()
+
+    def test_unknown_denial_cannot_offer_reply_or_become_ready(self):
+        c = self.controller("provisioning_unknown", new_reply=37)
+        self.assertIsNone(c.new_reply_offer())
+        with self.assertRaises(RuntimeError):
+            c.reconnect(new_reply=37)
+        c.channel.send.assert_not_called()
+        c.channel.recv.side_effect = [b'{"mode":"nym","stamp":99.9,"state":"ready"}', BlockingIOError()]
+        self.assertFalse(c.ready())
+        self.assertFalse(c.can_retry())
+        self.assertIsNone(c.connection_details())
+
+    def test_preflight_runtime_and_fresh_reply_remain_retryable(self):
+        for phase, reason, ticket in [("checking_gateway", "gateway_preflight_unreachable", None),
+                                      ("gateway", "gateway_tls_or_wss_timeout", None),
+                                      ("gateway", "gateway_tls_or_wss_timeout", 17)]:
+            with self.subTest(phase=phase, ticket=ticket):
+                c = self.controller(reason, phase, **({"new_reply":ticket} if ticket else {}))
+                self.assertTrue(c.can_retry())
+                self.assertIn("网关", c.connection_stage())
+                self.assertIn(reason, c.connection_stage())
+                self.assertEqual(c.new_reply_offer(), ticket)
+                c.channel.send.side_effect = len
+                c.reconnect(new_reply=ticket)
+                c.channel.send.assert_called_once_with(b"new-reply:17" if ticket else b"connect")
+                self.assertNotIn(reason, c.connection_stage())
+
+    def test_stage_is_whitelisted_and_reads_only_existing_state(self):
+        c = self.controller("private-example", "private-path", accepted=8, secret="private-secret")
+        for phase in ("private-phase", [], {}, None):
+            c.message.update(phase=phase)
+            self.assertNotIn("private", c.connection_stage())
+        c.message.update(state="bootstrapping", phase="checking_gateway", reason="")
+        self.assertIn("网关", c.connection_stage())
+        c.message.update(state="checking")
+        self.assertIn("HTTPS", c.connection_stage())
+        c.message.update(state="ready")
+        c._connected = True
+        self.assertIsNone(c.connection_stage())
+        c.channel.recv.assert_not_called()
+        c.channel.send.assert_not_called()
+
+
 class RouteFeedback(unittest.TestCase):
     def setUp(self):
         self.now = 101

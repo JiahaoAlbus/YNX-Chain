@@ -1,5 +1,7 @@
 #!/usr/bin/python3
 """Offline controller regression. DATA SDK responses are never route acceptance."""
+import base64
+import hashlib
 import copy
 import datetime as dt
 import importlib.util
@@ -1650,6 +1652,28 @@ class GatewayPreflight(unittest.TestCase):
         self.assertFalse(self.s.mutation_attempted)
         self.s.command.assert_not_called()
 
+    @staticmethod
+    def websocket_fixture(tls, status=101, accept=True, extra=b"", tail=b""):
+        request = bytearray()
+        remaining = None
+        def send(data):
+            request.extend(data)
+            return len(data)
+        def recv(size):
+            nonlocal remaining
+            if remaining is None:
+                headers = dict(line.split(b": ", 1) for line in bytes(request).split(b"\r\n")[1:] if b": " in line)
+                key = headers[b"Sec-WebSocket-Key"]
+                response_key = base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
+                remaining = (b"HTTP/1.1 " + str(status).encode() + b" Fixture\r\nUpgrade: websocket\r\n"
+                    b"Connection: Upgrade\r\nSec-WebSocket-Accept: " + (response_key if accept else b"wrong")
+                    + b"\r\n" + extra + b"\r\n" + tail)
+            part, remaining = remaining[:size], remaining[size:]
+            return part
+        tls.send.side_effect = send
+        tls.recv.side_effect = recv
+        return request, lambda: remaining
+
     def test_preflight_checks_cert_hostname_with_numeric_socket_only_and_no_registration_data(self):
         endpoint = selection().endpoints[-1]
         for ok in (True, False):
@@ -1659,6 +1683,7 @@ class GatewayPreflight(unittest.TestCase):
                 raw = socket.return_value.__enter__.return_value
                 raw.connect_ex.return_value = 0
                 tls = context.return_value.wrap_socket.return_value.__enter__.return_value
+                request, _ = self.websocket_fixture(tls)
                 if not ok:
                     tls.do_handshake.side_effect = nym.ssl.SSLCertVerificationError('rejected')
                 self.assertIs(nym.gateway_handshake(endpoint, time.monotonic()+2, lambda: None), ok)
@@ -1666,7 +1691,12 @@ class GatewayPreflight(unittest.TestCase):
                 context.return_value.wrap_socket.assert_called_once_with(raw, server_hostname='gateway.example.org',
                                                                          do_handshake_on_connect=False)
                 raw.connect_ex.assert_called_once_with(('1.1.1.1', 443))
-                tls.send.assert_not_called()
+                if ok:
+                    self.assertTrue(request.startswith(b'GET / HTTP/1.1\r\nHost: gateway.example.org\r\n'))
+                    self.assertEqual(bytes(request).count(b'GET '), 1)
+                    self.assertNotIn(self.plan['profileID'].encode(), request)
+                else:
+                    tls.send.assert_not_called()
                 tls.write.assert_not_called()
                 self.assertFalse(self.intent.exists())
 
@@ -1716,6 +1746,131 @@ class GatewayPreflight(unittest.TestCase):
                     self.prepare()
                 contact.assert_called_once()
             self.assertFalse(self.intent.exists())
+
+
+    def test_tls_only_http_or_bad_upgrade_never_creates_init_intent(self):
+        for status, accept, extra in [(200, True, b""), (302, True, b"Location: https://other.invalid/\r\n"),
+                                      (101, False, b""), (101, True, b"Sec-WebSocket-Protocol: unrequested\r\n"),
+                                      (101, True, b"Sec-WebSocket-Accept: duplicate\r\n")]:
+            with self.subTest(status=status, accept=accept, extra=extra), \
+                    mock.patch.object(nym.socket, 'socket') as socket, \
+                    mock.patch.object(nym.ssl, 'SSLContext') as context:
+                self.setUp()  # independent fixture; never erase a prior test's UNKNOWN
+                socket.return_value.__enter__.return_value.connect_ex.return_value = 0
+                tls = context.return_value.wrap_socket.return_value.__enter__.return_value
+                self.websocket_fixture(tls, status, accept, extra)
+                with self.assertRaisesRegex(nym.Blocked, 'gateway_preflight_unreachable'):
+                    self.prepare()
+                self.assertFalse(self.intent.exists())
+                self.assertFalse(self.s.mutation_attempted)
+                self.s.command.assert_not_called()
+                self.assertEqual(tls.send.call_count, 2)  # one GET for each unused directory candidate
+                context.return_value.wrap_socket.return_value.__exit__.assert_called()
+
+    def test_upgrade_uses_declared_nondefault_port_and_does_not_read_gateway_frames(self):
+        endpoint = dict(selection().endpoints[-1], port=9001)
+        with mock.patch.object(nym.socket, 'socket') as socket, mock.patch.object(nym.ssl, 'SSLContext') as context:
+            socket.return_value.__enter__.return_value.connect_ex.return_value = 0
+            tls = context.return_value.wrap_socket.return_value.__enter__.return_value
+            request, remainder = self.websocket_fixture(tls, tail=b'DATA gateway frame not read')
+            self.assertTrue(nym.gateway_handshake(endpoint, time.monotonic()+5, lambda: None))
+            self.assertIn(b'Host: gateway.example.org:9001\r\n', request)
+            self.assertEqual(remainder(), b'DATA gateway frame not read')
+            self.assertEqual(bytes(request).count(b'GET '), 1)
+            self.assertNotIn(b'Origin:', request)
+            self.assertNotIn(b'Authorization:', request)
+
+    def test_late_tls_success_is_not_accepted_beyond_real_client_secure_step(self):
+        now = [100.0]
+        with mock.patch.object(nym.socket, 'socket') as socket, mock.patch.object(nym.ssl, 'SSLContext') as context, \
+                mock.patch.object(nym.time, 'monotonic', side_effect=lambda: now[0]):
+            socket.return_value.__enter__.return_value.connect_ex.return_value = 0
+            tls = context.return_value.wrap_socket.return_value.__enter__.return_value
+            tls.do_handshake.side_effect = lambda: now.__setitem__(0, 103.1)
+            self.assertFalse(nym.gateway_handshake(selection().endpoints[-1], 105.0, lambda: None))
+            tls.send.assert_not_called()
+
+    def test_late_tcp_success_never_sends_tls_or_upgrade(self):
+        endpoint = selection().endpoints[-1]
+        now = [100.0]
+        with mock.patch.object(nym.socket, 'socket') as socket, mock.patch.object(nym.ssl, 'SSLContext') as context, \
+                mock.patch.object(nym.time, 'monotonic', side_effect=lambda: now[0]):
+            raw = socket.return_value.__enter__.return_value
+            def connect(address):
+                now[0] = 102.1
+                return 0
+            raw.connect_ex.side_effect = connect
+            self.assertFalse(nym.gateway_handshake(endpoint, 105.0, lambda: None))
+            context.return_value.wrap_socket.assert_not_called()
+
+    def test_upgrade_eof_oversize_and_cancel_leave_no_intent(self):
+        for failure in ('eof', 'oversize', 'cancel'):
+            with self.subTest(failure=failure), mock.patch.object(nym.socket, 'socket') as socket, \
+                    mock.patch.object(nym.ssl, 'SSLContext') as context:
+                self.setUp()  # independent fixture; never erase a prior test's UNKNOWN
+                socket.return_value.__enter__.return_value.connect_ex.return_value = 0
+                tls = context.return_value.wrap_socket.return_value.__enter__.return_value
+                self.websocket_fixture(tls, extra=b'X-Large: ' + b'X'*16384 + b'\r\n')
+                if failure == 'eof':
+                    tls.recv.side_effect = lambda size: b''
+                if failure == 'cancel':
+                    tls.recv.side_effect = nym.Cancelled
+                    with self.assertRaises(nym.Cancelled):
+                        self.prepare()
+                else:
+                    with self.assertRaisesRegex(nym.Blocked, 'gateway_preflight_unreachable'):
+                        self.prepare()
+                self.assertFalse(self.intent.exists())
+                self.s.command.assert_not_called()
+
+    def test_upgrade_partial_io_and_want_read_write_stay_one_get(self):
+        endpoint = selection().endpoints[-1]
+        with mock.patch.object(nym.socket, 'socket') as socket, mock.patch.object(nym.ssl, 'SSLContext') as context, \
+                mock.patch.object(nym.select, 'select', side_effect=lambda r, w, x, delay: (r, w, [])):
+            socket.return_value.__enter__.return_value.connect_ex.return_value = 0
+            tls = context.return_value.wrap_socket.return_value.__enter__.return_value
+            request, _ = self.websocket_fixture(tls)
+            original_send, original_recv = tls.send.side_effect, tls.recv.side_effect
+            sent, received = [False], [False]
+            def send(data):
+                if not sent[0]:
+                    sent[0] = True
+                    raise nym.ssl.SSLWantWriteError()
+                return original_send(data[:7])
+            def recv(size):
+                if not received[0]:
+                    received[0] = True
+                    raise nym.ssl.SSLWantReadError()
+                return original_recv(size)
+            tls.send.side_effect, tls.recv.side_effect = send, recv
+            self.assertTrue(nym.gateway_handshake(endpoint, time.monotonic()+5, lambda: None))
+            self.assertEqual(bytes(request).count(b'GET '), 1)
+            self.assertTrue(request.endswith(b'\r\n\r\n'))
+            nonce = dict(line.split(b': ', 1) for line in bytes(request).split(b'\r\n')[1:] if b': ' in line)[b'Sec-WebSocket-Key']
+            self.assertEqual(len(base64.b64decode(nonce, validate=True)), 16)
+
+    def test_malformed_and_excess_headers_are_rejected_before_intent(self):
+        for extra in [b'X-Invalid: value\x00bad\r\n', b'X-Duplicate: value\r\n'*124]:
+            with self.subTest(extraBytes=len(extra)), mock.patch.object(nym.socket, 'socket') as socket, \
+                    mock.patch.object(nym.ssl, 'SSLContext') as context:
+                self.setUp()
+                socket.return_value.__enter__.return_value.connect_ex.return_value = 0
+                tls = context.return_value.wrap_socket.return_value.__enter__.return_value
+                self.websocket_fixture(tls, extra=extra)
+                with self.assertRaisesRegex(nym.Blocked, 'gateway_preflight_unreachable'):
+                    self.prepare()
+                self.assertFalse(self.intent.exists())
+                self.s.command.assert_not_called()
+
+    def test_existing_unknown_is_not_replayed_or_contacted(self):
+        original = b'DATA retain unresolved init'
+        self.intent.write_bytes(original)
+        with mock.patch.object(nym, 'gateway_handshake') as contact:
+            with self.assertRaisesRegex(nym.Blocked, 'provisioning_unknown'):
+                self.prepare()
+            contact.assert_not_called()
+        self.assertEqual(self.intent.read_bytes(), original)
+        self.s.command.assert_not_called()
 
 
 class DirectoryRepresentationControls(unittest.TestCase):

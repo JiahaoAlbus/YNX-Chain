@@ -93,6 +93,8 @@ class PresentationTests(unittest.TestCase):
     def test_commit_without_paint_keeps_previous_identity(self):
         browser,tab,view,old=self.browser()
         self.commit(browser,tab,view)
+        hint=tab.opening.presentation.hint
+        self.assertEqual((hint.halign,hint.valign),(browser.Gtk.Align.START,browser.Gtk.Align.END))
         self.assertEqual(old.destroyed,0,'COMMITTED must not discard the last presented page')
         self.assertEqual(tab.url,'https://old.example/form')
         self.assertIsNotNone(tab.opening)
@@ -175,7 +177,7 @@ class PresentationTests(unittest.TestCase):
         align=browser.Gtk.Align
         self.assertEqual((hint.halign,hint.valign),(align.CENTER,align.CENTER))
         self.commit(browser,tab,view)
-        self.assertEqual((hint.halign,hint.valign),(align.START,align.END))
+        self.assertEqual((hint.halign,hint.valign),(align.CENTER,align.CENTER))
         self.assertTrue(tab.opening.presentation.reveal.visible)
         self.assertNotIn('上一页不可操作',browser._page_status(tab))
         browser.reload_stop()

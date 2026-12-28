@@ -611,6 +611,60 @@ def _confirm_poweroff(_button, window, note, Gtk, GLib, selector):
         finished("unknown")
 
 
+def _bind_launch(window, shutdown, note, back, descriptions, GLib):
+    # Connecting the local control socket acknowledges a request, not a
+    # started window or an established route. Let a stalled user try again
+    # without spawning duplicate listeners or automatically retrying.
+    pending = timer = None
+
+    def clear(*_):
+        nonlocal pending, timer
+        if timer is not None:
+            GLib.source_remove(timer)
+        pending = timer = None
+
+    def expired():
+        nonlocal pending, timer
+        pending = timer = None
+        if shutdown.get_sensitive() and note.get_name() == "hint":
+            # Sway may have switched workspace before the queued GTK event.
+            # A hidden selector has no basis for reporting that a launch failed.
+            if window.is_active():
+                note.set_text("未看到窗口？请再次选择该模式重试。")
+            else:
+                reset()
+        return False
+
+    def start(_button, mode):
+        nonlocal pending, timer
+        if not shutdown.get_sensitive() or pending == mode:
+            return
+        clear()
+        try:
+            open_window(mode)
+        except OSError:
+            note.set_name("message")
+            note.set_text("未能打开窗口。请稍后重试。")
+        else:
+            note.set_name("hint")
+            note.set_text("正在打开 " + descriptions[mode][0] + " 窗口…")
+            pending = mode
+            timer = GLib.timeout_add_seconds(8, expired)
+
+    def reset(*_):
+        clear()
+        if shutdown.get_sensitive() and note.get_name() == "hint":
+            note.set_text(back)
+            note.set_name("message")
+        return False
+
+    window.connect("destroy", clear)
+    window.connect("focus-out-event", reset)
+    window.connect("focus-in-event", reset)
+    return start
+
+
+
 def _chooser(window, Gtk, Gdk):
     """Keep the compositor idle until the user chooses a window.
 
@@ -712,42 +766,7 @@ def _chooser(window, Gtk, Gdk):
     footer.pack_end(shutdown, False, False, 0)
     wrap.add(footer)
 
-    # Connecting the local control socket acknowledges a request, not a
-    # started window or an established route. Let a stalled user try again
-    # without spawning duplicate listeners or automatically retrying.
-    pending = timer = None
-
-    def clear(*_):
-        nonlocal pending, timer
-        if timer is not None:
-            GLib.source_remove(timer)
-        pending = timer = None
-
-    def expired():
-        nonlocal pending, timer
-        pending = timer = None
-        if shutdown.get_sensitive() and note.get_name() == "hint":
-            note.set_name("message")
-            note.set_text("未看到窗口？请再次选择该模式重试。")
-        return False
-
-    window.connect("destroy", clear)
-
-    def start(_button, mode):
-        nonlocal pending, timer
-        if not shutdown.get_sensitive() or pending == mode:
-            return
-        clear()
-        try:
-            open_window(mode)
-        except OSError:
-            note.set_name("message")
-            note.set_text("未能打开窗口。请稍后重试。")
-        else:
-            note.set_name("hint")
-            note.set_text("正在打开 " + descriptions[mode][0] + " 窗口…")
-            pending = mode
-            timer = GLib.timeout_add_seconds(8, expired)
+    start = _bind_launch(window, shutdown, note, back, descriptions, GLib)
 
     def move(button, event):
         if event.state & Gtk.accelerator_get_default_mod_mask():
@@ -789,14 +808,6 @@ def _chooser(window, Gtk, Gdk):
     # or a compositor shortcut is required even when a saved session exists.
     window.set_focus(rows.get_children()[0])
 
-    def reset(_window, _event):
-        clear()
-        if shutdown.get_sensitive() and note.get_name() == "hint":
-            note.set_text(back)
-            note.set_name("message")
-        return False
-
-    window.connect("focus-in-event", reset)
     return rows, shutdown, note
 
 

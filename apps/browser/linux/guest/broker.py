@@ -285,6 +285,7 @@ class Broker:
         self.last_transport = 0.0
         self.nym_lease = None
         self.first_stop = None
+        self.nym_flow_requested = False
         # A dead SDK process says nothing about the final SURB store flush.
         # Retain that store. In this attachment a new runtime can use another
         # one only after reaping, and only on a fresh, explicit user gesture.
@@ -374,6 +375,8 @@ class Broker:
             # Count only requests accepted by this window relay. The backend
             # HTTPS health check goes directly to its own socket and is excluded.
             packet["accepted"] = self.relay.total - self.session_base
+            if self.mode == "nym":
+                packet["nym_flow_version"] = 1  # Observation ABI only, never route authority.
             if self.mode == "standard" and self.last_standard_issue:
                 cause, observed = self.last_standard_issue
                 if not self.end.is_set() and 0 <= packet["stamp"] - observed < 30:
@@ -400,6 +403,11 @@ class Broker:
             packet["tor_bootstrap"] = self.tor_bootstrap
         if self.reason == "host_link_lost" and self.host_detail:
             packet["host_detail"] = self.host_detail
+        if self.nym_flow_requested:
+            self.nym_flow_requested = False
+            if self.mode == "nym":
+                with suppress(Exception):
+                    packet["nym_flow"] = self.nym_flow_snapshot()
         blob = json.dumps(packet).encode("ascii")
         try:
             if self.channel.send(blob, socket.MSG_NOSIGNAL) != len(blob):
@@ -409,6 +417,8 @@ class Broker:
             self.closing.set()
 
     def mark(self, state, **fields):
+        if state != self.state:
+            self.nym_flow_requested = False
         if self.end.is_set() and state != "blocked":
             return
         if (state != self.state or fields.get("progress", self.progress) != self.progress
@@ -425,6 +435,7 @@ class Broker:
             self.reason = reason
             self.first_stop = reason
             self.state = "stopping"
+            self.nym_flow_requested = False
             self.relay.stop()
             if self.coupling:
                 self.coupling.revoke()
@@ -447,6 +458,13 @@ class Broker:
             log("stop", mode=self.mode, reason=reason,
                 connections=self.relay.total, rejected=self.relay.rejected, **detail)
             self.report_nym_streams("stop")
+
+    def nym_flow_snapshot(self):
+        now = uptime()
+        if (self.mode != "nym" or self.state != "ready" or self.end.is_set() or self.closing.is_set()
+                or not 0 <= now - self.last < 3.0 or not 0 <= now - self.last_transport < 8.0):
+            return dict(schema=1, state="unavailable")
+        return self.relay.nym_flow_snapshot()
 
     def report_nym_streams(self, phase):
         if self.mode != "nym" or self.relay.streams is None or phase not in ("stop", "closed"):
@@ -489,6 +507,7 @@ class Broker:
         self.last_transport = 0.0
         self.nym_lease = None
         self.first_stop = None
+        self.nym_flow_requested = False
         self.host_detail = None
         self.host_key, self.host_observation = (
             host_link.snapshot_status() if self.watch_host else (None, None))
@@ -513,7 +532,11 @@ class Broker:
                 cmd = await loop.sock_recv(self.channel, 24)
                 if not cmd:
                     break
-                if cmd == b"cancel":
+                if cmd == b"nym-flow":
+                    # Read request only: attach a fresh snapshot to the next
+                    # existing emission. Never refresh liveness or send now.
+                    self.nym_flow_requested = self.mode == "nym"
+                elif cmd == b"cancel":
                     self.stop("cancelled")
                 elif cmd == b"connect" and self.mode != "uplink" and self.state == "blocked":
                     self.begin()

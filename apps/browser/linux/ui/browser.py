@@ -434,6 +434,8 @@ class PrivatePresentation:
     status: int = 0
     fast_poll_pending: bool = False
     fast_poll_until: float = 0
+    first_site: object = None
+    first_status: tuple[str, str, bool] | None = None
 
 
 @dataclass(eq=False)
@@ -455,6 +457,20 @@ class PageTransfers:
     committed_at: float | None = None
     terminal: bool = False
     partial: bool = False
+    main_error: str = ''
+    first_asset_error: str = ''
+
+    @staticmethod
+    def _error_code(value):
+        # Never retain a GError or its message. WebKit may include full private
+        # URLs, account names, and certificate subjects in that message.
+        domains = {'WebKitNetworkError': 'WebKit', 'WebKitPolicyError': '网页策略',
+                   'g-io-error-quark': 'GIO', 'g-tls-error-quark': 'TLS',
+                   'soup-session-error-quark': 'HTTP', 'g-resolver-error-quark': '解析'}
+        domain, code = getattr(value, 'domain', None), getattr(value, 'code', None)
+        if type(domain) is not str or domain not in domains or type(code) is not int or not 0 <= code <= 65535:
+            return ''
+        return f'{domains[domain]} {code}'
 
     def observe(self, resource, main):
         if self.terminal:
@@ -471,7 +487,7 @@ class PageTransfers:
             if not self.terminal and not done and sender.get_response() is not None:
                 self.main_headers = True
 
-        def error(*_):
+        def error(_sender, problem=None, *_):
             nonlocal failed
             if self.terminal or done or failed:
                 return
@@ -479,6 +495,9 @@ class PageTransfers:
             self.errors += 1
             if main:
                 self.main_failed = True
+                self.main_error = self._error_code(problem)
+            elif not self.first_asset_error:
+                self.first_asset_error = self._error_code(problem)
 
         def finish(sender, *_):
             nonlocal done
@@ -525,7 +544,10 @@ class PageTransfers:
         if self.committed_at is not None:
             phase += f'，提交用时 {max(0, self.committed_at - self.began):.1f} 秒'
         scope = '仅前 256 项' if self.partial else '含主文档与缓存'
-        return f'主文档{phase}。\nWebKit 资源结束 {self.ended}/{self.total}，失败或取消 {self.errors}（{scope}）。'
+        if self.main_error:
+            phase += f'（{self.main_error}）'
+        asset = f'\n子资源错误代码 {self.first_asset_error}' if self.first_asset_error else ''
+        return f'主文档{phase}。\nWebKit 资源结束 {self.ended}/{self.total}，失败或取消 {self.errors}（{scope}）。{asset}'
 
 
 @dataclass(eq=False)
@@ -551,12 +573,19 @@ class PreviousPage:
 class LinkHint:
     """One in-place load. No page data, target URL or retry authority."""
     view: object
-    since: float
+    since: float | None
     row: object = None
     label: object = None
     seconds: int = -1
     checking: bool = False
     supported: bool = True
+    # Showing an unpainted private response is not a new navigation.
+    manual: bool = False
+    ended: float | None = None
+    collapsed: bool = False
+    spinner: object = None
+    stop: object = None
+    home: object = None
 
 
 @dataclass(eq=False)
@@ -846,6 +875,9 @@ class Tab:
     link_hint: LinkHint | None = None
     first: FirstPage | None = None
     first_retry: bool = False
+    slow_action: object = None
+    reduced: object = None
+    reduced_bar: object = None
 
 
 class Browser:
@@ -856,6 +888,7 @@ class Browser:
             raise ValueError('当前未提供此浏览模式；Nym＋Tor 需要真实路由组件明确启用。')
         self.Gtk, self.Gdk, self.GLib, self.W = Gtk, Gdk, GLib, WebKit2
         self.route, self.controller = route, controller
+        self.asset_rules = None
         self.private = route != 'standard'
         self.search = Search(route)
         self.context = None
@@ -1264,6 +1297,8 @@ class Browser:
 
     @staticmethod
     def _forget_page_transfers(tab):
+        if getattr(tab, 'slow_action', None) is not None:
+            Browser._clear_slow_action(tab)
         if tab.transfers is not None:
             tab.transfers.terminal = True
             tab.transfers = None
@@ -1291,6 +1326,124 @@ class Browser:
             return ''
         return p.summary()
 
+    def _slow_document(self, tab, now):
+        """Offer a manual, same-route GET only for the current slow document."""
+        if (not self.private or self.route != 'nym' or self.destroying or self.revoking
+                or tab not in self.tabs or tab is not self.current() or tab.reduced
+                or tab.lost_route or tab.stopped or tab.failed or tab.internal
+                or tab.view is None or tab.private_wait is not None):
+            return None
+        t = tab.transfers
+        if (t is None or t.terminal or t.committed_at is None or t.total < 2
+                or t.ended >= t.total or now - t.committed_at < 12):
+            return None
+        if tab.opening:
+            p = tab.opening.presentation
+            if (not p or not tab.opening.handoff_complete or tab.opening.followup_started is not None
+                    or not p.committed or p.retired or p.method != 'GET' or p.status != 200
+                    or tab.pending_method != 'GET' or not same_private_target(p.uri, p.response_url)
+                    or not same_private_target(tab.pending_url, p.uri)):
+                return None
+            uri = p.uri
+        else:
+            if (not tab.committed or not tab.safe_restore or tab.pending_url or tab.committed_status != 200
+                    or not same_private_target(tab.url, tab.committed_response_url)
+                    or not (tab.prior and tab.prior.committed or tab.link_hint)):
+                return None
+            uri = tab.url
+        if (web_address(uri) and same_private_target(tab.view.get_uri(), uri)
+                and self.search.allows(uri) and tab.view.is_loading()):
+            return uri
+        return None
+
+    @staticmethod
+    def _clear_slow_action(tab):
+        row, tab.slow_action = tab.slow_action, None
+        if row is not None:
+            row.destroy()
+
+    def _update_slow_action(self, tab, now):
+        if self.route != 'nym' or not self.private or tab.reduced:
+            return
+        target = self._slow_document(tab, now)
+        row = tab.slow_action
+        if row is not None:
+            if (target and target == row.target and row.view is tab.view
+                    and row.transfers is tab.transfers and row.context is self.context):
+                return
+            self._clear_slow_action(tab)
+        if not target:
+            return
+        # Compilation only ever sees constant JSON. Neither it nor the timer
+        # opens a URL, reads a document, changes the current view or sets a proxy.
+        if self.asset_rules is None:
+            from ui.reduced import AssetRules
+            self.asset_rules = AssetRules()
+        self.asset_rules.prepare(self.W, self.GLib)
+        if self.asset_rules.rule is None:
+            return
+        G = self.Gtk
+        row = G.Box(spacing=8)
+        row.get_style_context().add_class('asset-choice')
+        row.view, row.transfers, row.context, row.target = tab.view, tab.transfers, self.context, target
+        note = G.Label(label='资源较慢。可不加载图片、外部样式和字体。', xalign=0, ellipsize=3)
+        note.set_tooltip_text('停止等待当前网页，用相同 Nym 连接在新标签重新请求这个地址。部分内容可能无法显示。')
+        row.pack_start(note, True, True, 0)
+        row.open_lite = self._button('轻量重开', lambda *_: self._open_reduced(tab, row),
+                                    '停止当前加载，在同一 Nym 窗口新建轻量标签并重新请求')
+        row.pack_end(row.open_lite, False, False, 0)
+        tab.slow_action = row
+        tab.first_host.pack_start(row, False, False, 0)
+        row.show_all()
+
+    def _open_reduced(self, tab, row):
+        if (row is not tab.slow_action or tab not in self.tabs or row.view is not tab.view
+                or row.transfers is not tab.transfers or row.context is not self.context
+                or self._slow_document(tab, time.monotonic()) != row.target
+                or self.asset_rules is None or self.asset_rules.rule is None or not self._available()):
+            return
+        if len(self.tabs) >= MAX_TABS:
+            self._notice('标签数量已达上限，请先关闭部分标签', tab)
+            return
+        target, context, rule = row.target, row.context, self.asset_rules.rule
+        self._clear_slow_action(tab)
+        self.reload_stop(stop_only=True)
+        # Stop may spin a nested main loop or revoke the route. Never carry
+        # an action over to a replacement connection, tab or URL.
+        if (tab not in self.tabs or self.current() is not tab or self.context is not context
+                or not tab.stopped or not self._available() or not self.search.allows(target)):
+            return
+        fresh = self.new_tab()
+        if (fresh is None or fresh is not self.current() or self.context is not context
+                or not self._available() or fresh.view is not None or not fresh.home):
+            return
+        fresh.reduced = rule
+        G = self.Gtk
+        bar = G.Box(spacing=8)
+        bar.get_style_context().add_class('asset-choice')
+        bar.pack_start(G.Label(label='轻量标签 · 已暂停外部样式、图像、字体和媒体', xalign=0, ellipsize=3),
+                       True, True, 0)
+        fresh.reduced_bar = bar
+        bar.restore = self._button('恢复加载', lambda *_: self._restore_assets(fresh, bar),
+                                   '恢复此标签后续资源加载。不会自动刷新当前网页。')
+        bar.pack_end(bar.restore, False, False, 0)
+        fresh.first_host.pack_start(bar, False, False, 0)
+        bar.show_all()
+        self._load(fresh, target)
+
+    def _restore_assets(self, tab, bar):
+        if (self.destroying or tab not in self.tabs or tab is not self.current()
+                or tab.reduced_bar is not bar or not tab.reduced):
+            return
+        # This is an appearance preference only. Do not reload a page or
+        # resubmit an operation, even if its last main frame happened to be GET.
+        for view in (tab.view, tab.opening.previous if tab.opening else None):
+            if view is not None:
+                view.get_user_content_manager().remove_filter(tab.reduced)
+        tab.reduced = tab.reduced_bar = None
+        bar.destroy()
+        self._notice('已恢复后续资源加载。需要重读此页时请手动刷新。', tab)
+
     def _view(self, tab, related=None):
         if tab.view is not None:
             return tab.view
@@ -1298,7 +1451,13 @@ class Browser:
             self._error(tab, '当前模式尚未就绪。请等待连接，或使用重新连接。', retry=False)
             return None
         W = self.W
-        view = W.WebView.new_with_related_view(related) if related is not None else W.WebView.new_with_context(self.context)
+        if tab.reduced is not None:
+            if not self.private or self.route != 'nym' or related is not None:
+                raise RuntimeError('轻量标签的路线已改变，未发出请求')
+            from ui.reduced import new_reduced_view
+            view = new_reduced_view(W, self.context, tab.reduced)
+        else:
+            view = W.WebView.new_with_related_view(related) if related is not None else W.WebView.new_with_context(self.context)
         if view.get_context() != self.context:
             view.destroy()
             raise RuntimeError('页面上下文不匹配，已阻止加载')
@@ -1612,6 +1771,11 @@ class Browser:
         wait = tab.private_wait
         if wait and (wait.warned or wait.opening is None) and tab.opening is wait.opening and tab.view is wait.view:
             return self._private_wait_message(wait)
+        if tab.link_hint is not None and tab.link_hint.manual:
+            # A title, a status code or FINISHED alone cannot confirm paint.
+            if tab.link_hint.row is not None and not tab.link_hint.collapsed:
+                return ''
+            return '已停止加载，未自动重试' if tab.stopped else '尚未确认网页内容显示'
         view = tab.view
         if view and (tab.opening or view.is_loading()):
             uri = tab.pending_url or view.get_uri() or ''
@@ -2031,13 +2195,30 @@ class Browser:
             previous.set_valign(G.Align.FILL)
             presentation.stage.add_overlay(previous)
             presentation.stage.set_overlay_pass_through(previous, False)
-        hint = G.Box(spacing=8)
+        if previous is None:
+            hint = G.Box(orientation=G.Orientation.VERTICAL, spacing=10)
+            hint.get_style_context().add_class('first-page-hint')
+            heading = G.Box(spacing=8)
+            heading.set_halign(G.Align.CENTER)
+            hint.pack_start(heading, False, False, 0)
+        else:
+            heading = hint = G.Box(spacing=8)
         presentation.hint = hint
         hint.get_style_context().add_class('render-hint')
         presentation.spinner = G.Spinner()
-        presentation.spinner.start()
-        hint.pack_start(presentation.spinner, False, False, 0)
-        presentation.message = G.Label(xalign=0.5)
+        heading.pack_start(presentation.spinner, False, False, 0)
+        if previous is None:
+            # Use only the provisional host. Even a long onion name must not
+            # push Stop or Show outside the window (middle ellipsis).
+            presentation.spinner.set_no_show_all(True)
+            site = presentation.first_site = G.Label(xalign=0.5, ellipsize=2, single_line_mode=True)
+            site.set_max_width_chars(32)
+            site.get_style_context().add_class('first-page-site')
+            heading.pack_start(site, False, False, 0)
+            presentation.message = G.Label(xalign=0.5, justify=2, wrap_mode=2)
+        else:
+            presentation.spinner.start()
+            presentation.message = G.Label(xalign=0.5)
         presentation.message.set_line_wrap(True)
         presentation.message.set_max_width_chars(36)
         hint.pack_start(presentation.message, False, False, 0)
@@ -2047,6 +2228,10 @@ class Browser:
                             if self.current() is tab and tab.opening is opening else None)
         buttons.pack_start(stop, False, False, 0)
         presentation.reveal = self._button('显示新页', lambda *_: self._present_private(tab, view, opening, presentation, confirmed=False))
+        if previous is None:
+            stop.set_tooltip_text('停止本次加载 (Esc)')
+            presentation.reveal.set_tooltip_text('查看已收到的网页，内容可能尚不完整')
+            presentation.reveal.get_style_context().add_class('first-page-show')
         presentation.reveal.set_no_show_all(True)
         buttons.pack_start(presentation.reveal, False, False, 0)
         hint.pack_start(buttons, False, False, 0)
@@ -2060,36 +2245,76 @@ class Browser:
     def _presentation_hint(self, tab, opening, presentation):
         if presentation.retired:
             return
-        # A first page has nothing to leave on screen yet. Keep the real
-        # progress hint in sight, and out of the way of any existing content.
+        # COMMITTED only confirms a response. Keep an empty first surface
+        # actionable until paint or an explicit Show retires this overlay.
         if presentation.hint is not None:
             align = self.Gtk.Align
-            first = opening.previous is None and not presentation.committed
+            first = opening.previous is None
             presentation.hint.set_halign(align.CENTER if first else align.START)
             presentation.hint.set_valign(align.CENTER if first else align.END)
         provisional = tab.pending_url or (opening.target if opening.followup_started is None else '')
         host = display_site_label(urlsplit(provisional).hostname or '目标网站')
         wait = tab.private_wait
-        if (not presentation.committed and wait is not None and wait.warned
+        standalone = presentation.first_site is not None
+        reveal = presentation.committed
+        busy = True
+        # A redirected URI can arrive before the next STARTED. Don't put
+        # another document's transfer or manual reveal under that address.
+        if (standalone and presentation.committed and
+                not same_private_target(provisional.partition('#')[0], presentation.uri.partition('#')[0])):
+            text = '正在切换页面…'
+            reveal = False
+        elif (not presentation.committed and wait is not None and wait.warned
                 and wait.opening is opening and wait.view is tab.view):
             text = self._private_wait_message(wait)
         elif opening.local_deadline is not None:
             text = '正在准备浏览器页面…'
+        elif standalone and not presentation.committed:
+            text = '正在等待网站响应…' if opening.admitted else '正在打开网页…'
+        elif standalone and tab.transfers is not None and tab.transfers.main_failed:
+            text = self._page_transfer_note(tab) or '网页主请求未完成'
+            busy = False
         elif not presentation.committed:
             text = '正在打开 ' + host + '…'
         elif presentation.finished:
             text = '页面已结束加载，尚未报告内容显示。可手动显示新页。'
+            busy = False
         elif presentation.available is False:
             text = '此页面未提供显示信号；可继续等待或手动显示新页。'
+            busy = False
+        elif standalone:
+            text = self._page_transfer_note(tab) or '已收到响应，正在等待网页内容显示…'
+            transfers = tab.transfers
+            if transfers is not None and transfers.committed_at is not None and not transfers.terminal:
+                seconds = int(time.monotonic() - transfers.began)
+                if seconds > 0:
+                    text += f' · {seconds} 秒'
         else:
             text = self._page_transfer_note(tab) or ('已收到 ' + host + ' 的页面，正在等待内容显示…')
         if opening.previous is not None:
             text += '\n上一页已暂停。地址栏显示新网址。'
-        if presentation.message is not None:
+        if standalone:
+            # Reuse the paint/transfer notifications. Don't queue a resize
+            # or restart the spinner for every identical paint observation.
+            status = (host, text, busy)
+            last = presentation.first_status
+            if last != status:
+                if last is None or host != last[0]:
+                    presentation.first_site.set_text(host)
+                if last is None or text != last[1]:
+                    presentation.message.set_text(text)
+                if last is None or busy != last[2]:
+                    if busy:
+                        presentation.spinner.start()
+                    else:
+                        presentation.spinner.stop()
+                    presentation.spinner.set_visible(busy)
+                presentation.first_status = status
+        elif presentation.message is not None:
             presentation.message.set_text(text)
         if presentation.reveal is not None:
-            presentation.reveal.set_visible(presentation.committed)
-            presentation.reveal.set_sensitive(presentation.committed)
+            presentation.reveal.set_visible(reveal)
+            presentation.reveal.set_sensitive(reveal)
 
     def _presentation_current(self, tab, view, opening, presentation, generation=None):
         return (not self.destroying and not self.revoking and tab in self.tabs and tab.view is view
@@ -2156,7 +2381,8 @@ class Browser:
             self._presentation_hint(tab, opening, presentation)
 
     def _present_private(self, tab, view, opening, presentation, *, confirmed):
-        if (not self._presentation_current(tab, view, opening, presentation) or not presentation.committed
+        if ((not confirmed and self.current() is not tab)
+                or not self._presentation_current(tab, view, opening, presentation) or not presentation.committed
                 or not self._available()):
             return
         actual = view.get_uri() or ''
@@ -2187,8 +2413,11 @@ class Browser:
         self._commit_document(view, tab)
         self._title(tab)
         if not confirmed and self.current() is tab:
-            self._arm_link_hint(tab, view)
-            self._notice('已按你的选择显示新页面；未以等待时间判断内容成功。', tab)
+            transfer = tab.transfers
+            since = transfer.began if (transfer is not None and transfer.committed_at is not None
+                                       and not transfer.terminal) else None
+            self._arm_link_hint(tab, view, since, manual=True)
+            self._notice('已按你的选择切换到新页面，内容可能尚未显示。', tab)
         if self.current() is tab:
             self._sync()
 
@@ -2605,18 +2834,21 @@ class Browser:
         if hint is not None and hint.row is not None:
             hint.row.destroy()
 
-    def _link_current(self, tab, view):
+    def _link_current(self, tab, view, *, manual=False):
         return (tab in self.tabs and tab.view is view and tab.committed and not tab.internal
-                and not tab.home and not tab.failed and not tab.stopped and not tab.lost_route
+                and not tab.home and not tab.failed and not tab.lost_route
                 and not tab.opening and not self.destroying and not self.revoking
                 and tab.first is None and tab.first_host is not None and tab.prior is None
-                and self._ready() and view.is_loading())
+                and self._ready()
+                and ((self.private and tab.private_wait is None and tab.url == view.get_uri())
+                     if manual else (not tab.stopped and view.is_loading())))
 
-    def _arm_link_hint(self, tab, view, since=None):
-        if tab.link_hint is not None or not self._link_current(tab, view):
+    def _arm_link_hint(self, tab, view, since=None, *, manual=False):
+        if tab.link_hint is not None or not self._link_current(tab, view, manual=manual):
             return
         now = time.monotonic()
-        tab.link_hint = LinkHint(view, now if since is None else since)
+        # Don't invent an elapsed time if the original STARTED was not seen.
+        tab.link_hint = LinkHint(view, now if since is None and not manual else since, manual=manual)
         self._update_link_hint(tab, now)
 
     def _show_link_hint(self, tab, hint):
@@ -2625,24 +2857,49 @@ class Browser:
         G = self.Gtk
         row = hint.row = G.Box(spacing=8)
         row.get_style_context().add_class('render-hint')
-        spinner = G.Spinner()
+        spinner = hint.spinner = G.Spinner()
         label = hint.label = G.Label(xalign=0)
         label.set_ellipsize(3)
 
+        def current():
+            return (tab.link_hint is hint and self.current() is tab
+                    and self._link_current(tab, hint.view, manual=hint.manual))
+
         def stop(*_):
-            if (tab.link_hint is hint and self.current() is tab and self._link_current(tab, hint.view)):
+            if current() and hint.ended is None:
                 self.reload_stop(stop_only=True)
+
+        def home(*_):
+            if current() and hint.ended is not None:
+                self.show_home()
 
         def dismiss(*_):
             if tab.link_hint is hint and self.current() is tab:
-                self._clear_link_hint(tab)
+                if hint.manual:
+                    # Only hide the bar. Esc must still lead to a local exit.
+                    hint.collapsed = True
+                    row.set_visible(False)
+                else:
+                    self._clear_link_hint(tab)
 
         row.pack_start(spinner, False, False, 0)
         row.pack_start(label, True, True, 0)
-        row.pack_start(self._button('停止', stop, '停止加载此页 (Esc)'), False, False, 0)
-        row.pack_start(self._button('收起', dismiss, '收起提示，继续加载'), False, False, 0)
+        hint.stop = self._button('停止', stop, '停止加载此页 (Esc)')
+        row.pack_start(hint.stop, False, False, 0)
+        if hint.manual:
+            hint.home = self._button('返回新标签页', home, '返回本地新标签页，不重新请求网页')
+            hint.home.get_style_context().add_class('reveal-home')
+            hint.home.set_no_show_all(True)
+            hint.home.set_visible(False)
+            row.pack_start(hint.home, False, False, 0)
+        row.pack_start(self._button('收起', dismiss, '收起提示' if hint.manual else '收起提示，继续加载'),
+                       False, False, 0)
         tab.first_host.pack_start(row, False, False, 0)
         row.show_all()
+        if hint.manual:
+            row.set_no_show_all(True)
+            hint.stop.set_no_show_all(True)
+            spinner.set_no_show_all(True)
         spinner.start()
 
     def _update_link_hint(self, tab, now):
@@ -2650,21 +2907,40 @@ class Browser:
         if hint is None:
             return
         view = hint.view
-        if not self._link_current(tab, view):
+        if not self._link_current(tab, view, manual=hint.manual):
             self._clear_link_hint(tab)
             return
-        elapsed = int(now - hint.since)
-        if (elapsed < 1 or elapsed == hint.seconds or self.current() is not tab
-                or not view.get_mapped()):
+        if hint.manual and hint.ended is None and (tab.stopped or not view.is_loading()):
+            hint.ended = now
+            hint.seconds = -1
+        stamp = hint.ended if hint.ended is not None else now
+        elapsed = max(0, int(stamp - hint.since)) if hint.since is not None else int(stamp)
+        if ((not hint.manual and elapsed < 1) or elapsed == hint.seconds
+                or self.current() is not tab or not view.get_mapped()):
             return
         hint.seconds = elapsed
         if hint.row is None:
             self._show_link_hint(tab, hint)
-        phase = self._page_transfer_note(tab) if elapsed >= 3 else ''
-        hint.label.set_text((phase or '网页仍在加载') + f' · {elapsed} 秒')
+        phase = self._page_transfer_note(tab) if hint.manual or elapsed >= 3 else ''
+        if hint.manual:
+            failed = tab.transfers is not None and tab.transfers.main_failed
+            if hint.ended is not None:
+                hint.stop.set_visible(False)
+                hint.home.set_visible(True)
+                hint.collapsed = False
+                hint.row.set_visible(True)
+                if tab.stopped:
+                    phase = '已停止加载，未自动重试'
+                elif not failed:
+                    phase = '加载结束，未确认内容显示'
+            if failed or hint.ended is not None:
+                hint.spinner.stop()
+                hint.spinner.set_visible(False)
+        duration = f' · {elapsed} 秒' if hint.since is not None else ''
+        hint.label.set_text((phase or '网页仍在加载') + duration)
         # Do not consume a paint from an intermediate document while its
         # successor is waiting for a response. Poll only on the existing tick.
-        if (hint.checking or not hint.supported or tab.private_wait is not None
+        if (tab.stopped or hint.checking or not hint.supported or tab.private_wait is not None
                 or tab.url != view.get_uri()):
             return
 
@@ -2672,7 +2948,8 @@ class Browser:
             try:
                 value = sender.evaluate_javascript_finish(result)
                 hint.checking = False
-                if (tab.link_hint is not hint or sender is not view or not self._link_current(tab, view)
+                if (tab.link_hint is not hint or sender is not view or tab.stopped
+                        or not self._link_current(tab, view, manual=hint.manual)
                         or tab.private_wait is not None or tab.url != view.get_uri()):
                     return
                 if not value.is_string():
@@ -3049,7 +3326,10 @@ class Browser:
         elif event == W.LoadEvent.FINISHED and not tab.failed and not tab.stopped:
             if not view.is_loading():
                 self._drop_private_wait(tab, view=view)
-                self._clear_link_hint(tab)
+                if tab.link_hint is not None and tab.link_hint.manual:
+                    self._update_link_hint(tab, time.monotonic())
+                else:
+                    self._clear_link_hint(tab)
                 self._release_first(tab)
                 tab.first_retry = False
             if tab.prior:
@@ -3134,6 +3414,11 @@ class Browser:
         if tab not in self.tabs:
             return
         self._drop_private_wait(tab)
+        if tab.link_hint is not None and tab.link_hint.manual:
+            # The promoted WebView itself failed. It isn't a previous page
+            # to offer as a return target on the error screen.
+            tab.first_retry = True
+            tab.safe_restore = False
         self._release_prior(tab)
         if tab.first is not None:
             # A response alone does not give us a previous page to return to.
@@ -3189,6 +3474,9 @@ class Browser:
         if tab.first is not None:
             first = tab.first
             tab.pending_method = 'GET' if first.can_retry and uri == first.uri == view.get_uri() else ''
+        elif tab.link_hint is not None and tab.link_hint.manual:
+            # Same-URI frames cannot upgrade an unconfirmed POST into a GET.
+            tab.pending_method = 'GET' if tab.safe_restore and uri == tab.url == view.get_uri() else ''
         elif wait is None or wait.opening is not None:
             tab.pending_method = tab.request_methods.get(uri, '')
         self._error(tab, '网页加载失败：' + error.message,
@@ -3212,6 +3500,8 @@ class Browser:
     def show_home(self):
         tab = self.current()
         if tab:
+            returning = self.private and ((tab.link_hint is not None and tab.link_hint.manual)
+                                          or (tab.failed and tab.first_retry))
             tab.restore_target = ''
             tab.lost_route = False
             self._release_prior(tab)
@@ -3221,6 +3511,13 @@ class Browser:
                 self.reload_stop()
             tab.home = True
             tab.stack.set_visible_child_name('home')
+            if returning:
+                # The visible tab is now local, not the unpainted remote title.
+                # Keep the draft and native history intact.
+                tab.label.set_text('新标签页')
+                tab.label.set_tooltip_text('新标签页')
+                if getattr(self, 'notice_tab', None) is tab:
+                    self.notice_until = 0
             self._tabs_changed()
             self._sync()
 
@@ -3238,6 +3535,9 @@ class Browser:
             tab.home = tab.failed = False
             tab.pending_url = ''
             tab.stack.set_visible_child_name('web')
+            if self.private:
+                tab.label.set_text(tab.title[:22])
+                tab.label.set_tooltip_text(tab.title)
         elif tab.view.can_go_back():
             tab.view.go_back()
         self._tabs_changed()
@@ -3263,7 +3563,16 @@ class Browser:
         loading = bool(tab.opening or tab.private_wait is not None or tab.view.is_loading())
         if stop_only and not loading:
             return
-        self._release_prior(tab)
+        manual = tab.link_hint if tab.link_hint is not None and tab.link_hint.manual else None
+        if manual is not None and (not loading or manual.ended is not None):
+            # A click on the Stop/Refresh control can land between the
+            # WebView going idle and FINISHED. Never resubmit that response.
+            self._update_link_hint(tab, time.monotonic())
+            if not stop_only:
+                self._notice('未重发请求。若要重新打开，请先在地址栏核对网址。', tab)
+            return
+        if manual is None:
+            self._release_prior(tab)
         if not stop_only and tab.first is not None and tab.stopped:
             self._retry_first(tab, tab.first)
             return
@@ -3292,6 +3601,8 @@ class Browser:
                 first.label.set_text('已停止加载，未自动重试')
                 tab.safe_restore = False
                 self._persist()
+            if manual is not None and tab.link_hint is manual:
+                self._update_link_hint(tab, time.monotonic())
             self._notice('已停止加载；已发出的请求无法撤回')
         elif tab.failed:
             self.retry(tab)
@@ -3479,7 +3790,16 @@ class Browser:
         root.pack_start(detail, False, False, 0)
         extra = paragraph('route-readback')
         scroller = self._picker_scroller(175)
-        scroller.add(extra)
+        flow = None
+        if self.route == 'nym' and ready and self.private:
+            readings = G.Box(orientation=G.Orientation.VERTICAL, spacing=5)
+            flow = paragraph('route-readback')
+            flow.set_no_show_all(True)
+            readings.pack_start(flow, False, False, 0)
+            readings.pack_start(extra, False, False, 0)
+            scroller.add(readings)
+        else:
+            scroller.add(extra)
         detail.add(scroller)
         # This consent and button label belong to exactly the offer on screen.
         allow_retry = self.reconnect_button.get_visible() and not ready
@@ -3515,6 +3835,21 @@ class Browser:
                 state.set_text(short)
             if note.get_text() != text:
                 note.set_text(text)
+            if flow is not None:
+                text = ''
+                if now_ready and detail.get_expanded():
+                    observe = getattr(self.controller, 'nym_flow_details', None)
+                    if callable(observe):
+                        text = observe() or ''
+                if flow.get_text() != text:
+                    flow.set_text(text)
+                    flow.set_visible(bool(text))
+            if not now_ready and detail.get_expanded():
+                # Refresh only the existing control snapshot. Inspecting a
+                # live page is always a separate, explicit disclosure.
+                diagnostic = self._offline_route_detail()
+                if extra.get_text() != diagnostic:
+                    extra.set_text(diagnostic)
         picker.route_changed = refresh
         # No page script or network activity when opening the ordinary panel.
         # The optional disclosure reads the pre-existing isolated-world booleans.
@@ -3537,6 +3872,15 @@ class Browser:
         self._close_picker()
         self._reconnect()
 
+    def _offline_route_detail(self):
+        try:
+            stage = self.controller.connection_stage()
+        except (AttributeError, OSError, ValueError):
+            stage = None
+        if not isinstance(stage, str) or not stage or len(stage) > 256:
+            stage = '尚未收到可核对的连接阶段。'
+        return stage + '\n当前没有可核对的转发记录。'
+
     def _read_route_detail(self, picker, tab, extra, expanded):
         if self.destroying or self._picker is not picker:
             return
@@ -3545,13 +3889,15 @@ class Browser:
         if not expanded or tab is not self.current():
             return
         ready = self._ready()
+        if not ready:
+            extra.set_text(self._offline_route_detail())
+            return
         try:
-            details = self.controller.connection_details() if ready else None
+            details = self.controller.connection_details()
         except (AttributeError, OSError, ValueError):
             details = None
         if details is None:
-            extra.set_text('当前没有可核对的转发记录。' + (
-                '暂时无法读取统计信息。' if ready else '连接建立后，再展开此处查看。'))
+            extra.set_text('当前没有可核对的转发记录。暂时无法读取统计信息。')
             return
         count, local = details
         lines = [f'此窗口已转发 {count} 个 TCP 连接，不含连通性检查。',
@@ -4036,12 +4382,15 @@ class Browser:
         self._show_reconnect(tab, False)
         self._reconnect()
 
-    def _show_route_loss(self, tab, connecting):
+    def _show_route_loss(self, tab, connecting, hold=None):
         # The interrupted request remains sealed in memory. Only presentation
         # changes here. A new context and an explicit user action are required.
         if not tab.lost_route or not tab.failed:
             return
-        if connecting:
+        if hold:
+            headline = '连接已暂停'
+            message = hold
+        elif connecting:
             headline = '正在重新连接 ' + route_name(self.route)
             message = '网页已暂停。连接恢复后，由你决定是否重新打开。'
         else:
@@ -4109,9 +4458,15 @@ class Browser:
             connecting = retryable = False
         offered = self.route in route_choices(self.controller)
         paused = getattr(self, 'user_disconnected', False)
+        hold = None if ready else getattr(self.controller, 'retry_hold', lambda: None)()
+        if not isinstance(hold, str):
+            hold = None
         if not offered:
             text = '组合模式未开放，当前页面已停止联网。'
             retryable = False
+        elif hold:
+            # A requested disconnect must not mask a terminal unknown outcome.
+            retryable = connecting = False
         elif ready and self.private and getattr(self, 'response_timeouts', 0) >= 2:
             text = '连续等待网页响应超时，可重试网页，或断开连接后重新连接。'
         elif paused:
@@ -4181,6 +4536,8 @@ class Browser:
                     self._update_link_hint(tab, now)
                 if tab.opening and tab.opening.presentation is not None:
                     self._request_private_paint(tab, tab.view, tab.opening, now)
+                if self.route == 'nym' and (tab.slow_action is not None or tab.transfers is not None):
+                    self._update_slow_action(tab, now)
         elif ready and self.context is None and not shell_only:
             try:
                 self._make_context()
@@ -4197,7 +4554,7 @@ class Browser:
         if not ready:
             for tab in self.tabs:
                 if getattr(tab, 'lost_route', False):
-                    self._show_route_loss(tab, connecting and offered and not paused)
+                    self._show_route_loss(tab, connecting and offered and not paused, hold)
                     self._show_reconnect(tab, bool(offered and retryable and not connecting
                                                    and tab.failed and not tab.home))
         self._sync()
@@ -4619,6 +4976,8 @@ class Browser:
         self.context_signal = None
         self.context = self.manager = None
         self.closed_tabs.clear()
+        if getattr(self, 'asset_rules', None) is not None:
+            self.asset_rules.close()
         if self.store:
             self.store.close()
         if self.Gtk.main_level() > 0:

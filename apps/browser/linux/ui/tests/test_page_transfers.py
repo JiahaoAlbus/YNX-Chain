@@ -98,6 +98,22 @@ class PageTransferTests(unittest.TestCase):
         self.observe(Resource())
         self.assertEqual(self.t.transfers.total, 1)
 
+    def test_private_details_allow_only_error_identifiers_never_gerror_text(self):
+        self.observe(self.first)
+        redact = 'https://person.example/private'
+        fail = Mock(domain='WebKitNetworkError', code=302, message=redact)
+        self.first.events['failed'](self.first, fail)
+        for domain, code in [(redact, 1), ('g-io-error-quark', True),
+                             ('g-io-error-quark', 90000), ('g-io-error-quark', 24)]:
+            r = Resource()
+            self.observe(r)
+            r.events['failed'](r, Mock(domain=domain, code=code, message=redact))
+        detail = self.t.transfers.detail()
+        self.assertNotIn(redact, detail)
+        self.assertIn('WebKit 302', detail)
+        self.assertIn('GIO 24', detail)
+        self.assertNotIn('302', self.t.transfers.summary())
+
     def test_blank_handoff_and_resource_cap(self):
         self.t.opening = Mock(admitted=False)
         self.start()
