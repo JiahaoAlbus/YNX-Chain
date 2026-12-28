@@ -237,11 +237,13 @@
           <Button x:Name="NetworkModeButton" Grid.Column="3" Height="32" Margin="6,2,0,0" AutomationProperties.AutomationId="Mode"
                   Click="OpenModeMenu" Background="White" BorderBrush="#D5DFF2" Foreground="#002FA7"
                   Tag="{Binding Text, ElementName=ModeLabel}" AutomationProperties.Name="{Binding Text, ElementName=ModeLabel}"
-                  AutomationProperties.HelpText="查看连接与标签选项。本窗口使用普通网络。无痕仅隔离本机资料；Tor 和 Nym 使用独立虚拟机。"
-                  ToolTip="当前网络与标签页 · 打开 Tor / Nym 独立窗口" Padding="9,5">
+                  AutomationProperties.AcceleratorKey="Ctrl+Shift+M"
+                  AutomationProperties.HelpText="按 Ctrl+Shift+M 定位，按 Enter 展开连接与标签选项。本窗口使用普通网络。无痕仅隔离本机资料；Tor 和 Nym 使用独立虚拟机。"
+                  ToolTip="连接与标签选项 · Ctrl+Shift+M 定位，Enter 展开&#x0a;可打开 Tor / Nym 独立窗口" Padding="9,5">
             <Button.ContextMenu>
               <!-- The popup stays above WebView2. Only the live mode label crosses into this menu. -->
-              <ContextMenu AutomationProperties.AutomationId="ModeMenu" AutomationProperties.Name="连接与标签选项"
+              <ContextMenu AutomationProperties.AutomationId="ModeMenu" AutomationProperties.Name="连接与标签选项" Opened="NetworkMenuOpened"
+                           PreviewKeyDown="NetworkMenuKey" Closed="NetworkMenuClosed"
                            DataContext="{Binding PlacementTarget.Tag, RelativeSource={RelativeSource Self}}"
                            MinWidth="292" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13" HasDropShadow="True">
                 <MenuItem AutomationProperties.AutomationId="ModeDetails" AutomationProperties.Name="{Binding}"
@@ -356,9 +358,10 @@
               <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <ComboBox x:Name="Engine" AutomationProperties.AutomationId="Engine" Width="122" Height="34"
-                      SelectionChanged="EngineChanged" AutomationProperties.Name="搜索引擎"
-                      AutomationProperties.HelpText="普通模式保存选择，无痕仅影响当前标签页。临时选择请按 Ctrl+K。"
-                      ToolTip="默认搜索引擎 · 仅这一次请按 Ctrl+K"/>
+                      SelectionChanged="EngineChanged" DropDownClosed="EngineListClosed" AutomationProperties.Name="搜索引擎"
+                      AutomationProperties.AcceleratorKey="Ctrl+Shift+E"
+                      AutomationProperties.HelpText="普通模式保存选择，无痕仅影响当前标签页。按 Ctrl+Shift+E 选择引擎，临时选择请按 Ctrl+K。"
+                      ToolTip="选择搜索引擎 · Ctrl+Shift+E&#x0a;仅这一次 · Ctrl+K"/>
             <Button Grid.Column="1" AutomationProperties.AutomationId="SearchOnce" Click="OpenOnceSearch"
                     AutomationProperties.Name="仅这一次搜索" AutomationProperties.AcceleratorKey="Ctrl+K"
                     AutomationProperties.HelpText="为当前标签页选择一次搜索引擎，不改默认设置" Foreground="#002FA7"
@@ -443,7 +446,7 @@
               <MenuItem Header="自定义搜索引擎…" AutomationProperties.AutomationId="CustomSearch" Click="EditCustom"/>
               <MenuItem Header="当前模式说明…" Click="ModeInformation"/>
               <MenuItem Header="Tor / Nym 独立虚拟机说明…" AutomationProperties.AutomationId="VmGuide" Click="ShowVmGuide"
-                        InputGestureText="Ctrl+Shift+P" AutomationProperties.HelpText="只读说明，按本机 Windows 架构提示 VM-QA15 文件。需另备 QEMU，不启动程序或传送网页。"/>
+                        InputGestureText="Ctrl+Shift+P" AutomationProperties.HelpText="只读说明，按本机 Windows 架构提示 VM-QA16 文件。需另备 QEMU，不启动程序或传送网页。"/>
               <Separator/>
               <MenuItem Header="Wallet" AutomationProperties.AutomationId="WalletBoundary" Click="WalletBoundary" x:Name="WalletItem"/>
               <MenuItem Header="页面 AI 信息" AutomationProperties.AutomationId="PageAi" Click="PageAi"/>
@@ -457,7 +460,7 @@
       <DockPanel>
         <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="CancelSearchOnce" Click="CancelOnceSearch"
                 AutomationProperties.Name="取消本次搜索引擎" ToolTip="取消一次性选择，保留输入 · Esc">取消 · Esc</Button>
-        <TextBlock DockPanel.Dock="Left" x:Name="OnceHint" AutomationProperties.AutomationId="SearchOnceStatus"
+        <TextBlock DockPanel.Dock="Left" x:Name="OnceHint" AutomationProperties.AutomationId="SearchOnceStatus" TextWrapping="Wrap"
                    VerticalAlignment="Center" Margin="5,0,12,0" FontWeight="SemiBold" Foreground="#002FA7"/>
         <Grid>
           <WrapPanel x:Name="OnceOptions" Orientation="Horizontal" KeyboardNavigation.TabNavigation="Once"
@@ -473,10 +476,12 @@
       </DockPanel>
     </Border>
     <DockPanel DockPanel.Dock="Top" x:Name="CustomPanel" AutomationProperties.AutomationId="CustomPanel" Visibility="Collapsed" Background="#F4F7FC" Margin="12,7">
-      <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="CustomCancel" Click="CancelCustom">取消</Button>
+      <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="CustomCancel" Click="DismissCustom" ToolTip="取消 · Esc">取消</Button>
       <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="CustomSave" Click="SaveCustom" Foreground="#002FA7">使用此引擎</Button>
-      <TextBlock DockPanel.Dock="Left" VerticalAlignment="Center" Margin="4,0,12,0" Text="HTTPS 搜索地址 · 使用 {query}"/>
-      <TextBox x:Name="TemplateInput" AutomationProperties.AutomationId="TemplateInput" Padding="8,5" VerticalContentAlignment="Center" MaxLength="2048" AutomationProperties.Name="自定义 HTTPS 搜索模板"/>
+      <TextBlock x:Name="TemplateCaption" DockPanel.Dock="Left" VerticalAlignment="Center" Margin="4,0,12,0" Text="HTTPS 搜索地址 · 使用 {query}"/>
+      <TextBox x:Name="TemplateInput" AutomationProperties.AutomationId="TemplateInput" Padding="8,5" VerticalContentAlignment="Center" MaxLength="2048"
+               ToolTip="HTTPS 搜索地址 · 使用 {query} · Esc 取消" AutomationProperties.Name="自定义 HTTPS 搜索模板"
+               AutomationProperties.HelpText="用 {query} 标记搜索词的位置，Esc 取消"/>
     </DockPanel>
     <Border DockPanel.Dock="Bottom" Background="#F8FAFD" BorderBrush="#E5EAF2" BorderThickness="0,1,0,0" Padding="13,5">
       <DockPanel>

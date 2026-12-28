@@ -23,6 +23,9 @@ public partial class MainWindow
         OnceCaption.Visibility = stacked || width >= 900 ? Visibility.Visible : Visibility.Collapsed;
         DownloadsCaption.Visibility = stacked || width >= 980 ? Visibility.Visible : Visibility.Collapsed;
         Identity.MaxWidth = width < 720 ? 156 : 310;
+        // Long validation text must wrap before it squeezes either editor out.
+        OnceHint.MaxWidth = stacked ? 130 : 300;
+        TemplateCaption.Visibility = stacked ? Visibility.Collapsed : Visibility.Visible;
         // Keep a usable page beside the guide. At narrow widths dock below it,
         // without reparenting the WebView or losing the reader's scroll offset.
         bool below = width < 880;

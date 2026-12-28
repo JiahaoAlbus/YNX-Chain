@@ -13,7 +13,7 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 PINS = "RouteVM.Pins.json"
-VERSION = "0.4.3-windows-vm-qa15"
+VERSION = "0.4.3-windows-vm-qa16"
 PREFIX = "RouteVM/"
 APP = {"YNXBrowser.VM" + ext for ext in (".exe", ".dll", ".deps.json", ".runtimeconfig.json")}
 
@@ -134,8 +134,10 @@ def binding(root, main, info):
     raw = path.read_bytes()
     require(json.loads(raw, object_pairs_hook=unique) == pins(info) and raw in main and
             b"YNXBrowser.Windows.RouteVM.Pins.json" in main, "Wrong or missing VM pins in the browser.")
+    # receipt() already compared these to the exact pinned catalog. Preserve
+    # the external-media requirement in both browser records without packing it.
     return dict(launcher=VERSION, rid=info["rid"], archive=info["filename"], sha256=info["sha256"],
-                pinsSHA256=hashlib.sha256(raw).hexdigest())
+                pinsSHA256=hashlib.sha256(raw).hexdigest(), requiredOfflineMedia=info["requiredOfflineMedia"])
 
 
 def check_runtime(feed, info):

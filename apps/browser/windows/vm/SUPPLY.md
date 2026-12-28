@@ -1,6 +1,6 @@
-# Windows VM QA15 的本机供件与断网检查
+# Windows VM QA16 的本机供件与断网检查
 
-Windows QA23 的网络菜单通过“打开 Tor / Nym 独立窗口…”启动随附的 VM-QA15。Ctrl+Shift+P 仅打开说明。普通用户可直接参照[首次使用](README.md)，不必构建或再次下载启动器。单独核验发行包时可使用下方命令。
+Windows QA25 的网络菜单通过“打开 Tor / Nym 独立窗口…”启动随附的 VM-QA16。Ctrl+Shift+P 仅打开说明。普通用户可直接参照[首次使用](README.md)，不必构建或再次下载启动器。单独核验发行包时可使用下方命令。
 
 ## 来源和适用范围
 
@@ -27,7 +27,7 @@ MSYS2 核对 11.2.0-1 的两份搬运包摘要。主包提供模拟器与固件�
 
 ## 原始 tar 验收与历史版本
 
-使用已审核的原始 tar 即可，无需另装 Linux 或手工解包。离线安装和启动参见 [Windows 首次使用](README.md)。下表保留原三份本地 QA 材料。81.21.1.1、81.23.1.1、81.24.1.1、81.25.1.1、81.27.1.1、81.28.1.1、81.29.1.1、81.30.1.1、81.31.1.1 和本版 81.32.1.1 的记录见下节。已有旧包的安装不会自动切换。
+使用已审核的原始 tar 即可，无需另装 Linux 或手工解包。离线安装和启动参见 [Windows 首次使用](README.md)。下表保留原三份本地 QA 材料。81.21.1.1、81.23.1.1、81.24.1.1、81.25.1.1、81.27.1.1、81.28.1.1、81.29.1.1、81.30.1.1、81.31.1.1、81.32.1.1 和本版 81.33.1.1 的记录见下节。已有旧包的安装不会自动切换。
 
 | 核对内容 | 81.19.1.1 | 81.19.1.3 | 81.20.1.1 |
 | --- | --- | --- | --- |
@@ -41,14 +41,14 @@ MSYS2 核对 11.2.0-1 的两份搬运包摘要。主包提供模拟器与固件�
 在原发行方本地工作目录可使用下列可选检查。它对同一份原始 tar 顺序只读一次，同时核对整包、两份磁盘和两个 JSON 文件，输出摘要，不复制镜像。仅用于可信原件。Windows 安装入口会自行复核，无需用户执行这一步。
 
 ```powershell
-python -I -B tests/check_offline.py --guest 81.32.1.1 'D:\YNX\YNX-Browser-Linux-Offline-81.32.1.1.tar'
+python -I -B tests/check_offline.py --guest 81.33.1.1 'D:\YNX\YNX-Browser-Linux-Offline-81.33.1.1.tar'
 ```
 
 已审核的启动器可直接运行断网检查。仅在明确同意本次慢速 TCG 模拟时执行。使用绝对路径的新目录，放在 `RouteVM` 以外。导入只发生在检查目录，保留原包和用户资料。只有唯一配套 EDK2 时可省略固件路径。
 
 ```powershell
-$bundle = 'D:\YNX\YNX-Browser-Linux-Offline-81.32.1.1.tar'
-.\YNXBrowser.VM.exe desktop --bundle $bundle --expect-release 81.32.1.1 --qemu-dir 'C:\Program Files\qemu' --allow-tcg --output 'D:\QA\desktop-8132'
+$bundle = 'D:\YNX\YNX-Browser-Linux-Offline-81.33.1.1.tar'
+.\YNXBrowser.VM.exe desktop --bundle $bundle --expect-release 81.33.1.1 --qemu-dir 'C:\Program Files\qemu' --allow-tcg --output 'D:\QA\desktop-8133'
 if ($LASTEXITCODE -ne 0) { throw '来宾桌面未验收，请保留检查目录' }
 ```
 
@@ -107,11 +107,29 @@ QA7 的审核行与清单摘要原样保留；它不是 QA8 的当前清单摘�
 python -I -B tests/check_catalog.py
 ```
 
-默认核对当前十三行清单、各版记录、选择和篡改拒绝。`--source-only` 不读取磁盘正文或运行 Windows。发行时沿用 `tests/check_prepare.py`、C# Checks、两架构 `prepare.py package` 和 `tests/installed.py --dialogs`。请从本次 `kit/PACKAGE.json` 读取架构、版本、文件名及摘要。
+默认核对当前十四行清单、各版记录、选择和篡改拒绝。`--source-only` 不读取磁盘正文或运行 Windows。发行时沿用 `tests/check_prepare.py`、C# Checks、两架构 `prepare.py package` 和 `tests/installed.py --dialogs`。请从本次 `kit/PACKAGE.json` 读取架构、版本、文件名及摘要。
 
 历史 QA8 的六个 radio 选择项来自同一排序，无默认新版本。新系统只安装到 `media-81.24.1.1`，不覆盖旧介质。启动仍先持有同根 `Session.lock` 再打开 `Profiles-v1.qcow2`；任何版本的 `Active.json` 未解决时，切换版本也不能绕过。跨版本关闭／校验失败回归随原 C# Checks 执行。本次只做离线源码检查；没有将启动器编译、旧来宾或其他平台验收当作同版 Tor／Nym 浏览成功。
 
-## QA15 与 Linux 81.32.1.1
+## QA16 与 Linux 81.33.1.1
+
+首次使用请在版本列表中主动选择 81.33.1.1，核对下表中的原始 tar，再确认导入。系统盘放在 `media-81.33.1.1`。已安装的 `media-81.32.1.1` 和旧版仍可选。版本之间共用资料盘，切换前请正常关机并等待资料检查通过。安装器只包含启动器和核对信息，原始 tar 需另备。Windows 实际开机、联网、Tor 和 Nym 需分别验收。
+
+| 文件或字段 | 值 |
+| --- | --- |
+| archive | `YNX-Browser-Linux-Offline-81.33.1.1.tar` |
+| bytes | `795176960` |
+| imageBytes | `790364160` |
+| archiveSHA256 | `867a402b40d2f838168658bc1eac8b45bf7f350e98125f3751267173c3996a7c` |
+| offlineManifestSHA256 | `8b4c8c8d9ca848b514815b33c11d1170cf621b33117ccfb161f0c13fef2b05c5` |
+| applicationDebSHA256 | `9d0d93c3a6411efb09debd874460677d3efba610d2b5afb8c3b6c1b035c37aa2` |
+| toolReleaseSHA256 | `236690eb309e3b821d120871e8a58d8e3d42d91774b58a84e0a04e4d582a96a9` |
+| sourceBuildRecordSHA256 | `5a9b0d4e7ae912e576a8371b99512d084d402e1f9a4c90a5a13b50c1d5a09a18` |
+| imageSHA256 | `87542c56b8dfde7ca44a558e81febf312cd198ac7a9bc15e24bdd32e732361ae` |
+| templateSHA256 | `8fef20aeef87467e67b710fcbc3476300db4dbca6a7f742962e46b78497b1c9b` |
+| QA16 supply.json | `16a415d059a2d95254ec9250476e138545ebb426c309f635f2e82a18cceb259b` |
+
+## 历史 QA15 与 Linux 81.32.1.1
 
 本版使用独立目录 `media-81.32.1.1`。已有 `media-81.31.1.1` 和其他已安装的系统可继续选择。版本之间共用资料盘和会话锁。请先从来宾正常关机，等资料检查通过后再切换。81.32 与 81.27 的原包和系统盘字节数相同，请核对整包 SHA-256 和完整版本号。下表记录本次供件。Windows 实际启动、联网和隐私线路仍需分别验收。
 
@@ -252,7 +270,7 @@ python -I -B prepare.py aavmf --input D:\ApprovedArchives --output D:\QA\approve
 
 ## 非交互 TCG 检查（固件与旧版分离磁盘示例）
 
-在正常低权用户终端中，使用已核实的原生 QEMU 和固件。先保证可用内存与磁盘各至少 3 GiB，另预留两份变量盘和测试资料盘副本的空间。第一条命令仅验证固件运行。第二条独立执行同样的检查，另用 **81.20** 的分离磁盘核对封存镜像。该示例只用于兼容性检查，不能将这些文件传给下文的 81.32.1.1 验收。运行含镜像检查即可覆盖第一条。不要自动重试被拒请求。
+在正常低权用户终端中，使用已核实的原生 QEMU 和固件。先保证可用内存与磁盘各至少 3 GiB，另预留两份变量盘和测试资料盘副本的空间。第一条命令仅验证固件运行。第二条独立执行同样的检查，另用 **81.20** 的分离磁盘核对封存镜像。该示例只用于兼容性检查，不能将这些文件传给下文的 81.33.1.1 验收。运行含镜像检查即可覆盖第一条。不要自动重试被拒请求。
 
 ```powershell
 $tools = @(
@@ -283,7 +301,7 @@ if ($LASTEXITCODE -ne 0) { throw '主机或封存输入检查失败' }
 
 ## 生成 Windows 启动器 ZIP
 
-Windows QA23 的正常构建会从同一批已验证的本地 NuGet 依赖生成 `launcher/kit`，同时将其完整文件清单嵌入浏览器。请复用同一次构建的启动器，核对 `seal/PACKAGE.json` 的 `routeVM.sha256` 与 `launcher/kit/PACKAGE.json` 的 `sha256`。独立启动器的准备命令仅用于单独构建场景。
+Windows QA25 的正常构建会从同一批已验证的本地 NuGet 依赖生成 `launcher/kit`，同时将其完整文件清单嵌入浏览器。请复用同一次构建的启动器，核对 `seal/PACKAGE.json` 的 `routeVM.sha256` 与 `launcher/kit/PACKAGE.json` 的 `sha256`。独立启动器的准备命令仅用于单独构建场景。
 
 使用 QA6 正常构建校验过的本地 NuGet feed 和 .NET SDK 8.0.428。在同一个已授权的 Windows 构建环境运行以下命令。ARM64 使用对应的 `win-arm64` feed 和参数。工具仅从已有本地包源恢复，并保留 NuGet 正常签名验证。系统信任校验可能需要本机原有服务。
 
@@ -306,25 +324,25 @@ python -I -B tests/installed.py --kit $kit --sha256 $approved --rid win-x64 --ou
 if ($LASTEXITCODE -ne 0) { throw '启动器成品验证失败' }
 ```
 
-### Windows VM QA15 与 81.32.1.1
+### Windows VM QA16 与 81.33.1.1
 
 下例使用 Windows x64 的已审核 QEMU 安装和唯一配套的 EDK2 固件，从原构建记录独立取得与主机架构对应的 ZIP 摘要。只有已明确同意本次慢速软件模拟时才能执行带 `--allow-tcg` 的命令。此步骤已包含成品自检，无需重复执行前一条命令。
 
 ```powershell
 $kit = 'D:\QA\launcher-x64\kit'
 $approved = Read-Host '请输入已批准构建记录中的 ZIP SHA-256'
-$bundle = 'D:\YNX\YNX-Browser-Linux-Offline-81.32.1.1.tar'
-python -I -B tests/installed.py --kit $kit --sha256 $approved --rid win-x64 --output D:\QA\installed-8132 --desktop --expect-guest 81.32.1.1 --qemu-dir 'C:\Program Files\qemu' --allow-tcg --bundle $bundle
+$bundle = 'D:\YNX\YNX-Browser-Linux-Offline-81.33.1.1.tar'
+python -I -B tests/installed.py --kit $kit --sha256 $approved --rid win-x64 --output D:\QA\installed-8133 --desktop --expect-guest 81.33.1.1 --qemu-dir 'C:\Program Files\qemu' --allow-tcg --bundle $bundle
 if ($LASTEXITCODE -ne 0) { throw '断网来宾桌面未通过' }
 ```
 
-需要手动选择固件时，同时指定 `--firmware-code` 和 `--firmware-vars`，使用上文已核实的一对文件。Windows 11 ARM64 须同步更换 `$kit`、`$approved`、`--rid win-arm64` 和本机原生 QEMU 目录。同一份 81.32.1.1 原包可用于两种主机。
+需要手动选择固件时，同时指定 `--firmware-code` 和 `--firmware-vars`，使用上文已核实的一对文件。Windows 11 ARM64 须同步更换 `$kit`、`$approved`、`--rid win-arm64` 和本机原生 QEMU 目录。同一份 81.33.1.1 原包可用于两种主机。
 
 若单独核对旧版 81.21.1.1，请将原包和 `--expect-guest` 一起改为该发行号，另用全新输出目录。核对分离磁盘时，去掉 `--bundle $bundle`，使用目标版本原始的 `--record`、`--image` 和 `--template`。分离磁盘不能证明具体 tar 的来源。不要将旧版示例的 `@sealed` 与新版发行号混用。
 
 - 使用解包后成品的 `desktop` 入口。新建系统写入层、空白资料副本及独立固件变量。只给本次诊断进程一条本地标准输入输出控制管道，移除网卡、网络后端和真实在线通知，使用 `-display none`。不触发 Windows 宿主键鼠，不抓取宿主桌面。
-- 读取 [QEMU 来宾显示缓冲区](https://raw.githubusercontent.com/qemu/qemu/v11.2.0/qapi/ui.json)的 PPM 帧。81.27、81.28、81.29、81.30、81.31 和 81.32 先确认选择页 `startup-picker`，在来宾内发送左 Ctrl+Alt+S，确认普通首页 `first-standard`。随后发送左 Ctrl+Alt+0，确认 `window-picker`，再次发送左 Ctrl+Alt+S，确认 `returned-standard`。更早的受支持版本直接检查普通首页，返回普通窗口时用左 Ctrl+Alt+1。每个画面均须连续两次匹配。`firstObservedMs` 含采样误差。
-- 81.32 的启动选择页观察上限为 600 秒，首次普通首页为 150 秒，后两次切换各为 45 秒。整个流程共用 810 秒总期限。请求正常关机后，还需观察到 [SHUTDOWN 来宾事件](https://raw.githubusercontent.com/qemu/qemu/v11.2.0/qapi/run-state.json) 的 `guest-shutdown`、进程退出码 0，并重新核对资料副本。失败时先请求正常关机并等待，紧急退出仅限本次全新无网诊断进程，始终记为失败。
+- 读取 [QEMU 来宾显示缓冲区](https://raw.githubusercontent.com/qemu/qemu/v11.2.0/qapi/ui.json)的 PPM 帧。81.27、81.28、81.29、81.30、81.31、81.32 和 81.33 先确认选择页 `startup-picker`，在来宾内发送左 Ctrl+Alt+S，确认普通首页 `first-standard`。随后发送左 Ctrl+Alt+0，确认 `window-picker`，再次发送左 Ctrl+Alt+S，确认 `returned-standard`。更早的受支持版本直接检查普通首页，返回普通窗口时用左 Ctrl+Alt+1。每个画面均须连续两次匹配。`firstObservedMs` 含采样误差。
+- 81.33 的启动选择页观察上限为 600 秒，首次普通首页为 150 秒，后两次切换各为 45 秒。整个流程共用 810 秒总期限。请求正常关机后，还需观察到 [SHUTDOWN 来宾事件](https://raw.githubusercontent.com/qemu/qemu/v11.2.0/qapi/run-state.json) 的 `guest-shutdown`、进程退出码 0，并重新核对资料副本。失败时先请求正常关机并等待，紧急退出仅限本次全新无网诊断进程，始终记为失败。
 - `installed.json` 仅记录启动器自检。请同时核对本次 `offline-guest/desktop.json` 与对应的四份 `.ppm`（早期直接进入普通首页的版本为三份）。图像仅留本机。出现 `desktop-failed.json`、退出不明或缺少结果时不能判通过。此项不证明宿主 SDL 呈现、键盘、联网或 Tor/Nym 整窗隔离。受控 Windows 工作流的启动器、管道、解包和选包取消检查不启动来宾。断网桌面检查需要单独提供运行环境和原始介质。
 
 本地磁盘引导保留 UEFI 和正常运行网卡。[virtio-net 默认网络引导 ROM](https://raw.githubusercontent.com/qemu/qemu/v11.1.0/hw/virtio/virtio-net-pci.c) 在部分发行件中缺失，因此按 [PCI 选配 ROM 规则](https://raw.githubusercontent.com/qemu/qemu/v11.2.0/hw/pci/pci.c)设置 `romfile=`，不请求 PXE 启动。正常窗口使用 [SDL 右 Ctrl 抓取键](https://raw.githubusercontent.com/qemu/qemu/v11.2.0/ui/sdl2.c)，左 Ctrl+Alt 交给来宾。请勿改用会抢占快捷键的默认 GTK 宿主组合键。

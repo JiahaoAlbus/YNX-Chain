@@ -16,6 +16,9 @@ package = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(package)
 vm = package.vm
 kit = vm.kit
+spec = importlib.util.spec_from_file_location("ynx_win_reader", here.parent / "tests/read-installed.py")
+reader = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(reader)
 
 
 def sha(data):
@@ -57,18 +60,38 @@ class RouteVM(unittest.TestCase):
             package.write(manifest, body)
             info, archive = vm.receipt(root, rid, sha(raw))
             self.assertEqual(archive, folder / name)
-            self.assertEqual(info["requiredOfflineMedia"]["version"], "81.32.1.1")
-            self.assertEqual(name, f"YNX-Browser-VM-0.4.3-windows-vm-qa15-{rid}.zip")
+            self.assertEqual(info["requiredOfflineMedia"]["version"], "81.33.1.1")
+            self.assertEqual(name, f"YNX-Browser-VM-0.4.3-windows-vm-qa16-{rid}.zip")
             self.assertEqual(info["supportedGuestMedia"]["81.31.1.1"], releases["81.31.1.1"])
+            self.assertEqual(info["supportedGuestMedia"]["81.32.1.1"], releases["81.32.1.1"])
             pin = root / "browser" / vm.PINS
             package.write(pin, vm.pins(info))
             self.assertEqual(json.loads(pin.read_bytes()), dict(launcher=vm.VERSION, rid=rid, files=entries))
             marker = b"YNXBrowser.Windows.RouteVM.Pins.json"
-            self.assertEqual(vm.binding(root, marker + pin.read_bytes(), info)["pinsSHA256"], kit.sha(pin))
+            binding = vm.binding(root, marker + pin.read_bytes(), info)
+            self.assertEqual(binding["pinsSHA256"], kit.sha(pin))
+            self.assertEqual(binding["requiredOfflineMedia"], releases["81.33.1.1"])
+            installed_catalog = {"RouteVM/supply.json": entries["supply.json"]}
+            reader.check_media(rid, binding, installed_catalog, info)
+            old = releases["81.32.1.1"]
+            for change in ({"requiredOfflineMedia": old}, {"guest": "81.32"},
+                           {"requiredOfflineMedia": dict(releases["81.33.1.1"], profileSchema=True)},
+                           {"supportedGuestMedia": {k: v for k, v in releases.items() if k != old["version"]}},
+                           {"sealedGuestIncluded": True}, {"windowsGuestBootVerified": True},
+                           {"privacyRoutesVerified": True}):
+                with self.assertRaises(reader.Rejected):
+                    reader.check_media(rid, binding, installed_catalog, {**info, **change})
+            with self.assertRaises(reader.Rejected):
+                reader.check_media(rid, dict(binding, requiredOfflineMedia=old), installed_catalog, info)
+            with self.assertRaises(reader.Rejected):
+                reader.check_media(rid, binding, {"RouteVM/supply.json": old["archiveSHA256"]}, info)
             for bad in (marker, pin.read_bytes(), marker + b"different"):
                 with self.assertRaises(ValueError):
                     vm.binding(root, bad, info)
             for change in ({"rid": "win-x86"}, {"launcher": "qa12"}, {"sealedGuestIncluded": True},
+                           {"launcher": "0.4.3-windows-vm-qa15"}, {"guest": "81.32"},
+                           {"requiredOfflineMedia": releases["81.32.1.1"]},
+                           {"supportedGuestMedia": {k: v for k, v in releases.items() if k != "81.32.1.1"}},
                            {"launcher": "0.4.3-windows-vm-qa14"}, {"guest": "81.31"},
                            {"requiredOfflineMedia": releases["81.31.1.1"]},
                            {"requiredOfflineMedia": releases["81.27.1.1"]},

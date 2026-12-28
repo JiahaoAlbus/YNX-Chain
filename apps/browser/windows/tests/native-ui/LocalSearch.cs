@@ -25,7 +25,7 @@ sealed partial class Probe
         public bool ControlsOnly => Background.HasValue;
     }
 
-    void CheckYnxSearch(bool ready)
+    bool CheckYnxSearch(bool ready)
     {
         var run = new DocsRun();
         if (!ready) NotTested("ynxSearchLocal", "RestoredReferenceUnavailable");
@@ -42,8 +42,9 @@ sealed partial class Probe
             Step("ynxSearchReference", 37, () => OpenIndexedDocument(run));
         else NotTested("ynxSearchReference", "LocalResultsNotVerified");
         if (run.Tab.Length != 0)
-            Step("ynxSearchRetire", 12, () => RetireDocsTab(run));
-        else NotTested("ynxSearchRetire", "NoOwnedSearchTab");
+            return Step("ynxSearchRetire", 12, () => RetireDocsTab(run));
+        NotTested("ynxSearchRetire", "NoOwnedSearchTab");
+        return false;
     }
 
     bool SameSearchBackground(ForegroundSample? background) => background is { } seen &&

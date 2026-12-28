@@ -60,7 +60,7 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'ynx-win'
           dotnet "$root/test/NativeUi.dll" --bundle "$root/extracted" --output "$root/observations" --timeout-seconds 360
           exit $LASTEXITCODE
-      - name: Bind the installed observations to this package and report focus and search separately
+      - name: Verify QA25 package, foreground menu, compact layout and private search settings
         if: "!cancelled() && steps.windows_qa_build.outcome == 'success' && runner.environment == 'github-hosted'"
         timeout-minutes: 1
         env:
@@ -95,8 +95,11 @@ jobs:
             throw 'Window controller checks failed'
           }
           $report = Get-Content -Raw "$checks/RESULT.json" | ConvertFrom-Json
-          $report.observations.checks | Where-Object { $_.name -like "local-docs-*" -or $_.name -eq "once-search-inactive-window-keeps-focus-and-local-query-boundary" } | ForEach-Object { Write-Host ("{0} {1}" -f $_.name,$_.status) }
-      - name: Check Windows VM launcher and private pipe without a guest or network service
+          $report.observations.checks | Where-Object {
+            $_.name -like "local-docs-*" -or $_.name -eq "once-search-inactive-window-keeps-focus-and-local-query-boundary" -or
+            $_.name -like "network-*" -or $_.name -like "engine-list-*" -or $_.name -eq "companion-withdrawal-and-owned-dialog-before-launch"
+          } | ForEach-Object { Write-Host ("{0} {1}" -f $_.name,$_.status) }
+      - name: Check VM QA16 media selection, launcher and private pipe without booting a guest
         if: "!cancelled() && steps.windows_qa_build.outcome == 'success' && runner.environment == 'github-hosted'"
         timeout-minutes: 3
         env:
@@ -137,6 +140,14 @@ jobs:
           if ($browser.routeVM.sha256 -cne $digest -or $browser.routeVM.rid -cne $env:TARGET_RID -or
               $browser.routeVM.launcher -cne $manifest.launcher -or $browser.routeVM.archive -cne $manifest.filename) {
             throw 'Browser and standalone launchers diverged'
+          }
+          if ($manifest.launcher -cne '0.4.3-windows-vm-qa16' -or $manifest.guest -cne '81.33' -or
+              $manifest.requiredOfflineMedia.version -cne '81.33.1.1' -or
+              $manifest.requiredOfflineMedia.archive -cne 'YNX-Browser-Linux-Offline-81.33.1.1.tar' -or
+              $manifest.requiredOfflineMedia.archiveSHA256 -cne '867a402b40d2f838168658bc1eac8b45bf7f350e98125f3751267173c3996a7c' -or
+              $manifest.requiredOfflineMedia.archiveSHA256 -cne $browser.routeVM.requiredOfflineMedia.archiveSHA256 -or
+              $manifest.supportedGuestMedia.'81.32.1.1'.archiveSHA256 -cne 'ea91f23845cffc25b622b2896664fc64a5315d6022ca471cf76b1cd9969c71e1') {
+            throw 'Missing or mismatched reviewed VM media'
           }
           if ($env:TARGET_RID -cnotin @('win-x64', 'win-arm64') -or $manifest.rid -cne $env:TARGET_RID -or
               $manifest.launcher -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+-windows-vm-qa[1-9][0-9]*\z' -or

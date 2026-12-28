@@ -128,31 +128,34 @@ static partial class Checks
         var tenth = GuestRelease.Named("81.29.1.1");
         var eleventh = GuestRelease.Named("81.30.1.1");
         var twelfth = GuestRelease.Named("81.31.1.1");
-        var newest = GuestRelease.Named("81.32.1.1");
-        Assert(GuestRelease.Default == newest && GuestRelease.Named("81.32") == newest &&
-               newest.Version == "81.32" && newest.Template == baseRelease.Template &&
-               newest.TemplateBytes == baseRelease.TemplateBytes && newest.FolderName == "media-81.32.1.1",
+        var thirteenth = GuestRelease.Named("81.32.1.1");
+        var newest = GuestRelease.Named("81.33.1.1");
+        Assert(GuestRelease.Default == newest && GuestRelease.Named("81.33") == newest &&
+               newest.Version == "81.33" && newest.Template == baseRelease.Template &&
+               newest.TemplateBytes == baseRelease.TemplateBytes && newest.FolderName == "media-81.33.1.1",
                "new exact release retains the same profile seed with separate system media");
         // The real 81.27 and 81.32 tar and system disk sizes coincide.
-        Assert(eighth.Bytes == newest.Bytes && eighth.ImageBytes == newest.ImageBytes &&
-               GuestRelease.IdentifyArchive(newest.Bytes, eighth.ArchiveHash, null) == eighth &&
-               GuestRelease.IdentifyArchive(eighth.Bytes, newest.ArchiveHash, null) == newest,
+        Assert(eighth.Bytes == thirteenth.Bytes && eighth.ImageBytes == thirteenth.ImageBytes &&
+               GuestRelease.IdentifyArchive(thirteenth.Bytes, eighth.ArchiveHash, null) == eighth &&
+               GuestRelease.IdentifyArchive(eighth.Bytes, thirteenth.ArchiveHash, null) == thirteenth,
                "same-size media remain distinct by full archive hash");
-        bool CoInstalled(GuestRelease candidate) => candidate == eleventh || candidate == twelfth || candidate == newest;
+        bool CoInstalled(GuestRelease candidate) => candidate == eleventh || candidate == twelfth || candidate == thirteenth || candidate == newest;
         Assert(GuestRelease.Named("81.29") == tenth && tenth.FolderName == "media-81.29.1.1" &&
                GuestRelease.Named("81.30") == eleventh && eleventh.FolderName == "media-81.30.1.1" &&
                GuestRelease.Named("81.31") == twelfth && twelfth.FolderName == "media-81.31.1.1" &&
+               GuestRelease.Named("81.32") == thirteenth && thirteenth.FolderName == "media-81.32.1.1" &&
+               GuestRelease.SelectInstalled(thirteenth.Release, CoInstalled) == thirteenth &&
                GuestRelease.SelectInstalled(eleventh.Release, CoInstalled) == eleventh &&
                GuestRelease.SelectInstalled(twelfth.Release, CoInstalled) == twelfth &&
                GuestRelease.SelectInstalled(newest.Release, CoInstalled) == newest,
                "each installed medium opens independently");
         Refuse<InvalidDataException>(() => GuestRelease.SelectInstalled(null, CoInstalled),
                                      "coinstalled versions require an explicit choice");
-        foreach (var old in new[] { baseRelease, repack, second, fourth, fifth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth })
+        foreach (var old in new[] { baseRelease, repack, second, fourth, fifth, sixth, seventh, eighth, ninth, tenth, eleventh, twelfth, thirteenth })
         {
             Assert(GuestRelease.SelectInstalled(old.Release, _ => true) == old &&
                    GuestRelease.SelectInstalled(null, selected => selected == old) == old,
-                   "all twelve old releases remain independently selectable without automatic replacement");
+                   "all thirteen old releases remain independently selectable without automatic replacement");
             Refuse<InvalidDataException>(() => GuestRelease.IdentifyArchive(newest.Bytes, newest.ArchiveHash, old),
                                          "new archive cannot satisfy an earlier explicit selection");
             Refuse<InvalidDataException>(() => GuestRelease.SelectInstalled(newest.Release, selected => selected == old),
@@ -189,7 +192,7 @@ static partial class Checks
                        "explicit expected archive selection " + release.Release);
         Assert(Options.Parse(["desktop", ..bundle, ..tools, "--expect-release", "81.20.1.1", "--output", "out"])
                .ExpectedRelease == "81.20.1.1", "check exact guest before any diagnostic boot");
-        foreach (var name in new[] { "81.20", "81.19", "81.21", "81.21.1.2", "81.23", "81.23.1.2", "81.24", "81.24.1.2", "81.26.1.1", "81.32", "81.32.1.2", "../81.32.1.1", "81.31", "81.31.1.2", "../81.31.1.1", "81.30", "81.30.1.2", "../81.30.1.1", "81.29", "81.29.1.2", "../81.29.1.1", "81.28", "81.28.1.2", "../81.28.1.1", "81.27", "81.27.1.2", "81.25", "81.25.1.2", "" })
+        foreach (var name in new[] { "81.20", "81.19", "81.21", "81.21.1.2", "81.23", "81.23.1.2", "81.24", "81.24.1.2", "81.26.1.1", "81.33", "81.33.1.2", "../81.33.1.1", "81.32", "81.32.1.2", "../81.32.1.1", "81.31", "81.31.1.2", "../81.31.1.1", "81.30", "81.30.1.2", "../81.30.1.1", "81.29", "81.29.1.2", "../81.29.1.1", "81.28", "81.28.1.2", "../81.28.1.1", "81.27", "81.27.1.2", "81.25", "81.25.1.2", "" })
             Refuse<InvalidDataException>(() => GuestRelease.Exact(name), "no ambiguous or unreviewed import");
         Assert(Options.Parse(["open", ..tools]).Run && Options.Parse(["open", ..tools, ..code]).Run,
                "open needs emulation consent and selected local tools");

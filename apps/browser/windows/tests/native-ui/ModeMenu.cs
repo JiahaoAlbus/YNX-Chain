@@ -19,7 +19,7 @@ sealed partial class Probe
     // Leave this set on an unresolved focus handoff. The outer stage
     // records the failure but must not continue interacting with the UI.
     bool vmFocusUnresolved;
-    const string ModeDraft = "QA24 本地菜单草稿";
+    const string ModeDraft = "QA25 本地菜单草稿";
     sealed record UnsentEscape(string Original, string Ordinary, string Private, IntPtr Foreground);
     UnsentEscape? unsentEscape;
     IntPtr blockedBeforeFirstKey;
@@ -99,6 +99,11 @@ sealed partial class Probe
         Require(Label("Mode") == mode, "ModeButtonLabelMismatch");
         var existing = ModeWindows();
         Click("Mode");
+        return ObserveModePopup(mode, existing);
+    }
+
+    ModePopup ObserveModePopup(string mode, HashSet<IntPtr> existing)
+    {
         ModePopup? found = null;
         Wait(() =>
         {

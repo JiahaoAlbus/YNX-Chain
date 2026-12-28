@@ -650,22 +650,22 @@ static class Checks
         });
         await Case("qa11-vm-guide-uses-the-system-architecture-and-rejects-unsupported-hosts", file =>
         {
-            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa15-win-x64.zip";
-            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa15-win-arm64.zip";
+            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa16-win-x64.zip";
+            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa16-win-arm64.zip";
             string x64 = MainWindow.TestVmGuideFor(Architecture.X64);
             string arm64 = MainWindow.TestVmGuideFor(Architecture.Arm64);
             Assert(x64.StartsWith("本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n本机 Windows x64，请选择\n" + x64Zip + "\n以下仅供 ARM64 系统使用，不能混用\n" + arm64Zip + "\n", StringComparison.Ordinal)
                 && arm64.StartsWith("本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n本机 Windows ARM64，请选择\n" + arm64Zip + "\n以下仅供 x64 系统使用，不能混用\n" + x64Zip + "\n", StringComparison.Ordinal),
                 "guide recommends an incompatible archive or omits the cross-architecture warning");
             foreach (string guide in new[] { x64, arm64 })
-                Assert(guide.Contains("YNX-Browser-Linux-Offline-81.32.1.1.tar") &&
-                    guide.Contains("已有 81.31.1.1、81.30.1.1、81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1") && guide.Contains("明确选择复用，不必重导入或自动升级") &&
+                Assert(guide.Contains("YNX-Browser-Linux-Offline-81.33.1.1.tar") &&
+                    guide.Contains("已有 81.32.1.1、81.31.1.1、81.30.1.1、81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1") && guide.Contains("明确选择复用，不必重导入或自动升级") &&
                     guide.Contains("另备并核验 QEMU") && guide.Contains("TCG 软件模拟较慢，明确同意后再启动") &&
                     guide.Contains("等待来宾实际验证") && guide.Contains("遇到系统拒绝时停止"), "guide omits a VM prerequisite");
             foreach (var architecture in new[] { Architecture.X86, Architecture.Arm, (Architecture)999 })
             {
                 string unavailable = MainWindow.TestVmGuideFor(architecture);
-                Assert(unavailable.Contains("不受 VM-QA15 支持") && unavailable.Contains("请停止操作") &&
+                Assert(unavailable.Contains("不受 VM-QA16 支持") && unavailable.Contains("请停止操作") &&
                     unavailable.Contains("不会启动虚拟机") && !unavailable.Contains(".zip") &&
                     !unavailable.Contains(".exe") && !unavailable.Contains(".tar"),
                     "unsupported host offers an executable or fallback");
@@ -688,9 +688,9 @@ static class Checks
                 "the read-only guide must be part of this window, without a blocking dialog");
             string text = w.VmHelpText.Text;
             Assert(text == MainWindow.TestVmGuideFor(RuntimeInformation.OSArchitecture) &&
-                text.Contains("0.4.3-windows-vm-qa15-win-x64.zip") &&
-                text.Contains("0.4.3-windows-vm-qa15-win-arm64.zip") &&
-                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa15") &&
+                text.Contains("0.4.3-windows-vm-qa16-win-x64.zip") &&
+                text.Contains("0.4.3-windows-vm-qa16-win-arm64.zip") &&
+                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa16") &&
                 text.Contains("81.23.1.1") && text.Contains("81.21.1.1") && text.Contains("81.20.1.1") && text.Contains("不会启动虚拟机") &&
                 text.Contains("不能单独证明发布者身份") && !text.Contains(w.TestHomeText),
                 "guide misrepresents identity/launch authority or includes the active query");
@@ -791,6 +791,99 @@ static class Checks
             Assert(ReferenceEquals(Keyboard.FocusedElement, other) &&
                 w.VmHelpPanel.Visibility == System.Windows.Visibility.Collapsed, "inactive guide took focus");
             w.TestClose();
+        });
+        await Case("network-button-key-requires-active-window-and-keeps-draft", async file =>
+        {
+            var w = new MainWindow(file);
+            try
+            {
+                const ModifierKeys combo = ModifierKeys.Control | ModifierKeys.Shift;
+                await w.TestOpen(AddressPolicy.Blank);
+                w.TestDraft("保留这个草稿");
+                var other = new FakeText();
+                other.Focus();
+                w.IsActive = false;
+                int calls = System.Windows.MessageBox.Calls;
+                w.TestModeInformation();
+                Assert(!w.TestTabKey(Key.M, combo) && ReferenceEquals(Keyboard.FocusedElement, other) &&
+                    System.Windows.MessageBox.Calls == calls, "unfocused browser took the keyboard or opened a dialog");
+                w.IsActive = true;
+                w.Address.Focus();
+                w.Engine.IsDropDownOpen = true;
+                Assert(!w.TestTabKey(Key.M, combo), "active dropdown lost the keyboard");
+                w.Engine.IsDropDownOpen = false;
+                Assert(!w.TestTabKey(Key.M, ModifierKeys.Control) && w.TestTabKey(Key.M, combo, repeat: true) &&
+                    ReferenceEquals(Keyboard.FocusedElement, w.Address), "unrelated or repeated key moved focus");
+                Assert(w.TestTabKey(Key.M, combo) && w.NetworkModeButton.IsKeyboardFocused &&
+                    System.Windows.MessageBox.Calls == calls && w.TestAddressText == "保留这个草稿" &&
+                    w.TestCount == 1 && w.TestPrivateCount == 0 && TestHost.NavigatedUrls.Count == 0,
+                    "network key changed the draft, tab, network or dialog");
+                w.TestModeInformation();
+                Assert(ReferenceEquals(System.Windows.MessageBox.LastOwner, w) &&
+                    System.Windows.MessageBox.LastText.Contains("Ctrl+Shift+M"), "network explanation lost its owner");
+            }
+            finally { w.TestClose(); }
+        });
+        await Case("network-focus-request-survives-late-private-controller", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            w.NetworkModeButton.Focus();
+            var gate = Gate();
+            int count = TestHost.ControllerCalls;
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
+            var pending = w.TestOpen(AddressPolicy.Blank, true);
+            await Wait(() => TestHost.ControllerCalls == count + 1);
+            w.Address.Focus();
+            Assert(w.TestTabKey(Key.M, ModifierKeys.Control | ModifierKeys.Shift), "network command unavailable");
+            gate.SetResult();
+            await pending;
+            Assert(w.NetworkModeButton.IsKeyboardFocused && w.TestPrivateCount == 1 &&
+                TestHost.NavigatedUrls.Count == 0, "private controller reclaimed the later focus request");
+            w.TestClose();
+        });
+        await Case("network-key-keeps-focus-while-home-finishes", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            int count = TestHost.ControllerCalls;
+            var gate = Gate();
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
+            var home = w.TestHomeOpen();
+            await Wait(() => TestHost.ControllerCalls == count + 1);
+            Assert(w.TestTabKey(Key.M, ModifierKeys.Control | ModifierKeys.Shift), "network key rejected on blank tab");
+            gate.SetResult();
+            await home;
+            Assert(w.NetworkModeButton.IsKeyboardFocused && TestHost.NavigatedUrls.Count == 0,
+                "late home editor replaced menu focus");
+            w.TestClose();
+        });
+        await Case("companion-withdrawal-and-owned-dialog-before-launch", async file =>
+        {
+            var withdrawn = new MainWindow.PendingCompanion();
+            withdrawn.Withdraw(null, EventArgs.Empty);
+            withdrawn.OwnerActivated(null, EventArgs.Empty);
+            Assert(withdrawn.Withdrawn && !withdrawn.Take(true), "returning replayed a withdrawn click");
+            var inactive = new MainWindow.PendingCompanion();
+            Assert(!inactive.Take(false) && !inactive.Take(true), "foreground failure replayed");
+            var localDialog = new MainWindow.PendingCompanion();
+            var held = localDialog.WaitForOwner();
+            Assert(!held.IsCompleted, "launch was not held while an owned dialog covered the main window");
+            localDialog.OwnerActivated(null, EventArgs.Empty);
+            Assert(await held && localDialog.Take(true) && !localDialog.Take(true), "owned dialog lost or duplicated a click");
+            localDialog.Withdraw(null, EventArgs.Empty);
+            Assert(!localDialog.Withdrawn, "a committed launch was withdrawn");
+            var leftDialog = new MainWindow.PendingCompanion();
+            var waiting = leftDialog.WaitForOwner();
+            leftDialog.Withdraw(null, EventArgs.Empty);
+            leftDialog.OwnerActivated(null, EventArgs.Empty);
+            Assert(!await waiting && !leftDialog.Take(true), "app switch during a dialog replayed a withdrawn click");
+            var late = new MainWindow.PendingCompanion();
+            var returning = late.WaitForOwner();
+            late.OwnerActivated(null, EventArgs.Empty);
+            late.Withdraw(null, EventArgs.Empty);
+            Assert(await returning && !late.Take(true), "app switch after dialog closure was ignored");
+            Assert(new MainWindow.PendingCompanion().Take(true), "fresh explicit selection rejected");
         });
         await Case("pending-private-controller-respects-network-control-focus", async file =>
         {
@@ -2420,6 +2513,98 @@ static class Checks
             w.OnceOptions.Children.Single(b => Equals(b.Tag, "Google")).Press();
             w.TestCore(0).NavigateFromPage("https://qa.invalid/click", true);
             Assert(w.TestOnceEngine == null && TestHost.NavigatedUrls.Count == 2, "page link kept an armed search");
+            w.TestClose();
+        });
+        await Case("engine-list-shortcut-restores-only-its-live-editor", async file =>
+        {
+            const ModifierKeys combo = ModifierKeys.Control | ModifierKeys.Shift;
+            var w = new MainWindow(file);
+            try
+            {
+                await w.TestOpen(AddressPolicy.Blank);
+                w.Address.Focus();
+                w.TestDraft("中文草稿");
+                Assert(w.TestTabKey(Key.E, combo) && w.Engine.IsDropDownOpen && w.Engine.IsKeyboardFocusWithin,
+                    "engine shortcut did not focus the existing dropdown");
+                foreach (int width in new[] { 1280, 720, 719, 515, 720 })
+                {
+                    w.TestChromeWidth(width);
+                    Assert(w.Engine.IsKeyboardFocusWithin && w.Engine.IsDropDownOpen &&
+                        w.OnceHint.MaxWidth == (width < 720 ? 130 : 300) &&
+                        (w.TemplateCaption.Visibility == System.Windows.Visibility.Collapsed) == (width < 720),
+                        "toolbar reflow interrupted the dropdown or squeezed its editor");
+                }
+                w.TestEngineClosed();
+                Assert(ReferenceEquals(Keyboard.FocusedElement, w.Address) && w.TestEngine == "Bing" &&
+                    w.TestAddressText == "中文草稿" && !File.Exists(Path.Combine(Path.GetDirectoryName(file)!, "search-engine.json")),
+                    "dismissing the list changed the setting or took the draft");
+                w.TestOnceHomeFocus();
+                Assert(w.TestTabKey(Key.E, combo), "home engine shortcut unavailable");
+                w.TestPickEngine("YNX Search");
+                w.TestEngineClosed();
+                Assert(ReferenceEquals(Keyboard.FocusedElement, w.HomeInput) && w.TestHomeText == "中文草稿" &&
+                    w.TestEngine == "YNX Search" && TestHost.NavigatedUrls.Count == 0, "home choice submitted or lost the draft");
+                w.TestTabKey(Key.E, combo);
+                w.NetworkModeButton.Focus();
+                w.TestEngineClosed();
+                Assert(w.NetworkModeButton.IsKeyboardFocused, "closing the list took focus from a later command");
+                w.IsActive = false;
+                Assert(!w.TestTabKey(Key.E, combo) && !w.Engine.IsDropDownOpen &&
+                    w.NetworkModeButton.IsKeyboardFocused, "inactive shortcut opened a dropdown");
+            }
+            finally { w.TestClose(); }
+        });
+        await Case("engine-list-private-start-and-private-choice-preserve-standard-file", async file =>
+        {
+            const ModifierKeys combo = ModifierKeys.Control | ModifierKeys.Shift;
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            w.TestChoose("Yandex");
+            string path = Path.Combine(Path.GetDirectoryName(file)!, "search-engine.json");
+            var prior = File.ReadAllBytes(path);
+            int calls = TestHost.ControllerCalls;
+            var gate = Gate();
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
+            var pending = w.TestOpen(AddressPolicy.Blank, true);
+            await Wait(() => TestHost.ControllerCalls == calls + 1);
+            w.TestTabKey(Key.E, combo);
+            w.TestPickEngine("Google");
+            bool protectedDuringOpen = !w.Engine.IsDropDownOpen && Equals(w.Engine.SelectedItem, "Yandex") &&
+                w.TestEngine == "Yandex" && prior.SequenceEqual(File.ReadAllBytes(path));
+            gate.SetResult();
+            await pending;
+            Assert(protectedDuringOpen && w.TestPrivateCount == 1, "late engine choice persisted to the wrong profile");
+            w.TestDraft("无痕草稿");
+            Assert(w.TestTabKey(Key.E, combo) && w.Engine.IsDropDownOpen, "private list unavailable");
+            w.TestPickEngine("YNX Search");
+            w.TestEngineClosed();
+            Assert(w.TestEngine == "YNX Search" && w.TestAddressText == "无痕草稿" &&
+                TestHost.NavigatedUrls.Count == 0 && prior.SequenceEqual(File.ReadAllBytes(path)), "private selection escaped");
+            await w.TestCloseTab();
+            Assert(w.TestEngine == "Yandex" && w.TestPrivateCount == 0 &&
+                prior.SequenceEqual(File.ReadAllBytes(path)), "private closure changed the ordinary setting");
+            w.TestClose();
+        });
+        await Case("engine-list-respects-once-choice-and-custom-template", async file =>
+        {
+            const ModifierKeys combo = ModifierKeys.Control | ModifierKeys.Shift;
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            w.TestDraft("保持输入");
+            w.TestOnceOpen();
+            w.OnceOptions.Children.Single(b => Equals(b.Tag, "Google")).Press();
+            Assert(w.TestTabKey(Key.E, combo) && w.TestOnceEngine == "Google" && !w.Engine.IsDropDownOpen,
+                "default selector replaced a pending one-shot choice");
+            w.TestOnceCancel();
+            w.TestTabKey(Key.E, combo);
+            w.TestPickEngine("Custom");
+            w.TestEngineClosed();
+            w.TemplateInput.Text = "未完成的搜索模板";
+            Assert(ReferenceEquals(Keyboard.FocusedElement, w.TemplateInput) && w.TestTabKey(Key.E, combo) &&
+                !w.Engine.IsDropDownOpen && w.TemplateInput.Text == "未完成的搜索模板", "custom draft was overwritten");
+            Assert(w.TestTabKey(Key.Escape, ModifierKeys.None) && w.TemplateInput.Text == "" &&
+                ReferenceEquals(Keyboard.FocusedElement, w.Address) && w.TestAddressText == "保持输入" &&
+                w.TestEngine == "Bing" && TestHost.NavigatedUrls.Count == 0, "cancel changed provider or navigated");
             w.TestClose();
         });
         await Case("engine-selection-unicode-and-atomic-preferences", async file =>

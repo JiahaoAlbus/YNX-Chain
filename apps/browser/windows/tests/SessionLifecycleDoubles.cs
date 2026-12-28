@@ -78,7 +78,7 @@ namespace System.Windows.Input
     }
     public enum Key
     {
-        Enter, L, T, N, W, P, Tab, D1, D2, D3, D4, D5, D6, D7, D8, D9, A, Up, Down, Escape, K, D, H, J, O, F6
+        Enter, L, T, N, W, P, Tab, D1, D2, D3, D4, D5, D6, D7, D8, D9, A, Up, Down, Escape, K, D, H, J, O, F6, M, E
     }
     [Flags]
     public enum ModifierKeys
@@ -385,8 +385,9 @@ namespace YNXBrowser.Windows
         public System.Windows.Visibility Visibility;
         public List<System.Windows.Controls.Button> Children = [];
     }
-    public class FakeTabs
+    public class FakeTabs : System.Windows.UIElement
     {
+        public bool IsKeyboardFocusWithin => ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, this);
         public bool IsDropDownOpen;
         public object? SelectedItem;
         public object? Tag;
@@ -455,6 +456,17 @@ namespace YNXBrowser.Windows
         public FakeText OnceHint = new(), OnceTemplate = new(), OnceCustom = new(), OnceBar = new();
         public FakeText TransferCount = new() { Visibility = System.Windows.Visibility.Collapsed };
         public FakeText AddressSurface = new(), PageActions = new(), OnceCaption = new(), DownloadsCaption = new();
+        public FakeText TemplateCaption = new();
+        public void TestEngineClosed()
+        {
+            Engine.IsDropDownOpen = false;
+            EngineListClosed(Engine, EventArgs.Empty);
+        }
+        public void TestPickEngine(string name)
+        {
+            Engine.SelectedItem = name;
+            EngineChanged(Engine, new());
+        }
         public FakeGuidePanel VmHelpPanel = new() { Visibility = System.Windows.Visibility.Collapsed };
         public FakeText VmHelpTitle = new(), VmHelpText = new();
         public FakeGuideScroll VmHelpScroll = new();

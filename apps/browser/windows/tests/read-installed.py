@@ -7,9 +7,10 @@ import re
 import stat
 
 
-VERSION = "0.4.3-windows-qa24"
-PROBE = "qa24-focus-search-1"
-LAUNCHER = "0.4.3-windows-vm-qa15"
+VERSION = "0.4.3-windows-qa25"
+PROBE = "qa25-menu-engine-1"
+LAUNCHER = "0.4.3-windows-vm-qa16"
+GUEST = "81.33.1.1"
 REQUIRED = (
     "freshRunnerAndPayload installAndVerifyShortcut coldStart coldNativeEntry ownedLocalWindowCapture "
     "ownedNewTabPreview nativeVmEntryGuide "
@@ -19,8 +20,11 @@ REQUIRED = (
     "restoredIanaDocument restoredRecords deferredTabActivation reopenClosedTabReview edgePairedIana "
     "postComparisonRecords bookmarkAfterRestart cancelAndRemoveOwnedBookmark historyToIana "
     "refusedNavigationOnLocalOrigin stopBeforeHeadersOnLocalOrigin "
-    "ynxSearchLocal ynxSearchReference ynxSearchRetire exitAfterRestart"
+    "ynxSearchLocal ynxSearchReference ynxSearchRetire nativeNarrowModeAndEngine exitAfterRestart"
 ).split()
+NARROW = ("narrowEditorUsable", "modeShortcutAdvertised", "modeEnterOpenedOwnedMenu",
+          "modeEscapeReturnedToButton", "privateLocalEngineKeptDraft", "privateEnginePreservedBing",
+          "narrowWindowRestored")
 
 
 class Rejected(Exception):
@@ -59,6 +63,32 @@ def load(path):
     return json.loads(regular(path, 1024 * 1024).read_bytes(), object_pairs_hook=unique)
 
 
+def canonical(value):
+    # JSON booleans and numbers must remain distinct even though Python's
+    # dict equality would accept True in place of profile schema number 1.
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def check_media(rid, vm, files, companion):
+    # Compare the checkout to the browser inventory, independent launcher
+    # receipt and required external tar. This does not assert a guest boot.
+    catalog_path = Path(__file__).resolve().parents[1] / "vm" / "supply.json"
+    raw = regular(catalog_path, 1024 * 1024).read_bytes()
+    catalog = json.loads(raw, object_pairs_hook=unique)
+    require(hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest() ==
+            "16a415d059a2d95254ec9250476e138545ebb426c309f635f2e82a18cceb259b", "guest catalog mismatch")
+    need = catalog["releases"][GUEST]
+    require(catalog["guest"] == need["guestVersion"] == "81.33" and need["version"] == GUEST and
+            need["archive"] == f"YNX-Browser-Linux-Offline-{GUEST}.tar" and
+            companion["launcher"] == LAUNCHER and companion["rid"] == rid and companion["guest"] == "81.33" and
+            companion["sha256"] == vm["sha256"] and companion["filename"] == vm["archive"] and
+            canonical(companion["requiredOfflineMedia"]) == canonical(vm["requiredOfflineMedia"]) == canonical(need) and
+            canonical(companion["supportedGuestMedia"]) == canonical(catalog["releases"]) and
+            companion["files"]["supply.json"] == files["RouteVM/supply.json"] == hashlib.sha256(raw).hexdigest()
+            and companion["qemuIncluded"] is False and companion["sealedGuestIncluded"] is False and companion["windowsGuestBootVerified"] is False
+            and companion["privacyRoutesVerified"] is False, "companion media mismatch")
+
+
 def bind(root, rid, commit):
     seal = root / "seal"
     package, source = load(seal / "PACKAGE.json"), load(seal / "SOURCE.json")
@@ -72,9 +102,10 @@ def bind(root, rid, commit):
             package["sha256"] == source["archive"] == digest(seal / archive) and
             package["bytes"] == (seal / archive).stat().st_size, "archive mismatch")
     vm = package["routeVM"]
-    require(vm == source["routeVM"] and vm["rid"] == rid and vm["launcher"] == LAUNCHER
+    require(canonical(vm) == canonical(source["routeVM"]) and vm["rid"] == rid and vm["launcher"] == LAUNCHER
             and vm["archive"] == f"YNX-Browser-VM-{LAUNCHER}-{rid}.zip"
             and vm["pinsSHA256"] == source["inputs"]["RouteVM.Pins.json"], "launcher mismatch")
+    check_media(rid, vm, package["files"], load(root / "launcher" / "kit" / "PACKAGE.json"))
     m = report["metrics"]
     require(m["nativeProbeSha256"] == digest(root / "test/NativeUi.dll") and m["bundledVmRid"] == rid
             and m["manifestSha256"] == package["installerPayloadSHA256"], "probe or manifest mismatch")
@@ -102,7 +133,7 @@ def log_focus(m):
     for key in ("modeBlockedSameAsBeforeInstall", "modeBlockedSameAsBeforeShortcut", "modeUnsentKeysOriginalTabRestored",
                 "modeVmGuideReturnKeyboardObserved", "temporarySearchKeyboardFocusObserved", "ynxSearchKeyboardFocusObserved",
                 "ynxSearchOwnedModal", "ynxChineseLocalHit", "ynxEmptyLocalResult", "ynxEnglishLocalHit",
-                "ynxDefaultBingPreserved", "ynxReferenceContentObserved", "ynxSingleVisitCommitted"):
+                "ynxDefaultBingPreserved", "ynxReferenceContentObserved", "ynxSingleVisitCommitted", *NARROW):
         if type(m.get(key)) is bool:
             print(key, m[key])
 
@@ -110,11 +141,16 @@ def log_focus(m):
 def check(report):
     m, stages = report["metrics"], report["stages"]
     statuses = {name: value["status"] for name, value in stages.items()}
+    if statuses.get("nativeNarrowModeAndEngine") == "PASSED":
+        require(statuses.get("ynxSearchRetire") == "PASSED" and
+                statuses.get("nativeModeMenu") == "PASSED" and
+                all(m.get(k) is True for k in NARROW), "narrow window or menu focus incomplete")
     if m.get("ynxSearchInput") == "ownedUiaPatterns":
         require(statuses.get("nativeModeMenu") == "FAILED" and statuses.get("modeMenuFailureIsolation") == "PASSED"
                 and m.get("modeUnsentKeysOriginalTabRestored") is True
                 and all(statuses.get(k) == "NOT_TESTED" for k in
-                        ("nativeVmSetupCancel", "nativeVmArchiveCancel", "ynxSearchKeyboardFocus"))
+                        ("nativeVmSetupCancel", "nativeVmArchiveCancel", "ynxSearchKeyboardFocus",
+                         "nativeNarrowModeAndEngine"))
                 and "ynxSearchKeyboardFocusObserved" not in m, "unverified keyboard boundary")
     if statuses.get("ynxSearchLocal") == "PASSED":
         require(all(m.get(k) is True for k in ("ynxSearchOwnedModal", "ynxChineseLocalHit",

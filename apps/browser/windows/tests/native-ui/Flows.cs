@@ -1201,7 +1201,8 @@ sealed partial class Probe
             }
             // A failed new-menu assertion stays failed. Continue the existing
             // network flows only from the original, empty ordinary tab.
-            if (!Step("nativeModeMenu", 42, VerifyModeMenu))
+            bool modeVerified = Step("nativeModeMenu", 42, VerifyModeMenu);
+            if (!modeVerified)
             {
                 if (vmFocusUnresolved)
                 {
@@ -1296,7 +1297,15 @@ sealed partial class Probe
                 }
                 // Leave the established Bing, restore, IANA and comparison
                 // observations untouched. Only now may we open another site.
-                CheckYnxSearch(restored && records && secondaryRetired);
+                bool referenceRestored = CheckYnxSearch(restored && records && secondaryRetired);
+                if (!referenceRestored)
+                    NotTested("nativeNarrowModeAndEngine", "SearchTabRecoveryRequired");
+                else if (!modeVerified && !independentAfterModeFailure)
+                    NotTested("nativeNarrowModeAndEngine", "MenuFocusNotVerified");
+                else if (independentAfterModeFailure || !BrowserForeground())
+                    NotTested("nativeNarrowModeAndEngine", "BrowserKeyboardForegroundUnavailable");
+                else
+                    Step("nativeNarrowModeAndEngine", 38, CheckNarrowModeAndEngine);
                 Step("exitAfterRestart", 13, Close);
             }
             else failed = true;

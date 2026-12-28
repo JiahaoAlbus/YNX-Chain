@@ -106,7 +106,7 @@ public partial class MainWindow : Window
     string? firstPrivateDraft;
     bool refreshing, sessionStarted, restoring, recoverySnapshotReady, clearing, closedWindow, preserveUnreadRecovery;
     bool updatingAddress, updatingEngine, updatingHome;
-    long lifecycleGeneration, focusGeneration;
+    long lifecycleGeneration, focusGeneration, networkFocusRequests;
     readonly HashSet<Action> downloadObservers = [];
 
     public MainWindow()
@@ -116,7 +116,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 24 · WebView2";
+        Title = "YNX Browser · Windows QA 25 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -144,10 +144,45 @@ public partial class MainWindow : Window
         finally { updatingEngine = false; }
     }
 
+    Guid? engineReturnTab;
+    bool engineReturnHome;
+    bool WaitingForPrivateEngine => active?.State.Private != true &&
+        (openingPrivate != 0 || (active == null && firstPrivateDraft != null));
+
+    void OpenEngineList()
+    {
+        if (!IsActive || active == null || WaitingForPrivateEngine || FinderIsOpen ||
+            BrowserMenu.IsSubmenuOpen || Tabs.IsDropDownOpen || Engine.IsDropDownOpen) return;
+        if (CustomPanel.Visibility == Visibility.Visible) { TemplateInput.Focus(); return; }
+        if (onceMenu != null || active.OnceSearch != null)
+        {
+            Security.Text = "请先使用或取消本次搜索引擎，再切换默认引擎。";
+            return;
+        }
+        var owner = active;
+        bool home = homeEditor;
+        if (!Engine.Focus() || !IsActive || active != owner || closedWindow || clearing) return;
+        focusGeneration++;
+        engineReturnTab = owner.State.Id;
+        engineReturnHome = home;
+        Engine.IsDropDownOpen = true;
+    }
+
+    void EngineListClosed(object? sender, EventArgs e)
+    {
+        var owner = engineReturnTab;
+        engineReturnTab = null;
+        if (owner == null || active == null || active.State.Id != owner || !IsActive ||
+            WaitingForPrivateEngine || CustomPanel.Visibility == Visibility.Visible ||
+            FinderIsOpen || !Engine.IsKeyboardFocusWithin) return;
+        ReturnSearchFocus(active, engineReturnHome);
+    }
+
     void EngineChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
         if (updatingEngine || closedWindow || clearing || Engine.SelectedItem is not string name)
             return;
+        if (WaitingForPrivateEngine) { SelectEngine(); return; }
         if (name == "Custom" && string.IsNullOrEmpty(Selection?.Template))
         {
             SelectEngine();
@@ -159,6 +194,7 @@ public partial class MainWindow : Window
 
     void Choose(SearchChoice desired)
     {
+        if (WaitingForPrivateEngine) { SelectEngine(); return; }
         CancelWaiting(active);
         if (active?.State.Private == true)
             active.PrivateSearch = desired;
@@ -168,7 +204,7 @@ public partial class MainWindow : Window
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
             {
                 SelectEngine();
-                Security.Text = "The search setting could not be saved. Your previous selection is unchanged.";
+                Security.Text = "未能保存搜索设置，已保留上次的选择。";
                 return;
             }
             ordinarySearch = desired;
@@ -176,17 +212,22 @@ public partial class MainWindow : Window
         SelectEngine();
         CancelCustom(this, new());
         Security.Text = active?.State.Private == true
-            ? $"Search in this InPrivate tab · {desired.Engine}. No setting was saved."
-            : $"Search engine · {desired.Engine}";
+            ? $"仅此无痕标签 · {desired.Engine} · 未保存到普通设置"
+            : $"默认搜索引擎 · {desired.Engine}";
     }
 
     void EditCustom(object sender, RoutedEventArgs e)
     {
+        if (closedWindow || clearing || WaitingForPrivateEngine) return;
+        if (CustomPanel.Visibility == Visibility.Visible)
+        {
+            if (IsActive) TemplateInput.Focus();
+            return;
+        }
         CancelWaiting(active);
         TemplateInput.Text = Selection?.Template ?? "";
         CustomPanel.Visibility = Visibility.Visible;
-        TemplateInput.Focus();
-        TemplateInput.SelectAll();
+        if (IsActive && TemplateInput.Focus()) TemplateInput.SelectAll();
     }
 
     void CancelCustom(object sender, RoutedEventArgs e)
@@ -195,15 +236,25 @@ public partial class MainWindow : Window
         if (TemplateInput.Text.Length != 0) TemplateInput.Text = "";
     }
 
+    void DismissCustom(object sender, RoutedEventArgs e)
+    {
+        if (CustomPanel.Visibility != Visibility.Visible || closedWindow || clearing) return;
+        CancelCustom(sender, e);
+        if (active != null) ReturnSearchFocus(active, homeEditor);
+    }
+
     void SaveCustom(object sender, RoutedEventArgs e)
     {
+        if (CustomPanel.Visibility != Visibility.Visible || closedWindow || clearing || WaitingForPrivateEngine) return;
         string template = TemplateInput.Text.Trim();
         if (!SearchChoice.ValidTemplate(template))
         {
-            Security.Text = "Supply an HTTPS search URL with one {query} in its path or query and no credentials.";
+            Security.Text = "请填写 HTTPS 搜索地址，在路径或参数中使用一个 {query}，不要填写账号或密码。";
             return;
         }
         Choose(new("Custom", template));
+        if (active != null && CustomPanel.Visibility == Visibility.Collapsed)
+            ReturnSearchFocus(active, homeEditor);
     }
 
     const string UnknownSearch = "Unknown search setting. Choose a provider before searching.";
@@ -440,6 +491,7 @@ public partial class MainWindow : Window
             return;
         }
         bool modeHadFocus = NetworkModeButton.IsKeyboardFocused;
+        long networkRequest = networkFocusRequests;
         var id = Guid.NewGuid();
         var runtime = new RuntimeTab(new(id, AddressPolicy.Blank, privacy ? "Private tab" : "New tab", privacy))
         {
@@ -485,7 +537,8 @@ public partial class MainWindow : Window
         }
         // A private controller may complete after the user entered the
         // network menu. Do not move focus back to the address field then.
-        else if (IsActive && !VmGuideHasFocus && (modeHadFocus || !NetworkModeButton.IsKeyboardFocused) &&
+        else if (IsActive && !VmGuideHasFocus && networkRequest == networkFocusRequests &&
+            (modeHadFocus || !NetworkModeButton.IsKeyboardFocused) &&
             active == runtime && runtime.Draft == null)
             FocusAddress(this, new());
     }
@@ -1091,6 +1144,7 @@ public partial class MainWindow : Window
         bool switched = active != item;
         if (switched)
         {
+            engineReturnTab = null;
             DismissTabFinder();
             item = SelectFromPicker(item);
             focusGeneration++;
@@ -1962,8 +2016,10 @@ public partial class MainWindow : Window
             return;
         }
         // A new local tab preserves the existing document, history and forms.
+        long networkRequest = networkFocusRequests;
         await BlankTab(active?.State.Private == true);
-        if (IsActive && !VmGuideHasFocus && !closedWindow && !clearing && active?.State.Url == AddressPolicy.Blank &&
+        if (IsActive && networkRequest == networkFocusRequests && !VmGuideHasFocus && !closedWindow && !clearing &&
+            active?.State.Url == AddressPolicy.Blank &&
             !FinderIsOpen && onceMenu == null && active.OnceSearch == null) HomeInput.Focus();
     }
 
@@ -1973,19 +2029,19 @@ public partial class MainWindow : Window
         ReferenceEquals(Keyboard.FocusedElement, VmHelpClose);
 
     const string VmGuideTitle = "Tor / Nym 独立虚拟机说明";
-    const string VmX64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa15-win-x64.zip";
-    const string VmArm64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa15-win-arm64.zip";
+    const string VmX64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa16-win-x64.zip";
+    const string VmArm64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa16-win-arm64.zip";
     const string VmX64First = "本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n本机 Windows x64，请选择\n" + VmX64Archive
         + "\n以下仅供 ARM64 系统使用，不能混用\n" + VmArm64Archive;
     const string VmArm64First = "本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n本机 Windows ARM64，请选择\n" + VmArm64Archive
         + "\n以下仅供 x64 系统使用，不能混用\n" + VmX64Archive;
-    const string VmUnsupported = "当前 Windows 系统架构不受 VM-QA15 支持。请停止操作，不要改用其他架构的包或绕过系统限制。";
+    const string VmUnsupported = "当前 Windows 系统架构不受 VM-QA16 支持。请停止操作，不要改用其他架构的包或绕过系统限制。";
     const string VmReadOnly = "\n\n只读说明。本窗口不会启动虚拟机，也不会传送网址、搜索词或个人资料。";
-    const string VmGuide = "\n请按发行方另行提供的 SHA-256 核对同次交付的 VM-QA15 完整包和原始镜像。"
+    const string VmGuide = "\n请按发行方另行提供的 SHA-256 核对同次交付的 VM-QA16 完整包和原始镜像。"
         + "\nPACKAGE.json 是文件清单，不能单独证明发布者身份。不要运行其他目录的同名程序。\n\n"
-        + "单用独立 ZIP 时，完整解压后在该目录双击 YNXBrowser.VM.exe · 0.4.3-windows-vm-qa15\n"
-        + "新系统明确选择 81.32.1.1，首次导入原包\nYNX-Browser-Linux-Offline-81.32.1.1.tar\n"
-        + "已有 81.31.1.1、81.30.1.1、81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1 可按启动器清单明确选择复用，不必重导入或自动升级。\n"
+        + "单用独立 ZIP 时，完整解压后在该目录双击 YNXBrowser.VM.exe · 0.4.3-windows-vm-qa16\n"
+        + "新系统明确选择 81.33.1.1，首次导入原包\nYNX-Browser-Linux-Offline-81.33.1.1.tar\n"
+        + "已有 81.32.1.1、81.31.1.1、81.30.1.1、81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1 可按启动器清单明确选择复用，不必重导入或自动升级。\n"
         + "需另备并核验 QEMU。TCG 软件模拟较慢，明确同意后再启动。\n\n"
         + "在来宾按 Ctrl+Alt+2 选择 Tor、Ctrl+Alt+3 选择 Nym，等待来宾实际验证。原生无痕仍使用普通网络。\n"
         + "结束时在来宾按 Ctrl+Alt+0 返回选择页，点“关闭虚拟机”，再点“关闭”。请等资料盘检查通过。缺少同版包或遇到系统拒绝时停止并联系发行方，不替换或绕过。";
@@ -2029,17 +2085,51 @@ public partial class MainWindow : Window
         if (target is not { IsVisible: true } || !target.Focus()) FocusTabContent();
     }
 
+    // One menu invocation, owned by the UI thread. A local modal dialog may
+    // briefly cover the owner. Leaving the application permanently withdraws
+    // an uncommitted request, even if the user returns before validation ends.
+    internal sealed class PendingCompanion
+    {
+        TaskCompletionSource<bool>? dialog;
+        bool consumed;
+        internal bool Withdrawn { get; private set; }
+
+        internal void Withdraw(object? sender, EventArgs args)
+        {
+            if (consumed) return;
+            Withdrawn = true;
+            dialog?.TrySetResult(false);
+        }
+
+        internal Task<bool> WaitForOwner()
+        {
+            if (consumed || Withdrawn || dialog != null) return Task.FromResult(false);
+            dialog = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            return dialog.Task;
+        }
+
+        internal void OwnerActivated(object? sender, EventArgs args) => dialog?.TrySetResult(!Withdrawn);
+
+        internal bool Take(bool currentForeground)
+        {
+            if (consumed) return false;
+            consumed = true;
+            return !Withdrawn && currentForeground && (dialog == null || dialog.Task.IsCompletedSuccessfully);
+        }
+    }
+
     void ModeInformation(object s, RoutedEventArgs e)
     {
+        if (!IsActive || closedWindow || clearing) return;
         if (active == null)
         {
-            MessageBox.Show("尚未有已验证的活动标签页。\n\n选择网络菜单中的“打开 Tor / Nym 独立窗口…”使用虚拟机。未就绪的无痕标签不会改为普通标签。\n\n独立 VM-QA15 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");
+            MessageBox.Show(this, "尚未有已验证的活动标签页。\n\n选择网络菜单中的“打开 Tor / Nym 独立窗口…”使用虚拟机。未就绪的无痕标签不会改为普通标签。\n\n独立 VM-QA16 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");
             return;
         }
         string explanation = active.State.Private
             ? "当前为无痕标签页。网站数据使用独立的临时本机资料，不写入普通历史、会话或书签。下载文件仍会保留。"
             : "当前为普通网络浏览。普通历史、书签和恢复记录保存在此 Windows QA 资料目录。";
-        MessageBox.Show(explanation + "\n\nWebView2 标签未提供 Tor 或 Nym，无痕不隐藏 IP，也不等于代理线路。\n\n如需隐私线路，请从网络菜单打开 Tor / Nym 独立窗口。浏览器菜单 → Tor / Nym 独立虚拟机说明（Ctrl+Shift+P）可查看文件名和步骤。", "当前浏览模式");
+        MessageBox.Show(this, explanation + "\n\nWebView2 标签未提供 Tor 或 Nym，无痕不隐藏 IP，也不等于代理线路。\n\n按 Ctrl+Shift+M 定位网络按钮，按 Enter 展开菜单并选择“打开 Tor / Nym 独立窗口…”。浏览器菜单 → Tor / Nym 独立虚拟机说明（Ctrl+Shift+P）可查看文件名和步骤。", "当前浏览模式");
     }
 
     void HomeEdited(object s, System.Windows.Controls.TextChangedEventArgs e)
@@ -2461,6 +2551,35 @@ public partial class MainWindow : Window
     void OnKeyDown(object s, KeyEventArgs e)
     {
         if (closedWindow || clearing) return;
+        if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.E)
+        {
+            if (!IsActive || FinderIsOpen || BrowserMenu.IsSubmenuOpen || Tabs.IsDropDownOpen) return;
+            e.Handled = true;
+            if (!e.IsRepeat) OpenEngineList();
+            return;
+        }
+        if (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.Escape &&
+            CustomPanel.Visibility == Visibility.Visible && !Engine.IsDropDownOpen &&
+            !Tabs.IsDropDownOpen && !BrowserMenu.IsSubmenuOpen && !VmGuideHasFocus)
+        {
+            e.Handled = true;
+            if (!e.IsRepeat) DismissCustom(s, new());
+            return;
+        }
+        // A local shortcut only moves focus. Enter/Space and the normal menu
+        // selection remain separate user actions. Never activate this window.
+        if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.M)
+        {
+            if (!IsActive || FinderIsOpen || Tabs.IsDropDownOpen || Engine.IsDropDownOpen ||
+                BrowserMenu.IsSubmenuOpen || !NetworkModeButton.IsVisible || !NetworkModeButton.IsEnabled) return;
+            e.Handled = true;
+            if (!e.IsRepeat && NetworkModeButton.Focus())
+            {
+                networkFocusRequests++;
+                focusGeneration++;
+            }
+            return;
+        }
         if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.T)
         {
             e.Handled = true;

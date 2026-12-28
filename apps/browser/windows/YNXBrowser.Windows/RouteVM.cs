@@ -10,6 +10,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Interop;
 
 namespace YNXBrowser.Windows;
 
@@ -17,12 +18,34 @@ public partial class MainWindow
 {
     bool vmPickerInUse;
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("user32.dll", ExactSpelling = true)]
+    static extern IntPtr GetForegroundWindow();
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("user32.dll", ExactSpelling = true)]
+    static extern bool IsWindowEnabled(IntPtr window);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("user32.dll", ExactSpelling = true)]
+    static extern IntPtr GetAncestor(IntPtr window, uint flags);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("user32.dll", ExactSpelling = true)]
+    static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+
+    static bool HasOwnedModal(IntPtr owner)
+    {
+        var window = GetForegroundWindow();
+        return window != IntPtr.Zero && window != owner && !IsWindowEnabled(owner) &&
+            GetWindowThreadProcessId(window, out uint process) != 0 && process == Environment.ProcessId &&
+            GetAncestor(window, 3 /* GA_ROOTOWNER */) == owner && GetForegroundWindow() == window;
+    }
+
     // The companion may be waiting for a choice, validating an image, or
     // running a guest. Its process state never identifies a protected route.
     void SetCompanionStatus(string status)
     {
         if (closedWindow) return;
         CompanionStatus.Text = status;
+        CompanionStatus.ToolTip = status + "\n独立窗口单独连接。当前标签仍使用原来的网络。";
         CompanionStatus.Visibility = status.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
@@ -31,7 +54,11 @@ public partial class MainWindow
     async void OpenVmSetup(object sender, RoutedEventArgs e)
     {
         const string caption = "Tor / Nym 独立窗口";
-        if (closedWindow || clearing) return;
+        const string retry = "未启动 · 请从网络菜单重新打开";
+        var application = Application.Current;
+        if (closedWindow || clearing || !IsActive || application == null) return;
+        var window = new WindowInteropHelper(this).Handle;
+        if (window == IntPtr.Zero) return;
         if (vmPickerInUse)
         {
             MessageBox.Show(this, "正在核对组件或独立窗口已打开。请先完成当前操作。", caption);
@@ -40,11 +67,39 @@ public partial class MainWindow
         vmPickerInUse = true;
         SetCompanionStatus("正在核对独立窗口组件…");
         long generation = lifecycleGeneration;
+        string finalStatus = "";
+        var intent = new PendingCompanion();
+        bool Current() => !closedWindow && !clearing && generation == lifecycleGeneration;
+        bool Foreground() => IsActive && IsWindowEnabled(window) && GetForegroundWindow() == window;
+        // Application deactivation withdraws the pending click. Window
+        // deactivation alone also occurs for our own Save/Download dialogs.
+        application.Deactivated += intent.Withdraw;
+        Closed += intent.Withdraw;
+        Activated += intent.OwnerActivated;
+        bool attached = true;
+        void Detach()
+        {
+            if (!attached) return;
+            attached = false;
+            application.Deactivated -= intent.Withdraw;
+            Closed -= intent.Withdraw;
+            Activated -= intent.OwnerActivated;
+        }
         try
         {
             using var kit = await Task.Run(InstalledRouteVM.Verify);
-            if (closedWindow || clearing || generation != lifecycleGeneration) return;
-            using var child = kit.Start();
+            if (!Current()) return;
+            if (HasOwnedModal(window))
+            {
+                var resumed = intent.WaitForOwner();
+                SetCompanionStatus("等待当前对话框关闭…");
+                if (!await resumed) { finalStatus = retry; return; }
+                if (!Current()) return;
+            }
+            if (intent.Withdrawn || !Foreground()) { finalStatus = retry; return; }
+            using var child = kit.Start(() => intent.Take(Current() && Foreground()));
+            if (child == null) { finalStatus = retry; return; }
+            Detach();
             SetCompanionStatus("独立启动器运行中");
             // No kill on native browser exit. The guest owns its profile and
             // shutdown sequence. The launcher presents all guest errors itself.
@@ -52,7 +107,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            if (closedWindow || clearing) return;
+            if (!Current()) return;
             SetCompanionStatus("");
             string message = ex switch
             {
@@ -61,13 +116,17 @@ public partial class MainWindow
                 UnauthorizedAccessException => "当前账户无法读取已安装组件。请核对本机文件权限，不要改用管理员运行。",
                 _ => "独立窗口组件不完整或与当前安装版不匹配。请从开始菜单打开已完整安装的同版浏览器。"
             };
-            MessageBox.Show(this, message + "\n当前标签仍使用原来的网络。", caption,
-                            MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (intent.Withdrawn || !Foreground())
+                finalStatus = message;
+            else
+                MessageBox.Show(this, message + "\n当前标签仍使用原来的网络。", caption,
+                                MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
+            Detach();
             vmPickerInUse = false;
-            SetCompanionStatus("");
+            SetCompanionStatus(Current() ? finalStatus : "");
         }
     }
 }
@@ -77,8 +136,8 @@ public partial class MainWindow
 // command line, search text, profile, or URL is an input to this launch.
 internal sealed class InstalledRouteVM : IDisposable
 {
-    const string BrowserVersion = "0.4.3-windows-qa24";
-    const string Launcher = "0.4.3-windows-vm-qa15";
+    const string BrowserVersion = "0.4.3-windows-qa25";
+    const string Launcher = "0.4.3-windows-vm-qa16";
     const string Exe = "YNXBrowser.VM.exe";
     const string Resource = "YNXBrowser.Windows.RouteVM.Pins.json";
     const int Count = 191;
@@ -215,7 +274,7 @@ internal sealed class InstalledRouteVM : IDisposable
         catch { kit.Dispose(); throw; }
     }
 
-    internal Process Start()
+    internal Process? Start(Func<bool> takeForegroundRequest)
     {
         Require(verified);
         verified = false;
@@ -233,6 +292,9 @@ internal sealed class InstalledRouteVM : IDisposable
                                      "ProgramFiles", "ProgramData", "PUBLIC", "HOMEDRIVE", "HOMEPATH" })
             if (Environment.GetEnvironmentVariable(name) is string value) launch.Environment[name] = value;
         CheckNames();
+        // The last synchronous check before creating the fixed, pinned child.
+        // Never retry a failed/unknown creation or cancel an existing process.
+        if (!takeForegroundRequest()) return null;
         return Process.Start(launch) ?? throw new IOException("No VM launcher process.");
     }
 
