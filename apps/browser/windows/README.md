@@ -39,7 +39,7 @@ Only a selection with a current catalog URL, still owned by the original tab, ca
 Closing it consumes a one-off query. Entering an ordinary URL opens it as usual. InPrivate
 isolates local browser data and still uses the ordinary network for clicked links.
 
-## Windows QA 29
+## Windows QA 30
 
 The toolbar mode button opens a native menu above WebView2. Its header follows the selected tab. Open a blank standard or InPrivate tab from here, read the guide or explicitly launch the installed VM picker. The command never transfers the current page or an address draft. InPrivate still uses the normal network. Press Escape to dismiss the menu.
 
@@ -59,7 +59,7 @@ Ctrl+D saves the successfully opened ordinary page once. Ctrl+Shift+O opens the 
 
 The ordinary library is unavailable in private tabs. Removing a bookmark requires inline confirmation and a byte-for-byte match with the file the user reviewed. An edit keeps unrecognised and malformed rows intact. Lists show 30 matches at a time. History and download views use up to 500 recent entries from the last 4 MiB of each log. The editor refuses to rewrite a bookmark file above 16 MiB.
 
-## QA29 native interface and upgrade
+## QA30 native interface and upgrade
 
 On a first blank launch, the address field can receive focus after you bring the window forward. Selecting a toolbar control, entering a draft, or opening another tab cancels that offer. The browser never requests system foreground ownership. The installed keyboard checks still require the browser to own the foreground.
 
@@ -77,7 +77,7 @@ The native WPF interface uses a light tab strip, a horizontal toolbar and a loca
 
 `Tabs` remains the native all-tabs ComboBox for accessibility, keyboard selection and the existing prepared-controller path. Its collapsed face shows only an icon and the actual tab count; opening it reveals every full tab title. `TabStrip` exposes the single horizontal selection, with a close button inside each tab. The active close keeps the `CloseTab` automation ID and Ctrl+W action. Closing a background tab preserves the selected controller, draft and scroll position. The new-tab and all-tabs buttons stay visible when the strip overflows. A newly activated tab is requested into view; background navigation and title updates do not request a scroll. Local labels are Chinese. The existing `Standard`/`InPrivate` site identity markers remain explicit, while the mode button explains the current network capability in Chinese. InPrivate is not Tor or Nym.
 
-QA29 installs into its own `0.4.3-windows-qa29-<rid>` folder and creates `YNX Browser Windows QA 29 (<rid>)` in the Start menu. Existing QA28 and earlier files and shortcuts are kept. All QA editions share the existing `WindowsQA` test profile. Exit the previous QA browser before opening QA29. No migration, profile clearing, automatic launch or background update occurs. Unknown recovery records retain the existing fail-closed behavior.
+QA30 installs into its own `0.4.3-windows-qa30-<rid>` folder and creates `YNX Browser Windows QA 30 (<rid>)` in the Start menu. Existing QA29 and earlier files and shortcuts are kept. All QA editions share the existing `WindowsQA` test profile. Exit the previous QA browser before opening QA30. No migration, profile clearing, automatic launch or background update occurs. Unknown recovery records retain the existing fail-closed behavior.
 
 The existing native UI probe also verifies the actual count, selected close-button bounds and background-close draft preservation on owned blank tabs, then exercises the home search button for the same bounded Bing stage and captures `observations/new-tab.png` after opening a new, owned local tab. Capture requires a Standard identity, an empty address and an empty visible home input before and after the capture. It never captures a real browsing page or a personal profile. This source change does not claim that the Windows screenshot or actual installation has run on macOS.
 
@@ -101,9 +101,9 @@ The Windows Wallet boundary now constructs the reviewed `ynx-browser-windows` au
 Updates are deliberately outside the app process: only a future signed MSIX/App Installer feed may update the app. Web content and AI responses cannot replace binaries.
 
 
-## QA29 独立窗口
+## QA30 独立窗口
 
-请从开始菜单启动已安装的 Windows QA29。随附的 VM-QA17 首次使用时列出 Linux 81.33.1.1，需要自行选择并导入对应原包。
+请从开始菜单启动已安装的 Windows QA30。随附的 VM-QA17 首次使用时列出 Linux 81.33.1.1，需要自行选择并导入对应原包。
 网络菜单关闭后，键盘焦点留在网络按钮。悬停仍显示操作提示。随附的 VM-QA17 与上版使用同一来宾清单，启动器说明里的 Windows QA27 是首次配套的版本。请使用随包的完整组件，不要从旧目录复制文件。
 
 在网络菜单选择 **打开 Tor / Nym 独立窗口…**。本机先校验安装目录及同次构建的 191 个文件，再打开版本选择框。取消会保留原标签。原生 WebView2 的网络保持不变，只有在来宾里选择并连通 Tor 或 Nym 的标签才使用相应路线。关闭浏览器不会强制关掉来宾。请从来宾正常关机。

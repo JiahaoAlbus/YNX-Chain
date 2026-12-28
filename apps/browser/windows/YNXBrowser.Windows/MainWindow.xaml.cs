@@ -116,7 +116,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 29 · WebView2";
+        Title = "YNX Browser · Windows QA 30 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -323,6 +323,15 @@ public partial class MainWindow : Window
         menu.Generation == lifecycleGeneration && !closedWindow && !clearing &&
         (openingPrivate == 0 || menu.Owner.State.Private);
 
+    // Invoke and SelectionItem may reach an inactive WPF window. They may
+    // update the tab, but only the current foreground owner may move focus.
+    bool OwnsInput()
+    {
+        if (closedWindow || clearing || !IsActive) return false;
+        var window = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        return window != IntPtr.Zero && IsWindowEnabled(window) && GetForegroundWindow() == window;
+    }
+
     void OpenOnceSearch(object sender, RoutedEventArgs e)
     {
         if (closedWindow || clearing || FinderIsOpen) return;
@@ -334,13 +343,13 @@ public partial class MainWindow : Window
         }
         if (CustomPanel.Visibility == Visibility.Visible)
         {
-            if (IsActive) TemplateInput.Focus();
+            if (OwnsInput()) TemplateInput.Focus();
             Security.Text = "请先保存或取消正在编辑的默认搜索模板。";
             return;
         }
         if (onceMenu is { } current && CurrentMenu(current) && OnceCustom.Visibility == Visibility.Visible)
         {
-            if (IsActive) OnceTemplate.Focus(); // Ctrl+K must not erase an unsaved template.
+            if (OwnsInput()) OnceTemplate.Focus(); // Ctrl+K must not erase an unsaved template.
             return;
         }
         // Opening the chooser never resumes a stored address or submits a draft.
@@ -365,14 +374,14 @@ public partial class MainWindow : Window
         }
         // An accessibility client can invoke an owned control on an inactive
         // window. Display the choices without taking focus from another app.
-        if (IsActive && focus != null && !focus.Focus()) _ = FocusOnceAfterLayout(menu, focus);
+        if (focus != null && OwnsInput() && !focus.Focus()) _ = FocusOnceAfterLayout(menu, focus);
     }
 
     async Task FocusOnceAfterLayout(OnceMenu menu, System.Windows.Controls.Button button)
     {
         var prior = Keyboard.FocusedElement;
         await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Input);
-        if (CurrentMenu(menu) && OnceOptions.Visibility == Visibility.Visible && IsActive &&
+        if (CurrentMenu(menu) && OnceOptions.Visibility == Visibility.Visible && OwnsInput() &&
             !FinderIsOpen && ReferenceEquals(prior, Keyboard.FocusedElement)) button.Focus();
     }
 
@@ -387,7 +396,7 @@ public partial class MainWindow : Window
             OnceCustom.Visibility = Visibility.Visible;
             OnceTemplate.Text = menu.Owner.OnceSearch?.Engine == "Custom"
                 ? menu.Owner.OnceSearch.Template : Selection?.Template ?? "";
-            if (IsActive)
+            if (OwnsInput())
             {
                 OnceTemplate.Focus();
                 OnceTemplate.SelectAll();
@@ -404,7 +413,7 @@ public partial class MainWindow : Window
         if (!SearchChoice.ValidTemplate(value))
         {
             OnceHint.Text = "模板无效 · 需 HTTPS 和一个 {query}";
-            if (IsActive) OnceTemplate.Focus();
+            if (OwnsInput()) OnceTemplate.Focus();
             return;
         }
         ArmOnceSearch(menu, new SearchChoice("Custom", value));
@@ -419,7 +428,7 @@ public partial class MainWindow : Window
 
     void ReturnSearchFocus(RuntimeTab tab, bool home)
     {
-        if (closedWindow || clearing || active != tab || !IsActive) return;
+        if (active != tab || !OwnsInput()) return;
         if (home && Welcome.Visibility == Visibility.Visible) HomeInput.Focus();
         else
         {
@@ -488,12 +497,6 @@ public partial class MainWindow : Window
             onceMenu == null && Welcome.Visibility == Visibility.Visible &&
             Address.IsVisible && !Address.IsReadOnly && Address.Text.Length == 0 && HomeInput.Text.Length == 0 &&
             (Keyboard.FocusedElement == null || ReferenceEquals(Keyboard.FocusedElement, this));
-        bool OwnsInput()
-        {
-            if (!IsActive) return false;
-            var window = new System.Windows.Interop.WindowInteropHelper(this).Handle;
-            return window != IntPtr.Zero && IsWindowEnabled(window) && GetForegroundWindow() == window;
-        }
         void FocusIfIdle()
         {
             if (Mouse.Captured == null && Mouse.LeftButton == MouseButtonState.Released &&
@@ -560,6 +563,9 @@ public partial class MainWindow : Window
         long networkRequest = networkFocusRequests;
         long selection = tabSelection;
         bool privateBlank = privacy && url == AddressPolicy.Blank;
+        // A background request does not acquire a right to focus when the
+        // private controller finishes after the user selects another field.
+        bool requestedFocus = privateBlank && OwnsInput();
         long request = privateBlank ? ++privateBlankRequest : 0;
         var id = Guid.NewGuid();
         var runtime = new RuntimeTab(new(id, AddressPolicy.Blank, privacy ? "Private tab" : "New tab", privacy))
@@ -630,7 +636,7 @@ public partial class MainWindow : Window
         }
         // A private controller may complete after the user entered the
         // network menu. Do not move focus back to the address field then.
-        else if (IsActive && !VmGuideHasFocus && networkRequest == networkFocusRequests &&
+        else if (requestedFocus && !VmGuideHasFocus && networkRequest == networkFocusRequests &&
             (modeHadFocus || !NetworkModeButton.IsKeyboardFocused) &&
             active == runtime && runtime.Draft == null)
             FocusAddress(this, new());
@@ -1292,7 +1298,7 @@ public partial class MainWindow : Window
         bool focused = previous.IsKeyboardFocused;
         previous.Visibility = Visibility.Collapsed;
         next.Visibility = Visibility.Visible;
-        if (focused && next.IsVisible) next.Focus();
+        if (focused && next.IsVisible && OwnsInput()) next.Focus();
     }
 
     void Present(RuntimeTab item)
@@ -2167,8 +2173,9 @@ public partial class MainWindow : Window
         long networkRequest = networkFocusRequests;
         long selection = tabSelection, request = privateBlankRequest;
         bool privacy = active?.State.Private == true;
+        bool requestedFocus = OwnsInput();
         await BlankTab(privacy);
-        if (IsActive && selection + 1 == tabSelection && (!privacy || request + 1 == privateBlankRequest) &&
+        if (requestedFocus && OwnsInput() && selection + 1 == tabSelection && (!privacy || request + 1 == privateBlankRequest) &&
             active?.State.Private == privacy &&
             !HoldOrdinaryEntry && networkRequest == networkFocusRequests && !VmGuideHasFocus && !closedWindow && !clearing &&
             active?.State.Url == AddressPolicy.Blank &&
@@ -2317,6 +2324,7 @@ public partial class MainWindow : Window
 
     void FocusAddress(object s, RoutedEventArgs e)
     {
+        if (!OwnsInput()) return;
         Address.Focus();
         Address.SelectAll();
     }

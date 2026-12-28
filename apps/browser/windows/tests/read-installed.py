@@ -7,8 +7,8 @@ import re
 import stat
 
 
-VERSION = "0.4.3-windows-qa29"
-PROBE = "qa29-focus-owner-1"
+VERSION = "0.4.3-windows-qa30"
+PROBE = "qa30-tab-owner-1"
 LAUNCHER = "0.4.3-windows-vm-qa17"
 GUEST = "81.33.1.1"
 REQUIRED = (
@@ -24,6 +24,8 @@ REQUIRED = (
 ).split()
 EDITORS = ("modePrivateEscapePreservedDraft", "modePrivateEditorsReady",
            "modeStandardEscapePreservedDraft", "modeOrdinaryEditorsRestored")
+TAB_CONTROLS = ("ownedPrivateEmptyEditors", "ownedPrivateChoicesIsolated",
+                "ownedPrivateClosedToStandard", "ownedTabsOriginalAndHistoryPreserved")
 EDITOR_FIELDS = ("identity type framework label disabled notFocusable offscreen bounds "
                  "noPattern noReadOnly readOnly noValue valueChanged replaced verified")
 EDITOR_GUARD = ("entry entryFocus entryTab beforeRead editors returnTab engine "
@@ -151,7 +153,8 @@ def log_focus(m):
                 "modeDraftBlockedBeforeEntry", "modePrivatePopupHandleMatched", "modeOrdinaryPopupHandleMatched",
                 "modeVmGuideReturnKeyboardObserved", "temporarySearchKeyboardFocusObserved", "ynxSearchKeyboardFocusObserved",
                 "ynxSearchOwnedModal", "ynxChineseLocalHit", "ynxEmptyLocalResult", "ynxEnglishLocalHit",
-                "ynxDefaultBingPreserved", "ynxReferenceContentObserved", "ynxSingleVisitCommitted", *EDITORS, *NARROW):
+                "ynxDefaultBingPreserved", "ynxReferenceContentObserved", "ynxSingleVisitCommitted",
+                *EDITORS, *NARROW, *TAB_CONTROLS):
         if type(m.get(key)) is bool:
             print(key, m[key])
 
@@ -196,6 +199,16 @@ def log_mode_focus_boundary(report):
 def check(report):
     m, stages = report["metrics"], report["stages"]
     statuses = {name: value["status"] for name, value in stages.items()}
+    if statuses.get("ownedPrivateTabControls") == "PASSED":
+        # Supplemental observations never replace keyboard checks.
+        require(all(m.get(key) is True for key in TAB_CONTROLS) and
+                statuses.get("nativeModeMenu") == "FAILED" and
+                stages["nativeModeMenu"].get("reason") == "ModeButtonFocusMissing" and
+                statuses.get("modeMenuFailureIsolation") == statuses.get("ynxSearchRetire") == "PASSED" and
+                statuses.get("privateTabSwitchAndClose") == statuses.get("onionAddressBoundary") == "NOT_TESTED" and
+                m.get("modeDraftBlockedBeforeEntry") is True and m.get("modeUnsentKeysOriginalTabRestored") is True and
+                m.get("modeFirstKeyboardRequest") == "notSentExternalForeground",
+                "unverified control-only tab observation")
     if report["state"] == "PASSED":
         require(m.get("coldInitialEditor") in {"address", "notAddress", "changed", "notForeground"},
                 "first editor not observed")

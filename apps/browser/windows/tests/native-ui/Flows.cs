@@ -1208,6 +1208,7 @@ sealed partial class Probe
             // A failed new-menu assertion stays failed. Continue the existing
             // network flows only from the original, empty ordinary tab.
             bool modeVerified = Step("nativeModeMenu", 42, VerifyModeMenu);
+            bool blockedBeforeDraft = !modeVerified && unsentEscape is { Ordinary: null, Private: null };
             if (!modeVerified)
             {
                 if (vmFocusUnresolved)
@@ -1242,10 +1243,12 @@ sealed partial class Probe
             bool downloadOk = Step("newStandardTab", 12, NewBlank) && Step("downloadCsv", 48, Download);
             if (downloadOk) Step("completedDownloadLibrary", 10, CheckDownloadLibrary);
             else NotTested("completedDownloadLibrary", "DownloadIncomplete");
+            bool controlsOnly = false;
             if (!BrowserForeground())
             {
                 NotTested("privateTabSwitchAndClose", "BrowserKeyboardForegroundUnavailable");
                 NotTested("onionAddressBoundary", "PrivateTabSwitchNotVerified");
+                controlsOnly = blockedBeforeDraft && independentAfterModeFailure;
             }
             else if (Step("privateTabSwitchAndClose", 31, PrivateTabs))
                 Step("onionAddressBoundary", 5, OnionBlock);
@@ -1318,6 +1321,15 @@ sealed partial class Probe
                     NotTested("nativeNarrowModeAndEngine", "BrowserKeyboardForegroundUnavailable");
                 else
                     Step("nativeNarrowModeAndEngine", 38, CheckNarrowModeAndEngine);
+                // A separate control-only observation, after all existing
+                // workflows. Never replace or retry an unverified keyboard step.
+                if (controlsOnly)
+                {
+                    if (referenceRestored && !vmFocusUnresolved && SameTabBackground())
+                        Step("ownedPrivateTabControls", 34, VerifyOwnedPrivateTabControls);
+                    else
+                        NotTested("ownedPrivateTabControls", "StableTabOwnerUnavailable");
+                }
                 Step("exitAfterRestart", 13, Close);
             }
             else failed = true;

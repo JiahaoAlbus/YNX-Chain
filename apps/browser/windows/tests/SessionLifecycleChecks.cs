@@ -1009,6 +1009,91 @@ static class Checks
                 }
                 finally { Mouse.LeftButton = MouseButtonState.Released; Keyboard.FocusedElement = null; }
             });
+        await Case("owned-tabs-background-standard-and-home-do-not-claim-input", async file =>
+        {
+            // WPF can still report IsActive while the OS focus has moved.
+            var w = new MainWindow(file) { TestForeground = false };
+            var other = new FakeText();
+            other.Focus();
+            await w.TestOpen(AddressPolicy.Blank);
+            await w.TestHomeOpen();
+            Assert(w.TestCount == 2 && w.TestPrivateCount == 0 && w.Address.FocusCalls == 0 &&
+                w.HomeInput.FocusCalls == 0 && ReferenceEquals(Keyboard.FocusedElement, other) &&
+                TestHost.NavigatedUrls.Count == 0, "new ordinary tab moved another window's focus");
+            w.TestClose();
+        });
+        await Case("owned-tabs-private-background-to-foreground-keeps-later-choice", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            int calls = w.Address.FocusCalls;
+            var gate = Gate();
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
+            w.TestForeground = false;
+            var pending = w.TestOpen(AddressPolicy.Blank, true);
+            await Wait(() => TestHost.ControllerCalls == 2);
+            w.TestForeground = true;
+            w.HomeInput.Focus();
+            gate.SetResult();
+            await pending;
+            Assert(w.TestPrivateCount == 1 && w.TestCore(1).Profile.IsInPrivateModeEnabled &&
+                ReferenceEquals(Keyboard.FocusedElement, w.HomeInput) && w.Address.FocusCalls == calls &&
+                !w.HomeInput.IsReadOnly && !w.Address.IsReadOnly && TestHost.NavigatedUrls.Count == 0,
+                "a background private request claimed focus when its controller finished");
+            w.TestClose();
+        });
+        await Case("owned-tabs-background-switch-returns-review-without-focusing-or-replay", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            await w.TestOpen("https://qa.invalid/review");
+            await w.TestCloseTab();
+            w.TestReopenMenu();
+            await Task.Yield();
+            Assert(w.TestIdentity == "普通网络 · 待确认网址", "missing review");
+            await w.TestOpen(AddressPolicy.Blank, true);
+            var other = new FakeText();
+            other.Focus();
+            w.IsActive = w.TestForeground = false;
+            await w.TestCloseTab();
+            Assert(w.TestIdentity == "普通网络 · 待确认网址" &&
+                ReferenceEquals(Keyboard.FocusedElement, other) && TestHost.NavigatedUrls.Count == 1,
+                "returning from private mode focused or opened an unconfirmed address");
+            w.TestClose();
+        });
+        await Case("owned-tabs-control-pattern-isolation-without-typing", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            var other = new FakeText();
+            other.Focus();
+            w.TestForeground = false;
+            void ChooseOnce(string name)
+            {
+                w.TestOnceOpen();
+                Assert(ReferenceEquals(Keyboard.FocusedElement, other), "the chooser requested background focus");
+                w.OnceOptions.Children.Single(x => Equals(x.Tag, name)).Press();
+                Assert(w.TestOnceEngine == name && ReferenceEquals(Keyboard.FocusedElement, other),
+                    "an inactive one-use selection moved focus");
+            }
+            ChooseOnce("Google");
+            await w.TestOpen(AddressPolicy.Blank, true);
+            Assert(w.TestOnceEngine == null && w.TestPrivateCount == 1 && w.TestEngine == "Bing" &&
+                ReferenceEquals(Keyboard.FocusedElement, other), "private tab borrowed a one-use option or focus");
+            ChooseOnce("YNX Search");
+            w.TestStripSelect(0);
+            Assert(w.TestOnceEngine == "Google" && w.TestMode == "普通网络", "ordinary option changed");
+            w.TestStripSelect(1);
+            Assert(w.TestOnceEngine == "YNX Search" && w.TestMode == "无痕 · 普通网络", "private option changed");
+            await w.TestCloseIndex(1);
+            Assert(w.TestOnceEngine == "Google" && w.TestPrivateCount == 0, "private option escaped on close");
+            w.TestOnceCancel();
+            Assert(w.TestCount == 1 && w.TestOnceEngine == null && w.TestEngine == "Bing" &&
+                w.TestAddressText == "" && w.TestHomeText == "" && ReferenceEquals(Keyboard.FocusedElement, other) &&
+                !File.Exists(file) && !File.Exists(Path.Combine(Path.GetDirectoryName(file)!, "search-engine.json")) &&
+                TestHost.NavigatedUrls.Count == 0, "the controls modified focus, the default or the session");
+            w.TestClose();
+        });
         await Case("qa11-vm-guide-is-inert-after-window-retirement", async file =>
         {
             var w = new MainWindow(file);
