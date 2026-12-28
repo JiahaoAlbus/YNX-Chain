@@ -116,7 +116,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 28 · WebView2";
+        Title = "YNX Browser · Windows QA 29 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -470,7 +470,52 @@ public partial class MainWindow : Window
         }
     }
 
-    RuntimeTab StartStandardTab()
+    // An inactive shortcut launch must not claim the desktop. Offer the
+    // initial editor once, only after this very window owns the foreground.
+    void OfferFirstAddress(Guid page)
+    {
+        long generation = lifecycleGeneration, revision = focusGeneration;
+        bool Unclaimed() =>
+            !closedWindow && !clearing && generation == lifecycleGeneration &&
+            !preserveUnreadRecovery && active is { } tab &&
+            tab.State.Id == page && !tab.State.Private && tab.State.Url == AddressPolicy.Blank &&
+            tab.LivePage == null && tab.Saved == null && tab.WaitingTarget == null &&
+            tab.Draft == null && tab.OnceSearch == null && !tab.ExplicitNavigationRequested &&
+            focusGeneration == revision && tabSelection == 1 && networkFocusRequests == 0 &&
+            privateBlankRequest == 0 && openingPrivate == 0 && !HoldOrdinaryEntry &&
+            !FinderIsOpen && !BrowserMenu.IsSubmenuOpen && !Tabs.IsDropDownOpen && !Engine.IsDropDownOpen &&
+            VmHelpPanel.Visibility != Visibility.Visible && CustomPanel.Visibility != Visibility.Visible &&
+            onceMenu == null && Welcome.Visibility == Visibility.Visible &&
+            Address.IsVisible && !Address.IsReadOnly && Address.Text.Length == 0 && HomeInput.Text.Length == 0 &&
+            (Keyboard.FocusedElement == null || ReferenceEquals(Keyboard.FocusedElement, this));
+        bool OwnsInput()
+        {
+            if (!IsActive) return false;
+            var window = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            return window != IntPtr.Zero && IsWindowEnabled(window) && GetForegroundWindow() == window;
+        }
+        void FocusIfIdle()
+        {
+            if (Mouse.Captured == null && Mouse.LeftButton == MouseButtonState.Released &&
+                Mouse.RightButton == MouseButtonState.Released && OwnsInput()) Address.Focus();
+        }
+        if (!Unclaimed()) return;
+        if (OwnsInput()) { FocusIfIdle(); return; }
+        Activated += FirstActivation;
+        async void FirstActivation(object? sender, EventArgs args)
+        {
+            Activated -= FirstActivation;
+            bool left = false;
+            void Leave(object? s, EventArgs e) => left = true;
+            Deactivated += Leave;
+            // Let WPF deliver the user's original click or control choice.
+            try { await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Input); }
+            finally { Deactivated -= Leave; }
+            if (!left && Unclaimed() && OwnsInput()) FocusIfIdle();
+        }
+    }
+
+    RuntimeTab StartStandardTab(bool startup = false)
     {
         // Publish the editable tab synchronously. Address edits received while
         // reading the old session own a new tab, never a saved address.
@@ -481,7 +526,8 @@ public partial class MainWindow : Window
         };
         all.Add(tab);
         Show(tab.State.Id);
-        if (IsActive && !VmGuideHasFocus && tab.Draft == null) FocusAddress(this, new());
+        if (startup) OfferFirstAddress(tab.State.Id);
+        else if (IsActive && !VmGuideHasFocus && tab.Draft == null) FocusAddress(this, new());
         tab.Startup = StartLocalTab(tab);
         return tab;
     }
@@ -496,7 +542,7 @@ public partial class MainWindow : Window
             StartStandardTab();
     }
 
-    async Task Open(string url, bool privacy)
+    async Task Open(string url, bool privacy, bool startup = false)
     {
         if (closedWindow || clearing)
             return;
@@ -507,7 +553,7 @@ public partial class MainWindow : Window
         }
         if (!privacy && url == AddressPolicy.Blank)
         {
-            await StartStandardTab().Startup;
+            await StartStandardTab(startup).Startup;
             return;
         }
         bool modeHadFocus = NetworkModeButton.IsKeyboardFocused;
@@ -1564,7 +1610,7 @@ public partial class MainWindow : Window
         {
             try
             {
-                await BlankTab(false);
+                await BlankTab(false, startup: true);
             }
             catch { Security.Text = "The browser engine could not start. Saved recovery records were kept."; }
         }
@@ -1734,12 +1780,12 @@ public partial class MainWindow : Window
         }
     }
 
-    async Task BlankTab(bool privacy)
+    async Task BlankTab(bool privacy, bool startup = false)
     {
         DiscardPicker();
         CancelWaiting(active, cancelRestore: privacy, keepOnce: active?.WaitingTarget == null);
         long generation = lifecycleGeneration, selection = tabSelection, request = privateBlankRequest;
-        try { await Open(AddressPolicy.Blank, privacy); }
+        try { await Open(AddressPolicy.Blank, privacy, startup); }
         catch
         {
             if (closedWindow || clearing || generation != lifecycleGeneration ||

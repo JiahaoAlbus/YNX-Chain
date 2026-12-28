@@ -32,6 +32,15 @@ namespace System.Windows
     public class Window
     {
         public event EventHandler<RoutedEventArgs>? Loaded;
+        public event EventHandler? Activated;
+        public event EventHandler? Deactivated;
+        public readonly IntPtr TestHandle = new(17);
+        public void TestSetActive(bool active)
+        {
+            IsActive = active;
+            if (active) Activated?.Invoke(this, EventArgs.Empty);
+            else Deactivated?.Invoke(this, EventArgs.Empty);
+        }
         public bool IsActive = true;
     }
     public enum MessageBoxButton
@@ -62,6 +71,13 @@ namespace System.Windows
         }
     }
 }
+namespace System.Windows.Interop
+{
+    public sealed class WindowInteropHelper(Window owner)
+    {
+        public IntPtr Handle => owner.TestHandle;
+    }
+}
 namespace System.Windows.Threading
 {
     public enum DispatcherPriority { Background, Input }
@@ -90,6 +106,12 @@ namespace System.Windows.Input
     {
         public static ModifierKeys Modifiers;
         public static IInputElement? FocusedElement;
+    }
+    public enum MouseButtonState { Released, Pressed }
+    public static class Mouse
+    {
+        public static MouseButtonState LeftButton, RightButton;
+        public static IInputElement? Captured;
     }
     public class KeyEventArgs : EventArgs
     {
@@ -468,6 +490,10 @@ namespace YNXBrowser.Windows
     }
     public partial class MainWindow
     {
+        // Read-only USER32 queries supplied by the real RouteVM partial.
+        public bool TestForeground = true, TestEnabled = true;
+        IntPtr GetForegroundWindow() => TestForeground ? TestHandle : IntPtr.Zero;
+        bool IsWindowEnabled(IntPtr handle) => handle == TestHandle && TestEnabled;
         public System.Windows.Controls.Button ReloadButton = new();
         public System.Windows.Controls.Button StopButton = new() { Visibility = System.Windows.Visibility.Collapsed };
         public FakeText Security = new(), Address = new(), WelcomeText = new(), Identity = new(), TemplateInput = new(), CustomPanel = new(), Welcome = new(), HomeInput = new(), ModeLabel = new();

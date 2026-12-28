@@ -9,7 +9,7 @@ import struct
 import zipfile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "0.4.3-windows-qa28"
+VERSION = "0.4.3-windows-qa29"
 RUNTIME = "8.0.34"
 WEBVIEW = "1.0.3537.50"
 
@@ -74,7 +74,7 @@ def prepare(args):
                  "runtimes/" + rid + "/native/WebView2Loader.dll"]:
         pe(pub / name, rid)
     main = (pub / "YNXBrowser.dll").read_bytes()
-    require("YNX Browser · Windows QA 28".encode("utf-16le") in main and VERSION.encode() in main, "Not Windows QA 28")
+    require("YNX Browser · Windows QA 29".encode("utf-16le") in main and VERSION.encode() in main, "Not Windows QA 29")
     vm.binding(root, main, kit)
     runtime = json.loads((pub / "YNXBrowser.runtimeconfig.json").read_text(encoding="utf-8"))
     frameworks = runtime["runtimeOptions"]["includedFrameworks"]
@@ -135,9 +135,9 @@ def finish(args):
     setup = (installer / "Install-YNXBrowserQA.dll").read_bytes()
     require((src / "payload.json").read_bytes() in setup, "The installer does not embed this payload")
     require(VERSION.encode("utf-16le") in setup and
-            "YNX Browser · Windows QA 28".encode("utf-16le") in setup and
-            "YNX Browser Windows QA 28 (".encode("utf-16le") in setup,
-            "Installer edition or Start menu shortcut does not match QA 28")
+            "YNX Browser · Windows QA 29".encode("utf-16le") in setup and
+            "YNX Browser Windows QA 29 (".encode("utf-16le") in setup,
+            "Installer edition or Start menu shortcut does not match QA 29")
     setup_files = {"Install-YNXBrowserQA" + ext for ext in (".exe", ".dll", ".deps.json", ".runtimeconfig.json")}
     entries = files(installer)
     require(setup_files <= entries.keys(), "Incomplete installer")

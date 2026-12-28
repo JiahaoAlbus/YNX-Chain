@@ -19,7 +19,7 @@ sealed partial class Probe
     // Leave this set on an unresolved focus handoff. The outer stage
     // records the failure but must not continue interacting with the UI.
     bool vmFocusUnresolved;
-    const string ModeDraft = "QA28 本地菜单草稿";
+    const string ModeDraft = "QA29 本地菜单草稿";
     sealed record UnsentEscape(string Original, string? Ordinary, string? Private, IntPtr Foreground);
     UnsentEscape? unsentEscape;
     IntPtr blockedBeforeFirstKey;

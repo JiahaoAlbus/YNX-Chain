@@ -483,6 +483,17 @@ sealed partial class Probe
         {
             Require(Label("Identity") == "普通网络 · 新标签页" && Address() == "", "InitialStateMismatch");
             MustBeAbsent(Path.Combine(profile, "state.json"));
+            // Record the first editor before ColdEntry writes a draft. A
+            // successful UIA SetValue cannot establish foreground ownership.
+            string initialEditor = "notForeground";
+            if (app is { } owner && GetForegroundWindow() == main && Owns(main, owner.Id, MainTitle))
+            {
+                var editor = Field("Address").Current;
+                Require(editor.ProcessId == owner.Id, "UnexpectedFirstEditorOwner");
+                initialEditor = GetForegroundWindow() != main ? "changed" :
+                    editor.HasKeyboardFocus ? "address" : "notAddress";
+            }
+            Metric("coldInitialEditor", initialEditor);
             firstLaunch = start;
         }
         else restartLaunch = start;

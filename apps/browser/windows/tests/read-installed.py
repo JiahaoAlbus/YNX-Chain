@@ -7,8 +7,8 @@ import re
 import stat
 
 
-VERSION = "0.4.3-windows-qa28"
-PROBE = "qa28-mode-escape-1"
+VERSION = "0.4.3-windows-qa29"
+PROBE = "qa29-focus-owner-1"
 LAUNCHER = "0.4.3-windows-vm-qa17"
 GUEST = "81.33.1.1"
 REQUIRED = (
@@ -196,6 +196,9 @@ def log_mode_focus_boundary(report):
 def check(report):
     m, stages = report["metrics"], report["stages"]
     statuses = {name: value["status"] for name, value in stages.items()}
+    if report["state"] == "PASSED":
+        require(m.get("coldInitialEditor") in {"address", "notAddress", "changed", "notForeground"},
+                "first editor not observed")
     if statuses.get("nativeModeMenu") == "PASSED":
         require(all(m.get(key) is True for key in EDITORS) and
                 all(m.get(key) == "verified" for key in EDITOR_OBSERVATIONS) and

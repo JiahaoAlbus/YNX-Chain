@@ -926,6 +926,89 @@ static class Checks
             Assert(ReferenceEquals(Keyboard.FocusedElement, w.Address), "active new tab did not focus its editor");
             w.TestClose();
         });
+        await Case("startup-blank-active-editor-before-controller", async file =>
+        {
+            Keyboard.FocusedElement = null;
+            var w = new MainWindow(file);
+            var gate = Gate();
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
+            var startup = w.TestRestore();
+            await Wait(() => TestHost.ControllerCalls == 1);
+            Assert(w.Address.FocusCalls == 1 && ReferenceEquals(Keyboard.FocusedElement, w.Address),
+                "initial foreground editor waited for the web controller");
+            w.HomeInput.Focus();
+            gate.SetResult();
+            await startup;
+            Assert(w.Address.FocusCalls == 1 && ReferenceEquals(Keyboard.FocusedElement, w.HomeInput) &&
+                TestHost.NavigatedUrls.Count == 0, "late controller changed the user's editor");
+            w.TestClose();
+        });
+        await Case("startup-blank-first-owned-activation-only", async file =>
+        {
+            Keyboard.FocusedElement = null;
+            var w = new MainWindow(file) { IsActive = false, TestForeground = false };
+            await w.TestRestore();
+            Assert(w.TestCount == 1 && w.Address.FocusCalls == 0, "background launch moved focus");
+            w.TestForeground = true;
+            w.TestSetActive(true);
+            await Task.Yield();
+            Assert(w.Address.FocusCalls == 1 && ReferenceEquals(Keyboard.FocusedElement, w.Address),
+                "the first owned activation left a pristine window without an editor");
+            w.TestSetActive(false);
+            Keyboard.FocusedElement = null;
+            w.TestSetActive(true);
+            await Task.Yield();
+            Assert(w.Address.FocusCalls == 1 && TestHost.NavigatedUrls.Count == 0 &&
+                !File.Exists(file), "a later activation replayed the initial request");
+            w.TestClose();
+        });
+        await Case("startup-blank-slow-restore-keeps-button-focus", async file =>
+        {
+            Keyboard.FocusedElement = null;
+            var w = new MainWindow(file);
+            var read = Gate();
+            w.TestDelayRecovery(read.Task);
+            var startup = w.TestRestore();
+            w.NetworkModeButton.Focus();
+            read.SetResult();
+            await startup;
+            Assert(w.NetworkModeButton.IsKeyboardFocused && w.Address.FocusCalls == 0,
+                "an empty recovery read stole focus from the network button");
+            w.TestClose();
+        });
+        foreach (string reason in new[] { "other-owner", "pointer", "choice", "home", "draft", "edited-empty",
+                                          "guide", "private", "deactivated", "disabled", "cleared", "closed" })
+            await Case("startup-blank-yields-to-" + reason, async file =>
+            {
+                Keyboard.FocusedElement = null;
+                var w = new MainWindow(file) { IsActive = false, TestForeground = false };
+                await w.TestRestore();
+                if (reason == "private") await w.TestOpen(AddressPolicy.Blank, true);
+                if (reason == "cleared") await w.TestClear();
+                w.TestForeground = reason != "other-owner";
+                w.TestEnabled = reason != "disabled";
+                try
+                {
+                    w.TestSetActive(true);
+                    if (reason == "pointer") Mouse.LeftButton = MouseButtonState.Pressed;
+                    if (reason == "choice") w.NetworkModeButton.Focus();
+                    if (reason == "home") w.HomeInput.Focus();
+                    if (reason is "draft" or "edited-empty") w.TestDraft("unsent");
+                    if (reason == "edited-empty") w.TestDraft("");
+                    if (reason == "guide") w.TestNetworkGuide();
+                    if (reason == "deactivated") { w.TestSetActive(false); w.TestSetActive(true); }
+                    if (reason == "closed") w.TestClose();
+                    await Task.Yield();
+                    Assert(w.Address.FocusCalls == 0 && TestHost.NavigatedUrls.Count == 0 &&
+                        (reason != "choice" || w.NetworkModeButton.IsKeyboardFocused) &&
+                        (reason != "home" || ReferenceEquals(Keyboard.FocusedElement, w.HomeInput)) &&
+                        (reason != "draft" || w.TestAddressText == "unsent") &&
+                        (reason != "private" || w.TestPrivateCount == 1),
+                        "a stale startup request took focus or changed the tab");
+                    if (reason != "closed") w.TestClose();
+                }
+                finally { Mouse.LeftButton = MouseButtonState.Released; Keyboard.FocusedElement = null; }
+            });
         await Case("qa11-vm-guide-is-inert-after-window-retirement", async file =>
         {
             var w = new MainWindow(file);
