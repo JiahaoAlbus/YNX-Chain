@@ -36,7 +36,7 @@ internal struct NativeTaskConfig
 [SupportedOSPlatform("windows10.0.19041")]
 internal sealed class NativeSetupDialogs : ISetupDialogs
 {
-    const string Caption = "YNX Browser VM · Windows QA16";
+    const string Caption = "YNX Browser VM · Windows QA17";
     const int Continue = 200, Cancel = 2;
     const uint AllowCancel = 0x0008, Timer = 0x0800, Marquee = 0x0400, NoDefaultRadio = 0x4000;
     const uint ClickButton = 0x0400 + 102, ProgressMarquee = 0x0400 + 107, EnableButton = 0x0400 + 111;
@@ -152,16 +152,21 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
         "\n原包即使属于另一已审核版本也会拒绝。完成导入后仍可取消启动。",
         [(Continue, "核验并导入此版本"), (Cancel, "取消")]).Button == Continue;
 
-    public void Import(GuestRelease pin, Action install)
+    public void Import(GuestRelease pin, Action install) =>
+        WaitForWork("正在核验并导入 " + pin.Release,
+            "首次需要读取并复制原版系统，速度取决于本机磁盘。此动画不代表完成比例。\n\n" +
+            "请等待本步骤安全完成。不会覆盖已有资料，也不会在导入后自动启动。", install);
+
+    static void WaitForWork(string title, string message, Action work)
     {
         Task? worker = null;
         TaskDialogCallback callback = (window, notification, wparam, _, _) =>
         {
-            if (notification == 0) // TDN_CREATED: no disk work before a native dialog exists.
+            if (notification == 0 && worker == null) // TDN_CREATED: start once after the native window exists.
             {
                 SendMessageW(window, EnableButton, Continue, 0);
                 SendMessageW(window, ProgressMarquee, 1, 0);
-                worker = Task.Run(install);
+                worker = Task.Run(work);
             }
             if (notification == 4 && worker?.IsCompleted == true) // TDN_TIMER
             {
@@ -172,10 +177,7 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
         };
         try
         {
-            Dialog("正在核验并导入 " + pin.Release,
-                "首次需要读取并复制原版系统，速度取决于本机磁盘。此动画不代表完成比例。\n\n" +
-                "请等待本步骤安全完成；不会覆盖已有资料，也不会在导入后自动启动。",
-                [(Continue, "请等待核验完成")], cancellable: false, callback: callback);
+            Dialog(title, message, [(Continue, "请等待核验完成")], cancellable: false, callback: callback);
         }
         catch
         {
@@ -183,9 +185,51 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
             try { worker?.GetAwaiter().GetResult(); } catch { }
             throw;
         }
-        Guest.Require(worker != null, "The native import dialog did not start. Nothing was imported.");
+        Guest.Require(worker != null, "核验窗口未能启动。本次操作没有执行。");
         worker!.GetAwaiter().GetResult();
-        Notice("已导入 " + pin.Release, "接下来可选择 QEMU。取消后仅退出启动器，已核验的系统与原资料会保留。");
+    }
+
+    public RuntimeRequest PrepareRuntime(GuestRelease pin, bool imported, QemuSupply source)
+    {
+        const int check = 202;
+        static string Lines(string hex) => string.Join("\n", hex.Chunk(32).Select(part => new string(part)));
+        string title = imported ? "已导入 " + pin.Release : "准备打开 " + pin.Release;
+        string host = source.Rid == "win-arm64" ? "Windows 11 ARM64（实验性）" : "Windows x64";
+        var choice = Dialog(title, "本机需要 " + host + " 版 QEMU 和 ARM64 固件。\n\n" +
+            "已按正常流程安装并核实来源？选择含 qemu-system-aarch64.exe 和 qemu-img.exe 的安装目录或 bin 目录。\n\n" +
+            "只有安装包？可先核对 QEMU " + source.Version + " 的 " + source.Name +
+            "。核对仅读取文件，不下载、不安装。退出后会保留已导入的版本和原资料。",
+            [(Continue, "选择安装目录…"), (check, "仅核对安装包…"), (Cancel, "退出")],
+            details: "本机审核清单中的来源\n" + source.Url +
+                "\n\nSHA-256\n" + Lines(source.Hash256) + "\n\nSHA-512\n" + Lines(source.Hash512) +
+                "\n\n请按 SUPPLY.md 独立核实发布方和签名。MSYS2 包请使用其中的专用核验步骤。");
+        return choice.Button switch
+        {
+            Continue => RuntimeRequest.SelectInstallation,
+            check => RuntimeRequest.CheckInstaller,
+            _ => RuntimeRequest.Exit
+        };
+    }
+
+    public void CheckInstaller(QemuSupply source)
+    {
+        var path = Pick("选择本机已有的 QEMU 安装包（仅核对）", false,
+            "QEMU 安装包", "*.exe", source.Name, "只读核对");
+        if (path == null) return;
+        WaitForWork("正在核对 QEMU " + source.Version, "正在读取所选本机文件的 SHA-256 和 SHA-512。\n" +
+            "不会运行此文件。请等待核对完成。", () =>
+        {
+            using var input = Storage.Input(path);
+            try { source.Check(input); }
+            catch (InvalidDataException error)
+            {
+                throw new InvalidDataException("所选文件与 " + source.Rid + " 的 " + source.Name +
+                    " 不匹配。请保留原件并核对安装包来源和架构。没有执行文件或启动虚拟机。", error);
+            }
+        });
+        Notice("两项文件摘要均匹配", "匹配的发行记录：" + source.Name + " · " + source.Rid +
+            "\n\n仅核对了所选文件。还需独立核实发布方、签名和安装依赖，按 Windows 审批流程安装。" +
+            "\n\n本次未运行安装包或虚拟机。准备好后重新打开启动器，选择已导入版本和已审核的安装目录。");
     }
 
     public HostRuntime? ChooseRuntime()

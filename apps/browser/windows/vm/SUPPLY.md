@@ -1,6 +1,6 @@
-# Windows VM QA16 的本机供件与断网检查
+# Windows VM QA17 的本机供件与断网检查
 
-Windows QA25 的网络菜单通过“打开 Tor / Nym 独立窗口…”启动随附的 VM-QA16。Ctrl+Shift+P 仅打开说明。普通用户可直接参照[首次使用](README.md)，不必构建或再次下载启动器。单独核验发行包时可使用下方命令。
+Windows QA26 配套 VM-QA16。Windows QA27 的网络菜单通过“打开 Tor / Nym 独立窗口…”启动随附的 VM-QA17。Ctrl+Shift+P 仅打开说明。普通用户可直接参照[首次使用](README.md)，不必构建或再次下载启动器。单独核验发行包时可使用下方命令。
 
 ## 来源和适用范围
 
@@ -111,7 +111,7 @@ python -I -B tests/check_catalog.py
 
 历史 QA8 的六个 radio 选择项来自同一排序，无默认新版本。新系统只安装到 `media-81.24.1.1`，不覆盖旧介质。启动仍先持有同根 `Session.lock` 再打开 `Profiles-v1.qcow2`；任何版本的 `Active.json` 未解决时，切换版本也不能绕过。跨版本关闭／校验失败回归随原 C# Checks 执行。本次只做离线源码检查；没有将启动器编译、旧来宾或其他平台验收当作同版 Tor／Nym 浏览成功。
 
-## QA16 与 Linux 81.33.1.1
+## QA17 与 Linux 81.33.1.1
 
 首次使用请在版本列表中主动选择 81.33.1.1，核对下表中的原始 tar，再确认导入。系统盘放在 `media-81.33.1.1`。已安装的 `media-81.32.1.1` 和旧版仍可选。版本之间共用资料盘，切换前请正常关机并等待资料检查通过。安装器只包含启动器和核对信息，原始 tar 需另备。Windows 实际开机、联网、Tor 和 Nym 需分别验收。
 
@@ -127,7 +127,7 @@ python -I -B tests/check_catalog.py
 | sourceBuildRecordSHA256 | `5a9b0d4e7ae912e576a8371b99512d084d402e1f9a4c90a5a13b50c1d5a09a18` |
 | imageSHA256 | `87542c56b8dfde7ca44a558e81febf312cd198ac7a9bc15e24bdd32e732361ae` |
 | templateSHA256 | `8fef20aeef87467e67b710fcbc3476300db4dbca6a7f742962e46b78497b1c9b` |
-| QA16 supply.json | `16a415d059a2d95254ec9250476e138545ebb426c309f635f2e82a18cceb259b` |
+| QA17 supply.json | `16a415d059a2d95254ec9250476e138545ebb426c309f635f2e82a18cceb259b` |
 
 ## 历史 QA15 与 Linux 81.32.1.1
 
@@ -251,6 +251,17 @@ python -I -B tests/check_catalog.py
 
 供件复核可在本源码目录运行 `tests/measure_release.py`，指定原始包同目录的 `PACKAGE.json`、封存的 `image.json`、完整发行号和独立收到的 tar SHA-256。该脚本读取整包及记录，仅输出候选行。
 
+## 在准备页核对已有的安装器
+
+选中已导入版本或完成首次导入后，点击“查看详情”可核对本机架构对应的 WinGet 清单记录。点击“仅核对安装包…”并选择本机固定磁盘上的原始安装器。窗口只读取该文件，按照与 `verify-qemu` 相同的规则核验 SHA-256 和 SHA-512。支持的两项记录如下。
+
+| Windows 主机 | 本机安装器 |
+| --- | --- |
+| x64 | `qemu-w64-setup-20260811.exe` |
+| Windows 11 ARM64 | `qemu-arm-setup-20260811.exe` |
+
+文件名仅作提示。缺少原件时可退出，保留已导入系统。校验不符或系统拒绝时请停止，保留原件和错误信息。摘要匹配后仍需按原渠道确认签名、依赖与安装，重新打开启动器，明确选择已有目录、配套固件和本次 TCG 启动。MSYS2 包请使用下方原有准备命令。直接进入目录选择框的旧构建也可通过 `qemu-source` 和 `verify-qemu` 执行本机核验。
+
 ## 准备命令
 
 使用 Python 3.10 或更新版，在此源码目录运行。所有路径为示例。输出目录必须是新目录且父目录已存在。任选已有合格输入的路径。验证成功只生成 `archives.json`，不得跳过系统拒绝。
@@ -301,7 +312,7 @@ if ($LASTEXITCODE -ne 0) { throw '主机或封存输入检查失败' }
 
 ## 生成 Windows 启动器 ZIP
 
-Windows QA25 的正常构建会从同一批已验证的本地 NuGet 依赖生成 `launcher/kit`，同时将其完整文件清单嵌入浏览器。请复用同一次构建的启动器，核对 `seal/PACKAGE.json` 的 `routeVM.sha256` 与 `launcher/kit/PACKAGE.json` 的 `sha256`。独立启动器的准备命令仅用于单独构建场景。
+Windows QA27 的正常构建会从同一批已验证的本地 NuGet 依赖生成 `launcher/kit`，同时将其完整文件清单嵌入浏览器。请复用同一次构建的启动器，核对 `seal/PACKAGE.json` 的 `routeVM.sha256` 与 `launcher/kit/PACKAGE.json` 的 `sha256`。独立启动器的准备命令仅用于单独构建场景。
 
 使用 QA6 正常构建校验过的本地 NuGet feed 和 .NET SDK 8.0.428。在同一个已授权的 Windows 构建环境运行以下命令。ARM64 使用对应的 `win-arm64` feed 和参数。工具仅从已有本地包源恢复，并保留 NuGet 正常签名验证。系统信任校验可能需要本机原有服务。
 
@@ -324,7 +335,7 @@ python -I -B tests/installed.py --kit $kit --sha256 $approved --rid win-x64 --ou
 if ($LASTEXITCODE -ne 0) { throw '启动器成品验证失败' }
 ```
 
-### Windows VM QA16 与 81.33.1.1
+### Windows VM QA17 与 81.33.1.1
 
 下例使用 Windows x64 的已审核 QEMU 安装和唯一配套的 EDK2 固件，从原构建记录独立取得与主机架构对应的 ZIP 摘要。只有已明确同意本次慢速软件模拟时才能执行带 `--allow-tcg` 的命令。此步骤已包含成品自检，无需重复执行前一条命令。
 

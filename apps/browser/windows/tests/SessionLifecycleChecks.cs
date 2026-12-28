@@ -650,8 +650,8 @@ static class Checks
         });
         await Case("qa11-vm-guide-uses-the-system-architecture-and-rejects-unsupported-hosts", file =>
         {
-            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa16-win-x64.zip";
-            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa16-win-arm64.zip";
+            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa17-win-x64.zip";
+            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa17-win-arm64.zip";
             string x64 = MainWindow.TestVmGuideFor(Architecture.X64);
             string arm64 = MainWindow.TestVmGuideFor(Architecture.Arm64);
             Assert(x64.StartsWith("本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n本机 Windows x64，请选择\n" + x64Zip + "\n以下仅供 ARM64 系统使用，不能混用\n" + arm64Zip + "\n", StringComparison.Ordinal)
@@ -665,7 +665,7 @@ static class Checks
             foreach (var architecture in new[] { Architecture.X86, Architecture.Arm, (Architecture)999 })
             {
                 string unavailable = MainWindow.TestVmGuideFor(architecture);
-                Assert(unavailable.Contains("不受 VM-QA16 支持") && unavailable.Contains("请停止操作") &&
+                Assert(unavailable.Contains("不受 VM-QA17 支持") && unavailable.Contains("请停止操作") &&
                     unavailable.Contains("不会启动虚拟机") && !unavailable.Contains(".zip") &&
                     !unavailable.Contains(".exe") && !unavailable.Contains(".tar"),
                     "unsupported host offers an executable or fallback");
@@ -688,9 +688,9 @@ static class Checks
                 "the read-only guide must be part of this window, without a blocking dialog");
             string text = w.VmHelpText.Text;
             Assert(text == MainWindow.TestVmGuideFor(RuntimeInformation.OSArchitecture) &&
-                text.Contains("0.4.3-windows-vm-qa16-win-x64.zip") &&
-                text.Contains("0.4.3-windows-vm-qa16-win-arm64.zip") &&
-                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa16") &&
+                text.Contains("0.4.3-windows-vm-qa17-win-x64.zip") &&
+                text.Contains("0.4.3-windows-vm-qa17-win-arm64.zip") &&
+                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa17") &&
                 text.Contains("81.23.1.1") && text.Contains("81.21.1.1") && text.Contains("81.20.1.1") && text.Contains("不会启动虚拟机") &&
                 text.Contains("不能单独证明发布者身份") && !text.Contains(w.TestHomeText),
                 "guide misrepresents identity/launch authority or includes the active query");
@@ -1675,6 +1675,84 @@ static class Checks
             await latest;
             Assert(w.TestSelected == 2 && w.TestPrivateCount == 2 && !w.Address.IsReadOnly &&
                 !w.HomeInput.IsReadOnly && TestHost.NavigatedUrls.Count == 0, "latest verification not respected");
+            w.TestClose();
+        });
+        await Case("network-private-publish-both-editors-before-unlock", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            await w.TestOpen(AddressPolicy.Blank);
+            w.TestDraft("ordinary only");
+            var gate = Gate();
+            int calls = TestHost.ControllerCalls, addressUndo = w.Address.UndoResets, homeUndo = w.HomeInput.UndoResets;
+            int addressReleases = 0, homeReleases = 0;
+            bool isolated = true;
+            void CheckOwner()
+            {
+                // Inspect the actual transition, before Open returns. A
+                // check only on the final state misses the old draft.
+                isolated &= w.TestSelected == 2 && w.TestMode == "无痕 · 普通网络" &&
+                    w.TestPrivateCount == 1 && w.TestCore(2).Profile.IsInPrivateModeEnabled &&
+                    w.TestAddressText == "" && w.TestHomeText == "" &&
+                    w.Address.UndoResets > addressUndo && w.HomeInput.UndoResets > homeUndo &&
+                    w.Address.IsUndoEnabled && w.HomeInput.IsUndoEnabled;
+            }
+            w.Address.BecameEditable = () => { addressReleases++; CheckOwner(); };
+            w.HomeInput.BecameEditable = () => { homeReleases++; CheckOwner(); };
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
+            var pending = w.TestOpen(AddressPolicy.Blank, true);
+            await Wait(() => TestHost.ControllerCalls == calls + 1);
+            Assert(w.Address.IsReadOnly && w.HomeInput.IsReadOnly, "private entry not held");
+            gate.SetResult();
+            await pending;
+            Assert(isolated && addressReleases == 1 && homeReleases == 1 &&
+                !w.Address.IsReadOnly && !w.HomeInput.IsReadOnly, "editors released on stale text, mode or undo state");
+            w.Address.BecameEditable = w.HomeInput.BecameEditable = null;
+            w.TestHomeDraft("private only");
+            const ModifierKeys chord = ModifierKeys.Control | ModifierKeys.Shift;
+            Assert(w.TestTabKey(Key.M, chord) && w.NetworkModeButton.IsKeyboardFocused &&
+                w.TestAddressText == "private only" && w.TestHomeText == w.TestAddressText,
+                "private editors diverged at network button");
+            await w.TestCloseTab();
+            Assert(w.TestSelected == 1 && w.TestPrivateCount == 0 && w.TestMode == "普通网络" &&
+                !w.Address.IsReadOnly && !w.HomeInput.IsReadOnly && w.TestAddressText == "ordinary only" &&
+                w.TestHomeText == w.TestAddressText && w.TestTabKey(Key.M, chord) &&
+                w.NetworkModeButton.IsKeyboardFocused && w.TestEngine == "Bing" && TestHost.NavigatedUrls.Count == 0,
+                "closing private did not restore both ordinary editors and mode");
+            w.TestClose();
+        });
+        await Case("network-private-choice-during-another-verification", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank, true);
+            w.TestDraft("existing private");
+            await w.TestOpen(AddressPolicy.Blank);
+            w.TestHomeDraft("existing ordinary");
+            var gate = Gate();
+            int calls = TestHost.ControllerCalls;
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
+            var pending = w.TestOpen(AddressPolicy.Blank, true);
+            await Wait(() => TestHost.ControllerCalls == calls + 1);
+            int published = 0;
+            void CheckSelected()
+            {
+                if (w.TestSelected == 0 && w.TestMode == "无痕 · 普通网络" &&
+                    w.TestAddressText == "existing private" && w.TestHomeText == w.TestAddressText)
+                    published++;
+            }
+            w.Address.BecameEditable = w.HomeInput.BecameEditable = CheckSelected;
+            w.TestShow(0);
+            Assert(published == 2 && !w.Address.IsReadOnly && !w.HomeInput.IsReadOnly,
+                "switch to an existing verified profile released stale ordinary text");
+            w.Address.BecameEditable = w.HomeInput.BecameEditable = null;
+            w.TestShow(1);
+            Assert(w.Address.IsReadOnly && w.HomeInput.IsReadOnly && w.TestHomeText == "existing ordinary",
+                "pending verification no longer protected the ordinary profile");
+            gate.SetResult();
+            await pending;
+            Assert(w.TestSelected == 1 && w.TestPrivateCount == 2 && w.TestHomeText == "existing ordinary" &&
+                w.TestAddressText == w.TestHomeText && !w.Address.IsReadOnly && !w.HomeInput.IsReadOnly &&
+                TestHost.NavigatedUrls.Count == 0, "late profile changed the selected editors");
             w.TestClose();
         });
         await Case("network-private-close-clears-both-editors-before-replacement", async file =>

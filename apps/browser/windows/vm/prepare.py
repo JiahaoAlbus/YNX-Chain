@@ -27,7 +27,7 @@ HERE = Path(__file__).resolve().parent
 SUPPLY_SHA = "16a415d059a2d95254ec9250476e138545ebb426c309f635f2e82a18cceb259b"
 NUGET_SHA = "b7cffc8d4d34db26dd1e3c81bf8ed211122df892b26542306e8506b9ea66df89"
 SDK = "8.0.428"
-VERSION = "0.4.3-windows-vm-qa16"
+VERSION = "0.4.3-windows-vm-qa17"
 MACHINE = {"win-x64": 0x8664, "win-arm64": 0xAA64}
 SUPPORTED_GUESTS = {"81.19.1.1": "81.19", "81.19.1.3": "81.19",
                     "81.20.1.1": "81.20", "81.21.1.1": "81.21", "81.23.1.1": "81.23", "81.24.1.1": "81.24",

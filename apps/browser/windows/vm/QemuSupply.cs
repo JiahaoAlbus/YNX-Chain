@@ -5,7 +5,7 @@ namespace YNXBrowser.VM;
 
 // Installer identity is part of the signed-off source, not a checksum
 // selected by the installer or a JSON file dropped beside the application.
-internal sealed record QemuSupply(string Name, string Url, string Hash256, string Hash512)
+internal sealed record QemuSupply(string Name, string Url, string Hash256, string Hash512, string Rid, string Version)
 {
     internal static QemuSupply Reviewed(Architecture arch)
     {
@@ -16,9 +16,11 @@ internal sealed record QemuSupply(string Name, string Url, string Hash256, strin
             _ => throw new PlatformNotSupportedException()
         };
         using var manifest = GuestRelease.Catalog();
-        var installer = manifest.RootElement.GetProperty("winget").GetProperty("packages").GetProperty(rid)[0];
+        var source = manifest.RootElement.GetProperty("winget");
+        var installer = source.GetProperty("packages").GetProperty(rid)[0];
         return new(installer.GetProperty("name").GetString()!, installer.GetProperty("url").GetString()!,
-                   installer.GetProperty("sha256").GetString()!, installer.GetProperty("sha512").GetString()!);
+                   installer.GetProperty("sha256").GetString()!, installer.GetProperty("sha512").GetString()!,
+                   rid, source.GetProperty("version").GetString()!);
     }
 
     internal void Check(Stream installer)

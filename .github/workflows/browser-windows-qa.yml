@@ -60,7 +60,7 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'ynx-win'
           dotnet "$root/test/NativeUi.dll" --bundle "$root/extracted" --output "$root/observations" --timeout-seconds 360
           exit $LASTEXITCODE
-      - name: Verify QA26 package, foreground menu, compact layout and private search settings
+      - name: Verify QA27 package, foreground menu, compact layout and private search settings
         if: "!cancelled() && steps.windows_qa_build.outcome == 'success' && runner.environment == 'github-hosted'"
         timeout-minutes: 1
         env:
@@ -99,7 +99,7 @@ jobs:
             $_.name -like "local-docs-*" -or $_.name -eq "once-search-inactive-window-keeps-focus-and-local-query-boundary" -or
             $_.name -like "network-*" -or $_.name -like "engine-list-*" -or $_.name -eq "companion-withdrawal-and-owned-dialog-before-launch"
           } | ForEach-Object { Write-Host ("{0} {1}" -f $_.name,$_.status) }
-      - name: Check VM QA16 media selection, launcher and private pipe without booting a guest
+      - name: Check VM QA17 media selection, launcher and private pipe without booting a guest
         if: "!cancelled() && steps.windows_qa_build.outcome == 'success' && runner.environment == 'github-hosted'"
         timeout-minutes: 3
         env:
@@ -141,7 +141,7 @@ jobs:
               $browser.routeVM.launcher -cne $manifest.launcher -or $browser.routeVM.archive -cne $manifest.filename) {
             throw 'Browser and standalone launchers diverged'
           }
-          if ($manifest.launcher -cne '0.4.3-windows-vm-qa16' -or $manifest.guest -cne '81.33' -or
+          if ($manifest.launcher -cne '0.4.3-windows-vm-qa17' -or $manifest.guest -cne '81.33' -or
               $manifest.requiredOfflineMedia.version -cne '81.33.1.1' -or
               $manifest.requiredOfflineMedia.archive -cne 'YNX-Browser-Linux-Offline-81.33.1.1.tar' -or
               $manifest.requiredOfflineMedia.archiveSHA256 -cne '867a402b40d2f838168658bc1eac8b45bf7f350e98125f3751267173c3996a7c' -or

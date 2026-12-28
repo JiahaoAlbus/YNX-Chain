@@ -19,7 +19,7 @@ sealed partial class Probe
     // Leave this set on an unresolved focus handoff. The outer stage
     // records the failure but must not continue interacting with the UI.
     bool vmFocusUnresolved;
-    const string ModeDraft = "QA26 本地菜单草稿";
+    const string ModeDraft = "QA27 本地菜单草稿";
     sealed record UnsentEscape(string Original, string? Ordinary, string? Private, IntPtr Foreground);
     UnsentEscape? unsentEscape;
     IntPtr blockedBeforeFirstKey;
@@ -499,28 +499,90 @@ sealed partial class Probe
         ConfirmDraftEditors(mode, tab, count, draft);
     }
 
-    // Reuse the two drafts already entered by this test. Read both actual
-    // WPF editors after the foreground keyboard check. This neither races
-    // profile creation nor claims to observe a transient read-only state.
+    // Field validates the owner and the full path up to the browser window
+    // before requesting any text. Cache only this element, not the desktop,
+    // another window, a WebView or even the rest of this window. In contrast
+    // to .Current (a new provider call for each property), the value and its
+    // read-only state now come from the same UIA refresh for each editor.
+    static CacheRequest DraftEditorCache()
+    {
+        var request = new CacheRequest { TreeScope = TreeScope.Element };
+        foreach (var property in new[] {
+            A.ProcessIdProperty, A.AutomationIdProperty, A.ControlTypeProperty, A.FrameworkIdProperty,
+            A.NameProperty, A.IsEnabledProperty, A.IsOffscreenProperty, A.BoundingRectangleProperty,
+            A.IsKeyboardFocusableProperty, ValuePattern.IsReadOnlyProperty, ValuePattern.ValueProperty })
+            request.Add(property);
+        request.Add(ValuePattern.Pattern);
+        return request;
+    }
+
+    string DraftEditorState(A editor, A sample, string id, string label, string draft)
+    {
+        var peer = sample.Cached;
+        if (peer.ProcessId != app!.Id || peer.AutomationId != id || !A.Equals(editor, sample)) return "identity";
+        if (peer.ControlType != ControlType.Edit) return "type";
+        if (peer.FrameworkId != "WPF") return "framework";
+        if (peer.Name != label) return "label";
+        if (!peer.IsEnabled) return "disabled";
+        if (!peer.IsKeyboardFocusable) return "notFocusable";
+        if (peer.IsOffscreen) return "offscreen";
+        var rect = peer.BoundingRectangle;
+        if (rect.IsEmpty || !(rect.Width > 0 && rect.Height > 0)) return "bounds";
+        if (!sample.TryGetCachedPattern(ValuePattern.Pattern, out var pattern) || pattern is not ValuePattern)
+            return "noPattern";
+        // Never let an unsupported property masquerade as a default false.
+        if (sample.GetCachedPropertyValue(ValuePattern.IsReadOnlyProperty, true) is not bool locked)
+            return "noReadOnly";
+        if (locked) return "readOnly";
+        if (sample.GetCachedPropertyValue(ValuePattern.ValueProperty, true) is not string value)
+            return "noValue";
+        if (value != draft) return "valueChanged";
+        if (!A.Equals(editor, Field(id))) return "replaced";
+        return "verified";
+    }
+
+    // Never refocus, change a value, replay Esc or retry a failed observation.
+    // A snapshot is not a transaction across two WPF controls. Bracket both
+    // reads with the same active tab, keyboard target and host checks and
+    // confirm both live values again. Only fixed categories leave the method.
     void ConfirmDraftEditors(string mode, string tab, int count, string draft)
     {
-        bool Ready(string id, string label)
-        {
-            var editor = Field(id);
-            if (!GuideControl(editor, ControlType.Edit, id, label) || editor.Current.FrameworkId != "WPF") return false;
-            var value = Pattern<ValuePattern>(editor, ValuePattern.Pattern).Current;
-            return !value.IsReadOnly && value.Value == draft && A.Equals(editor, Field(id));
-        }
         vmFocusUnresolved = true;
+        string key = mode == OrdinaryMode ? "modeOrdinary" : "modePrivate";
+        Metric(key + "EditorGuard", "entry");
         Require(BrowserForeground() && ModeFocusState() == "main" && GuideClosed() && ModeWindows().Count == 0 &&
             ((mode == LocalPrivateMode && count == 3 && draft == Draft) ||
              (mode == OrdinaryMode && count == 2 && draft == ModeDraft)),
             "DraftEditorBoundaryChanged");
-        Require(Ready("Address", "网址或搜索内容") && Ready("HomeSearch", "主页网址或搜索内容") &&
-            LocalModeState(mode, tab, count, draft) && Field("Mode").Current.HasKeyboardFocus &&
-            Selected("Engine") == "Bing" && ModeWindows().Count == 0 && !expired &&
-            watch.ElapsedMilliseconds < phaseEnd && ModeFocusState() == "main" && BrowserForeground(),
-            "DraftEditorsNotRestored");
+        void Guard(bool ok, string stage)
+        {
+            if (ok) return;
+            Metric(key + "EditorGuard", stage);
+            throw new Rejected("DraftEditorsNotRestored");
+        }
+        var button = Field("Mode");
+        Guard(GuideControl(button, ControlType.Button, "Mode", mode) && button.Current.HasKeyboardFocus,
+            "entryFocus");
+        Guard(LocalModeState(mode, tab, count, draft), "entryTab");
+        var address = Field("Address");
+        var home = Field("HomeSearch");
+        Guard(!A.Equals(address, home) && !expired && watch.ElapsedMilliseconds < phaseEnd &&
+            ModeFocusState() == "main" && BrowserForeground(), "beforeRead");
+        var request = DraftEditorCache();
+        var addressSample = address.GetUpdatedCache(request);
+        var homeSample = home.GetUpdatedCache(request);
+        var a = DraftEditorState(address, addressSample, "Address", "网址或搜索内容", draft);
+        Metric(key + "AddressState", a);
+        var h = DraftEditorState(home, homeSample, "HomeSearch", "主页网址或搜索内容", draft);
+        Metric(key + "HomeState", h);
+        Guard(a == "verified" && h == "verified", "editors");
+        Guard(LocalModeState(mode, tab, count, draft), "returnTab");
+        Guard(Selected("Engine") == "Bing", "engine");
+        Guard(GuideClosed() && ModeWindows().Count == 0, "popup");
+        Guard(A.Equals(button, Field("Mode")) && button.Current.HasKeyboardFocus, "returnFocus");
+        Guard(!expired && watch.ElapsedMilliseconds < phaseEnd, "deadline");
+        Guard(ModeFocusState() == "main" && BrowserForeground(), "foreground");
+        Metric(key + "EditorGuard", "verified");
         vmFocusUnresolved = false;
         Metric(mode == OrdinaryMode ? "modeOrdinaryEditorsRestored" : "modePrivateEditorsReady", true);
     }

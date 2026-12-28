@@ -76,8 +76,8 @@ def evaluate(root):
     values, fixed = guide_constants(source)
     guide = values.get('VmReadOnly', '') + values.get('VmGuide', '')
     unsupported = values.get('VmUnsupported', '') + values.get('VmReadOnly', '')
-    x64 = 'YNX-Browser-VM-0.4.3-windows-vm-qa16-win-x64.zip'
-    arm64 = 'YNX-Browser-VM-0.4.3-windows-vm-qa16-win-arm64.zip'
+    x64 = 'YNX-Browser-VM-0.4.3-windows-vm-qa17-win-x64.zip'
+    arm64 = 'YNX-Browser-VM-0.4.3-windows-vm-qa17-win-arm64.zip'
     tests = {}
     def check(name, ok, **details):
         tests[name] = {'status': 'PASS' if ok else 'FAIL', **details}
@@ -115,13 +115,13 @@ def evaluate(root):
                   'Command' in node.attrib or 'NavigateUri' in node.attrib for node in panel.iter()))
     check('exact_vm_version_and_both_architectures',
           values.get('VmX64Archive') == x64 and values.get('VmArm64Archive') == arm64 and
-          all(s in guide for s in ('YNXBrowser.VM.exe · 0.4.3-windows-vm-qa16',
+          all(s in guide for s in ('YNXBrowser.VM.exe · 0.4.3-windows-vm-qa17',
                                    'YNX-Browser-Linux-Offline-81.33.1.1.tar', '81.21.1.1', '81.20.1.1')))
     check('system_archive_first_and_no_mixing', fixed and
           values.get('VmX64First') == f'本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n本机 Windows x64，请选择\n{x64}\n以下仅供 ARM64 系统使用，不能混用\n{arm64}' and
           values.get('VmArm64First') == f'本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n本机 Windows ARM64，请选择\n{arm64}\n以下仅供 x64 系统使用，不能混用\n{x64}')
     check('unsupported_architecture_stops', fixed and
-          all(s in unsupported for s in ('不受 VM-QA16 支持', '请停止操作', '不会启动虚拟机', '不会传送网址、搜索词或个人资料')) and
+          all(s in unsupported for s in ('不受 VM-QA17 支持', '请停止操作', '不会启动虚拟机', '不会传送网址、搜索词或个人资料')) and
           not any(s in unsupported.lower() for s in ('.exe', '.zip', '.tar', '双击')))
     check('separate_verified_emulator_and_consent',
           '另备并核验 QEMU' in guide and 'TCG 软件模拟较慢，明确同意后再启动' in guide)
@@ -132,7 +132,7 @@ def evaluate(root):
     menu = by_id.get('VmGuide')
     check('accessible_native_menu', menu is not None and menu.get('Click') == 'ShowVmGuide' and
           menu.get('InputGestureText') == 'Ctrl+Shift+P' and
-          all(s in menu.get('AutomationProperties.HelpText', '') for s in ('只读说明', 'VM-QA16', 'QEMU')))
+          all(s in menu.get('AutomationProperties.HelpText', '') for s in ('只读说明', 'VM-QA17', 'QEMU')))
     check('dedicated_keyboard_entry', re.search(
         r'ModifierKeys\.Control\s*\|\s*ModifierKeys\.Shift\)\s*&& e\.Key == Key\.P\) ShowVmGuide\(s, new\(\)\);', source) is not None)
     check('private_keyboard_contract_preserved',
@@ -166,6 +166,21 @@ def evaluate(root):
         '"HTTPS · 证书由网页组件校验"', '"HTTP · 未加密连接"', '"导航未完成，请核对网址后再重试。"')))
     check('original_automation_ids_retained', all(s in by_id for s in (
         'Mode', 'Address', 'Identity', 'Security', 'Tabs', 'TabStrip', 'HomeSearch', 'HomeSearchGo', 'MoreMenu')))
+    # Verify the declared peers independently of the real UIA readback.
+    # Runtime visibility, focus, ValuePattern and editability still require Windows.
+    peers = (('Address', 'Address', 'TextBox', '网址或搜索内容'),
+             ('HomeSearch', 'HomeInput', 'TextBox', '主页网址或搜索内容'),
+             ('Engine', 'Engine', 'ComboBox', '搜索引擎'),
+             ('Mode', 'NetworkModeButton', 'Button', '{Binding Text, ElementName=ModeLabel}'))
+    check('unique_native_draft_and_mode_controls', all(
+        sum(n.get('AutomationProperties.AutomationId') == ident for n in tree.iter()) == 1 and
+        by_id[ident] is by_name.get(name) and by_id[ident].tag.endswith('}' + kind) and
+        by_id[ident].get('AutomationProperties.Name') == label and
+        by_id[ident].get('Focusable') != 'False' and by_id[ident].get('IsEnabled') != 'False'
+        for ident, name, kind, label in peers))
+    check('both_draft_entry_handlers', all(
+        by_id[ident].get('TextChanged') == handler and by_id[ident].get('IsReadOnly') != 'True'
+        for ident, handler in (('Address', 'AddressEdited'), ('HomeSearch', 'HomeEdited'))))
     placeholder = next(n for n in tree.iter() if n.get('Text') == '输入网址，或搜索你想了解的内容')
     hint = next(n for n in tree.iter() if n.get('Text', '').startswith('Enter 打开'))
     for name, node, background in (

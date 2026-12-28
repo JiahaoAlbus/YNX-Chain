@@ -1,7 +1,10 @@
+using System.Runtime.InteropServices;
+
 namespace YNXBrowser.VM;
 
 internal sealed record HostRuntime(string Bin, string Code, string Variables);
 internal sealed record SetupChoice(string Release, bool Installed);
+internal enum RuntimeRequest { Exit, CheckInstaller, SelectInstallation }
 
 // Keep the original reviewed radio IDs, even in a filtered list. No row is
 // preselected and an ID from a hidden page cannot advance the setup flow.
@@ -29,6 +32,8 @@ internal interface ISetupDialogs
     string? ChooseArchive(GuestRelease release);
     bool ConfirmImport(GuestRelease release, string archive);
     void Import(GuestRelease release, Action install);
+    RuntimeRequest PrepareRuntime(GuestRelease release, bool imported, QemuSupply source);
+    void CheckInstaller(QemuSupply source);
     HostRuntime? ChooseRuntime();
     bool ConfirmStart(GuestRelease release, HostRuntime runtime);
 }
@@ -45,6 +50,7 @@ internal static class SetupFlow
         var selected = GuestRelease.Exact(requested)
             ?? throw new InvalidDataException("Choose an approved full release number.");
         // Recheck after selection; a displayed status is never installation authority.
+        bool imported = false;
         if (!present(selected))
         {
             phase?.Invoke("original archive selection");
@@ -55,6 +61,24 @@ internal static class SetupFlow
             phase?.Invoke("offline archive verification and import");
             ui.Import(selected, () => install(archive, selected));
             Guest.Require(present(selected), "Import did not publish the selected media. Nothing was started.");
+            imported = true;
+        }
+        phase?.Invoke("local QEMU preparation");
+        var source = QemuSupply.Reviewed(RuntimeInformation.OSArchitecture);
+        switch (ui.PrepareRuntime(selected, imported, source))
+        {
+            case RuntimeRequest.CheckInstaller:
+                // An installer digest can never authorize an installation,
+                // firmware or a guest start. End this request in all cases.
+                phase?.Invoke("QEMU installer digest");
+                ui.CheckInstaller(source);
+                return null;
+            case RuntimeRequest.SelectInstallation:
+                break;
+            case RuntimeRequest.Exit:
+                return null;
+            default:
+                throw new InvalidDataException("Unknown QEMU preparation choice. Nothing was started.");
         }
         phase?.Invoke("local QEMU and firmware selection");
         var runtime = ui.ChooseRuntime();

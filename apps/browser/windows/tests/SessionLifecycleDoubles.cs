@@ -361,7 +361,18 @@ namespace YNXBrowser.Windows
     public class FakeText : System.Windows.UIElement
     {
         public System.Windows.Visibility Visibility;
-        public bool IsReadOnly;
+        bool readOnly;
+        public Action? BecameEditable;
+        public bool IsReadOnly
+        {
+            get => readOnly;
+            set
+            {
+                bool unlocking = readOnly && !value;
+                readOnly = value;
+                if (unlocking) BecameEditable?.Invoke();
+            }
+        }
         bool undoEnabled = true;
         public int UndoResets;
         public bool IsUndoEnabled

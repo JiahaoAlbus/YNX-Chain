@@ -1,4 +1,4 @@
-"""Offline QA16 source/selector checks; default requires the real pinned catalog.
+"""Offline QA17 source/selector checks; default requires the real pinned catalog.
 
 No substitute payload hashes, guest execution or native dialogs are used here.
 """
@@ -44,9 +44,9 @@ def load(name, path):
     return module
 
 
-kit = load('qa16_prepare_checks', HERE / 'prepare.py')
-installed = load('qa16_installed_checks', HERE / 'tests/installed.py')
-offline = load('qa16_offline_checks', HERE / 'tests/check_offline.py')
+kit = load('qa17_prepare_checks', HERE / 'prepare.py')
+installed = load('qa17_installed_checks', HERE / 'tests/installed.py')
+offline = load('qa17_offline_checks', HERE / 'tests/check_offline.py')
 
 
 class CatalogSourceChecks(unittest.TestCase):
@@ -361,13 +361,16 @@ class CatalogSourceChecks(unittest.TestCase):
         supply = (HERE / 'SUPPLY.md').read_text(encoding='utf-8')
         current = self.catalog()['releases'][max(EXPECTED)]
         for doc in (readme, supply):
-            self.assertIn('Windows QA25', doc)
+            self.assertIn('Windows QA26', doc)
+            self.assertIn('Windows QA27', doc)
+            self.assertIn('仅核对安装包…', doc)
             self.assertIn('打开 Tor / Nym 独立窗口…', doc)
             self.assertIn('Ctrl+Shift+P', doc)
             self.assertIn(current['archive'], doc)
             self.assertIn(current['archiveSHA256'], doc)
         for rid in kit.MACHINE:
             self.assertIn(f'YNX-Browser-VM-{kit.VERSION}-{rid}.zip', readme)
+            self.assertIn(self.catalog()['winget']['packages'][rid][0]['name'], supply)
         self.assertIn(kit.SUPPLY_SHA, supply)
         for option in ('--expect-guest ', '--expect-release '):
             self.assertIn(option + current['version'], supply)
@@ -384,13 +387,14 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertIn('Always hold Session.lock.', storage)
         self.assertIn('Path.Combine(root, "Active.json")', storage)
 
-    def test_qa16_versions_architectures_and_python_syntax(self):
+    def test_qa17_versions_architectures_and_python_syntax(self):
         project = ElementTree.parse(HERE / 'YNXBrowser.VM.csproj')
-        self.assertEqual(kit.VERSION, '0.4.3-windows-vm-qa16')
+        self.assertEqual(kit.VERSION, '0.4.3-windows-vm-qa17')
         self.assertEqual(project.findtext('./PropertyGroup/Version'), kit.VERSION)
         for leaf in ['Program.cs', 'Setup.cs', 'NativeSetupDialogs.cs', 'tests/installed.py']:
             code = (HERE / leaf).read_text(encoding='utf-8')
-            self.assertIn('Windows QA16', code)
+            self.assertIn('Windows QA17', code)
+            self.assertNotIn('Windows QA16', code)
             self.assertNotIn('Windows QA15', code)
             self.assertNotIn('Windows QA14', code)
             self.assertNotIn('Windows QA13', code)
@@ -399,7 +403,7 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertEqual(kit.MACHINE, {'win-x64': 0x8664, 'win-arm64': 0xAA64})
         ns = {'a': 'urn:schemas-microsoft-com:asm.v1'}
         manifest = ElementTree.parse(HERE / 'vm.manifest')
-        self.assertEqual(manifest.find('a:assemblyIdentity', ns).get('version'), '0.4.3.16')
+        self.assertEqual(manifest.find('a:assemblyIdentity', ns).get('version'), '0.4.3.17')
         for path in [*HERE.glob('*.py'), *(HERE / 'tests').glob('*.py')]:
             ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
 

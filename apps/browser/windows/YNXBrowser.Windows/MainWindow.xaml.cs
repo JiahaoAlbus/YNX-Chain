@@ -116,7 +116,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 26 · WebView2";
+        Title = "YNX Browser · Windows QA 27 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -153,7 +153,10 @@ public partial class MainWindow : Window
     // InPrivate controller and verifying its profile. With no active tab the
     // existing firstPrivateDraft path can safely retain early input instead.
     const string PrivateEntryPending = "正在验证无痕模式，地址和搜索暂时只读。";
-    bool HoldOrdinaryEntry => openingPrivate != 0 && active?.State.Private == false;
+    // A verified controller can become active before its two shared editors
+    // have been updated. Keep the old tab's gate closed through that handoff.
+    bool privateEditorsPending;
+    bool HoldOrdinaryEntry => privateEditorsPending || (openingPrivate != 0 && active?.State.Private == false);
 
     void UpdateEntryGate()
     {
@@ -522,22 +525,40 @@ public partial class MainWindow : Window
         if (privacy) openingPrivate++;
         try
         {
-            if (privacy)
+            try
             {
-                UpdateEntryGate();
-                UpdateReopenItem();
+                if (privacy)
+                {
+                    UpdateEntryGate();
+                    UpdateReopenItem();
+                }
+                await Attach(runtime, () => !closedWindow && !clearing && generation == lifecycleGeneration);
             }
-            await Attach(runtime, () => !closedWindow && !clearing && generation == lifecycleGeneration);
+            catch
+            {
+                Retire(runtime);
+                throw;
+            }
             if (runtime.Engine != EngineState.Available)
             {
                 Retire(runtime);
                 return;
             }
-        }
-        catch
-        {
-            Retire(runtime);
-            throw;
+            if (privateBlank && request == privateBlankRequest && firstPrivateDraft != null)
+            {
+                runtime.Draft = firstPrivateDraft;
+                firstPrivateDraft = null;
+            }
+            all.Add(runtime);
+            // A later selection keeps its own controls and draft. Only a
+            // verified, selected tab may take ownership of the shared fields.
+            if (privateBlank && (request != privateBlankRequest || tabSelection != selection))
+            {
+                runtime.View.Visibility = Visibility.Collapsed;
+                Refresh();
+                return;
+            }
+            Show(id);
         }
         finally
         {
@@ -548,21 +569,6 @@ public partial class MainWindow : Window
                 UpdateReopenItem();
             }
         }
-        if (privateBlank && request == privateBlankRequest && firstPrivateDraft != null)
-        {
-            runtime.Draft = firstPrivateDraft;
-            firstPrivateDraft = null;
-        }
-        all.Add(runtime);
-        // Keep an explicitly opened, verified blank tab, but never displace a
-        // later selection or move keyboard focus out of its current editor.
-        if (privateBlank && (request != privateBlankRequest || tabSelection != selection))
-        {
-            runtime.View.Visibility = Visibility.Collapsed;
-            Refresh();
-            return;
-        }
-        Show(id);
         if (url != AddressPolicy.Blank)
         {
             try { runtime.View.CoreWebView2.Navigate(url); }
@@ -1199,6 +1205,7 @@ public partial class MainWindow : Window
             homeEditor = false;
             CancelWaiting(active, cancelRestore: false, keepOnce: active?.WaitingTarget == null);
             if (active?.Engine == EngineState.Available) active.View.Visibility = Visibility.Collapsed;
+            if (item.State.Private && HoldOrdinaryEntry) privateEditorsPending = true;
             active = item;
             RenderOnceSearch();
         }
@@ -1211,7 +1218,14 @@ public partial class MainWindow : Window
         Refresh();
         SelectEngine();
         Present(item);
-        if (resetUndo) ResetSharedEditorUndo();
+        if (resetUndo || privateEditorsPending) ResetSharedEditorUndo();
+        if (privateEditorsPending && active == item && !closedWindow && !clearing)
+        {
+            // Refresh runs before Present. Never signal IsReadOnly=false on
+            // either field until both have the new text and no old undo stack.
+            privateEditorsPending = false;
+            UpdateEntryGate();
+        }
         if (switched && item.ReviewAddress != null && !clearing && !closedWindow) FocusAddress(this, new());
         if (start) item.Startup = StartLocalTab(item);
         else ResumeIfSelected(item);
@@ -2098,7 +2112,7 @@ public partial class MainWindow : Window
     async void Home(object s, RoutedEventArgs e)
     {
         if (closedWindow || clearing) return;
-        if (openingPrivate > 0 && active?.State.Private != true)
+        if (HoldOrdinaryEntry || (openingPrivate > 0 && active?.State.Private != true))
         {
             Security.Text = "正在验证无痕模式，请稍候再打开主页。";
             return;
@@ -2121,17 +2135,17 @@ public partial class MainWindow : Window
         ReferenceEquals(Keyboard.FocusedElement, VmHelpClose);
 
     const string VmGuideTitle = "Tor / Nym 独立虚拟机说明";
-    const string VmX64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa16-win-x64.zip";
-    const string VmArm64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa16-win-arm64.zip";
+    const string VmX64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa17-win-x64.zip";
+    const string VmArm64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa17-win-arm64.zip";
     const string VmX64First = "本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n本机 Windows x64，请选择\n" + VmX64Archive
         + "\n以下仅供 ARM64 系统使用，不能混用\n" + VmArm64Archive;
     const string VmArm64First = "本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n本机 Windows ARM64，请选择\n" + VmArm64Archive
         + "\n以下仅供 x64 系统使用，不能混用\n" + VmX64Archive;
-    const string VmUnsupported = "当前 Windows 系统架构不受 VM-QA16 支持。请停止操作，不要改用其他架构的包或绕过系统限制。";
+    const string VmUnsupported = "当前 Windows 系统架构不受 VM-QA17 支持。请停止操作，不要改用其他架构的包或绕过系统限制。";
     const string VmReadOnly = "\n\n只读说明。本窗口不会启动虚拟机，也不会传送网址、搜索词或个人资料。";
-    const string VmGuide = "\n请按发行方另行提供的 SHA-256 核对同次交付的 VM-QA16 完整包和原始镜像。"
+    const string VmGuide = "\n请按发行方另行提供的 SHA-256 核对同次交付的 VM-QA17 完整包和原始镜像。"
         + "\nPACKAGE.json 是文件清单，不能单独证明发布者身份。不要运行其他目录的同名程序。\n\n"
-        + "单用独立 ZIP 时，完整解压后在该目录双击 YNXBrowser.VM.exe · 0.4.3-windows-vm-qa16\n"
+        + "单用独立 ZIP 时，完整解压后在该目录双击 YNXBrowser.VM.exe · 0.4.3-windows-vm-qa17\n"
         + "新系统明确选择 81.33.1.1，首次导入原包\nYNX-Browser-Linux-Offline-81.33.1.1.tar\n"
         + "已有 81.32.1.1、81.31.1.1、81.30.1.1、81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1 可按启动器清单明确选择复用，不必重导入或自动升级。\n"
         + "需另备并核验 QEMU。TCG 软件模拟较慢，明确同意后再启动。\n\n"
@@ -2215,7 +2229,7 @@ public partial class MainWindow : Window
         if (!IsActive || closedWindow || clearing) return;
         if (active == null)
         {
-            MessageBox.Show(this, "尚未有已验证的活动标签页。\n\n选择网络菜单中的“打开 Tor / Nym 独立窗口…”使用虚拟机。未就绪的无痕标签不会改为普通标签。\n\n独立 VM-QA16 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");
+            MessageBox.Show(this, "尚未有已验证的活动标签页。\n\n选择网络菜单中的“打开 Tor / Nym 独立窗口…”使用虚拟机。未就绪的无痕标签不会改为普通标签。\n\n独立 VM-QA17 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");
             return;
         }
         string explanation = active.State.Private
@@ -2273,7 +2287,7 @@ public partial class MainWindow : Window
     Task SubmitAddress()
     {
         if (closedWindow || clearing) return Task.CompletedTask;
-        if (openingPrivate > 0 && active?.State.Private != true)
+        if (HoldOrdinaryEntry || (openingPrivate > 0 && active?.State.Private != true))
         {
             Security.Text = HoldOrdinaryEntry ? PrivateEntryPending : "正在验证本机无痕模式，请确认标签，就绪后再按 Enter。";
             return Task.CompletedTask;

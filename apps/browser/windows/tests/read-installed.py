@@ -7,9 +7,9 @@ import re
 import stat
 
 
-VERSION = "0.4.3-windows-qa26"
-PROBE = "qa26-private-entry-1"
-LAUNCHER = "0.4.3-windows-vm-qa16"
+VERSION = "0.4.3-windows-qa27"
+PROBE = "qa27-editor-ownership-1"
+LAUNCHER = "0.4.3-windows-vm-qa17"
 GUEST = "81.33.1.1"
 REQUIRED = (
     "freshRunnerAndPayload installAndVerifyShortcut coldStart coldNativeEntry ownedLocalWindowCapture "
@@ -24,6 +24,15 @@ REQUIRED = (
 ).split()
 EDITORS = ("modePrivateEscapePreservedDraft", "modePrivateEditorsReady",
            "modeStandardEscapePreservedDraft", "modeOrdinaryEditorsRestored")
+EDITOR_FIELDS = ("identity type framework label disabled notFocusable offscreen bounds "
+                 "noPattern noReadOnly readOnly noValue valueChanged replaced verified")
+EDITOR_GUARD = ("entry entryFocus entryTab beforeRead editors returnTab engine "
+                "popup returnFocus deadline foreground verified")
+EDITOR_OBSERVATIONS = {
+    "mode" + mode + part: EDITOR_GUARD if part == "EditorGuard" else EDITOR_FIELDS
+    for mode in ("Private", "Ordinary")
+    for part in ("EditorGuard", "AddressState", "HomeState")
+}
 NARROW = ("narrowEditorUsable", "modeShortcutAdvertised", "modeEnterOpenedOwnedMenu",
           "modeEscapeReturnedToButton", "privateLocalEngineKeptDraft", "privateEnginePreservedBing",
           "narrowWindowRestored")
@@ -124,6 +133,7 @@ def log_focus(m):
     categories = "dialog terminal shellSurface taskbar fileManager appFrame chromiumSurface wpfSurface formsSurface otherShellWindow other changed unknown"
     choices = {phase + "ExternalCategory": categories for phase in
                ("beforeInstaller", "coldBeforeShortcut", "coldUiReady", "modeBlocked", "restartUiReady", "ynxSearchBefore")}
+    choices.update(EDITOR_OBSERVATIONS)
     choices.update(shortcutShowCommand="normal maximized minimized other",
                    modeBlockedBrowserSurface="minimized disabled popup visible",
                    modeFirstKeyboardRequest="notSentExternalForeground",
@@ -147,6 +157,7 @@ def check(report):
     statuses = {name: value["status"] for name, value in stages.items()}
     if statuses.get("nativeModeMenu") == "PASSED":
         require(all(m.get(key) is True for key in EDITORS) and
+                all(m.get(key) == "verified" for key in EDITOR_OBSERVATIONS) and
                 "modeDraftBlockedBeforeEntry" not in m and "modeFirstKeyboardRequest" not in m,
                 "private or returning ordinary editors unverified")
     if statuses.get("nativeNarrowModeAndEngine") == "PASSED":

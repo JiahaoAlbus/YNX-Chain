@@ -257,6 +257,8 @@ static partial class Checks
                                                 (Architecture.Arm64, "qemu-arm-setup-20260811.exe") })
         {
             var reviewed = QemuSupply.Reviewed(arch);
+            Assert(reviewed.Rid == (arch == Architecture.X64 ? "win-x64" : "win-arm64") &&
+                   reviewed.Version == "11.1.0", "preparation shows matching host and reviewed source version");
             Assert(reviewed.Name == expected && reviewed.Hash256.Length == 64 && reviewed.Hash512.Length == 128 &&
                    reviewed.Url.EndsWith("/" + expected, StringComparison.Ordinal), "native installer catalog");
             Refuse<InvalidDataException>(() => reviewed.Check(Bytes("incorrect")), "bad installer");

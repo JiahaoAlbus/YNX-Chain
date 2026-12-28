@@ -8,6 +8,11 @@ static partial class Checks
         internal string? Release = "81.33.1.1", Archive = @"D:\资料, 原包\81.33.1.1.tar", Qemu = @"C:\Program Files\QEMU, 本机";
         internal string Code = @"D:\审核的固件\AAVMF_CODE.fd", Variables = @"D:\审核的固件\AAVMF_VARS.fd";
         internal HostRuntime? ConsentedRuntime;
+        internal RuntimeRequest Next = RuntimeRequest.SelectInstallation;
+        internal QemuSupply? ShownSource;
+        internal bool? Fresh;
+        internal int InstallerChecks;
+        internal bool BadInstaller;
         internal bool ImportAccepted = true, StartAccepted = true;
         internal int Archives, Imports, Folders, Consents;
         internal IReadOnlyList<SetupChoice>? Choices;
@@ -15,6 +20,21 @@ static partial class Checks
         public string? ChooseArchive(GuestRelease release) { Archives++; return Archive; }
         public bool ConfirmImport(GuestRelease release, string archive) => ImportAccepted;
         public void Import(GuestRelease release, Action install) { Imports++; install(); }
+        public RuntimeRequest PrepareRuntime(GuestRelease release, bool imported, QemuSupply source)
+        {
+            Assert(release.Release == Release, "preparation refers to exactly the selected guest");
+            Fresh = imported;
+            ShownSource = source;
+            return Next;
+        }
+        public void CheckInstaller(QemuSupply source)
+        {
+            InstallerChecks++;
+            Assert(ReferenceEquals(source, ShownSource), "the displayed source stays bound to the check");
+            if (!BadInstaller) return; // A dismissed picker grants no digest.
+            using var invalid = Bytes("unreviewed installer");
+            source.Check(invalid);
+        }
         public HostRuntime? ChooseRuntime() { Folders++; return Qemu == null ? null : new(Qemu, Code, Variables); }
         public bool ConfirmStart(GuestRelease release, HostRuntime runtime)
         {
@@ -73,7 +93,10 @@ static partial class Checks
         var first = SetupFlow.Prepare(ui, Present, Install, phases.Add)!;
         Assert(phases.SequenceEqual(new[] { "graphical version selection", "original archive selection",
             "original archive import consent", "offline archive verification and import",
-            "local QEMU and firmware selection", "explicit TCG consent" }), "GUI reports the actual failing stage without recording paths");
+            "local QEMU preparation", "local QEMU and firmware selection", "explicit TCG consent" }),
+            "GUI reports the actual failing stage without recording paths");
+        Assert(ui.Fresh == true && ui.ShownSource == QemuSupply.Reviewed(RuntimeInformation.OSArchitecture) &&
+               ui.InstallerChecks == 0, "fresh import offers the reviewed local host supply without automatic access");
         Assert(first.Mode == Operation.Open && first.GuestVersion == latest.Release && first.Run &&
                first.QemuRoot == ui.Qemu && first.Record == null && first.Bundle == null &&
                ui.Imports == 1 && ui.Consents == 1 && imports == 1,
@@ -84,9 +107,37 @@ static partial class Checks
         Assert(ui.Choices!.Select(choice => choice.Release).SequenceEqual(GuestRelease.All.Select(pin => pin.Release)) &&
                !ui.Choices!.Any(choice => choice.Installed), "only compiled approved exact releases enter chooser");
         var again = SetupFlow.Prepare(ui, Present, Install)!;
+        Assert(ui.Fresh == false, "a discovered installation is not reported as a new import");
         Assert(again.GuestVersion == latest.Release && ui.Archives == 1 && ui.Imports == 1 &&
                ui.Consents == 2 && ui.Choices!.Single(choice => choice.Release == latest.Release).Installed,
                "existing media reused without reimport, fresh launch still requires consent");
+
+        var review = new SetupDialogs { Next = RuntimeRequest.CheckInstaller };
+        bool availableForReview = false;
+        bool Local(GuestRelease release) => availableForReview && release == latest;
+        void Publish(string _, GuestRelease release)
+        {
+            Assert(!availableForReview && release == latest, "review must never reimport existing media");
+            availableForReview = true;
+        }
+        Assert(SetupFlow.Prepare(review, Local, Publish) == null && review.Fresh == true &&
+               review.InstallerChecks == 1 && review.Folders == 0 && review.Consents == 0 && availableForReview,
+               "cancelling the local installer picker leaves only the original authorized import");
+        review.BadInstaller = true;
+        Refuse<InvalidDataException>(() => SetupFlow.Prepare(review, Local, Publish),
+            "a wrong local installer cannot continue to QEMU");
+        Assert(review.Fresh == false && review.InstallerChecks == 2 && review.Imports == 1 &&
+               review.Folders == 0 && review.Consents == 0, "failed digest grants no launch path or automatic retry");
+        review.Next = RuntimeRequest.Exit;
+        Assert(SetupFlow.Prepare(review, Local, Publish) == null && review.InstallerChecks == 2 &&
+               review.Folders == 0 && review.Consents == 0, "preparation exit never opens a file or directory");
+        review.Next = (RuntimeRequest)999;
+        Refuse<InvalidDataException>(() => SetupFlow.Prepare(review, Local, Publish),
+            "an unsupported preparation action is not directory selection");
+        review.Next = RuntimeRequest.SelectInstallation;
+        Assert(SetupFlow.Prepare(review, Local, Publish)?.GuestVersion == latest.Release &&
+               review.Imports == 1 && review.Folders == 1 && review.Consents == 1 && review.InstallerChecks == 2,
+               "returning to imported media requires a new explicit directory and TCG consent");
 
         // A cancelled upgrade must not restart either the existing or the newly imported system.
         var olderMedia = GuestRelease.Named("81.30.1.1");
