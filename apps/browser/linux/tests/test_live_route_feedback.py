@@ -30,6 +30,22 @@ class GatewayFeedback(unittest.TestCase):
         c._start = Mock()
         return c
 
+    def test_tor_listener_failures_are_explained_without_reopening(self):
+        for mode in ("tor", "chain"):
+            for reason, text in (("listener_conflict", "端口"),
+                                 ("listener_unconfirmed", "无法核实")):
+                with self.subTest(mode=mode, reason=reason):
+                    c = self.controller(reason)
+                    c.mode = c.message["mode"] = mode
+                    self.assertFalse(c.ready())
+                    self.assertIn(text, c.status())
+                    self.assertNotIn(reason, c.status())
+                    self.assertIn("本地 Tor 连接", c.connection_stage())
+                    self.assertIn(reason, c.connection_stage())
+                    self.assertTrue(c.can_retry())
+                    c._start.assert_not_called()
+                    c.channel.sendmsg.assert_not_called()
+
     def test_unknown_registration_blocks_retries_even_after_channel_loss(self):
         for reason, phase in [("provisioning_unknown", "directory"),
                               ("gateway_tls_or_wss_timeout", "initializing")]:

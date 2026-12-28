@@ -1837,6 +1837,14 @@ class Session:
         self.notify(state, 'bootstrap_complete' if state == 'ready' else 'process_listener_live',
                     before_write=current)
 
+    def _check_owner_deadline(self, deadline, timeout_reason):
+        if self.parent_pid != os.getppid() or self.owner.poll(0):
+            raise Blocked('owner_closed')
+        if time.monotonic() >= deadline:
+            if timeout_reason == 'directory_total_timeout':
+                raise Blocked(self.directory_deadline_reason(timeout_reason))
+            raise Blocked('policy_expired' if self.ready else 'bootstrap_timeout')
+
     def check(self, deadline, *, timeout_reason=None, directory_wall_end=None):
         if self.cancelled.is_set():
             raise Cancelled
@@ -1844,12 +1852,7 @@ class Session:
             self.upstream_owner.require_current()
             if self.child is not None and self.child.process.poll() is None:
                 self.upstream_owner.require_child(self.child.process.pid)
-        if self.parent_pid != os.getppid() or self.owner.poll(0):
-            raise Blocked('owner_closed')
-        if time.monotonic() >= deadline:
-            if timeout_reason == 'directory_total_timeout':
-                raise Blocked(self.directory_deadline_reason(timeout_reason))
-            raise Blocked('policy_expired' if self.ready else 'bootstrap_timeout')
+        self._check_owner_deadline(deadline, timeout_reason)
         if self.supply:
             self.supply.require_current()
         if self.runtime_view is not None:
@@ -1892,6 +1895,15 @@ class Session:
                 match = re.search(r'^VmRSS:\s+([0-9]+) kB$', status, re.M)
                 if match and int(match[1]) * 1024 > MAX_RSS:
                     raise Blocked('backend_rss_limit')
+        # Source/config/resource reads above may consume the caller's remaining
+        # window. They cannot carry a new launch or handshake across cancellation,
+        # owner loss or that same absolute deadline. Do not repeat the reads or
+        # create a replacement budget here.
+        if self.cancelled.is_set():
+            raise Cancelled
+        self._check_owner_deadline(deadline, timeout_reason)
+        if directory_wall_end is not None and time.time() >= directory_wall_end:
+            raise Blocked(self.directory_deadline_reason('directory_policy_expired'))
     def directory_deadline_reason(self, fallback):
         if self.child is not None:
             self.child.require_output()

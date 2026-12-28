@@ -1160,18 +1160,23 @@ class ChainBoundary:
             raise Blocked("chain_upstream") from None
 
 
-def listener_inode(rows, uid: int) -> int | None:
-    # /proc/net/tcp shows this network namespace. A competing wildcard
-    # listener or a second SO_REUSEPORT owner makes the lease ambiguous.
+def listener_inode(rows, uid: int, *, ipv6: bool = False) -> int | None:
+    # Match the broker's namespace-wide socket_owner rule before launch
+    # and throughout the lease. Only the exact IPv4 loopback is eligible.
     found = None
     expected = f"0100007F:{PORT:04X}"
+    endpoint = r"[0-9A-Fa-f]{32}:[0-9A-Fa-f]{4}" if ipv6 else r"[0-9A-Fa-f]{8}:[0-9A-Fa-f]{4}"
     for row in rows:
         fields = row.split()
         if not fields or fields[0] == "sl":
             continue
         if len(fields) < 10:
             raise Blocked("listener_unconfirmed")
-        if fields[3] != "0A" or fields[1] not in (expected, f"00000000:{PORT:04X}"):
+        if fields[3] != "0A":
+            continue
+        if not re.fullmatch(endpoint, fields[1]):
+            raise Blocked("listener_unconfirmed")
+        if int(fields[1][-4:], 16) != PORT:
             continue
         if (found is not None or fields[1] != expected or fields[7] != str(uid)
                 or not fields[9].isdigit() or int(fields[9]) == 0):
@@ -1182,8 +1187,16 @@ def listener_inode(rows, uid: int) -> int | None:
 
 def kernel_listener() -> int | None:
     try:
+        uid = os.geteuid()
         with open("/proc/net/tcp", "r", encoding="ascii") as rows:
-            return listener_inode(rows, os.geteuid())
+            inode = listener_inode(rows, uid)
+        try:
+            rows6 = open("/proc/net/tcp6", "r", encoding="ascii")
+        except FileNotFoundError:
+            return inode  # IPv6 unavailable in this namespace.
+        with rows6:
+            listener_inode(rows6, uid, ipv6=True)
+        return inode
     except (OSError, ValueError) as exc:
         raise Blocked("listener_unconfirmed") from exc
 

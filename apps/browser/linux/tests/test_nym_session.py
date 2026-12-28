@@ -3126,5 +3126,141 @@ class PrelaunchRevocationControls(unittest.TestCase):
                 self.assertIsNone(session.child)
 
 
+class FinalPrelaunchDeadlineControls(unittest.TestCase):
+    temporary = ControllerControls.temporary
+    make = PrelaunchRevocationControls.make
+    def test_last_command_validation_cannot_carry_launch_past_original_boundary(self):
+        for phase in ('directory', 'initializing', 'gateway'):
+            for change in ('deadline', 'cancel', 'owner', 'valid'):
+                with self.subTest(phase=phase, change=change):
+                    session = self.make()
+                    clock = [100., 1000.]
+                    validations = []
+                    owner_lost = [False]
+                    session.owner = SimpleNamespace(poll=lambda _: [1] if owner_lost[0] else [])
+                    def validate():
+                        validations.append(True)
+                        if len(validations) == 3:
+                            if change == 'deadline':
+                                clock[0] = 160.
+                            elif change == 'cancel':
+                                session.cancelled.set()
+                            elif change == 'owner':
+                                owner_lost[0] = True
+                    session.supply.require_current.side_effect = validate
+                    with (mock.patch.object(nym.time, 'monotonic', side_effect=lambda: clock[0]),
+                          mock.patch.object(nym.time, 'time', side_effect=lambda: clock[1]),
+                          mock.patch.object(session, 'policy', return_value=([], 200., 2000.)),
+                          mock.patch.object(nym, 'Child', side_effect=nym.Blocked('DATA would launch')) as launch):
+                        with self.assertRaises((nym.Cancelled, nym.Blocked)) as caught:
+                            session.command(['DATA operation'], 160., 4096, phase,
+                                            directory=phase == 'directory')
+                    if change == 'valid':
+                        launch.assert_called_once()
+                        self.assertEqual(str(caught.exception), 'DATA would launch')
+                    else:
+                        launch.assert_not_called()
+                        if change == 'deadline':
+                            expected = 'directory_total_timeout' if phase == 'directory' else 'bootstrap_timeout'
+                            self.assertEqual(str(caught.exception), expected)
+                        elif change == 'cancel':
+                            self.assertIsInstance(caught.exception, nym.Cancelled)
+                        else:
+                            self.assertEqual(str(caught.exception), 'owner_closed')
+                    self.assertFalse(session.ready)
+                    self.assertIsNone(session.child)
+
+    def test_final_guard_covers_config_resource_reads_and_preserves_actual_failure(self):
+        for read in ('source', 'config', 'resource'):
+            with self.subTest(read=read):
+                session = self.make()
+                clock = [100.]
+                def expire():
+                    clock[0] = 160.
+                if read == 'source':
+                    session.supply.require_current.side_effect = expire
+                elif read == 'config':
+                    session.runtime_view = ('DATA',)
+                    session.require_runtime_view = expire
+                else:
+                    session.last_resource = 0.
+                def walk(*args, **kwargs):
+                    expire()
+                    return iter(())
+                with (mock.patch.object(nym.time, 'monotonic', side_effect=lambda: clock[0]),
+                      mock.patch.object(nym, 'shutil_free', return_value=1024**3),
+                      mock.patch.object(nym.os, 'walk', side_effect=walk)):
+                    with self.assertRaisesRegex(nym.Blocked, '^bootstrap_timeout$'):
+                        session.check(160.)
+        session = self.make()
+        def failed_validation():
+            session.cancelled.set()
+            raise nym.Blocked('profile_changed')
+        session.supply.require_current.side_effect = failed_validation
+        with mock.patch.object(nym.time, 'monotonic', return_value=100.):
+            with self.assertRaisesRegex(nym.Blocked, '^profile_changed$'):
+                session.check(160.)
+
+    def test_final_guard_preserves_ready_and_directory_deadline_meanings(self):
+        for ready, wall, expected in ((False, None, 'bootstrap_timeout'),
+                                      (True, None, 'policy_expired'),
+                                      (False, 1001., 'directory_policy_expired')):
+            with self.subTest(ready=ready, wall=wall):
+                session = self.make()
+                session.ready = ready
+                clock = [100., 1000.]
+                def validate():
+                    clock[1 if wall is not None else 0] += 60.
+                session.supply.require_current.side_effect = validate
+                with (mock.patch.object(nym.time, 'monotonic', side_effect=lambda: clock[0]),
+                      mock.patch.object(nym.time, 'time', side_effect=lambda: clock[1])):
+                    with self.assertRaisesRegex(nym.Blocked, '^' + expected + '$'):
+                        session.check(160., directory_wall_end=wall)
+
+    def test_runtime_final_source_validation_obeys_original_startup_boundary(self):
+        for change in ('deadline', 'cancel', 'valid'):
+            with self.subTest(change=change):
+                session = self.make()
+                session.selection = SimpleNamespace(expires=2000, requester=REQUESTER)
+                session.complete = dict(configSHA256='a' * 64, addressSHA256='b' * 64)
+                session.planned = mock.Mock(return_value=({'profileID': 'DATA'}, b'DATA'))
+                for name in ('prepare_profile', 'ensure_gateway', 'refresh_if_needed',
+                             'prepare_runtime_view', 'notify'):
+                    setattr(session, name, mock.Mock())
+                clock = [100., 1000.]
+                policy_prepared = [False]
+                def policy():
+                    policy_prepared[0] = True
+                    return [], 200., 2000.
+                def validate():
+                    if policy_prepared[0]:
+                        if change == 'deadline':
+                            clock[0] = 160.
+                        elif change == 'cancel':
+                            session.cancelled.set()
+                session.supply.require_current.side_effect = validate
+                with (mock.patch.object(nym.time, 'monotonic', side_effect=lambda: clock[0]),
+                      mock.patch.object(nym.time, 'time', side_effect=lambda: clock[1]),
+                      mock.patch.object(nym, 'lock_runtime', return_value=None),
+                      mock.patch.object(nym, 'Supply', return_value=session.supply),
+                      mock.patch.object(nym, 'kernel_listener', return_value=None),
+                      mock.patch.object(nym, 'profile_config', return_value='a' * 64),
+                      mock.patch.object(session, 'policy', side_effect=policy),
+                      mock.patch.object(nym, 'Child', side_effect=nym.Blocked('DATA would launch')) as launch):
+                    with self.assertRaises((nym.Cancelled, nym.Blocked)) as caught:
+                        session.run()
+                if change == 'valid':
+                    launch.assert_called_once()
+                    self.assertEqual(str(caught.exception), 'DATA would launch')
+                else:
+                    launch.assert_not_called()
+                    if change == 'cancel':
+                        self.assertIsInstance(caught.exception, nym.Cancelled)
+                    else:
+                        self.assertEqual(str(caught.exception), 'bootstrap_timeout')
+                self.assertFalse(session.ready)
+                self.assertIsNone(session.child)
+
+
 if __name__ == '__main__':
     unittest.main()

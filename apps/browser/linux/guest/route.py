@@ -56,6 +56,8 @@ REASON = {
     "listener_lost": "本地连接已中断",
     "listener_busy": "本地连接端口仍被占用，未启动新连接。请稍候再点重新连接。",
     "listener_changed": "本地连接已变更",
+    "listener_conflict": "本机 Tor 连接端口已被占用。请等上次连接退出后重试",
+    "listener_unconfirmed": "无法核实本机 Tor 连接，已停止联网。请稍后重试",
     "network_changed": "网络发生变化，请重新连接",
     "host_link_lost": "宿主连接状态已中断。请确认宿主网络稳定后重新连接",
     "chain_isolation": "组合线路未能建立独立连接环境",
@@ -735,6 +737,8 @@ class Controller:
         stage = ""
         if state == "checking" or reason == "proof":
             stage = "HTTPS 连通性验证"
+        elif self.mode in ("tor", "chain") and reason in ("listener_conflict", "listener_unconfirmed"):
+            stage = "核对本地 Tor 连接"
         elif self.mode == "nym" and reason == "provisioning_unknown":
             stage = "核对 Nym 网关注册结果"
         elif self.mode == "nym" or self.mode == "chain" and phase.startswith("nym_"):

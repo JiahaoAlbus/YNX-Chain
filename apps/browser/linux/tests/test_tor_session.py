@@ -524,6 +524,18 @@ class ControlTests(unittest.TestCase):
             with self.assertRaises(tor.Blocked):
                 tor.listener_inode(rows, 1001)
 
+    def test_ipv6_table_is_optional_only_when_absent_and_nonlisteners_do_not_conflict(self):
+        row = f"0: 0100007F:4A6B 00000000:0000 0A 0:0 0:0 0 {os.geteuid()} 0 321\n"
+        v6 = row.replace("0100007F", "0" * 32)
+        other = v6.replace(":4A6B", ":4A6C") + v6.replace(" 0A ", " 01 ")
+        for second in (FileNotFoundError(), io.StringIO(other), PermissionError()):
+            with patch.object(tor, "open", side_effect=[io.StringIO(row), second], create=True):
+                if isinstance(second, PermissionError):
+                    with self.assertRaisesRegex(tor.Blocked, "listener_unconfirmed"):
+                        tor.kernel_listener()
+                else:
+                    self.assertEqual(tor.kernel_listener(), 321)
+
     def test_wire_bootstrap_requires_completed_circuit_and_listener(self):
         phase = tor.Bootstrap(PID)
         self.assertIsNone(phase.observe(observation(0, "starting", "0", ""), None))
@@ -825,6 +837,35 @@ class LifecycleTests(unittest.TestCase):
         child.wait.assert_called_once_with(timeout=3)
         self.assertFalse(session.directory.exists())
         self.assertEqual(untouched.read_text(), "retain")
+
+    def test_other_same_port_listeners_block_before_launch_ready_or_heartbeat(self):
+        # The broker requires a unique listener across both address families.
+        # Exercise the real controller scanner with isolated /proc table data.
+        scan = tor.kernel_listener
+        row = f"0: 0100007F:4A6B 00000000:0000 0A 0:0 0:0 0 {os.geteuid()} 0 321\n"
+        for competing in ("0200007F", "0" * 32):
+            for stage in (0, 1, 2):
+                session, _, launch, listener, control, events, untouched = self.fixture()
+                listener.side_effect = scan
+                control.command.side_effect = [observation(), observation(), tor.Blocked("control_closed")]
+                clock = [0.0]
+                session.cancelled.wait = lambda _: clock.__setitem__(0, tor.HEARTBEAT_SECONDS)
+                def table(path, *_, **kwargs):
+                    self.assertIn(path, ("/proc/net/tcp", "/proc/net/tcp6"))
+                    ipv6 = path.endswith("tcp6")
+                    rows = row if not ipv6 and launch.called else ""
+                    if control.command.call_count >= stage and ipv6 == (len(competing) == 32):
+                        rows += row.replace("0100007F", competing).replace("321", "322")
+                    return io.StringIO("sl local_address\n" + rows)
+                with self.subTest(stage=stage, ipv6=len(competing) == 32), \
+                     patch.object(tor, "open", side_effect=table, create=True), \
+                     patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]):
+                    self.assertEqual(session.supervise(), 1)
+                    self.assertEqual([state for state, _ in events], ["starting", "ready"][:stage] + ["blocked"])
+                    self.assertEqual(events[-1][1]["reason"], "listener_conflict")
+                    self.assertEqual(launch.call_count, int(stage > 0))
+                    self.assertEqual(control.command.call_count, stage)
+                    self.assertEqual(untouched.read_text(), "retain")
 
     def test_heartbeat_only_after_live_post_ready_observations(self):
         session, _, _, listener, control, events, _ = self.fixture()
