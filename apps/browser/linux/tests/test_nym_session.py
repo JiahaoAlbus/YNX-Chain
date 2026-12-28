@@ -88,6 +88,17 @@ class ControllerControls(unittest.TestCase):
                       b'YNX_RUNTIME_EVENT stage=provider_message count=1 amount=1 peer=\xff'):
             self.assertIsNone(nym.runtime_record(other))
 
+    def test_guest_packer_and_controller_use_the_same_template(self):
+        # A valid new controller could be released alongside a guest packer
+        # still insisting on the previous revision's byte-for-byte input.
+        spec = importlib.util.spec_from_file_location(
+            'linux_guest_build', SOURCE.parent / 'vm' / 'build.py')
+        guest = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guest)
+        template = guest.ROOT / 'nym-runtime-template.json'
+        self.assertEqual(guest.digest(template), guest.NYM_TEMPLATE_HASH)
+        self.assertEqual(json.loads(template.read_bytes()), nym.PINS)
+
     def test_new_controller_requires_complete_current_template(self):
         config = json.loads((SOURCE.parent / 'nym-runtime-template.json').read_bytes())
         config['runtimeSHA256'] = '2' * 64
