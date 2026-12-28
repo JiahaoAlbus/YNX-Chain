@@ -28,9 +28,17 @@ class Measured:
         return data
 
 
+def envelope(path, pins):
+    if path.suffix.lower() == ".deb":
+        wrapper = pins.get("debianInstaller")
+        kit.require(wrapper is not None, "No Debian installer reviewed for the requested guest.")
+        return wrapper["bytes"], wrapper["sha256"], wrapper["dataTarOffset"], "./usr/lib/ynx-browser-vm-qa"
+    return pins["bytes"], pins["archiveSHA256"], 0, pins["archive"].removesuffix(".tar")
+
+
 def measure(path, pins):
-    """Read only the four Windows inputs; also hash every byte of the original tar."""
-    root = pins["archive"].removesuffix(".tar")
+    """Read only the four Windows inputs and hash the complete original wrapper."""
+    size, digest_pin, offset, root = envelope(path, pins)
     selected = {
         "tools/release.json": "toolReleaseSHA256",
         "OFFLINE.json": "offlineManifestSHA256",
@@ -40,15 +48,25 @@ def measure(path, pins):
     size_keys = {"tools/release.json": "releaseBytes", "OFFLINE.json": "offlineManifestBytes",
                  "payload/Browser.qcow2": "imageBytes", "payload/EmptyProfiles.qcow2": "templateBytes"}
     sizes = {}
-    kit.require(kit.plain(path).stat().st_size == pins["bytes"], "Unexpected package size.")
+    kit.require(kit.plain(path).stat().st_size == size, "Unexpected package size.")
     seen, digests, records = set(), {}, {}
     with path.open("rb") as source:
         raw = Measured(source)
+        if offset:
+            wrapper = raw.read(offset)
+            kit.require(len(wrapper) == offset and wrapper.startswith(b"!<arch>\n") and
+                        wrapper[-60:-44] == b"data.tar        " and wrapper[-2:] == b"\x60\n" and
+                        wrapper[-12:-2].rstrip(b" ") == str(size - offset).encode("ascii"),
+                        "Unexpected Debian wrapper.")
         with tarfile.open(mode="r|", fileobj=raw, bufsize=1 << 20) as tar:
             for item in tar:
                 kit.require(len(seen) < 64 and item.name not in seen and (item.isfile() or item.isdir()) and
-                            (item.name == root or item.name.startswith(root + "/")), "Unexpected member.")
+                            (item.name == root or item.name.startswith(root + "/") or
+                             (offset and (item.name == "." or item.name.startswith("./")) and
+                              ".." not in item.name.split("/"))), "Unexpected member.")
                 seen.add(item.name)
+                if not item.name.startswith(root + "/"):
+                    continue
                 leaf = item.name.removeprefix(root + "/")
                 if leaf not in selected:
                     continue
@@ -68,8 +86,8 @@ def measure(path, pins):
                 digests[selected[leaf]] = digest.hexdigest()
         while raw.read(1 << 20):
             pass
-    kit.require(raw.bytes == pins["bytes"] and raw.sha.hexdigest() == pins["archiveSHA256"],
-                "Original tar digest mismatch.")
+    kit.require(raw.bytes == size and raw.sha.hexdigest() == digest_pin,
+                "Original file digest mismatch.")
     kit.require(digests.keys() == set(selected.values()) and
                 all(digests[k] == pins[k] for k in digests), "Missing or changed guest inputs.")
     return records, sizes, digests, len(seen)
@@ -101,7 +119,8 @@ def check(path, guest=None):
     release = json.loads(records["tools/release.json"])
     summary = json.loads(records["OFFLINE.json"])
     validate_records(pins, release, summary)
-    return dict(archiveSHA256=pins["archiveSHA256"], bytes=pins["bytes"], guest=release["guest"],
+    size, digest, _, _ = envelope(path, pins)
+    return dict(archiveSHA256=digest, bytes=size, guest=release["guest"],
                 guestRelease=expected, memberCount=count, **digests, installed=False, guestStarted=False)
 
 

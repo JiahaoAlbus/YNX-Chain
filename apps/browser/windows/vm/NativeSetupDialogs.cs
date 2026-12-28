@@ -36,7 +36,7 @@ internal struct NativeTaskConfig
 [SupportedOSPlatform("windows10.0.19041")]
 internal sealed class NativeSetupDialogs : ISetupDialogs
 {
-    const string Caption = "YNX Browser VM · Windows QA17";
+    const string Caption = "YNX Browser VM · Windows QA18";
     const int Continue = 200, Cancel = 2;
     const uint AllowCancel = 0x0008, Timer = 0x0800, Marquee = 0x0400, NoDefaultRadio = 0x4000;
     const uint ClickButton = 0x0400 + 102, ProgressMarquee = 0x0400 + 107, EnableButton = 0x0400 + 111;
@@ -112,7 +112,7 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
                 commands.Add((More, showAll ? "返回常用版本" : "所有版本…"));
             commands.Add((Cancel, "退出"));
             var selected = Dialog(showAll ? "所有版本" : "打开 YNX 浏览器",
-                "请选择版本。首次使用需导入匹配的离线包，已有资料会保留。",
+                "请选择版本。首次使用需导入匹配的离线包，已有资料会保留。\n81.33.1.1 可用原 .deb 或 .tar，二选一。",
                 commands, rows.Select(row => (row.Id, row.Choice.Release +
                     (row.Choice.Installed ? "  ·  已导入" : "  ·  需要导入"))),
                 details: "各版本共用当前用户的资料盘。切换版本前，请先在虚拟机内正常关机。\n" +
@@ -127,15 +127,18 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
 
     public string? ChooseArchive(GuestRelease pin)
     {
-        string nearby = Path.Combine(AppContext.BaseDirectory, pin.Name);
-        bool available;
-        try { available = Storage.Present(nearby); }
-        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+        bool Available(string path)
         {
-            // An unavailable optional suggestion must not prevent choosing a separate local archive.
-            available = false;
+            try { return Storage.Present(path); }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                // An unavailable suggestion must not prevent a manual choice.
+                return false;
+            }
         }
-        if (available)
+        string? nearby = (pin.Installer is { } deb ? new[] { deb.Name, pin.Name } : new[] { pin.Name })
+            .Select(name => Path.Combine(AppContext.BaseDirectory, name)).FirstOrDefault(Available);
+        if (nearby != null)
         {
             const int browse = 201;
             int choice = Dialog("找到与所选版本同名的离线包", nearby +
@@ -143,13 +146,16 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
                 [(Continue, "选择此文件"), (browse, "浏览其他位置…"), (Cancel, "取消")]).Button;
             if (choice != browse) return choice == Continue ? nearby : null;
         }
-        return Pick("选择 " + pin.Release + " 原始离线包（不要解压）", false, "原始离线包", "*.tar", pin.Name, "选择原包");
+        return Pick("选择 " + pin.Release + " 原始离线包（不要解压）", false,
+            pin.Installer != null ? "Linux 安装包或离线包" : "原始离线包",
+            pin.Installer != null ? "*.deb;*.tar" : "*.tar",
+            pin.Installer != null ? null : pin.Name, "选择原包");
     }
 
     public bool ConfirmImport(GuestRelease pin, string path) => Dialog("导入 " + pin.Release + "？",
-        "原始文件：\n" + path + "\n\n预期整包 SHA-256：\n" + pin.ArchiveHash +
+        "原始文件：\n" + path + "\n\n预期整包 SHA-256：\n" + pin.MediaForPath(path).Hash +
         "\n\n将按长度、摘要和原清单核对，只导入该版本的系统盘、原记录与空模板；不覆盖现有系统或资料。" +
-        "\n原包即使属于另一已审核版本也会拒绝。完成导入后仍可取消启动。",
+        "\n不执行 Linux 安装程序。其他版本即使已通过核验也会拒绝。完成导入后仍可取消启动。",
         [(Continue, "核验并导入此版本"), (Cancel, "取消")]).Button == Continue;
 
     public void Import(GuestRelease pin, Action install) =>

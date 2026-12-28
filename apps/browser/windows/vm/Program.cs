@@ -9,16 +9,16 @@ namespace YNXBrowser.VM;
 internal static class Program
 {
     const string Help = """
-        YNX Browser VM · Windows QA17 · Debian ARM64
+        YNX Browser VM · Windows QA18 · Debian ARM64
         Double-click or use gui for native file/folder dialogs. No automatic downloads.
         gui
         self-check
         qemu-source
         verify-qemu --installer LOCAL_FILE
-        verify --bundle ORIGINAL_TAR [--expect-release FULL_VERSION]
-        install --bundle ORIGINAL_TAR [--expect-release FULL_VERSION]
+        verify --bundle ORIGINAL_MEDIA [--expect-release FULL_VERSION]
+        install --bundle ORIGINAL_MEDIA [--expect-release FULL_VERSION]
         open [--guest VERSION] --qemu-dir DIR --allow-tcg [--firmware-code FILE --firmware-vars FILE]
-        desktop|probe --bundle ORIGINAL_TAR [--expect-release FULL_VERSION] --output NEW_DIR --qemu-dir DIR --allow-tcg
+        desktop|probe --bundle ORIGINAL_MEDIA [--expect-release FULL_VERSION] --output NEW_DIR --qemu-dir DIR --allow-tcg
             [--firmware-code FILE --firmware-vars FILE]
         verify --record FILE --image QCOW2 --template QCOW2
         probe --output NEW_DIR --allow-tcg --qemu-dir DIR --firmware-code FILE --firmware-vars FILE
@@ -27,6 +27,7 @@ internal static class Program
             --qemu-dir DIR --firmware-code FILE --firmware-vars FILE
         run --record FILE --image QCOW2 --template QCOW2 --allow-tcg
             --qemu-dir DIR --firmware-code FILE --firmware-vars FILE
+        ORIGINAL_MEDIA is a reviewed .tar, or the original Linux desktop .deb for 81.33.1.1.
         Use absolute local paths and your previously verified QEMU installation.
         Requires qemu-system-aarch64.exe, qemu-img.exe, SDL, user networking and
         a matching EDK2 or approved AAVMF pair. No downloads.

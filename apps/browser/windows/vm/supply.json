@@ -320,6 +320,12 @@
       "offlineManifestBytes": 1703
     },
     "81.33.1.1": {
+      "debianInstaller": {
+        "name": "ynx-browser-vm-qa_81.33.1.1-1_all.deb",
+        "bytes": 795146432,
+        "sha256": "1bb482985d50f156aa028b2a0d67374f1a68542344967dd86d8c2b4e16405755",
+        "dataTarOffset": 10432
+      },
       "guestVersion": "81.33",
       "archive": "YNX-Browser-Linux-Offline-81.33.1.1.tar",
       "archiveSHA256": "867a402b40d2f838168658bc1eac8b45bf7f350e98125f3751267173c3996a7c",

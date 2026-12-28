@@ -28,8 +28,55 @@ static partial class Checks
                    taken[3] == "virtio-gpu-pci", "stable profile, RNG and GPU slots");
     }
 
+    // Read the publisher's actual files through the production verifier.
+    // Use the same approved release, including the nested image and template
+    // hashes, in both directions. No new VM or user profile is created.
+    static void VerifyMediaPair(string release, string debian, string offline)
+    {
+        var pin = GuestRelease.Named(release);
+        var wrapper = pin.Installer ?? throw new InvalidDataException("No Debian wrapper for this guest.");
+        foreach (string path in new[] { debian, offline })
+        {
+            using var stream = File.OpenRead(path);
+            var expected = pin.MediaForPath(path);
+            Assert(expected.Hash == (path == debian ? wrapper.Hash : pin.ArchiveHash), "expected wrapper");
+            Assert(expected.Bytes == stream.Length, "declared wrapper length");
+            Assert(OfflineMedia.Verify(stream, pin) == pin, "authenticated offline guest");
+            Console.WriteLine($"PASS {release} {Path.GetExtension(path)} {expected.Hash} image={pin.Image} template={pin.Template}");
+        }
+    }
+
+    static void InstallerChecks()
+    {
+        var pin = GuestRelease.Named("81.33.1.1");
+        var other = GuestRelease.Named("81.32.1.1");
+        var package = pin.Installer!;
+        Assert(GuestRelease.All.Count(item => item.Installer != null) == 1 &&
+               package.Bytes == 795146432 && package.DataTarOffset == 10432 &&
+               package.Name == "ynx-browser-vm-qa_81.33.1.1-1_all.deb" &&
+               package.Hash == "1bb482985d50f156aa028b2a0d67374f1a68542344967dd86d8c2b4e16405755", "only the reviewed desktop wrapper");
+        Assert(pin.MediaForPath("资料 A.DEB") == (package.Bytes, package.Hash) &&
+               pin.MediaForPath("资料 B.tar") == (pin.Bytes, pin.ArchiveHash) &&
+               package.Bytes != pin.Bytes && package.Hash != pin.Deb &&
+               GuestRelease.IdentifyArchive(package.Bytes, package.Hash, null) == pin &&
+               GuestRelease.IdentifyArchive(package.Bytes, package.Hash, pin) == pin,
+               "same guest, different wrappers and digests");
+        Refuse<InvalidDataException>(() => other.MediaForPath("old.deb"), "old release has no desktop installer");
+        Refuse<InvalidDataException>(() => GuestRelease.IdentifyArchive(package.Bytes, package.Hash, other),
+                                     "installer belongs to another release");
+        foreach (var hash in new[] { pin.ArchiveHash, pin.Deb, pin.Image, other.ArchiveHash, new string('0', 64) })
+            Refuse<InvalidDataException>(() => GuestRelease.IdentifyArchive(package.Bytes, hash, pin), "wrong wrapper digest");
+        Refuse<InvalidDataException>(() => GuestRelease.IdentifyArchive(pin.Bytes, package.Hash, pin), "swapped length");
+        bool touched = false;
+        using var truncated = Bytes("!<arch>\n");
+        Refuse<InvalidDataException>(() => OfflineMedia.Install(truncated, _ =>
+            { touched = true; return ""; }, pin), "short wrapper");
+        Assert(!touched, "invalid wrapper cannot create the publication stage");
+    }
+
     static void ReleaseChecks()
     {
+        InstallerChecks();
         var baseRelease = GuestRelease.Named("81.19.1.1");
         Assert(baseRelease.FolderName == "media-81.19.1.1" && baseRelease.Image ==
                "36334c2e03f6a62e43ce8fd774b0591e1fd90dfa61b25b50c4d9ec2d3d6e3702", "original installed base");

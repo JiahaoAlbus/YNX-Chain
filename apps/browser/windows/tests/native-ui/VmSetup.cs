@@ -17,11 +17,14 @@ sealed partial class Probe
     const string VmProcessName = "YNXBrowser.VM";
     const string VmExecutable = "RouteVM/YNXBrowser.VM.exe";
     const string VmLibrary = "RouteVM/YNXBrowser.VM.dll";
-    const string VmCaption = "YNX Browser VM · Windows QA17";
+    const string VmCaption = "YNX Browser VM · Windows QA18";
     const string VmRelease = "81.33.1.1";
+    const string VmMediaChoice = VmRelease + " 可用原 .deb 或 .tar，二选一。";
+    const string VmDeb = "ynx-browser-vm-qa_81.33.1.1-1_all.deb";
+    const string VmTar = "YNX-Browser-Linux-Offline-81.33.1.1.tar";
     const string VmArchiveCaption = "选择 " + VmRelease + " 原始离线包（不要解压）";
     const uint ClickTaskButton = 0x0400 + 102, ClickTaskRadio = 0x0400 + 110;
-    // QA17 keeps the original catalog indices even on the filtered first page.
+    // QA18 keeps the original catalog indices even on the filtered first page.
     const int VmCurrentRadio = 1013, VmContinue = 200, VmExit = 2;
     static readonly string[] VmEntryFiles = { VmExecutable, VmLibrary,
         "RouteVM/YNXBrowser.VM.deps.json", "RouteVM/YNXBrowser.VM.runtimeconfig.json" };
@@ -160,11 +163,13 @@ sealed partial class Probe
         if (dialog.Current.ProcessId != child.Id || dialog.Current.NativeWindowHandle != window.ToInt64() ||
             dialog.Current.ControlType != ControlType.Window || Name(dialog) != VmCaption ||
             !dialog.Current.IsEnabled || dialog.Current.IsOffscreen) return false;
-        // Only this first page has the default, not-yet-imported release and
-        // the three specific actions. Error dialogs can share the caption.
+        // Inspect only the verified launcher's release page. The later
+        // shell file chooser remains entirely out of the UIA text traversal.
         bool Visible(A item) => item.Current.ProcessId == child.Id && !item.Current.IsOffscreen && item.Current.IsEnabled;
         var choices = Descendants(dialog, ControlType.RadioButton).Where(Visible).ToArray();
         if (choices.Length != 1 || Name(choices[0]).Replace(" ", "") != VmRelease + "·需要导入") return false;
+        if (!Descendants(dialog, ControlType.Text).Any(item => item.Current.ProcessId == child.Id &&
+            !item.Current.IsOffscreen && Name(item).Contains(VmMediaChoice, StringComparison.Ordinal))) return false;
         if (!choices[0].TryGetCurrentPattern(SelectionItemPattern.Pattern, out var state) ||
             state is not SelectionItemPattern radio || radio.Current.IsSelected != selected) return false;
         var buttons = Descendants(dialog, ControlType.Button).Where(Visible)
@@ -349,6 +354,7 @@ sealed partial class Probe
         Metric(archive ? "vmArchiveToPickerMs" : "vmSetupToPickerMs", watch.ElapsedMilliseconds - started);
         Metric(archive ? "vmArchiveReleaseNeedingImport" : "vmPickerReleaseNeedingImport", VmRelease);
         Metric(archive ? "vmArchiveInitiallyUnselected" : "vmPickerInitiallyUnselected", true);
+        Metric(archive ? "vmArchiveMediaChoice" : "vmPickerMediaChoice", true);
         CheckInstalledVmEntry();
         RequireEmptyVmProfile();
         Require(LocalModeState(OrdinaryMode, original, 1, "") && Selected("Engine") == "Bing",

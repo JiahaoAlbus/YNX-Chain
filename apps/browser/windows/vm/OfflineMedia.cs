@@ -2,7 +2,7 @@ using System.Formats.Tar;
 
 namespace YNXBrowser.VM;
 
-// This release accepts the original, uncompressed publisher archive. There is
+// This release accepts two pinned wrappers for the same guest. There is
 // no general-purpose unpacker. Tar paths, permissions and executable content
 // never become host paths, ACLs or commands.
 internal static class OfflineMedia
@@ -12,7 +12,8 @@ internal static class OfflineMedia
         // Reject a wrong-sized archive before a full read, then authenticate
         // the held stream before creating any import or touching user storage.
         long size = archive.Length;
-        Guest.Require(expected != null ? size == expected.Bytes : GuestRelease.All.Any(item => item.Bytes == size),
+        Guest.Require(archive.CanSeek &&
+                      (expected != null ? expected.AcceptsLength(size) : GuestRelease.All.Any(item => item.AcceptsLength(size))),
                       "Unexpected archive length. No disk was installed.");
         return GuestRelease.IdentifyArchive(size, Guest.Hash(archive), expected);
     }
@@ -39,21 +40,47 @@ internal static class OfflineMedia
         return selected;
     }
 
-    // The optional offline regression uses this read-only parser directly to
-    // inspect an original tar's small records and headers without copying it.
+    // The optional regression can inspect the small records and headers without
+    // copying a guest. The installation entry points above always authenticate
+    // the complete held file first. Never unpack a .deb or run a control script.
     internal static void ReadLayout(Stream archive, GuestRelease pin, Action<Stream, Stream, Stream> consume)
     {
-        Guest.Require(archive.CanSeek && archive.Length == pin.Bytes, "Unsupported offline media length.");
-        archive.Position = 0;
+        Guest.Require(archive.CanSeek && pin.AcceptsLength(archive.Length), "Unsupported offline media length.");
+        var installer = archive.Length == pin.Bytes ? null : pin.Installer;
+        // The Debian build uses an uncompressed data.tar at a fixed reviewed
+        // offset. Do not derive a location or any command from ar metadata.
+        if (installer != null)
+        {
+            archive.Position = installer.DataTarOffset - 60;
+            Span<byte> header = stackalloc byte[60];
+            archive.ReadExactly(header);
+            Guest.Require(header[..16].SequenceEqual("data.tar        "u8) &&
+                          header[58..].SequenceEqual("\u0060\n"u8) &&
+                          System.Text.Encoding.ASCII.GetString(header[48..58]).TrimEnd(' ') ==
+                              (installer.Bytes - installer.DataTarOffset).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                          "Wrong Debian data archive.");
+        }
+        string prefix = installer == null ? pin.Prefix + "/" : "./usr/lib/ynx-browser-vm-qa/";
+        archive.Position = installer?.DataTarOffset ?? 0;
         using var reader = new TarReader(archive, leaveOpen: true);
         Dictionary<string, Stream> selected = new(StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         while (reader.GetNextEntry(copyData: false) is { } entry)
         {
-            Guest.Require(seen.Count < 64 && entry.Name.StartsWith(pin.Prefix + "/", StringComparison.Ordinal) &&
+            Guest.Require(seen.Count < 64 &&
                           seen.Add(entry.Name) && entry.EntryType is TarEntryType.RegularFile or TarEntryType.Directory,
                           "Unexpected archive entry, link or duplicate.");
-            string name = entry.Name[(pin.Prefix.Length + 1)..];
+            if (!entry.Name.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                // The approved outer .deb also contains desktop files. They are
+                // never selected, copied, interpreted or run on the host.
+                Guest.Require(installer != null && entry.Name.StartsWith("./", StringComparison.Ordinal) &&
+                              !entry.Name[2..].Contains('\\') && !entry.Name.Contains(':') &&
+                              !entry.Name[2..].Split('/').Any(p => p is "." or ".."),
+                              "Unexpected archive root.");
+                continue;
+            }
+            string name = entry.Name[prefix.Length..];
             Guest.Require(!name.Contains('\\') && !name.Contains(':') &&
                           !name.Split('/').Any(p => p is "." or ".."), "Unexpected archive path.");
             long expected = name switch

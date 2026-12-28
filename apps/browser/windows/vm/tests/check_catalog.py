@@ -1,4 +1,4 @@
-"""Offline QA17 source/selector checks; default requires the real pinned catalog.
+"""Offline QA18 source/selector checks; default requires the real pinned catalog.
 
 No substitute payload hashes, guest execution or native dialogs are used here.
 """
@@ -44,9 +44,9 @@ def load(name, path):
     return module
 
 
-kit = load('qa17_prepare_checks', HERE / 'prepare.py')
-installed = load('qa17_installed_checks', HERE / 'tests/installed.py')
-offline = load('qa17_offline_checks', HERE / 'tests/check_offline.py')
+kit = load('qa18_prepare_checks', HERE / 'prepare.py')
+installed = load('qa18_installed_checks', HERE / 'tests/installed.py')
+offline = load('qa18_offline_checks', HERE / 'tests/check_offline.py')
 
 
 class CatalogSourceChecks(unittest.TestCase):
@@ -234,7 +234,26 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertEqual(new['archiveSHA256'], '867a402b40d2f838168658bc1eac8b45bf7f350e98125f3751267173c3996a7c')
         self.assertEqual((new['bytes'], new['imageBytes']), (795176960, 790364160))
         row = (json.dumps(new, indent=2) + '\n').encode()
+        self.assertEqual(hashlib.sha256(row).hexdigest(), '371ffb185a465d0602a12639f5399b6359a6eaff1772c43b3881c36acaafdaa0')
+        original = deepcopy(data)
+        original['releases']['81.33.1.1'].pop('debianInstaller')
+        row = (json.dumps(original['releases']['81.33.1.1'], indent=2) + '\n').encode()
         self.assertEqual(hashlib.sha256(row).hexdigest(), '027ef4c0e2e8158b8cb16483e0251985cb8750626b4cff199edb634009579604')
+        raw = (json.dumps(original, ensure_ascii=False, indent=2) + '\n').encode()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), '16a415d059a2d95254ec9250476e138545ebb426c309f635f2e82a18cceb259b')
+        with self.assertRaises(ValueError):
+            kit.reviewed_guests(original)
+        for field, value in (('bytes', new['bytes']), ('name', new['archive']),
+                             ('sha256', new['applicationDebSHA256']), ('dataTarOffset', 0)):
+            with self.subTest(debian_field=field):
+                altered = deepcopy(data)
+                altered['releases']['81.33.1.1']['debianInstaller'][field] = value
+                with self.assertRaises(ValueError):
+                    kit.reviewed_guests(altered)
+        altered = deepcopy(data)
+        altered['releases']['81.32.1.1']['debianInstaller'] = new['debianInstaller']
+        with self.assertRaises(ValueError):
+            kit.reviewed_guests(altered)
         previous = deepcopy(data)
         del previous['releases']['81.33.1.1']
         previous['guest'] = '81.32'
@@ -363,6 +382,9 @@ class CatalogSourceChecks(unittest.TestCase):
         for doc in (readme, supply):
             self.assertIn('Windows QA26', doc)
             self.assertIn('Windows QA27', doc)
+            self.assertIn('Windows QA31', doc)
+            self.assertIn(current['debianInstaller']['name'], doc)
+            self.assertIn(current['debianInstaller']['sha256'], doc)
             self.assertIn('仅核对安装包…', doc)
             self.assertIn('打开 Tor / Nym 独立窗口…', doc)
             self.assertIn('Ctrl+Shift+P', doc)
@@ -387,13 +409,14 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertIn('Always hold Session.lock.', storage)
         self.assertIn('Path.Combine(root, "Active.json")', storage)
 
-    def test_qa17_versions_architectures_and_python_syntax(self):
+    def test_qa18_versions_architectures_and_python_syntax(self):
         project = ElementTree.parse(HERE / 'YNXBrowser.VM.csproj')
-        self.assertEqual(kit.VERSION, '0.4.3-windows-vm-qa17')
+        self.assertEqual(kit.VERSION, '0.4.3-windows-vm-qa18')
         self.assertEqual(project.findtext('./PropertyGroup/Version'), kit.VERSION)
         for leaf in ['Program.cs', 'Setup.cs', 'NativeSetupDialogs.cs', 'tests/installed.py']:
             code = (HERE / leaf).read_text(encoding='utf-8')
-            self.assertIn('Windows QA17', code)
+            self.assertIn('Windows QA18', code)
+            self.assertNotIn('Windows QA17', code)
             self.assertNotIn('Windows QA16', code)
             self.assertNotIn('Windows QA15', code)
             self.assertNotIn('Windows QA14', code)
@@ -403,7 +426,7 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertEqual(kit.MACHINE, {'win-x64': 0x8664, 'win-arm64': 0xAA64})
         ns = {'a': 'urn:schemas-microsoft-com:asm.v1'}
         manifest = ElementTree.parse(HERE / 'vm.manifest')
-        self.assertEqual(manifest.find('a:assemblyIdentity', ns).get('version'), '0.4.3.17')
+        self.assertEqual(manifest.find('a:assemblyIdentity', ns).get('version'), '0.4.3.18')
         for path in [*HERE.glob('*.py'), *(HERE / 'tests').glob('*.py')]:
             ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
 

@@ -34,6 +34,9 @@ internal static class Setup
     internal static (GuestRelease Pin, string Folder) Install(string path, string? diagnostic = null, GuestRelease? expected = null)
     {
         using var archive = Storage.Input(path);
+        if (expected != null)
+            Guest.Require(archive.Length == expected.MediaForPath(path).Bytes,
+                          "文件格式或版本不匹配。请选与版本对应的原包，勿解压或更改扩展名。");
         string? stage = null, target = null;
         var release = OfflineMedia.Install(archive, selected =>
         {
@@ -115,7 +118,7 @@ internal static class Setup
     internal static Options? Interactive()
     {
         RuntimeInputs.NativeArchitecture();
-        Console.WriteLine("YNX Browser VM · Windows QA17 · Debian ARM64");
+        Console.WriteLine("YNX Browser VM · Windows QA18 · Debian ARM64");
         if (RuntimeInformation.OSArchitecture == Architecture.Arm64)
             Console.WriteLine("Windows 11 ARM64 为实验性支持，需要原生 ARM64 工具。");
         Console.WriteLine("本窗口可安装本地离线包或启动虚拟机。输入 0 退出。");
@@ -133,7 +136,9 @@ internal static class Setup
         {
             Console.WriteLine($"首次使用将校验并安装 {selected.Version} 来宾系统和空白模板，保留已有资料。");
             var nearby = Path.Combine(AppContext.BaseDirectory, selected.Name);
-            string? input = ReadPath("请粘贴 " + selected.Name + " 的完整路径，不用解压。",
+            if (!Storage.Present(nearby) && selected.Installer is { } deb)
+                nearby = Path.Combine(AppContext.BaseDirectory, deb.Name);
+            string? input = ReadPath("请粘贴 " + selected.Choices + " 的完整路径，不用解压。",
                                      Storage.Present(nearby) ? nearby : null);
             if (input == null) return null;
             Console.WriteLine($"正在校验离线包和磁盘，首次导入约需 {1 + selected.Bytes / 1048576} MiB……");

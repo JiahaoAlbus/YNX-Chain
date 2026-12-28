@@ -1,6 +1,20 @@
-# Windows VM QA17 的本机供件与断网检查
+# Windows VM QA18 的本机供件与断网检查
 
-Windows QA26 配套 VM-QA16。Windows QA27 的网络菜单通过“打开 Tor / Nym 独立窗口…”启动随附的 VM-QA17。Ctrl+Shift+P 仅打开说明。普通用户可直接参照[首次使用](README.md)，不必构建或再次下载启动器。单独核验发行包时可使用下方命令。
+## QA18 两种封装共用 81.33.1.1
+
+| 文件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| `ynx-browser-vm-qa_81.33.1.1-1_all.deb` | 795146432 | `1bb482985d50f156aa028b2a0d67374f1a68542344967dd86d8c2b4e16405755` |
+| `YNX-Browser-Linux-Offline-81.33.1.1.tar` | 795176960 | `867a402b40d2f838168658bc1eac8b45bf7f350e98125f3751267173c3996a7c` |
+| QA18 supply.json | 18542 | `642715386f9a1eb8e6a2ab0cc3a8deaed2b86bcef3aeb5a30307f5738db824e1` |
+
+任选一份，不要解压。选用 .deb 时，请区分 Linux 宿主安装包和来宾内部的应用包。此处只接受完整宿主安装包。旧版本仍需对应 .tar。
+
+启动器在同一个只读句柄上核实整个文件的长度与摘要。通过后仅从指定的未压缩 data.tar 读取四项，沿用原发布记录、清单、磁盘头和两份磁盘的摘要校验。Windows 不安装 Debian 文件、不运行脚本。临时导入全部检查通过后才会成为本版的可选资料，不覆盖已有导入和浏览资料。QEMU 和固件仍需独立准备。
+
+在只读原件上使用 Checks 的 `--verify-media-pair 81.33.1.1 <deb路径> <tar路径>` 可核对两种封装。该项不启动虚拟机，也不代表联网验收通过。
+
+Windows QA26 配套 VM-QA16。Windows QA27 至 QA30 附带 VM-QA17。Windows QA31 可通过“打开 Tor / Nym 独立窗口…”启动随附的 VM-QA18。Ctrl+Shift+P 仅打开说明。普通用户可直接参照[首次使用](README.md)，不必构建或再次下载启动器。单独核验发行包时可使用下方命令。
 
 ## 来源和适用范围
 

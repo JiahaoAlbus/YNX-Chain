@@ -278,6 +278,11 @@ static partial class Checks
     static int Main(string[] args)
     {
         if (args is ["--pipe-sink"]) return Receive();
+        if (args is ["--verify-media-pair", var key, var debian, var offline])
+        {
+            VerifyMediaPair(key, debian, offline);
+            return 0;
+        }
         if (args is ["--inspect-ppm", var release]) return InspectFrame(release);
         bool windows = args.Contains("--windows-pipe");
         string[] files = args.Where(v => v != "--windows-pipe").ToArray();

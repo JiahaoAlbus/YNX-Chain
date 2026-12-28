@@ -24,10 +24,10 @@ import zipfile
 from xml.etree import ElementTree
 
 HERE = Path(__file__).resolve().parent
-SUPPLY_SHA = "16a415d059a2d95254ec9250476e138545ebb426c309f635f2e82a18cceb259b"
+SUPPLY_SHA = "642715386f9a1eb8e6a2ab0cc3a8deaed2b86bcef3aeb5a30307f5738db824e1"
 NUGET_SHA = "b7cffc8d4d34db26dd1e3c81bf8ed211122df892b26542306e8506b9ea66df89"
 SDK = "8.0.428"
-VERSION = "0.4.3-windows-vm-qa17"
+VERSION = "0.4.3-windows-vm-qa18"
 MACHINE = {"win-x64": 0x8664, "win-arm64": 0xAA64}
 SUPPORTED_GUESTS = {"81.19.1.1": "81.19", "81.19.1.3": "81.19",
                     "81.20.1.1": "81.20", "81.21.1.1": "81.21", "81.23.1.1": "81.23", "81.24.1.1": "81.24",
@@ -105,6 +105,15 @@ def reviewed_guests(supply):
     guest_identities = {}
     for release, item in releases.items():
         guest = supported[release]
+        if release == "81.33.1.1":
+            require(item.get("debianInstaller") == {
+                "name": "ynx-browser-vm-qa_81.33.1.1-1_all.deb",
+                "bytes": 795146432,
+                "sha256": "1bb482985d50f156aa028b2a0d67374f1a68542344967dd86d8c2b4e16405755",
+                "dataTarOffset": 10432,
+            }, "Unknown or incomplete Debian installer.")
+        else:
+            require("debianInstaller" not in item, "Debian installer not reviewed for this release.")
         require(item["version"] == release and item["guestVersion"] == guest and
                 item["archive"] == "YNX-Browser-Linux-Offline-" + item["version"] + ".tar" and
                 item["guestArchitecture"] == "aarch64" and item["profileSchema"] == 1 and

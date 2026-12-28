@@ -13,7 +13,7 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 PINS = "RouteVM.Pins.json"
-VERSION = "0.4.3-windows-vm-qa17"
+VERSION = "0.4.3-windows-vm-qa18"
 PREFIX = "RouteVM/"
 APP = {"YNXBrowser.VM" + ext for ext in (".exe", ".dll", ".deps.json", ".runtimeconfig.json")}
 
@@ -51,6 +51,12 @@ def unique(pairs):
     return obj
 
 
+def same_record(a, b):
+    # Python equality treats 1, True and 1.0 as equal. Do not reinterpret
+    # a release's schema, byte counts or embedded data offset.
+    return json.dumps(a, sort_keys=True, allow_nan=False) == json.dumps(b, sort_keys=True, allow_nan=False)
+
+
 def pins(info):
     return {key: info[key] for key in ("launcher", "rid", "files")}
 
@@ -76,8 +82,8 @@ def receipt(root, rid, approved):
             "Unexpected VM kit contents or verification claims.")
     supply = kit.manifest(kit.HERE / "supply.json", kit.SUPPLY_SHA)
     releases = kit.reviewed_guests(supply)
-    require(info["guest"] == supply["guest"] and info["supportedGuestMedia"] == releases and
-            info["requiredOfflineMedia"] == releases[max(releases)] and
+    require(info["guest"] == supply["guest"] and same_record(info["supportedGuestMedia"], releases) and
+            same_record(info["requiredOfflineMedia"], releases[max(releases)]) and
             info["toolSource"] == supply["winget"]["packages"][rid][0] and
             info["hostStatus"] == ("experimental" if rid == "win-arm64" else "primary QA target"),
             "VM guest or host requirements changed.")

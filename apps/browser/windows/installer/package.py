@@ -9,7 +9,7 @@ import struct
 import zipfile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "0.4.3-windows-qa30"
+VERSION = "0.4.3-windows-qa31"
 RUNTIME = "8.0.34"
 WEBVIEW = "1.0.3537.50"
 
@@ -36,6 +36,13 @@ def write(path, obj):
     with path.open("x", encoding="utf-8", newline="\n") as stream:
         json.dump(obj, stream, indent=2, sort_keys=True)
         stream.write("\n")
+
+
+def check_media_notice(binary, media):
+    # The Windows kit carries instructions and the verified launcher only.
+    # Require both filenames from this release in each compiled notice.
+    for name in (media["debianInstaller"]["name"], media["archive"]):
+        require(name.encode("utf-16le") in binary, "Missing reviewed Linux media option")
 
 
 def pe(path, rid, gui=False):
@@ -74,7 +81,8 @@ def prepare(args):
                  "runtimes/" + rid + "/native/WebView2Loader.dll"]:
         pe(pub / name, rid)
     main = (pub / "YNXBrowser.dll").read_bytes()
-    require("YNX Browser · Windows QA 30".encode("utf-16le") in main and VERSION.encode() in main, "Not Windows QA 30")
+    require("YNX Browser · Windows QA 31".encode("utf-16le") in main and VERSION.encode() in main, "Not Windows QA 31")
+    check_media_notice(main, kit["requiredOfflineMedia"])
     vm.binding(root, main, kit)
     runtime = json.loads((pub / "YNXBrowser.runtimeconfig.json").read_text(encoding="utf-8"))
     frameworks = runtime["runtimeOptions"]["includedFrameworks"]
@@ -133,11 +141,12 @@ def finish(args):
     require(vm.inventory(expected) == kit["files"], "VM payload drift")
     pe(installer / "Install-YNXBrowserQA.exe", rid, True)
     setup = (installer / "Install-YNXBrowserQA.dll").read_bytes()
+    check_media_notice(setup, kit["requiredOfflineMedia"])
     require((src / "payload.json").read_bytes() in setup, "The installer does not embed this payload")
     require(VERSION.encode("utf-16le") in setup and
-            "YNX Browser · Windows QA 30".encode("utf-16le") in setup and
-            "YNX Browser Windows QA 30 (".encode("utf-16le") in setup,
-            "Installer edition or Start menu shortcut does not match QA 30")
+            "YNX Browser · Windows QA 31".encode("utf-16le") in setup and
+            "YNX Browser Windows QA 31 (".encode("utf-16le") in setup,
+            "Installer edition or Start menu shortcut does not match QA 31")
     setup_files = {"Install-YNXBrowserQA" + ext for ext in (".exe", ".dll", ".deps.json", ".runtimeconfig.json")}
     entries = files(installer)
     require(setup_files <= entries.keys(), "Incomplete installer")

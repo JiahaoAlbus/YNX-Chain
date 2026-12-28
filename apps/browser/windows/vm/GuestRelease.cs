@@ -7,11 +7,27 @@ namespace YNXBrowser.VM;
 // executable. Never read a catalog from an installation, media or an argument.
 internal sealed class GuestRelease
 {
-    const string CatalogDigest = "16a415d059a2d95254ec9250476e138545ebb426c309f635f2e82a18cceb259b";
+    const string CatalogDigest = "642715386f9a1eb8e6a2ab0cc3a8deaed2b86bcef3aeb5a30307f5738db824e1";
     internal string Version { get; }
     internal string Release { get; }
     internal string Prefix => "YNX-Browser-Linux-Offline-" + Release;
     internal string Name => Prefix + ".tar";
+    // This is a host wrapper around the same guest, not the guest application Deb.
+    internal sealed record DebianInstaller(string Name, long Bytes, string Hash, long DataTarOffset);
+    internal DebianInstaller? Installer { get; }
+    internal bool AcceptsLength(long size) => size == Bytes || size == Installer?.Bytes;
+    internal string Choices => Installer == null ? Name : Installer.Name + " 或 " + Name;
+
+    // Use the chooser's displayed wrapper to select the expected pin. The
+    // actual data is independently identified by length and full-file digest.
+    internal (long Bytes, string Hash) MediaForPath(string path)
+    {
+        if (!string.Equals(Path.GetExtension(path), ".deb", StringComparison.OrdinalIgnoreCase))
+            return (Bytes, ArchiveHash);
+        var deb = Installer ?? throw new InvalidDataException("此版本仅支持对应的原始 .tar 离线包。");
+        return (deb.Bytes, deb.Hash);
+    }
+
     internal string FolderName => "media-" + Release;
     internal string Image { get; }
     internal string Deb { get; }
@@ -51,6 +67,22 @@ internal sealed class GuestRelease
                       data.GetProperty("archive").GetString() == Name &&
                       data.GetProperty("guestArchitecture").GetString() == "aarch64" &&
                       data.GetProperty("profileSchema").GetInt32() == 1, "Incompatible reviewed guest.");
+        bool hasDebian = data.TryGetProperty("debianInstaller", out var package);
+        Guest.Require(hasDebian == (Release == "81.33.1.1"), "Unexpected Debian installer binding.");
+        if (hasDebian)
+        {
+            Installer = new(package.GetProperty("name").GetString() ?? "",
+                package.GetProperty("bytes").GetInt64(), package.GetProperty("sha256").GetString() ?? "",
+                package.GetProperty("dataTarOffset").GetInt64());
+            Guest.Require(Installer.Name == $"ynx-browser-vm-qa_{Release}-1_all.deb" &&
+                          Installer.Hash.Length == 64 && Installer.Hash.All(char.IsAsciiHexDigitLower) &&
+                          Installer.Hash.Distinct().Count() > 1 &&
+                          Installer.Bytes is > 0 and <= (16L << 30) &&
+                          Installer.DataTarOffset is >= 68 and <= 1048576 &&
+                          Installer.DataTarOffset < Installer.Bytes &&
+                          (Installer.Bytes - Installer.DataTarOffset) % 512 == 0,
+                          "Unexpected Debian wrapper layout.");
+        }
         Image = Digest("imageSHA256");
         Template = Digest("templateSHA256");
         Deb = Digest("applicationDebSHA256");
@@ -63,6 +95,11 @@ internal sealed class GuestRelease
         TemplateBytes = data.GetProperty("templateBytes").GetInt64();
         RecordBytes = data.GetProperty("releaseBytes").GetInt64();
         ManifestBytes = data.GetProperty("offlineManifestBytes").GetInt64();
+        if (Installer != null)
+            Guest.Require(Installer.Bytes != Bytes && Installer.Hash != ArchiveHash &&
+                          Installer.Hash != Deb && Installer.Bytes - Installer.DataTarOffset >
+                          ImageBytes + TemplateBytes + RecordBytes + ManifestBytes,
+                          "Debian installer does not carry the approved guest.");
         Guest.Require(Template == Guest.Template && TemplateBytes == 4653056 &&
                       Bytes is > 0 and <= (16L << 30) && Bytes % 512 == 0 &&
                       ImageBytes >= 104 && ImageBytes < Bytes &&
@@ -136,7 +173,9 @@ internal sealed class GuestRelease
 
     internal static GuestRelease IdentifyArchive(long bytes, string hash, GuestRelease? expected)
     {
-        var selected = All.SingleOrDefault(item => item.Bytes == bytes && item.ArchiveHash == hash)
+        var selected = All.SingleOrDefault(item =>
+            (item.Bytes == bytes && item.ArchiveHash == hash) ||
+            (item.Installer is { } deb && deb.Bytes == bytes && deb.Hash == hash))
             ?? throw new InvalidDataException("Not an approved original archive. No disk was installed.");
         Guest.Require(expected == null || expected == selected,
                       "The selected version does not match this archive. No disk was installed.");

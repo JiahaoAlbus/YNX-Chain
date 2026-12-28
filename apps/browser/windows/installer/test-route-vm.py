@@ -61,7 +61,7 @@ class RouteVM(unittest.TestCase):
             info, archive = vm.receipt(root, rid, sha(raw))
             self.assertEqual(archive, folder / name)
             self.assertEqual(info["requiredOfflineMedia"]["version"], "81.33.1.1")
-            self.assertEqual(name, f"YNX-Browser-VM-0.4.3-windows-vm-qa17-{rid}.zip")
+            self.assertEqual(name, f"YNX-Browser-VM-0.4.3-windows-vm-qa18-{rid}.zip")
             self.assertEqual(info["supportedGuestMedia"]["81.31.1.1"], releases["81.31.1.1"])
             self.assertEqual(info["supportedGuestMedia"]["81.32.1.1"], releases["81.32.1.1"])
             pin = root / "browser" / vm.PINS
@@ -74,6 +74,40 @@ class RouteVM(unittest.TestCase):
             installed_catalog = {"RouteVM/supply.json": entries["supply.json"]}
             reader.check_media(rid, binding, installed_catalog, info)
             old = releases["81.32.1.1"]
+            current = releases["81.33.1.1"]
+            deb = current["debianInstaller"]
+            labels = [deb["name"], current["archive"]]
+            notice = (here / "Readme-Windows.txt").read_text(encoding="utf-8")
+            self.assertTrue(all(s in notice for s in (*labels, deb["sha256"], current["archiveSHA256"])))
+            package.check_media_notice(notice.encode("utf-16le"), current)
+            for label in labels:
+                with self.assertRaises(ValueError):
+                    package.check_media_notice(notice.replace(label, "").encode("utf-16le"), current)
+            self.assertEqual(deb, reader.DEBIAN_INSTALLER)
+            self.assertEqual([v for v, row in releases.items() if "debianInstaller" in row], ["81.33.1.1"])
+            # A stale kit cannot remove the tar, advertise the Debian file
+            # on another release or change the identity of either container.
+            modified = [{k: v for k, v in current.items() if k != "debianInstaller"},
+                        {k: v for k, v in current.items() if k != "archive"},
+                        dict(current, archiveSHA256=deb["sha256"]), dict(current, profileSchema=True)]
+            for field, value in (("name", "guest.deb"), ("sha256", current["archiveSHA256"]),
+                                 ("bytes", deb["bytes"] + 1), ("dataTarOffset", deb["dataTarOffset"] + 1),
+                                 ("dataTarOffset", float(deb["dataTarOffset"]))):
+                modified.append(dict(current, debianInstaller={**deb, field: value}))
+            changes = [{"launcher": "0.4.3-windows-vm-qa17"},
+                       {"supportedGuestMedia": {**releases, old["version"]: dict(old, debianInstaller=deb)}}]
+            for other in modified:
+                changes.append({"requiredOfflineMedia": other})
+                changes.append({"supportedGuestMedia": {**releases, current["version"]: other}})
+                with self.assertRaises(reader.Rejected):
+                    reader.check_media(rid, dict(binding, requiredOfflineMedia=other), installed_catalog, info)
+            for change in changes:
+                manifest.write_bytes(json.dumps({**body, **change}).encode())
+                with self.assertRaises(ValueError):
+                    vm.receipt(root, rid, sha(raw))
+                with self.assertRaises(reader.Rejected):
+                    reader.check_media(rid, binding, installed_catalog, {**info, **change})
+            manifest.write_bytes(json.dumps(body).encode())
             for change in ({"requiredOfflineMedia": old}, {"guest": "81.32"},
                            {"requiredOfflineMedia": dict(releases["81.33.1.1"], profileSchema=True)},
                            {"supportedGuestMedia": {k: v for k, v in releases.items() if k != old["version"]}},
@@ -112,6 +146,20 @@ class RouteVM(unittest.TestCase):
                 vm.receipt(root, rid, sha(raw))
         with self.assertRaises(ValueError):
             json.loads('{"files":{},"files":{}}', object_pairs_hook=vm.unique)
+
+    def test_installed_media_ui_requires_real_stage_observations(self):
+        # A detected label never promotes a failed or untested stage.
+        self.assertEqual(set(reader.MEDIA_UI), {"installAndVerifyShortcut", "nativeVmEntryGuide",
+                                               "nativeModeMenu", "nativeVmSetupCancel", "nativeVmArchiveCancel"})
+        for stage, key in reader.MEDIA_UI.items():
+            for value in (None, False, 1, "true"):
+                with self.assertRaisesRegex(reader.Rejected, "missing VM media instructions at " + stage):
+                    reader.check({"state": "FAILED", "stages": {stage: {"status": "PASSED"}},
+                                  "metrics": {key: value}})
+            for state in ("FAILED", "NOT_TESTED"):
+                with self.assertRaisesRegex(reader.Rejected, "installed flow incomplete"):
+                    reader.check({"state": "FAILED", "stages": {stage: {"status": state}},
+                                  "metrics": {key: True}})
 
     def test_runtime_closure(self):
         rid = "win-arm64"

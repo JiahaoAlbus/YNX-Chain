@@ -7,10 +7,23 @@ import re
 import stat
 
 
-VERSION = "0.4.3-windows-qa30"
-PROBE = "qa30-tab-owner-1"
-LAUNCHER = "0.4.3-windows-vm-qa17"
+VERSION = "0.4.3-windows-qa31"
+PROBE = "qa31-vm-media-1"
+LAUNCHER = "0.4.3-windows-vm-qa18"
 GUEST = "81.33.1.1"
+DEBIAN_INSTALLER = {
+    "name": "ynx-browser-vm-qa_81.33.1.1-1_all.deb",
+    "bytes": 795146432,
+    "sha256": "1bb482985d50f156aa028b2a0d67374f1a68542344967dd86d8c2b4e16405755",
+    "dataTarOffset": 10432,
+}
+MEDIA_UI = {
+    "installAndVerifyShortcut": "setupVmMediaChoice",
+    "nativeVmEntryGuide": "vmGuideMediaChoice",
+    "nativeModeMenu": "modeVmGuideMediaChoice",
+    "nativeVmSetupCancel": "vmPickerMediaChoice",
+    "nativeVmArchiveCancel": "vmArchiveMediaChoice",
+}
 REQUIRED = (
     "freshRunnerAndPayload installAndVerifyShortcut coldStart coldNativeEntry ownedLocalWindowCapture "
     "ownedNewTabPreview nativeVmEntryGuide "
@@ -84,15 +97,18 @@ def canonical(value):
 
 def check_media(rid, vm, files, companion):
     # Compare the checkout to the browser inventory, independent launcher
-    # receipt and required external tar. This does not assert a guest boot.
+    # receipt and both external media options. This does not assert a guest boot.
     catalog_path = Path(__file__).resolve().parents[1] / "vm" / "supply.json"
     raw = regular(catalog_path, 1024 * 1024).read_bytes()
     catalog = json.loads(raw, object_pairs_hook=unique)
     require(hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest() ==
-            "16a415d059a2d95254ec9250476e138545ebb426c309f635f2e82a18cceb259b", "guest catalog mismatch")
+            "642715386f9a1eb8e6a2ab0cc3a8deaed2b86bcef3aeb5a30307f5738db824e1", "guest catalog mismatch")
     need = catalog["releases"][GUEST]
     require(catalog["guest"] == need["guestVersion"] == "81.33" and need["version"] == GUEST and
             need["archive"] == f"YNX-Browser-Linux-Offline-{GUEST}.tar" and
+            need["archiveSHA256"] == "867a402b40d2f838168658bc1eac8b45bf7f350e98125f3751267173c3996a7c" and
+            canonical(need.get("debianInstaller")) == canonical(DEBIAN_INSTALLER) and
+            all("debianInstaller" not in row for version, row in catalog["releases"].items() if version != GUEST) and
             companion["launcher"] == LAUNCHER and companion["rid"] == rid and companion["guest"] == "81.33" and
             companion["sha256"] == vm["sha256"] and companion["filename"] == vm["archive"] and
             canonical(companion["requiredOfflineMedia"]) == canonical(vm["requiredOfflineMedia"]) == canonical(need) and
@@ -154,7 +170,7 @@ def log_focus(m):
                 "modeVmGuideReturnKeyboardObserved", "temporarySearchKeyboardFocusObserved", "ynxSearchKeyboardFocusObserved",
                 "ynxSearchOwnedModal", "ynxChineseLocalHit", "ynxEmptyLocalResult", "ynxEnglishLocalHit",
                 "ynxDefaultBingPreserved", "ynxReferenceContentObserved", "ynxSingleVisitCommitted",
-                *EDITORS, *NARROW, *TAB_CONTROLS):
+                *EDITORS, *NARROW, *TAB_CONTROLS, *MEDIA_UI.values()):
         if type(m.get(key)) is bool:
             print(key, m[key])
 
@@ -199,6 +215,9 @@ def log_mode_focus_boundary(report):
 def check(report):
     m, stages = report["metrics"], report["stages"]
     statuses = {name: value["status"] for name, value in stages.items()}
+    for stage, metric in MEDIA_UI.items():
+        if statuses.get(stage) == "PASSED":
+            require(m.get(metric) is True, "missing VM media instructions at " + stage)
     if statuses.get("ownedPrivateTabControls") == "PASSED":
         # Supplemental observations never replace keyboard checks.
         require(all(m.get(key) is True for key in TAB_CONTROLS) and

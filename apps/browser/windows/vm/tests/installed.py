@@ -138,6 +138,14 @@ def self_check(exe, work, rid, approved, expected):
         failure = invoke(exe, work, [name, "--bundle", bad], expected=1)
         kit.require(b"offline archive verification" in failure.stderr and
                     b"No disk was installed" in failure.stderr, "Bad archive reached an unexpected stage.")
+    # Incorrect local files bearing the published name are not installers.
+    # Exercise both native entry points without a VM or writable user profile.
+    wrapper = releases["81.33.1.1"]["debianInstaller"]
+    forged_name = work / wrapper["name"]
+    forged_name.write_bytes(b"!<arch>\n")
+    for name in ("verify", "install"):
+        failure = invoke(exe, work, [name, "--bundle", forged_name, "--expect-release", "81.33.1.1"], expected=1)
+        kit.require(b"offline archive verification" in failure.stderr, "Debian name alone must not authorize import.")
     approved_installer = catalog["winget"]["packages"][rid][0]
     source = invoke(exe, work, ["qemu-source"]).stdout
     kit.require(all(approved_installer[key].encode("ascii") in source for key in ("url", "sha256", "sha512")),
@@ -270,11 +278,11 @@ def installed_picker(exe, work):
         child = subprocess.Popen([str(exe), *args], cwd=work, stdin=subprocess.DEVNULL,
                                  env=env, creationflags=subprocess.CREATE_NO_WINDOW)
         try:
-            picker = visible("YNX Browser VM · Windows QA17", "version")
+            picker = visible("YNX Browser VM · Windows QA18", "version")
             if selected is not None:
                 if selected != sorted(releases)[-1]:
                     post(picker, 0x400 + 102, 201)
-                    picker = visible("YNX Browser VM · Windows QA17 · 所有版本", "all versions")
+                    picker = visible("YNX Browser VM · Windows QA18 · 所有版本", "all versions")
                 post(picker, 0x400 + 110, picker_radio_id(releases, selected))  # TDM_CLICK_RADIO_BUTTON
                 post(picker, 0x400 + 102, 200)   # TDM_CLICK_BUTTON, Continue
                 chooser = visible("选择 " + selected + " 原始离线包（不要解压）", "offline archive")
@@ -287,7 +295,7 @@ def installed_picker(exe, work):
                 child.terminate()
                 child.wait(timeout=5)
     kit.require(not (local / "YNXBrowserVM").exists(), "Cancellation wrote user data.")
-    print("PASS installed Windows QA17 version selection and archive picker cancellation. No guest started.")
+    print("PASS installed Windows QA18 version selection and archive picker cancellation. No guest started.")
 
 
 def valid_inputs(args):
