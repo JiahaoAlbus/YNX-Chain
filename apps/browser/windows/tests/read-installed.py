@@ -7,8 +7,8 @@ import re
 import stat
 
 
-VERSION = "0.4.3-windows-qa25"
-PROBE = "qa25-menu-engine-1"
+VERSION = "0.4.3-windows-qa26"
+PROBE = "qa26-private-entry-1"
 LAUNCHER = "0.4.3-windows-vm-qa16"
 GUEST = "81.33.1.1"
 REQUIRED = (
@@ -22,6 +22,8 @@ REQUIRED = (
     "refusedNavigationOnLocalOrigin stopBeforeHeadersOnLocalOrigin "
     "ynxSearchLocal ynxSearchReference ynxSearchRetire nativeNarrowModeAndEngine exitAfterRestart"
 ).split()
+EDITORS = ("modePrivateEscapePreservedDraft", "modePrivateEditorsReady",
+           "modeStandardEscapePreservedDraft", "modeOrdinaryEditorsRestored")
 NARROW = ("narrowEditorUsable", "modeShortcutAdvertised", "modeEnterOpenedOwnedMenu",
           "modeEscapeReturnedToButton", "privateLocalEngineKeptDraft", "privateEnginePreservedBing",
           "narrowWindowRestored")
@@ -125,15 +127,17 @@ def log_focus(m):
     choices.update(shortcutShowCommand="normal maximized minimized other",
                    modeBlockedBrowserSurface="minimized disabled popup visible",
                    modeFirstKeyboardRequest="notSentExternalForeground",
+                   modeDraftEntryGuard="visibleWpfPopup tabOrDraftChanged verified unownedForeground waitingForBrowser checkingLocalTab checkingButton awaitingKeyboardFocus checkingFocusTarget",
                    modePrivateBeforeEscapeGuard="visibleWpfPopup tabOrDraftChanged verified unownedForeground waitingForBrowser checkingLocalTab checkingButton awaitingKeyboardFocus checkingFocusTarget",
                    ynxSearchInput="keyboardFocusAndUia ownedUiaPatterns")
     for key, allowed in choices.items():
         if m.get(key) in allowed.split():
             print(key, m[key])
     for key in ("modeBlockedSameAsBeforeInstall", "modeBlockedSameAsBeforeShortcut", "modeUnsentKeysOriginalTabRestored",
+                "modeDraftBlockedBeforeEntry",
                 "modeVmGuideReturnKeyboardObserved", "temporarySearchKeyboardFocusObserved", "ynxSearchKeyboardFocusObserved",
                 "ynxSearchOwnedModal", "ynxChineseLocalHit", "ynxEmptyLocalResult", "ynxEnglishLocalHit",
-                "ynxDefaultBingPreserved", "ynxReferenceContentObserved", "ynxSingleVisitCommitted", *NARROW):
+                "ynxDefaultBingPreserved", "ynxReferenceContentObserved", "ynxSingleVisitCommitted", *EDITORS, *NARROW):
         if type(m.get(key)) is bool:
             print(key, m[key])
 
@@ -141,6 +145,10 @@ def log_focus(m):
 def check(report):
     m, stages = report["metrics"], report["stages"]
     statuses = {name: value["status"] for name, value in stages.items()}
+    if statuses.get("nativeModeMenu") == "PASSED":
+        require(all(m.get(key) is True for key in EDITORS) and
+                "modeDraftBlockedBeforeEntry" not in m and "modeFirstKeyboardRequest" not in m,
+                "private or returning ordinary editors unverified")
     if statuses.get("nativeNarrowModeAndEngine") == "PASSED":
         require(statuses.get("ynxSearchRetire") == "PASSED" and
                 statuses.get("nativeModeMenu") == "PASSED" and

@@ -19,8 +19,8 @@ sealed partial class Probe
     // Leave this set on an unresolved focus handoff. The outer stage
     // records the failure but must not continue interacting with the UI.
     bool vmFocusUnresolved;
-    const string ModeDraft = "QA25 本地菜单草稿";
-    sealed record UnsentEscape(string Original, string Ordinary, string Private, IntPtr Foreground);
+    const string ModeDraft = "QA26 本地菜单草稿";
+    sealed record UnsentEscape(string Original, string? Ordinary, string? Private, IntPtr Foreground);
     UnsentEscape? unsentEscape;
     IntPtr blockedBeforeFirstKey;
 
@@ -371,8 +371,9 @@ sealed partial class Probe
         static bool Unowned(string value) => value is "unknown" or "external" or "sharedConsole" or
             "unverifiedConsole" or "probeWindow" or "browserWindow";
         bool waitForOwner = Unowned(initial);
-        // Only the first keyboard prerequisite, before even a SetFocus, can
-        // leave the two known draft tabs eligible for independent retirement.
+        // Only a stable external window before any focus request can leave
+        // the original tab eligible for independent readback, or the two
+        // known draft tabs eligible for independent retirement.
         bool sameExternal = initial == "external" && waitingWindow != IntPtr.Zero &&
             GetForegroundWindow() == waitingWindow && ForegroundKind(waitingWindow) == "external";
         int observations = 0;
@@ -458,8 +459,9 @@ sealed partial class Probe
             Wait(CheckKeyboardFocus, prerequisite ? "VmBrowserFocusMissing" : "ModeButtonFocusMissing",
                 prerequisite ? 3800 : 2200, 60);
         }
-        catch (Rejected ex) when (!prerequisite && key == "modePrivateBeforeEscape" && mode == LocalPrivateMode &&
-            count == 3 && draft == Draft && ex.Message == "ModeButtonFocusMissing" && !requested &&
+        catch (Rejected ex) when (!prerequisite && ex.Message == "ModeButtonFocusMissing" && !requested &&
+            ((key == "modeDraftEntry" && mode == OrdinaryMode && tab == initialModeTab && count == 1 && draft == "") ||
+             (key == "modePrivateBeforeEscape" && mode == LocalPrivateMode && count == 3 && draft == Draft)) &&
             sameExternal && observations >= 2 && !expired && watch.ElapsedMilliseconds < phaseEnd &&
             GetForegroundWindow() == waitingWindow && ForegroundKind(waitingWindow) == "external")
         {
@@ -479,7 +481,7 @@ sealed partial class Probe
         var value = Pattern<ValuePattern>(address, ValuePattern.Pattern);
         Require(GuideClosed() && GuideControl(address, ControlType.Edit, "Address", "网址或搜索内容") &&
             !value.Current.IsReadOnly && value.Current.Value == "" && SelectedModeTab() == tab &&
-            !expired && watch.ElapsedMilliseconds < phaseEnd, "ModeDraftEditorChanged");
+            !expired && watch.ElapsedMilliseconds < phaseEnd && BrowserForeground(), "ModeDraftEditorChanged");
         value.SetValue(draft);
         Wait(() => LocalModeState(mode, tab, count, draft), "ModeLocalDraftMissing", 3000);
         vmFocusUnresolved = false;
@@ -494,6 +496,33 @@ sealed partial class Probe
         Wait(() => LocalModeState(mode, tab, count, draft), "ModeEscapeChangedTabModeOrDraft", 3000);
         FocusModeButton(key + "AfterEscape", mode, tab, count, draft, prerequisite: false);
         Metric(mode == OrdinaryMode ? "modeStandardEscapePreservedDraft" : "modePrivateEscapePreservedDraft", true);
+        ConfirmDraftEditors(mode, tab, count, draft);
+    }
+
+    // Reuse the two drafts already entered by this test. Read both actual
+    // WPF editors after the foreground keyboard check. This neither races
+    // profile creation nor claims to observe a transient read-only state.
+    void ConfirmDraftEditors(string mode, string tab, int count, string draft)
+    {
+        bool Ready(string id, string label)
+        {
+            var editor = Field(id);
+            if (!GuideControl(editor, ControlType.Edit, id, label) || editor.Current.FrameworkId != "WPF") return false;
+            var value = Pattern<ValuePattern>(editor, ValuePattern.Pattern).Current;
+            return !value.IsReadOnly && value.Value == draft && A.Equals(editor, Field(id));
+        }
+        vmFocusUnresolved = true;
+        Require(BrowserForeground() && ModeFocusState() == "main" && GuideClosed() && ModeWindows().Count == 0 &&
+            ((mode == LocalPrivateMode && count == 3 && draft == Draft) ||
+             (mode == OrdinaryMode && count == 2 && draft == ModeDraft)),
+            "DraftEditorBoundaryChanged");
+        Require(Ready("Address", "网址或搜索内容") && Ready("HomeSearch", "主页网址或搜索内容") &&
+            LocalModeState(mode, tab, count, draft) && Field("Mode").Current.HasKeyboardFocus &&
+            Selected("Engine") == "Bing" && ModeWindows().Count == 0 && !expired &&
+            watch.ElapsedMilliseconds < phaseEnd && ModeFocusState() == "main" && BrowserForeground(),
+            "DraftEditorsNotRestored");
+        vmFocusUnresolved = false;
+        Metric(mode == OrdinaryMode ? "modeOrdinaryEditorsRestored" : "modePrivateEditorsReady", true);
     }
 
     // Only these two native commands create empty local tabs. Their element
@@ -633,8 +662,7 @@ sealed partial class Probe
         var plan = unsentEscape ?? throw new Rejected("ModeRecoveryNotProven");
         unsentEscape = null; // Consume before any interaction. No retry after an uncertain close.
         Require(vmFocusUnresolved && plan.Foreground == blockedBeforeFirstKey && plan.Foreground != IntPtr.Zero &&
-            plan.Original == initialModeTab && plan.Original != plan.Ordinary && plan.Original != plan.Private &&
-            plan.Ordinary != plan.Private, "ModeRecoveryIdentityChanged");
+            plan.Original == initialModeTab, "ModeRecoveryIdentityChanged");
         blockedBeforeFirstKey = IntPtr.Zero;
         void CheckBoundary()
         {
@@ -666,8 +694,21 @@ sealed partial class Probe
             Wait(() => LocalModeState(OrdinaryMode, ids[^2], ids.Length - 1, expectedDraft) &&
                 Control(ids[^1]) == null, "ModeRecoveryCloseNotObserved", 3000, 60);
         }
-        CloseSelected(LocalPrivateMode, Draft, new[] { plan.Original, plan.Ordinary, plan.Private }, ModeDraft);
-        CloseSelected(OrdinaryMode, ModeDraft, new[] { plan.Original, plan.Ordinary }, "");
+        if (plan is { Ordinary: null, Private: null })
+        {
+            // No tab creation, edits, clicks or keys were attempted after
+            // the read-only guide. This branch can only observe the original.
+            CheckBoundary();
+            Metric("modeDraftBlockedBeforeEntry", true);
+        }
+        else if (plan is { Ordinary: { } ordinary, Private: { } privacy })
+        {
+            Require(plan.Original != ordinary && plan.Original != privacy && ordinary != privacy,
+                "ModeRecoveryIdentityChanged");
+            CloseSelected(LocalPrivateMode, Draft, new[] { plan.Original, ordinary, privacy }, ModeDraft);
+            CloseSelected(OrdinaryMode, ModeDraft, new[] { plan.Original, ordinary }, "");
+        }
+        else throw new Rejected("ModeRecoveryIdentityChanged");
         ConfirmVmSetupIsolation();
         CheckLocalHost(OrdinaryMode, plan.Original, 1, "");
         CheckBoundary();
@@ -696,6 +737,18 @@ sealed partial class Probe
         Metric("modeVmGuideReadOnly", true);
         vmFocusUnresolved = false;
 
+        // Never enter draft text while another program owns the desktop.
+        // If the launch is still in the background, use the existing bounded
+        // focus gate before opening even the first temporary tab.
+        if (!BrowserForeground())
+        {
+            try { FocusModeButton("modeDraftEntry", OrdinaryMode, original, 1, "", prerequisite: false); }
+            catch (Rejected) when (vmFocusUnresolved && blockedBeforeFirstKey != IntPtr.Zero)
+            {
+                unsentEscape = new UnsentEscape(original, null, null, blockedBeforeFirstKey);
+                throw;
+            }
+        }
         string standard = NewModeTab(false, original, "");
         try
         {

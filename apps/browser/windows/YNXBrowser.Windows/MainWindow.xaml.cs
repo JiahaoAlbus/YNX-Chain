@@ -106,7 +106,7 @@ public partial class MainWindow : Window
     string? firstPrivateDraft;
     bool refreshing, sessionStarted, restoring, recoverySnapshotReady, clearing, closedWindow, preserveUnreadRecovery;
     bool updatingAddress, updatingEngine, updatingHome;
-    long lifecycleGeneration, focusGeneration, networkFocusRequests;
+    long lifecycleGeneration, focusGeneration, networkFocusRequests, tabSelection, privateBlankRequest;
     readonly HashSet<Action> downloadObservers = [];
 
     public MainWindow()
@@ -116,7 +116,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 25 · WebView2";
+        Title = "YNX Browser · Windows QA 26 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -148,6 +148,23 @@ public partial class MainWindow : Window
     bool engineReturnHome;
     bool WaitingForPrivateEngine => active?.State.Private != true &&
         (openingPrivate != 0 || (active == null && firstPrivateDraft != null));
+
+    // Do not store edits on the last ordinary tab between requesting an
+    // InPrivate controller and verifying its profile. With no active tab the
+    // existing firstPrivateDraft path can safely retain early input instead.
+    const string PrivateEntryPending = "正在验证无痕模式，地址和搜索暂时只读。";
+    bool HoldOrdinaryEntry => openingPrivate != 0 && active?.State.Private == false;
+
+    void UpdateEntryGate()
+    {
+        if (closedWindow) return;
+        bool hold = HoldOrdinaryEntry;
+        if (Address.IsReadOnly != hold) Address.IsReadOnly = hold;
+        if (HomeInput.IsReadOnly != hold) HomeInput.IsReadOnly = hold;
+        if (hold) Security.Text = PrivateEntryPending;
+        else if (active != null && Security.Text == PrivateEntryPending)
+            Security.Text = Selection == null && active.OnceSearch == null ? UnknownSearch : active.Status;
+    }
 
     void OpenEngineList()
     {
@@ -492,6 +509,9 @@ public partial class MainWindow : Window
         }
         bool modeHadFocus = NetworkModeButton.IsKeyboardFocused;
         long networkRequest = networkFocusRequests;
+        long selection = tabSelection;
+        bool privateBlank = privacy && url == AddressPolicy.Blank;
+        long request = privateBlank ? ++privateBlankRequest : 0;
         var id = Guid.NewGuid();
         var runtime = new RuntimeTab(new(id, AddressPolicy.Blank, privacy ? "Private tab" : "New tab", privacy))
         {
@@ -499,9 +519,14 @@ public partial class MainWindow : Window
             Status = privacy ? "本机无痕 · 独立临时资料，仍使用普通网络" : "就绪"
         };
         var generation = lifecycleGeneration;
-        if (privacy) { openingPrivate++; UpdateReopenItem(); }
+        if (privacy) openingPrivate++;
         try
         {
+            if (privacy)
+            {
+                UpdateEntryGate();
+                UpdateReopenItem();
+            }
             await Attach(runtime, () => !closedWindow && !clearing && generation == lifecycleGeneration);
             if (runtime.Engine != EngineState.Available)
             {
@@ -514,13 +539,29 @@ public partial class MainWindow : Window
             Retire(runtime);
             throw;
         }
-        finally { if (privacy) { openingPrivate--; UpdateReopenItem(); } }
-        if (privacy && url == AddressPolicy.Blank && firstPrivateDraft != null)
+        finally
+        {
+            if (privacy)
+            {
+                openingPrivate--;
+                UpdateEntryGate();
+                UpdateReopenItem();
+            }
+        }
+        if (privateBlank && request == privateBlankRequest && firstPrivateDraft != null)
         {
             runtime.Draft = firstPrivateDraft;
             firstPrivateDraft = null;
         }
         all.Add(runtime);
+        // Keep an explicitly opened, verified blank tab, but never displace a
+        // later selection or move keyboard focus out of its current editor.
+        if (privateBlank && (request != privateBlankRequest || tabSelection != selection))
+        {
+            runtime.View.Visibility = Visibility.Collapsed;
+            Refresh();
+            return;
+        }
         Show(id);
         if (url != AddressPolicy.Blank)
         {
@@ -1142,8 +1183,11 @@ public partial class MainWindow : Window
     {
         var item = all.First(x => x.State.Id == id);
         bool switched = active != item;
+        bool resetUndo = switched && (item.State.Private || active?.State.Private == true ||
+            (active == null && firstPrivateDraft != null));
         if (switched)
         {
+            tabSelection++;
             engineReturnTab = null;
             DismissTabFinder();
             item = SelectFromPicker(item);
@@ -1167,6 +1211,7 @@ public partial class MainWindow : Window
         Refresh();
         SelectEngine();
         Present(item);
+        if (resetUndo) ResetSharedEditorUndo();
         if (switched && item.ReviewAddress != null && !clearing && !closedWindow) FocusAddress(this, new());
         if (start) item.Startup = StartLocalTab(item);
         else ResumeIfSelected(item);
@@ -1225,7 +1270,14 @@ public partial class MainWindow : Window
         if (ModeLabel.Text != mode) ModeLabel.Text = mode;
         string status = Selection is null && item.OnceSearch is null
             ? UnknownSearch : item.Status;
+        if (HoldOrdinaryEntry) status = PrivateEntryPending;
         if (Security.Text != status) Security.Text = status;
+        RenderEditors(item);
+    }
+
+    void RenderEditors(RuntimeTab item)
+    {
+        bool blank = item.State.Url == AddressPolicy.Blank;
         string text = item.Draft ?? item.ReviewAddress?.AbsoluteUri ?? item.Saved?.Url ?? (blank ? "" : item.State.Url);
         if (Address.Text != text)
         {
@@ -1234,6 +1286,23 @@ public partial class MainWindow : Window
             finally { updatingAddress = false; }
         }
         SyncHomeInput(blank ? text : "");
+    }
+
+    // WPF stores undo and redo on the two shared controls, not in RuntimeTab.
+    // Clear both after replacing the text, including equal-valued drafts.
+    // Leave ordinary same-tab editing and pre-existing disabled settings alone.
+    void ResetSharedEditorUndo()
+    {
+        if (Address.IsUndoEnabled)
+        {
+            Address.IsUndoEnabled = false;
+            Address.IsUndoEnabled = true;
+        }
+        if (HomeInput.IsUndoEnabled)
+        {
+            HomeInput.IsUndoEnabled = false;
+            HomeInput.IsUndoEnabled = true;
+        }
     }
 
     void SyncHomeInput(string text)
@@ -1252,6 +1321,14 @@ public partial class MainWindow : Window
 
     void ApplyAddressDraft()
     {
+        if (HoldOrdinaryEntry && active is { } ordinary)
+        {
+            // Read-only blocks normal typing. Also reject delayed TextChanged
+            // and programmatic assignments without mutating the old draft.
+            RenderEditors(ordinary);
+            Security.Text = PrivateEntryPending;
+            return;
+        }
         // Input before the first private profile is verified is never a
         // Standard draft. A failed request leaves it only in this window.
         if (active == null && (openingPrivate > 0 || firstPrivateDraft != null))
@@ -1282,11 +1359,13 @@ public partial class MainWindow : Window
     {
         item.Status = status;
         UpdateNavigationButton(item);
+        if (HoldOrdinaryEntry) return;
         if (!closedWindow && active == item && Security.Text != status) Security.Text = status;
     }
 
     void Refresh(bool rebuild = false)
     {
+        UpdateEntryGate();
         if (active == null) ShowPendingDownloads();
         refreshing = true;
         try
@@ -1645,9 +1724,12 @@ public partial class MainWindow : Window
     {
         DiscardPicker();
         CancelWaiting(active, cancelRestore: privacy, keepOnce: active?.WaitingTarget == null);
+        long generation = lifecycleGeneration, selection = tabSelection, request = privateBlankRequest;
         try { await Open(AddressPolicy.Blank, privacy); }
         catch
         {
+            if (closedWindow || clearing || generation != lifecycleGeneration ||
+                (privacy && (selection != tabSelection || request + 1 != privateBlankRequest))) return;
             Security.Text = privacy && firstPrivateDraft != null
                 ? "InPrivate could not start. Your draft is held for the next InPrivate tab in this window."
                 : privacy ? "WebView2 could not confirm InPrivate mode. The tab stayed closed."
@@ -1776,6 +1858,12 @@ public partial class MainWindow : Window
             updatingAddress = true;
             try { Address.Text = ""; }
             finally { updatingAddress = false; }
+            if (tab.State.Private)
+            {
+                // The replacement profile may take time or fail altogether.
+                SyncHomeInput("");
+                ResetSharedEditorUndo();
+            }
         }
         if (saved && !tab.State.Private)
         {
@@ -2017,8 +2105,12 @@ public partial class MainWindow : Window
         }
         // A new local tab preserves the existing document, history and forms.
         long networkRequest = networkFocusRequests;
-        await BlankTab(active?.State.Private == true);
-        if (IsActive && networkRequest == networkFocusRequests && !VmGuideHasFocus && !closedWindow && !clearing &&
+        long selection = tabSelection, request = privateBlankRequest;
+        bool privacy = active?.State.Private == true;
+        await BlankTab(privacy);
+        if (IsActive && selection + 1 == tabSelection && (!privacy || request + 1 == privateBlankRequest) &&
+            active?.State.Private == privacy &&
+            !HoldOrdinaryEntry && networkRequest == networkFocusRequests && !VmGuideHasFocus && !closedWindow && !clearing &&
             active?.State.Url == AddressPolicy.Blank &&
             !FinderIsOpen && onceMenu == null && active.OnceSearch == null) HomeInput.Focus();
     }
@@ -2135,6 +2227,11 @@ public partial class MainWindow : Window
     void HomeEdited(object s, System.Windows.Controls.TextChangedEventArgs e)
     {
         if (updatingHome || Welcome.Visibility != Visibility.Visible || closedWindow || clearing) return;
+        if (HoldOrdinaryEntry)
+        {
+            ApplyAddressDraft();
+            return;
+        }
         updatingAddress = true;
         try { Address.Text = HomeInput.Text; }
         finally { updatingAddress = false; }
@@ -2178,7 +2275,7 @@ public partial class MainWindow : Window
         if (closedWindow || clearing) return Task.CompletedTask;
         if (openingPrivate > 0 && active?.State.Private != true)
         {
-            Security.Text = "正在验证本机无痕模式；请确认标签，就绪后再按 Enter。";
+            Security.Text = HoldOrdinaryEntry ? PrivateEntryPending : "正在验证本机无痕模式，请确认标签，就绪后再按 Enter。";
             return Task.CompletedTask;
         }
         if (onceMenu != null)

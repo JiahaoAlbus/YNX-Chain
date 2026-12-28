@@ -361,6 +361,14 @@ namespace YNXBrowser.Windows
     public class FakeText : System.Windows.UIElement
     {
         public System.Windows.Visibility Visibility;
+        public bool IsReadOnly;
+        bool undoEnabled = true;
+        public int UndoResets;
+        public bool IsUndoEnabled
+        {
+            get => undoEnabled;
+            set { if (undoEnabled && !value) UndoResets++; undoEnabled = value; }
+        }
         string text = "";
         public int Writes, FocusCalls;
         public string Text { get => text; set { text = value; Writes++; } }

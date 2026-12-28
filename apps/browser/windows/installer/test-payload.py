@@ -52,6 +52,23 @@ var raw = new Payload(Payload.ExpectedVersion, rid, list);
 Payload Read(Payload p, string architecture) =>
     Payload.Read(new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(p)), architecture);
 var payload = Read(raw, rid);
+// Exercise the real installer names and atomic no-overwrite copy in this
+// disposable fixture only. No installed application or Windows menu is used.
+foreach (string architecture in new[] { "win-arm64", "win-x64" })
+{
+    var edition = Read(raw with { Rid = architecture }, architecture);
+    Check(edition.InstallName == "0.4.3-windows-qa26-" + architecture);
+    Check(edition.ShortcutName == "YNX Browser Windows QA 26 (" + architecture + ").lnk");
+    var previous = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa25-" + architecture));
+    string marker = Path.Combine(previous.FullName, "keep.txt");
+    File.WriteAllText(marker, "previous edition");
+    string current = Path.Combine(parent, edition.InstallName);
+    edition.InstallFiles(src, parent, current);
+    edition.VerifyInstalled(current);
+    Refused(() => edition.InstallFiles(src, parent, current));
+    Refused(() => Read(raw with { Version = "0.4.3-windows-qa25", Rid = architecture }, architecture));
+    Check(File.ReadAllText(marker) == "previous edition" && previous.GetFileSystemInfos().Length == 1);
+}
 string good = Path.Combine(parent, "clean");
 payload.InstallFiles(src, parent, good);
 payload.VerifyInstalled(good);

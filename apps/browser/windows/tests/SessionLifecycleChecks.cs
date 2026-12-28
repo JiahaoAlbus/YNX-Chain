@@ -1573,6 +1573,133 @@ static class Checks
             Assert(TestHost.ControllerCalls == 2 && TestHost.NavigatedUrls.Single() == "https://qa.invalid/retry", "explicit retry failed");
             w.TestClose();
         });
+        foreach (bool refused in new[] { false, true })
+        foreach (bool home in new[] { false, true })
+        {
+            await Case("network-private-entry-" + (home ? "home-" : "address-") + (refused ? "refused" : "verified"), async file =>
+            {
+                var w = new MainWindow(file);
+                await w.TestOpen(AddressPolicy.Blank);
+                w.TestChromeWidth(560);
+                w.TestDraft("ordinary draft");
+                int calls = TestHost.ControllerCalls;
+                var gate = Gate();
+                TestHost.ControllerSteps.Enqueue(() => gate.Task);
+                var opening = w.TestOpen(AddressPolicy.Blank, true);
+                await Wait(() => TestHost.ControllerCalls == calls + 1);
+                Assert(w.Address.IsReadOnly && w.HomeInput.IsReadOnly && w.TestStatus.Contains("验证"),
+                    "ordinary editors were writable before profile verification");
+                // The double deliberately delivers a stale TextChanged even
+                // though a real user cannot edit the read-only control.
+                if (home) { w.TestHomeDraft("ambiguous input"); await w.TestHomeSubmit(); }
+                else { w.TestDraft("ambiguous input"); await w.TestSubmit(); }
+                Assert(w.TestCount == 1 && w.TestSelected == 0 && w.TestAddressText == "ordinary draft" &&
+                    w.TestHomeText == "ordinary draft" && TestHost.NavigatedUrls.Count == 0,
+                    "private startup edited or submitted the ordinary draft");
+                TestHost.RefusePrivacy = refused;
+                gate.SetResult();
+                try { await opening; }
+                catch (InvalidOperationException) when (refused) { }
+                finally { TestHost.RefusePrivacy = false; }
+                Assert(!w.Address.IsReadOnly && !w.HomeInput.IsReadOnly && w.TestPrivateCount == (refused ? 0 : 1) &&
+                    w.TestSelected == (refused ? 0 : 1), "entry gate or private selection incorrect after verification");
+                if (!refused)
+                {
+                    Assert(w.TestAddressText == "" && w.TestHomeText == "" && w.TestCore(1).Profile.IsInPrivateModeEnabled,
+                        "ambiguous draft replayed into verified tab");
+                    w.TestHomeDraft("verified private draft");
+                    int addressUndo = w.Address.UndoResets, homeUndo = w.HomeInput.UndoResets;
+                    w.TestShow(0);
+                    Assert(addressUndo > 0 && homeUndo > 0 && w.Address.UndoResets == addressUndo + 1 &&
+                        w.HomeInput.UndoResets == homeUndo + 1 && w.Address.IsUndoEnabled && w.HomeInput.IsUndoEnabled,
+                        "shared undo state crossed privacy boundary or remained disabled");
+                }
+                Assert(w.TestAddressText == "ordinary draft" && w.TestHomeText == "ordinary draft",
+                    "private text entered the ordinary tab");
+                w.TestDraft("fresh ordinary draft");
+                Assert(w.TestHomeText == "fresh ordinary draft", "ordinary entry stayed locked");
+                if (!refused)
+                {
+                    w.TestShow(1);
+                    Assert(w.TestAddressText == "verified private draft", "ordinary input displaced the private draft");
+                }
+                w.TestClose();
+                Assert(TestHost.NavigatedUrls.Count == 0 && Urls(file).Length == 0 &&
+                    !File.Exists(Path.Combine(Path.GetDirectoryName(file)!, "history.jsonl")),
+                    "startup input generated a late request or history");
+            });
+        }
+        await Case("network-private-late-return-keeps-explicit-tab-and-focus", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            await w.TestOpen(AddressPolicy.Blank);
+            w.TestDraft("selected input");
+            int calls = TestHost.ControllerCalls;
+            var gate = Gate();
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
+            var opening = w.TestOpen(AddressPolicy.Blank, true);
+            await Wait(() => TestHost.ControllerCalls == calls + 1);
+            w.TestShow(0);
+            w.TestShow(1);
+            w.NetworkModeButton.Focus();
+            int focus = w.Address.FocusCalls;
+            gate.SetResult();
+            await opening;
+            Assert(w.TestSelected == 1 && w.TestAddressText == "selected input" && w.TestPrivateCount == 1 &&
+                w.NetworkModeButton.IsKeyboardFocused && focus == w.Address.FocusCalls && !w.Address.IsReadOnly,
+                "late profile displaced a more recent selection or focus");
+            w.TestShow(2);
+            Assert(w.TestCore(2).Profile.IsInPrivateModeEnabled && w.TestAddressText == "" &&
+                TestHost.NavigatedUrls.Count == 0, "background private tab not available for explicit selection");
+            w.TestClose();
+        });
+        await Case("network-private-older-request-cannot-select-or-release-entry", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            int calls = TestHost.ControllerCalls;
+            var first = Gate();
+            var last = Gate();
+            TestHost.ControllerSteps.Enqueue(() => first.Task);
+            TestHost.ControllerSteps.Enqueue(() => last.Task);
+            var earlier = w.TestOpen(AddressPolicy.Blank, true);
+            await Wait(() => TestHost.ControllerCalls == calls + 1);
+            var latest = w.TestOpen(AddressPolicy.Blank, true);
+            await Wait(() => TestHost.ControllerCalls == calls + 2);
+            first.SetResult();
+            await earlier;
+            Assert(w.TestSelected == 0 && w.TestPrivateCount == 1 && w.Address.IsReadOnly && w.HomeInput.IsReadOnly,
+                "older request stole the current selection or released the gate");
+            last.SetResult();
+            await latest;
+            Assert(w.TestSelected == 2 && w.TestPrivateCount == 2 && !w.Address.IsReadOnly &&
+                !w.HomeInput.IsReadOnly && TestHost.NavigatedUrls.Count == 0, "latest verification not respected");
+            w.TestClose();
+        });
+        await Case("network-private-close-clears-both-editors-before-replacement", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank, true);
+            w.TestHomeDraft("closed private input");
+            Assert(w.TestAddressText == "closed private input" && w.TestHomeText == w.TestAddressText,
+                "private draft missing before close");
+            int calls = TestHost.ControllerCalls, resets = w.HomeInput.UndoResets;
+            var gate = Gate();
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
+            var closing = w.TestCloseTab();
+            await Wait(() => TestHost.ControllerCalls == calls + 1);
+            Assert(w.TestCount == 0 && w.TestAddressText == "" && w.TestHomeText == "" &&
+                w.HomeInput.UndoResets == resets + 1 && w.HomeInput.IsUndoEnabled,
+                "closed private draft remained in a shared editor while waiting");
+            TestHost.RefusePrivacy = true;
+            gate.SetResult();
+            try { await closing; }
+            finally { TestHost.RefusePrivacy = false; }
+            Assert(w.TestCount == 0 && w.TestHomeText == "" && w.TestAddressText == "" &&
+                TestHost.NavigatedUrls.Count == 0, "denied replacement restored the retired draft");
+            w.TestClose();
+        });
         await Case("inprivate-never-appears-as-speculative-local-tab", async file =>
         {
             var w = new MainWindow(file);

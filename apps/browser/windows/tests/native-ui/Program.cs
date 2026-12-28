@@ -18,10 +18,10 @@ sealed class Rejected(string code) : Exception(code) { }
 
 sealed partial class Probe
 {
-    const string Version = "0.4.3-windows-qa25";
-    const string ProbeRevision = "qa25-menu-engine-1";
-    const string MainTitle = "YNX Browser · Windows QA 25 · WebView2";
-    const string SetupTitle = "YNX Browser · Windows QA 25";
+    const string Version = "0.4.3-windows-qa26";
+    const string ProbeRevision = "qa26-private-entry-1";
+    const string MainTitle = "YNX Browser · Windows QA 26 · WebView2";
+    const string SetupTitle = "YNX Browser · Windows QA 26";
     internal const string Iana = "https://www.iana.org/domains/reserved";
     const string Csv = "https://www.iana.org/assignments/http-status-codes/http-status-codes-1.csv";
     const string CsvName = "http-status-codes-1.csv";
@@ -248,7 +248,7 @@ sealed partial class Probe
         Require(local.Length > 0 && menu.Length > 0, "NoProfileFolders");
         profile = Path.Combine(local, "YNXBrowser", "WindowsQA");
         target = Path.Combine(local, "Programs", "YNXBrowserQA", Version + "-" + rid);
-        shortcut = Path.Combine(menu, "YNX Browser Windows QA 25 (" + rid + ").lnk");
+        shortcut = Path.Combine(menu, "YNX Browser Windows QA 26 (" + rid + ").lnk");
         download = Path.Combine(DownloadsFolder(), CsvName);
         MustBeAbsent(Path.Combine(local, "YNXBrowser"));
         MustBeAbsent(Path.Combine(local, "Programs", "YNXBrowserQA"));

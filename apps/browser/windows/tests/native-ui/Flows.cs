@@ -1006,7 +1006,13 @@ sealed partial class Probe
         NewBlank();
         Click("NewPrivate");
         Wait(() => Label("Identity") == "本机无痕（普通网络） · 新标签页" && Address() == "", "InPrivateUnavailable", 12000);
-        Pattern<ValuePattern>(Field("Address"), ValuePattern.Pattern).SetValue(Draft);
+        var editor = Field("Address");
+        var value = Pattern<ValuePattern>(editor, ValuePattern.Pattern);
+        Require(GuideControl(editor, ControlType.Edit, "Address", "网址或搜索内容") &&
+            !value.Current.IsReadOnly && value.Current.Value == "" && Label("Mode") == LocalPrivateMode &&
+            A.Equals(editor, Field("Address")) && ModeWindows().Count == 0 &&
+            !expired && watch.ElapsedMilliseconds < phaseEnd && BrowserForeground(), "PrivateDraftNotReady");
+        value.SetValue(Draft);
         Wait(() => Address() == Draft, "CouldNotEnterDraft", 2000);
         Switch(false);
         Require(Address() == "", "DraftLeakedToStandard");
@@ -1236,7 +1242,13 @@ sealed partial class Probe
             bool downloadOk = Step("newStandardTab", 12, NewBlank) && Step("downloadCsv", 48, Download);
             if (downloadOk) Step("completedDownloadLibrary", 10, CheckDownloadLibrary);
             else NotTested("completedDownloadLibrary", "DownloadIncomplete");
-            if (Step("privateTabSwitchAndClose", 31, PrivateTabs)) Step("onionAddressBoundary", 5, OnionBlock);
+            if (!BrowserForeground())
+            {
+                NotTested("privateTabSwitchAndClose", "BrowserKeyboardForegroundUnavailable");
+                NotTested("onionAddressBoundary", "PrivateTabSwitchNotVerified");
+            }
+            else if (Step("privateTabSwitchAndClose", 31, PrivateTabs))
+                Step("onionAddressBoundary", 5, OnionBlock);
             if (direct && retired && Env("YNX_WINDOWS_QA_DEFERRED_RESTORE") == "1")
                 Step("saveOwnedSecondaryTab", 20, () =>
                 {

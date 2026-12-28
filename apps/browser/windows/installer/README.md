@@ -1,4 +1,4 @@
-# Windows QA 25 packaging
+# Windows QA 26 packaging
 
 Use a fresh local output directory outside the source tree. From the installer source directory on an authorized Windows QA machine, run the following commands with .NET SDK 8.0.428 and Python 3.
 
@@ -25,15 +25,19 @@ On the disposable Windows runner the existing install step still returns the exi
 python -IB ../tests/read-installed.py --root $root --rid win-x64 --commit $env:GITHUB_SHA
 ```
 
-The reader checks QA25, probe `qa25-menu-engine-1`, the combined ZIP, the installer inventory, the launcher and the probe binary. A full pass requires all 40 ordinary stages. If the foreground remains external, the probe can use verified controls in its own window to check local search after the mode test has safely restored the ordinary tab. In that case `ynxSearchKeyboardFocus` and `nativeNarrowModeAndEngine` stay untested and the run stays incomplete. The separate `ynxSearchReference` step requires the actual HTTPS document and a single committed visit. No browser profile or desktop capture is needed by the reader.
+The reader checks QA26, probe `qa26-private-entry-1`, the combined ZIP, the installer inventory, the launcher and the probe binary. A full pass requires all 40 ordinary stages. If the foreground remains external, the probe can use verified controls in its own window to check local search after the mode test has safely restored the ordinary tab. In that case `ynxSearchKeyboardFocus` and `nativeNarrowModeAndEngine` stay untested and the run stays incomplete. The separate `ynxSearchReference` step requires the actual HTTPS document and a single committed visit. No browser profile or desktop capture is needed by the reader.
 
 The final compact-window check uses a new private tab and verifies that the ordinary engine and page survive its closure. It confirms the Ctrl+Shift+M binding, acquires and reads actual button focus, directs Enter and Escape to verified foreground controls, then reads the returned focus without correcting it. The physical Ctrl+Shift+M and Ctrl+Shift+E chords need a separate keyboard check on an active Windows desktop. The controller cases exercise their handlers offline.
+
+The installed mode-menu check reads both native text fields after Escape returns focus to the network button. It requires a verified private draft and then the restored ordinary draft. Both fields must be editable. The report contains only the two boolean observations `modePrivateEditorsReady` and `modeOrdinaryEditorsRestored` for this check. The controller tests cover the waiting period and failure paths that the live run cannot time reliably.
+
+The QA26 installer uses a new directory and Start menu link. Its isolated payload checks keep a QA25 marker in place, exercise both RID names and reject the previous manifest. Runtime checks still require the exact VM-QA16 kit bundled with this build and the original Linux 81.33.1.1 media.
 
 ## Offline checks
 
 ```powershell
 python -IB test-route-vm.py
-python -IB test-payload.py --output (Join-Path $env:RUNNER_TEMP 'ynx-qa25-copy-check')
+python -IB test-payload.py --output (Join-Path $env:RUNNER_TEMP 'ynx-qa26-copy-check')
 ```
 
 These checks use synthetic files and an isolated .NET 8 console project. Windows user consent, shortcut creation, the installed program and the VM menu require the real Windows QA run. The menu opens a separate launcher. Only a verified, explicitly started guest can test Tor or Nym. Respect all Windows policy denials.
