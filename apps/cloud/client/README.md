@@ -244,3 +244,21 @@ remains available with its original numeric-only contract and must not be
 represented as binding specific part request IDs. Old active slots that lack
 current part-operation IDs cannot use the bound path without genuine new part
 operations. No mobile holder or production deployment is implied.
+
+### Original deployment read diagnostics
+
+A 503 from the original runtime-logs command retains the private receipt and
+operationRequestId. For recognized codes the UNKNOWN error carries a frozen
+readDependency with the service boundary to check. Finite GET can fail during
+selector admission, request custody or Principal lookup. The response alone
+cannot distinguish those cases. Do not retry submission.
+
+To analyze a retained PUBLIC inventory run offline, pass parsed readback.json
+and the metadata-only result of the original IDE inspectCoreAdmissionPlacement()
+to diagnoseInventoryReadback in deployment-readback-diagnostics.mjs. Verify
+the evidence digest before parsing. Without IDE metadata the local status is
+unobserved. Calling the IDE check without a path checks directory placement
+only. In that mode configured=false describes the omitted argument, not the
+running gateway. A missing directory is independent of either Cloud 503.
+The diagnostic never grants access, opens the runtime URL or marks a deployment
+complete. Its tests are included in the existing npm test glob.

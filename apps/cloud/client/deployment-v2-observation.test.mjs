@@ -94,7 +94,8 @@ test('V2 original reads bind full manifest, Catalog mapping and actual units wit
       assert.ok(!('usage' in result));
       mode='unavailable';reads.length=0;
       await assert.rejects(invoke(),e=>e instanceof YNXCloudDeploymentUnknownError&&e.operationRequestId===s.requestId&&
-        e.cause?.status===503&&e.cause.message==='IDE_DEPLOYMENT_FINITE_GET_SOURCE_UNAVAILABLE');
+        e.cause?.status===503&&e.cause.message==='IDE_DEPLOYMENT_FINITE_GET_SOURCE_UNAVAILABLE'&&
+        e.readDependency?.kind==='finite-get-owner'&&Object.isFrozen(e.readDependency));
       assert.deepEqual(reads,['runtime']);
       assert.equal(await readFile(receiptFile,'utf8'),saved);
       mode='receipt-drift';reads.length=0;

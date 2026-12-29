@@ -7,6 +7,24 @@ import {CloudDeploymentClient} from './deployment-client.mjs';
 import {assertOriginalDeploymentLogs} from './deployment-observation.mjs';
 import {YNXCloudDeploymentUnknownError,originalDeploymentReadSignal} from '../sdk/index.js';
 
+// These codes identify a server boundary, not a single failed check or
+// the state of a deployment. Do not echo arbitrary service text in reports.
+export function deploymentReadDependency(status,code){
+ if(status!==503)return null;
+ if(code==='IDE_RUNTIME_AUTHORITY_UNAVAILABLE')return Object.freeze({
+  kind:'runtime-authority',code,
+  boundary:'originalIDEV2RuntimeAuthority',
+  requires:'AuthIDEDeploymentV2Authority.sameOriginalIDEV2RuntimeOwner with the original Catalog and Source'
+ });
+ if(code==='IDE_DEPLOYMENT_FINITE_GET_SOURCE_UNAVAILABLE')return Object.freeze({
+  kind:'finite-get-owner',code,
+  boundary:'Server.AttachOriginalIDEFiniteGETReadOwner',
+  requires:'OriginalIDEPublicationSourceOwner bound to the same Catalog by BindOriginalFiniteGETReadOwner',
+  check:'finiteGETRefused, captureOriginalIDEReadDebt, Principal'
+ });
+ return null;
+}
+
 const LIMIT=32768;
 async function privateParent(path){const p=dirname(resolve(path)),s=await lstat(p);if(!s.isDirectory()||s.isSymbolicLink()||(s.mode&0o077)!==0||process.getuid&&s.uid!==process.getuid())throw Error('Private original deployment directory required');return p;}
 async function syncDirectory(path){const f=await open(await privateParent(path),constants.O_RDONLY|constants.O_NOFOLLOW);try{await f.sync();}finally{await f.close();}}
@@ -228,7 +246,12 @@ export async function runDeploymentCommand(client,args,{signal,originalRequestCo
   try{snapshot=await client.inspectRuntime(receipt.selection,{signal,originalRequestContext});}
   catch(cause){
    signal?.throwIfAborted();
-   if(cause?.status===503||cause?.status===404)throw unknown(cause);
+   if(cause?.status===503||cause?.status===404){
+    const failure=unknown(cause);
+    const dependency=deploymentReadDependency(cause.status,cause.message);
+    if(dependency)failure.readDependency=dependency;
+    throw failure;
+   }
    throw cause;
   }
   await assertCurrentReceipt(file,receipt);
