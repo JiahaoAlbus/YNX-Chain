@@ -922,6 +922,58 @@ class LifecycleTests(unittest.TestCase):
         launch.assert_not_called()
         self.assertEqual(events, [("stopped", {"reason": "cancelled"})])
 
+    def test_stop_inside_final_child_poll_cannot_announce_or_renew_a_lease(self):
+        for stage in ("ready", "heartbeat", "cleanup_unknown"):
+            with self.subTest(stage=stage):
+                session, child, launch, listener, control, events, _ = self.fixture()
+                unresolved = stage == "cleanup_unknown"
+                if unresolved:
+                    child.wait.side_effect = subprocess.TimeoutExpired("synthetic", 1)
+                listener.side_effect = [None, 321, 321]
+                session.notify = tor.Session.notify.__get__(session)
+                clock = [0.]
+                def query(*args):
+                    if control.command.call_count == 2:
+                        clock[0] = tor.HEARTBEAT_SECONDS
+                    return observation()
+                control.command.side_effect = query
+                observe = tor.Bootstrap.observe
+                def after_status(boot, *args, **kwargs):
+                    result = observe(boot, *args, **kwargs)
+                    if (stage != "heartbeat" and result == "ready") or (stage == "heartbeat" and boot.ready):
+                        child.poll.side_effect = session.cancelled.set
+                    return result
+                def report(state, *_, **kwargs):
+                    events.append((state, session.cancelled.is_set()))
+                with patch.object(tor.Bootstrap, "observe", after_status), \
+                     patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]), \
+                     patch.object(tor, "emit", side_effect=report):
+                    self.assertEqual(session.supervise(), 2 if unresolved else 0)
+                expected = [("starting", False)]
+                if stage == "heartbeat":
+                    expected.append(("ready", False))
+                self.assertEqual(events, expected + [("blocked" if unresolved else "stopped", True)])
+                self.assertEqual(session.bootstrap.ready, stage == "heartbeat")
+                launch.assert_called_once()
+                child.terminate.assert_called_once()
+                if unresolved:
+                    child.kill.assert_called_once_with()
+                self.assertEqual(session.directory.exists(), unresolved)
+
+    def test_stop_before_publication_keeps_only_terminal_reports(self):
+        session, child, _, _, _, _, _ = self.fixture()
+        session.child, session.bootstrap = child, tor.Bootstrap(PID)
+        session.cancelled.set()
+        with patch.object(tor, "emit") as write:
+            for state in ("starting", "bootstrapping", "ready", "heartbeat"):
+                with self.subTest(state=state), self.assertRaises(tor.Cancelled):
+                    tor.Session.notify(session, state)
+            write.assert_not_called()
+            tor.Session.notify(session, "blocked", reason="cleanup_unconfirmed")
+            tor.Session.notify(session, "stopped", reason="cancelled")
+            self.assertEqual([c.kwargs["reason"] for c in write.call_args_list],
+                             ["cleanup_unconfirmed", "cancelled"])
+
     def test_stop_during_launch_reaps_without_advertising_a_new_start(self):
         session, child, launch, _, _, events, _ = self.fixture()
         def stop(*args, **kwargs):
@@ -1307,6 +1359,40 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual([call.args[0].split()[0] for call in wire.sendall.call_args_list],
                                  commands[:step + 1])
                 self.assertFalse(session.bootstrap.ready)
+                wire.close.assert_called_once()
+
+    def test_stop_or_deadline_after_ownership_prevents_network_enable(self):
+        for point in ("owner_poll", "settimeout", "deadline", "stop_and_deadline"):
+            with self.subTest(point=point):
+                session, child, _, _, _, _, _ = self.fixture()
+                session.child, session.directory = child, session.root
+                session.bootstrap = tor.Bootstrap(PID)
+                wire = Mock()
+                wire.getsockopt.return_value = struct.pack("3i", PID, os.geteuid(), 1)
+                wire.recv.side_effect = [PROTOCOL_INFO, b"250 OK\r\n", b"250-process/pid=1024\r\n250 OK\r\n",
+                                         b"250 OK\r\n", b"250 OK\r\n"]
+                clock = [0.]
+                def signal(*args):
+                    if wire.recv.call_count == 4:
+                        if point in ("deadline", "stop_and_deadline"):
+                            clock[0] = tor.CONTROL_SECONDS
+                        if point != "deadline":
+                            session.cancelled.set()
+                (child.poll if point == "owner_poll" else wire.settimeout).side_effect = signal
+                info = Mock(st_mode=stat.S_IFSOCK | 0o700, st_uid=os.geteuid())
+                with patch.object(tor.socket, "SO_PEERCRED", 17, create=True), \
+                     patch.object(tor.socket, "socket", return_value=wire), \
+                     patch.object(Path, "lstat", return_value=info), \
+                     patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]), \
+                     patch.object(tor, "read_cookie", return_value=COOKIE), \
+                     self.assertRaises((tor.Blocked, tor.Cancelled)) as error:
+                    tor.Session.connect(session, 420.)
+                if point == "deadline":
+                    self.assertEqual(str(error.exception), "control_enable_timeout")
+                else:
+                    self.assertIsInstance(error.exception, tor.Cancelled)
+                self.assertEqual([call.args[0].split()[0] for call in wire.sendall.call_args_list],
+                                 [b"PROTOCOLINFO", b"AUTHENTICATE", b"GETINFO", b"TAKEOWNERSHIP"])
                 wire.close.assert_called_once()
 
     def test_partial_startup_retries_only_before_auth_on_a_fresh_control_socket(self):

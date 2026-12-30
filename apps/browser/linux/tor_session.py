@@ -1308,9 +1308,24 @@ def check_peer(sock: socket.socket, pid: int) -> None:
 class Control:
     """Strict request/response subset, with no event subscriptions or data blocks."""
 
-    def __init__(self, sock: socket.socket, *, wait_check=None):
+    def __init__(self, sock: socket.socket, *, wait_check=None, cancelled=None):
         self.sock = sock
         self.wait_check = wait_check
+        self.cancelled = cancelled
+
+    def _send(self, request: bytes, deadline: float, *, limit: float | None = None) -> None:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise Blocked("control_timeout")
+        self.sock.settimeout(left if limit is None else min(limit, left))
+        # Socket setup may have consumed the remaining time or run a
+        # stop handler. Check both before SETCONF and every other write.
+        now = time.monotonic()
+        if self.cancelled is not None and self.cancelled.is_set():
+            raise Cancelled
+        if now >= deadline:
+            raise Blocked("control_timeout")
+        self.sock.sendall(request)
 
     def _reply_chunks(self, size: int, deadline: float, check):
         # Receiving a fragment is not a liveness check. Bound the time to the
@@ -1343,15 +1358,8 @@ class Control:
         if wait_check is None:
             wait_check = self.wait_check
 
-        def remaining():
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise Blocked("control_timeout")
-            return left
-
         try:
-            self.sock.settimeout(min(CONTROL_SECONDS, remaining()))
-            self.sock.sendall(request + b"\r\n")
+            self._send(request + b"\r\n", deadline, limit=CONTROL_SECONDS)
             buffer = bytearray()
             for chunk in self._reply_chunks(4096, deadline, wait_check):
                 buffer.extend(chunk)
@@ -1372,7 +1380,8 @@ class Control:
         if lines[-2:] != ["250 OK", ""]:
             raise Blocked("control_protocol")
         # Enforce the absolute deadline even after a buffered final recv.
-        remaining()
+        if time.monotonic() >= deadline:
+            raise Blocked("control_timeout")
         return lines[:-2]
 
     def wait_for_protocol(self, deadline: float, check, *, seeded: bool = False) -> None:
@@ -1421,11 +1430,7 @@ class Control:
         expected = (f"250-Socks5Proxy={CHAIN_UPSTREAM}\r\n250-UseBridges={int(active)}\r\n"
                     f"250 DisableNetwork={int(not active)}\r\n").encode("ascii")
         try:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise Blocked("control_timeout")
-            self.sock.settimeout(remaining)
-            self.sock.sendall(b"GETCONF Socks5Proxy UseBridges DisableNetwork\r\n")
+            self._send(b"GETCONF Socks5Proxy UseBridges DisableNetwork\r\n", deadline)
             for part in self._reply_chunks(256, deadline, self.wait_check):
                 if not expected.startswith(part):
                     raise Blocked("chain_config")
@@ -1658,6 +1663,8 @@ class Session:
             details["tor_bootstrap"] = dict(self.bootstrap.problem, **details.get("tor_bootstrap", {}))
         if state == "starting" and self.reuse_public_directory:
             details["directorySeeded"] = bool(self.public and self.public.seeded)
+        if state not in ("blocked", "stopped") and self.cancelled.is_set():
+            raise Cancelled
         emit(state, self.child.pid if self.child else None,
              self.bootstrap.progress if self.bootstrap else 0, **details)
 
@@ -1668,6 +1675,9 @@ class Session:
             raise Blocked("owner_closed")
         if self.child and self.child.poll() is not None:
             raise Blocked("tor_exited")
+        # Checking either process can itself run a pending signal handler.
+        if self.cancelled.is_set():
+            raise Cancelled
         if not (self.bootstrap and self.bootstrap.ready) and time.monotonic() >= until:
             if awaiting_control:
                 raise Blocked("control_startup_timeout")
@@ -1753,7 +1763,7 @@ class Session:
             starting = True
             def owner_check():
                 self.check(until, awaiting_control=starting)
-            control = Control(sock, wait_check=owner_check)
+            control = Control(sock, wait_check=owner_check, cancelled=self.cancelled)
             def before_enable():
                 if self.chain:
                     self.chain.check()
