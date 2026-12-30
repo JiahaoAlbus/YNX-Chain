@@ -949,6 +949,7 @@ sealed partial class Probe
         Require(LocalModeState(OrdinaryMode, original, 1, "") &&
             Address() == address && Label("Identity") == identity && Selected("Tabs") == tab,
             "VmGuideChangedCurrentPageOrMode");
+        afterGuide = SampleModeButton();
         Metric("nativeVmGuideReadOnly", true);
         vmFocusUnresolved = false;
     }
@@ -1011,6 +1012,7 @@ sealed partial class Probe
         RequireEmptyVmProfile();
         vmFocusUnresolved = false;
         Require(verified, "VmInstalledFileCheckFailed");
+        afterFileCheck = SampleModeButton();
         Metric(key + "Files", count);
         Metric(key + "Rid", rid);
         Metric(key + "ReadOnlyResult", true);

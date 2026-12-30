@@ -49,7 +49,10 @@ sealed partial class Probe
         var menu = ObserveModePopup(LocalPrivateMode, existing);
         Require(ModeWindows().SetEquals(new[] { menu.Window }) && LocalModeState(LocalPrivateMode, tab, 2, ""),
             "NarrowModePopupOwnerChanged");
-        RequireMenuForeground(menu);
+        CheckModeWindow(menu);
+        var current = InspectMode(menu.Window, LocalPrivateMode) ?? throw new Rejected("NarrowModePopupChanged");
+        CheckLauncherEntry(menu, current);
+        RequireMenuForeground(menu, current.Items[^1]);
         Metric("modeEnterOpenedOwnedMenu", true);
         EscapeMode(menu);
         // No corrective SetFocus after dismissal. The app itself must do it.

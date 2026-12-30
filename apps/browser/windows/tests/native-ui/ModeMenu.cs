@@ -213,6 +213,10 @@ sealed partial class Probe
         CaptureModeMenu(popup, original);
         CheckModeWindow(popup);
         var verified = InspectMode(popup.Window, OrdinaryMode) ?? throw new Rejected("VmGuidePopupChanged");
+        // Read the visible instructions even if keyboard ownership never
+        // returns. This does not authorize invoking the launcher.
+        CheckLauncherEntry(popup, verified);
+        Metric("modeVmLauncherDescriptionVerified", true);
         var entry = verified.Items.Single(x => x.Current.AutomationId == "ModeVmGuide");
         Require(GuideControl(entry, ControlType.MenuItem, "ModeVmGuide", "Tor / Nym 虚拟机说明…"),
             "VmGuideModeItemUnavailable");
@@ -225,23 +229,52 @@ sealed partial class Probe
         vmFocusUnresolved = false;
     }
 
+    void CheckLauncherEntry(ModePopup popup, ModePopup current)
+    {
+        var item = current.Items[^1];
+        Require(current.Window == popup.Window && A.Equals(item, popup.Items[^1]) &&
+            GuideControl(item, ControlType.MenuItem, "ModeVmSetup", "打开 Tor / Nym 独立窗口…"),
+            "ModeCommandUnavailable");
+        string help = item.Current.HelpText ?? "";
+        Require(help.Contains(VmMediaChoice, StringComparison.Ordinal) &&
+            help.Contains("需 Linux 离线包与已核验的 QEMU 和固件", StringComparison.Ordinal) &&
+            help.Contains("当前标签的网络与内容保持不变", StringComparison.Ordinal), "VmMenuGuideMismatch");
+    }
+
     void InvokeMode(ModePopup popup, string command)
     {
         Require(command == "ModeVmSetup", "UnexpectedLauncherCommand");
         CheckModeWindow(popup);
-        var item = popup.Items.Single(x => x.Current.AutomationId == command);
-        Require(item.Current.ProcessId == app!.Id && !item.Current.IsOffscreen && item.Current.IsEnabled,
-            "ModeCommandUnavailable");
+        var item = popup.Items[^1];
+        Require(item.Current.ProcessId == app!.Id && item.Current.AutomationId == command &&
+            !item.Current.IsOffscreen && item.Current.IsEnabled, "ModeCommandUnavailable");
         var invoke = Pattern<InvokePattern>(item, InvokePattern.Pattern);
-        RequireMenuForeground(popup);
+        // Pattern lookup may outlive the original menu. Recheck the blank
+        // tab, sole popup, ordered items and exact peer before invoking it.
+        CheckGuideHost(initialModeTab ?? throw new Rejected("ModeStartupTabUnknown"),
+            menuOpen: true, modePopup: popup.Window);
+        Require(GuideClosed() && NoOnionActions() && NoOnionReturnActions(), "VmSetupHostChanged");
+        CheckModeWindow(popup);
+        var current = InspectMode(popup.Window, OrdinaryMode) ?? throw new Rejected("VmSetupPopupChanged");
+        CheckLauncherEntry(popup, current);
+        RequireMenuForeground(popup, item);
         invoke.Invoke();
         Wait(() => !IsWindowVisible(popup.Window), "ModeMenuStayedOpen", 3000, 60);
     }
 
-    void RequireMenuForeground(ModePopup popup)
+    void RequireMenuForeground(ModePopup popup, A? launcher = null)
     {
         vmFocusUnresolved = true;
         CheckModeWindow(popup);
+        if (launcher != null)
+        {
+            // UIA can invoke an obscured item. Check this WPF popup's actual
+            // hit surface, without clicking the screen or querying a foreign peer.
+            var rect = launcher.Current.BoundingRectangle;
+            Require(ModePoint(rect.X, rect.Y, rect.Width, rect.Height, out var point) &&
+                WindowFromPhysicalPoint(point) == popup.Window && launcher.Current.BoundingRectangle == rect &&
+                WindowFromPhysicalPoint(point) == popup.Window, "VmMenuCommandObscured");
+        }
         var foreground = GetForegroundWindow();
         Require((foreground == main || foreground == popup.Window) && IsWindowEnabled(main) &&
             !expired && watch.ElapsedMilliseconds < phaseEnd && GetForegroundWindow() == foreground,
@@ -448,9 +481,56 @@ sealed partial class Probe
 
     // The point is in UIA physical screen coordinates, including negative
     // monitor origins. A hit is an observation, never evidence of focus.
-    string BlockedButtonCenter(LinkPoint point)
+    enum ModeHit { NotSampled, Changed, NoTarget, BrowserMain, BrowserChild, BrowserWindow,
+        ProbeWindow, Console, PreInstallForeground, OtherForeground, OtherWindow }
+    ModeHit beforeCapture, afterCapture, afterGuide, afterFileCheck, afterMenuGuide, blockedHit;
+
+    ModeHit ClassifyHit(LinkPoint point, IntPtr hit)
+    {
+        var active = GetForegroundWindow();
+        var console = GetConsoleWindow();
+        if (hit == IntPtr.Zero) return WindowFromPhysicalPoint(point) == hit ? ModeHit.NoTarget : ModeHit.Changed;
+        uint thread = GetWindowThreadProcessId(hit, out uint pid);
+        if (thread == 0 || pid == 0 || app == null) return ModeHit.Changed;
+        ModeHit sample = hit == main ? ModeHit.BrowserMain :
+            IsChild(main, hit) ? ModeHit.BrowserChild :
+            pid == app.Id ? ModeHit.BrowserWindow :
+            pid == Environment.ProcessId ? ModeHit.ProbeWindow :
+            console != IntPtr.Zero && (console == hit || IsChild(console, hit)) ? ModeHit.Console :
+            active == IntPtr.Zero || (hit != active && !IsChild(active, hit)) ? ModeHit.OtherWindow :
+            beforeInstall.StillForeground() ? ModeHit.PreInstallForeground : ModeHit.OtherForeground;
+        return GetForegroundWindow() == active && WindowFromPhysicalPoint(point) == hit &&
+            GetWindowThreadProcessId(hit, out uint same) == thread && same == pid ? sample : ModeHit.Changed;
+    }
+
+    // No polling or foreign UIA access. Keep only categories from the original
+    // blank tab, and publish them only on an unsent first keyboard request.
+    ModeHit SampleModeButton()
+    {
+        try
+        {
+            if (expired || watch.ElapsedMilliseconds >= phaseEnd || app == null || !Owns(main, app.Id, MainTitle) ||
+                Control("Mode") is not { } button || !GuideControl(button, ControlType.Button, "Mode", OrdinaryMode))
+                return ModeHit.NotSampled;
+            var bounds = button.Current.BoundingRectangle;
+            if (!ModePoint(bounds.X, bounds.Y, bounds.Width, bounds.Height, out var point)) return ModeHit.NotSampled;
+            var sample = ClassifyHit(point, WindowFromPhysicalPoint(point));
+            return button.Current.BoundingRectangle == bounds && Owns(main, app.Id, MainTitle) ?
+                sample : ModeHit.Changed;
+        }
+        catch (Exception error) when (error is Rejected or ElementNotAvailableException or
+            ElementNotEnabledException or InvalidOperationException or COMException or IOException or
+            System.ComponentModel.Win32Exception or UnauthorizedAccessException or DllNotFoundException or
+            EntryPointNotFoundException or BadImageFormatException)
+        {
+            return ModeHit.NotSampled;
+        }
+    }
+
+    string BlockedButtonCenter(LinkPoint point, out ModeHit owner)
     {
         var hit = WindowFromPhysicalPoint(point);
+        owner = ClassifyHit(point, hit);
         if (hit == IntPtr.Zero) return "noTarget";
         if (hit == main) return "browserMain";
         return IsChild(main, hit) ? "browserChild" : "otherWindow";
@@ -481,6 +561,7 @@ sealed partial class Probe
     string BlockedModeTarget(ForegroundSample external, string mode, string tab, int count, string draft)
     {
         (string Queue, string Presentation, string Center, bool UiaFocus, string Desktop)? snapshot = null;
+        ModeHit hit = ModeHit.NotSampled;
         string Observe()
         {
             if (app is not { } browser || !Owns(main, browser.Id, MainTitle) ||
@@ -509,7 +590,7 @@ sealed partial class Probe
             string center = "notMeasured";
             if (presentation == "notCloaked" && Root().Current.BoundingRectangle.Contains(bounds) &&
                 ModePoint(bounds.X, bounds.Y, bounds.Width, bounds.Height, out var point) && Current())
-                center = BlockedButtonCenter(point);
+                center = BlockedButtonCenter(point, out hit);
             // Validate the same target even if UIA reported focus. A replaced
             // control or a new popup must not be called a focus conflict.
             bool same = A.Equals(button, Control("Mode")) && GuideControl(button, ControlType.Button, "Mode", mode) &&
@@ -532,6 +613,7 @@ sealed partial class Probe
                 Metric("modeBlockedInputDesktop", detail.Desktop);
                 Metric("modeBlockedBrowserQueue", detail.Queue);
                 Metric("modeBlockedPresentation", detail.Presentation);
+                blockedHit = hit;
                 Metric("modeBlockedButtonCenter", detail.Center);
                 Metric("modeBlockedButtonUiaFocus", detail.UiaFocus);
             }
@@ -632,7 +714,17 @@ sealed partial class Probe
             summary = ModeTimeoutSummary(key, metrics, surface);
             metrics["modeFocusFailure"] = summary;
         }
-        try { Console.WriteLine("modeFocusFailure " + summary); }
+        try
+        {
+            Console.WriteLine("modeFocusFailure " + summary);
+            if (sameExternal && key == "modeDraftEntry")
+            {
+                string hits = $"beforeCapture={beforeCapture} afterCapture={afterCapture} afterGuide={afterGuide} " +
+                    $"afterFileCheck={afterFileCheck} afterMenuGuide={afterMenuGuide} blocked={blockedHit}";
+                Metric("modeButtonHits", hits);
+                Console.WriteLine("modeButtonHits " + hits);
+            }
+        }
         catch (Exception error) when (error is IOException or ObjectDisposedException)
         { /* The original failure and its result.json observation remain authoritative. */ }
     }
@@ -1154,6 +1246,7 @@ sealed partial class Probe
         Metric("modeVmGuideForegroundBefore", ForegroundKind(GetForegroundWindow()));
         Metric("modeVmGuideFocusInitial", ModeFocusState());
         ShowModeGuide(original);
+        afterMenuGuide = SampleModeButton();
         Wait(() => LocalModeState(OrdinaryMode, original, 1, ""), "ModeGuideChangedLocalTab", 3000);
         // Returning to a usable button and routing a key are distinct checks.
         // Never use SetFocus merely to invoke a native menu item.

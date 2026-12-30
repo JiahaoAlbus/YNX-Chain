@@ -574,7 +574,12 @@ sealed partial class Probe
         p.Dispose();
     }
 
-    void CaptureLocalTab() => CaptureLocalTab("local-tab.png");
+    void CaptureLocalTab()
+    {
+        beforeCapture = SampleModeButton();
+        CaptureLocalTab("local-tab.png");
+        afterCapture = SampleModeButton();
+    }
 
     void CaptureNewTab()
     {
