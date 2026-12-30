@@ -117,10 +117,25 @@ class LinkPreviewTests(unittest.TestCase):
                          (ui.PAINT_BOOLEAN_SCRIPT, -1, ui.PAINT_WORLD))
         stop = hint.row.pack_start.call_args_list[2].args[0]
         self.assertEqual(stop.caption, '停止')
-        stop.action()
+        with patch.object(ui.time, 'monotonic', return_value=410):
+            stop.action()
         self.assertTrue(self.tab.stopped)
-        self.assertIsNone(self.tab.link_hint)
+        self.assertIs(self.tab.link_hint, hint)
+        self.assertEqual(hint.ended, 410)
+        self.assertIn('已停止', hint.label.set_text.call_args.args[0])
+        hint.spinner.stop.assert_called()
+        hint.stop.set_visible.assert_called_with(False)
+        hint.home.set_visible.assert_called_with(True)
+        # is_loading can remain true after stop_loading. Neither a delayed
+        # click nor a stale paint result can resubmit a POST or lose Home.
+        self.b.reload_stop()
+        stop.action()
+        self.assertIs(self.tab.link_hint, hint)
         self.v.stop_loading.assert_called_once()
+        self.b._focus_address = Mock()
+        hint.home.action()
+        self.assertTrue(self.tab.home)
+        self.assertIsNone(self.tab.link_hint)
         hint.row.destroy.assert_called_once()
         self.no_replay()
 

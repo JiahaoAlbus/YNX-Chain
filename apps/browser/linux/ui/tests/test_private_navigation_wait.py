@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SOURCE = Path(os.environ.get('YNX_UI_SOURCE', str(Path(__file__).resolve().parents[1] / 'browser.py')))
 spec = importlib.util.spec_from_file_location('ynx_private_wait_test', SOURCE)
@@ -18,6 +18,9 @@ class Widget:
     def __init__(self):
         self.text = ''; self.visible = ''; self.sensitive = True
     def set_text(self, value): self.text = value
+    def set_label(self, value): self.text = value
+    def get_parent(self): return self
+    def pack_start(self, button, *_): self.sibling = button
     def set_tooltip_text(self, value): self.tooltip = value
     def set_visible(self, value): self.visible = value
     def set_sensitive(self, value): self.sensitive = value
@@ -77,6 +80,7 @@ class TimeoutUITests(unittest.TestCase):
         browser.downloads = {}; browser.dialogs = set(); browser.closed_tabs = []; browser.store = None
         browser.download_views = {}
         browser.mode = Combo(); browser.route_label = Widget(); browser.status = Widget()
+        browser._button = lambda text, callback, *_: Mock(caption=text, action=callback)
         browser.cancel_button = Widget(); browser.reconnect_button = Widget(); browser.disconnect_button = Widget()
         browser._sync = lambda: None; browser._persist = lambda: None
         browser._load = lambda *_: self.fail('A timeout/readiness notification must not replay a request')

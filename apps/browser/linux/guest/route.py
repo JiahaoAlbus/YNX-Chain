@@ -148,6 +148,25 @@ REASON = {
     "isolation": "浏览器网络隔离未生效，已停止请求",
     "unavailable": "网络服务未就绪，请重试",
 }
+
+
+# Report only the last observed step, not a diagnosis or a network grant.
+TOR_PROOF_STAGES = {
+    "socks": "建立出口连接", "tls": "TLS 握手", "request": "发送验证请求",
+    "headers": "核对响应头", "body": "核对正文",
+    "headers_empty_eof": "尚未收到响应头，连接已关闭",
+    "headers_partial_eof": "响应头未收齐，连接已关闭",
+}
+
+
+def tor_proof_stages(message):
+    steps = message.get("tor_proof_stages")
+    if (type(steps) is list and len(steps) == 2
+            and all(type(s) is str and s in TOR_PROOF_STAGES for s in steps)):
+        return steps
+    return None
+
+
 def first_stop_summary(mode, reason):
     """Only send specific, non-identifying failures, never an upstream message.
 
@@ -763,7 +782,12 @@ class Controller:
         lines = ["阶段 · " + (stage or ("启动连接" if state == "starting" else "暂无可核对的阶段"))]
         if state in ("blocked", "stopping") and reason:
             lines.append("原因码 · " + reason)
-            if reason == "gateway_preflight_unreachable":
+            if self.mode == "tor" and reason == "proof":
+                steps = tor_proof_stages(self.message)
+                if steps:
+                    lines.append("首站 · " + TOR_PROOF_STAGES[steps[0]])
+                    lines.append("备用站 · " + TOR_PROOF_STAGES[steps[1]])
+            elif reason == "gateway_preflight_unreachable":
                 lines.append("网关预检未通过，尚未发起注册。")
             elif reason in ("gateway_tls_or_wss_timeout", "gateway_tls_or_wss_failed"):
                 lines.append("无法确认 TLS 握手或 WebSocket 升级已完成。")
@@ -881,6 +905,10 @@ class Controller:
         reason = self.message.get("reason", "")
         if reason in ("gateway_tls_or_wss_timeout", "gateway_tls_or_wss_failed") and self.retry_hold():
             return REASON[reason] + "。" + REASON["provisioning_unknown"]
+        if self.mode == "tor" and state == "blocked" and reason == "proof" and not self._requested_stop:
+            steps = tor_proof_stages(self.message)
+            if steps and all(s in ("headers_empty_eof", "headers_partial_eof") for s in steps):
+                return "两次 HTTPS 验证都在收到完整响应前中断。请点「重新连接」。"
         if reason == "cleanup_unknown":
             first = first_stop_summary(self.mode, self.message.get("first_stop"))
             if first:

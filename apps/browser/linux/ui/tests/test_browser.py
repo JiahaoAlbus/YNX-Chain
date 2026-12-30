@@ -369,7 +369,7 @@ class ControlTests(unittest.TestCase):
 
     def test_does_not_resolve_search_while_unready(self):
         browser = self.browser()
-        tab = object()
+        tab = ui.Tab(None, None, None)
         browser.search = types.SimpleNamespace(resolve=lambda *_: self.fail('search resolver called'))
         browser._available = lambda: False
         browser.submit('private sample', tab)

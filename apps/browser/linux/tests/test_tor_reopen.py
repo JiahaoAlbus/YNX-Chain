@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import ssl
 import stat
 import sys
 import tempfile
@@ -12,7 +13,7 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from guest import broker, host_link, route
+from guest import broker, host_link, proxy, route
 
 
 class ReopenListener(TestCase):
@@ -93,6 +94,184 @@ class ReopenListener(TestCase):
             self.ctl.reconnect()
         self.assertFalse(self.ctl.can_retry())
         self.new_socket.assert_not_called()
+
+
+class TorHttpsHandoff(IsolatedAsyncioTestCase):
+    """Offline scheduling and status only. No listener or route is started."""
+    def setUp(self):
+        self.enterContext(patch.object(broker, "uptime", return_value=10.0))
+        self.enterContext(patch.object(host_link, "required", return_value=False))
+        self.log = self.enterContext(patch.object(broker, "log"))
+        channel = Mock()
+        channel.send.side_effect = lambda data, _flags: len(data)
+        self.owner = broker.Broker("tor", channel)
+        self.owner.identity = Mock(return_value=True)
+        self.owner.last_transport, self.owner.state = 10.0, "checking"
+
+    async def test_failed_first_wakes_only_the_fixed_alternate(self):
+        calls = []
+
+        async def verify(mode, host, uri, current, phase):
+            self.assertTrue(current())
+            self.assertFalse(self.owner.ready())
+            calls.append((mode, host, uri))
+            if len(calls) == 1:
+                await asyncio.sleep(0)  # let the alternate enter its delay
+                phase("headers")
+                raise OSError("offline")
+
+        with patch.object(broker, "verify_https", verify):
+            await asyncio.wait_for(self.owner.check(), 1)
+        self.assertEqual(calls, [("tor", "www.iana.org", "/domains/reserved"),
+                                 ("tor", "example.com", "/")])
+        self.assertTrue(self.owner.ready())
+        self.assertEqual(self.owner.relay.total, 0)
+
+    async def test_pending_first_still_staggers_and_loser_is_cancelled(self):
+        timer = asyncio.timeout
+        limits, closed = [], []
+
+        def deadline(seconds):
+            limits.append(seconds)
+            return timer(0 if seconds == 12 else seconds)
+
+        async def verify(_mode, _host, uri, _current, _phase):
+            if uri != "/":
+                try:
+                    await asyncio.Future()
+                finally:
+                    closed.append(uri)
+
+        with patch.object(broker, "verify_https", verify), patch.object(asyncio, "timeout", deadline):
+            await asyncio.wait_for(self.owner.check(), 1)
+        self.assertEqual(limits, [105, 12, 105])
+        self.assertEqual(closed, ["/domains/reserved"])
+        self.assertTrue(self.owner.ready())
+
+    async def test_revoked_during_failure_cannot_launch_alternate(self):
+        async def verify(*_args):
+            self.owner.stop("host_link_lost")
+            raise OSError("offline")
+
+        with patch.object(broker, "verify_https", side_effect=verify) as calls:
+            await asyncio.wait_for(self.owner.check(), 1)
+        calls.assert_awaited_once()
+        self.assertEqual(self.owner.reason, "host_link_lost")
+        self.assertFalse(self.owner.ready())
+
+    async def test_expired_ownership_cannot_handoff_or_admit(self):
+        async def verify(*_args):
+            self.owner.identity.return_value = False
+            raise OSError("offline")
+
+        with patch.object(broker, "verify_https", side_effect=verify) as calls:
+            await asyncio.wait_for(self.owner.check(), 1)
+        calls.assert_awaited_once()
+        self.assertFalse(self.owner.ready())
+        self.assertIsNone(self.owner.tor_proof_stages)
+
+    async def test_two_failures_show_only_fixed_stages_in_order(self):
+        async def verify(_mode, _host, uri, _current, phase):
+            phase("tls" if uri != "/" else "body")
+            raise OSError("not-for-output")
+
+        with patch.object(broker, "verify_https", side_effect=verify) as calls:
+            await asyncio.wait_for(self.owner.check(), 1)
+        self.assertEqual(calls.await_count, 2)
+        self.assertEqual(self.owner.reason, "proof")
+        self.assertFalse(self.owner.ready())
+        self.owner.mark("blocked", reason="proof")
+        ctl = object.__new__(route.Controller)
+        ctl.mode, ctl._connected = "tor", False
+        ctl.message = json.loads(self.owner.channel.send.call_args.args[0])
+        self.assertEqual(ctl.message["tor_proof_stages"], ["tls", "body"])
+        self.assertIn("首站 · TLS 握手", ctl.connection_stage())
+        self.assertIn("备用站 · 核对正文", ctl.connection_stage())
+        self.assertNotIn("not-for-output", str(self.log.call_args_list) + str(ctl.message))
+        for wrong in (["tls", []], ["body"], ["not-for-output", "body"], "tls"):
+            ctl.message["tor_proof_stages"] = wrong
+            self.assertEqual(ctl.connection_stage(), "阶段 · HTTPS 连通性验证\n原因码 · proof")
+
+    async def test_header_eofs_remain_closed_and_offer_only_explicit_reconnect(self):
+        # Real StreamReader boundaries over local bytes. The TLS transport is
+        # a double. Neither a marker nor a partial status line may admit Tor.
+        streams = []
+        fragments = iter((b"", b"HTTP/1.1 200 OK\r\nX-Note: private-header Example Domain"))
+
+        ctl = object.__new__(route.Controller)
+        ctl.mode, ctl._connected, ctl._requested_stop = "tor", False, False
+        ctl._poll, ctl.channel = Mock(), Mock()
+        ctl.channel.send.side_effect = len
+
+        async def offline(_mode, host, _port, _current):
+            if streams:  # The first EOF alone cannot offer a second run.
+                self.owner.emit()
+                ctl.message = json.loads(self.owner.channel.send.call_args.args[0])
+                self.assertTrue(ctl.is_connecting())
+                self.assertFalse(ctl.can_retry())
+                self.assertNotIn("tor_proof_stages", ctl.message)
+                ctl.reconnect()
+                ctl.channel.send.assert_not_called()
+            reader = asyncio.StreamReader()
+            reader.feed_data(next(fragments))
+            reader.feed_eof()
+            writer = Mock(start_tls=AsyncMock(), drain=AsyncMock())
+            streams.append((host, writer))
+            return reader, writer
+
+        with patch.object(proxy, "backend", offline):
+            await asyncio.wait_for(self.owner.check(), 1)
+        self.assertEqual(self.owner.first_stop, "proof")
+        self.assertFalse(self.owner.ready())
+        self.assertEqual(self.owner.relay.total, 0)
+        self.assertEqual(len(streams), 2)
+        for host, writer in streams:
+            writer.start_tls.assert_awaited_once()
+            args = writer.start_tls.await_args
+            self.assertEqual(args.kwargs, {"server_hostname": host, "ssl_handshake_timeout": 75})
+            self.assertTrue(args.args[0].check_hostname)
+            self.assertEqual(args.args[0].verify_mode, ssl.CERT_REQUIRED)
+            writer.write.assert_called_once()
+            writer.close.assert_called_once()
+        errors = [c.kwargs for c in self.log.call_args_list if c.args == ("https_error",)]
+        self.assertEqual([(e["phase"], e["category"], e.get("header_eof")) for e in errors],
+                         [("headers", "IncompleteReadError", "empty"),
+                          ("headers", "IncompleteReadError", "partial")])
+        self.owner.mark("blocked", reason="proof")
+        ctl.message = json.loads(self.owner.channel.send.call_args.args[0])
+        self.assertNotIn("private-header", str(self.log.call_args_list) + str(ctl.message))
+        self.assertIn("首站 · 尚未收到响应头", ctl.connection_stage())
+        self.assertIn("备用站 · 响应头未收齐", ctl.connection_stage())
+        self.assertIn("重新连接", ctl.status())
+        self.assertTrue(ctl.can_retry())
+        ctl.message["state"] = "stopping"
+        self.assertNotIn("重新连接", ctl.status())
+        self.assertFalse(ctl.can_retry())
+        ctl.message.update(state="blocked", reason="cleanup_unknown")
+        self.assertFalse(ctl.can_retry())
+        with self.assertRaises(RuntimeError):
+            ctl.reconnect()
+        ctl.channel.send.assert_not_called()
+        ctl.message["reason"] = "proof"
+        with patch.object(route, "uptime", return_value=12.0):
+            ctl.reconnect()
+        ctl.channel.send.assert_called_once_with(b"connect")
+        self.assertEqual(ctl.message, {"state": "starting"})
+
+    async def test_split_terminator_and_invalid_body_do_not_report_header_eof(self):
+        async def offline(*_args):
+            reader = asyncio.StreamReader()
+            reader.feed_data(b"HTTP/1.1 200 OK\r\n\r")
+            loop = asyncio.get_running_loop()
+            loop.call_soon(reader.feed_data, b"\nwrong body")
+            loop.call_soon(reader.feed_eof)
+            return reader, Mock(start_tls=AsyncMock(), drain=AsyncMock())
+
+        with patch.object(proxy, "backend", offline):
+            await asyncio.wait_for(self.owner.check(), 1)
+        self.assertFalse(self.owner.ready())
+        self.assertEqual(self.owner.tor_proof_stages, ["body", "body"])
+        self.assertNotIn("header_eof", str(self.log.call_args_list))
 
 
 class InterruptedBootstrap(IsolatedAsyncioTestCase):

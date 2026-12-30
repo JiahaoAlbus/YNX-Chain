@@ -914,6 +914,8 @@ class Tab:
     draft: str = ''
     temporary_engine: str | None = None
     editing: bool = False
+    unsent_submission: bool = False
+    route_message: str = ''
     home: bool = True
     committed: bool = False
     safe_restore: bool = False
@@ -939,6 +941,8 @@ class Tab:
     request_methods: object = None
     error_label: object = None
     retry_button: object = None
+    discard_button: object = None
+    discard_offer: object = None
     error_return: object = None
     error_connection: object = None
     error_headline: object = None
@@ -952,6 +956,7 @@ class Tab:
     first_retry: bool = False
     slow_action: object = None
     reduced: object = None
+    reduced_route: str = ''
     reduced_bar: object = None
 
 
@@ -1403,10 +1408,11 @@ class Browser:
 
     def _slow_document(self, tab, now):
         """Offer a manual, same-route GET only for the current slow document."""
-        if (not self.private or self.route != 'nym' or self.destroying or self.revoking
+        if (not self.private or self.route not in ('tor', 'nym') or self.destroying or self.revoking
                 or tab not in self.tabs or tab is not self.current() or tab.reduced
                 or tab.lost_route or tab.stopped or tab.failed or tab.internal
-                or tab.view is None or tab.private_wait is not None):
+                or self.context is None or tab.view is None or tab.private_wait is not None
+                or tab.view.get_context() != self.context):
             return None
         t = tab.transfers
         if (t is None or t.terminal or t.committed_at is None or t.total < 2
@@ -1438,13 +1444,13 @@ class Browser:
             row.destroy()
 
     def _update_slow_action(self, tab, now):
-        if self.route != 'nym' or not self.private or tab.reduced:
+        if self.route not in ('tor', 'nym') or not self.private or tab.reduced:
             return
         target = self._slow_document(tab, now)
         row = tab.slow_action
         if row is not None:
             if (target and target == row.target and row.view is tab.view
-                    and row.transfers is tab.transfers and row.context is self.context):
+                    and row.transfers is tab.transfers and row.context is self.context and row.route == self.route):
                 return
             self._clear_slow_action(tab)
         if not target:
@@ -1458,11 +1464,12 @@ class Browser:
         row = G.Box(spacing=8)
         row.get_style_context().add_class('asset-choice')
         row.view, row.transfers, row.context, row.target = tab.view, tab.transfers, self.context, target
+        row.route = self.route
         note = G.Label(label='资源较慢。可不加载图片、外部样式和字体。', xalign=0, ellipsize=3)
-        note.set_tooltip_text('停止等待当前网页，用相同 Nym 连接在新标签重新请求这个地址。部分内容可能无法显示。')
+        note.set_tooltip_text('停止等待当前网页，用相同 ' + route_name(self.route) + ' 连接在新标签重新请求这个地址。部分内容可能无法显示。')
         row.pack_start(note, True, True, 0)
         row.open_lite = self._button('轻量重开', lambda *_: self._open_reduced(tab, row),
-                                    '停止当前加载，在同一 Nym 窗口新建轻量标签并重新请求')
+                                    '停止当前加载，在同一 ' + route_name(self.route) + ' 窗口新建轻量标签并重新请求')
         row.pack_end(row.open_lite, False, False, 0)
         tab.slow_action = row
         tab.first_host.pack_start(row, False, False, 0)
@@ -1475,12 +1482,12 @@ class Browser:
         return self.asset_rules
 
     def _new_reduced_tab(self, *_):
-        """Open a blank Nym tab. Never borrow the active page's address or method."""
-        if self.route != 'nym' or not self.private or self.destroying or self.revoking:
+        """Open a blank, same-route private tab. Never borrow the active page's address or method."""
+        if self.route not in ('tor', 'nym') or not self.private or self.destroying or self.revoking:
             return
-        origin, context = self.current(), self.context
+        origin, context, route = self.current(), self.context, self.route
         if origin is None or context is None or not self._available():
-            self._notice('请先连接 Nym，再打开轻量标签。')
+            self._notice('请先连接 ' + route_name(self.route) + '，再打开轻量标签。')
             return
         if len(self.tabs) >= MAX_TABS:
             self._notice('标签数量已达上限，请先关闭部分标签', origin)
@@ -1492,8 +1499,8 @@ class Browser:
             self._notice(pending, origin)
 
         def prepared(rule):
-            if (self.destroying or self.revoking or self.route != 'nym' or not self.private
-                    or self.asset_rules is not store or self.context is not context
+            if (self.destroying or self.revoking or self.route not in ('tor', 'nym') or not self.private
+                    or self.route != route or self.asset_rules is not store or self.context is not context
                     or self.current() is not origin or origin not in self.tabs):
                 return
             if rule is None:
@@ -1511,19 +1518,19 @@ class Browser:
 
     def _open_reduced(self, tab, row):
         if (row is not tab.slow_action or tab not in self.tabs or row.view is not tab.view
-                or row.transfers is not tab.transfers or row.context is not self.context
+                or row.transfers is not tab.transfers or row.context is not self.context or row.route != self.route
                 or self._slow_document(tab, time.monotonic()) != row.target
                 or self.asset_rules is None or self.asset_rules.rule is None or not self._available()):
             return
         if len(self.tabs) >= MAX_TABS:
             self._notice('标签数量已达上限，请先关闭部分标签', tab)
             return
-        target, context, rule = row.target, row.context, self.asset_rules.rule
+        target, context, rule, route = row.target, row.context, self.asset_rules.rule, self.route
         self._clear_slow_action(tab)
         self.reload_stop(stop_only=True)
         # Stop may spin a nested main loop or revoke the route. Never carry
         # an action over to a replacement connection, tab or URL.
-        if (tab not in self.tabs or self.current() is not tab or self.context is not context
+        if (tab not in self.tabs or self.current() is not tab or self.context is not context or self.route != route
                 or not tab.stopped or not self._available() or not self.search.allows(target)):
             return
         fresh = self._append_reduced(context, rule)
@@ -1531,15 +1538,17 @@ class Browser:
             self._load(fresh, target)
 
     def _append_reduced(self, context, rule):
-        if (not self.private or self.route != 'nym' or context is None or self.context is not context
+        if (not self.private or self.route not in ('tor', 'nym') or context is None or self.context is not context
                 or not self.asset_rules or rule is None or self.asset_rules.rule is not rule
                 or not self._available()):
             return None
+        route = self.route
         fresh = self.new_tab()
-        if (fresh is None or fresh is not self.current() or self.context is not context
+        if (fresh is None or fresh is not self.current() or self.context is not context or self.route != route
                 or not self._available() or fresh.view is not None or not fresh.home):
             return None
         fresh.reduced = rule
+        fresh.reduced_route = route
         G = self.Gtk
         bar = G.Box(spacing=8)
         bar.get_style_context().add_class('asset-choice')
@@ -1563,6 +1572,7 @@ class Browser:
             if view is not None:
                 view.get_user_content_manager().remove_filter(tab.reduced)
         tab.reduced = tab.reduced_bar = None
+        tab.reduced_route = ''
         bar.destroy()
         self._notice('已恢复后续资源加载。需要重读此页时请手动刷新。', tab)
 
@@ -1574,7 +1584,8 @@ class Browser:
             return None
         W = self.W
         if tab.reduced is not None:
-            if not self.private or self.route != 'nym' or related is not None:
+            if (not self.private or self.route not in ('tor', 'nym')
+                    or tab.reduced_route != self.route or related is not None):
                 raise RuntimeError('轻量标签的路线已改变，未发出请求')
             from ui.reduced import new_reduced_view
             view = new_reduced_view(W, self.context, tab.reduced)
@@ -1968,13 +1979,15 @@ class Browser:
             if self._mapped_feedback(tab.link_hint.row) and not tab.link_hint.collapsed:
                 return ''
             return '已停止加载，未自动重试' if tab.stopped else '尚未确认网页内容显示'
+        # WebKit can keep is-loading true as a cancelled subresource winds down.
+        # Only a real new navigation can reset the tab's stopped state.
+        if tab.stopped:
+            return '已停止加载'
         view = tab.view
         if view and (tab.opening or view.is_loading()):
             uri = tab.pending_url or view.get_uri() or ''
             host = urlsplit(uri).hostname if web_address(uri) else None
             return '网页正在加载' + (' · ' + host if host else '') + '…'
-        if tab.stopped:
-            return '已停止加载'
         if tab.internal:
             return '本地搜索'
         if not tab.committed or view is None or not web_address(tab.url):
@@ -2071,6 +2084,7 @@ class Browser:
         if tab and not self.syncing:
             tab.draft = entry.get_text()
             tab.editing = True
+            self._refresh_route_input(tab)
 
     @staticmethod
     def _set_engine_caption(button, engine):
@@ -2101,7 +2115,8 @@ class Browser:
         view = tab.view
         self.back.set_sensitive(bool(view and (tab.home or tab.failed or tab.private_wait is not None or view.can_go_back())))
         self.forward.set_sensitive(bool(view and not tab.home and view.can_go_forward()))
-        loading = bool(view and (tab.opening or tab.private_wait is not None or view.is_loading()) and not tab.home)
+        loading = bool(view and not tab.home and not tab.stopped
+                       and (tab.opening or tab.private_wait is not None or view.is_loading()))
         icon = 'process-stop-symbolic' if loading else 'view-refresh-symbolic'
         if getattr(self, 'reload_icon', None) != icon:
             self.reload.set_image(self._navigation_image(icon))
@@ -2180,6 +2195,9 @@ class Browser:
                 self._notice('无法创建浏览上下文：' + str(error))
                 return
         if not tab or not self._available():
+            if tab is not None:
+                tab.draft, tab.editing, tab.unsent_submission = text, True, True
+                self._refresh_route_input(tab)
             self._notice('未发送请求。连接就绪后，请再按回车。')
             return
         try:
@@ -2190,6 +2208,7 @@ class Browser:
             if engine_id is None:
                 tab.temporary_engine = None
             if kind == 'local':
+                tab.unsent_submission = False
                 tab.restore_target = ''
                 self._release_first(tab)
                 tab.first_retry = False
@@ -2208,10 +2227,14 @@ class Browser:
                 tab.stack.set_visible_child_name('web')
                 view.load_html(value, 'about:blank')
             elif kind == 'url':
+                # The user has now explicitly attempted this request. Do not
+                # retain an old offline 'not sent' claim if its outcome fails.
+                tab.unsent_submission = False
                 self._load(tab, value)
             else:
                 raise ValueError('搜索结果类型不受支持')
             tab.editing = False
+            tab.unsent_submission = False
             self._sync()
             if tab.view and self.current() is tab and not self._tab_picker():
                 tab.view.grab_focus()
@@ -2716,6 +2739,8 @@ class Browser:
             self._notice('当前模式不允许打开此地址', tab)
             return
         tab.restore_target = ''
+        tab.route_message = ''
+        self._clear_discard(tab)
         self._drop_private_wait(tab)
         self._release_prior(tab)
         tab.first_retry = bool((tab.first and tab.stopped and tab.first.uri == url)
@@ -3177,11 +3202,17 @@ class Browser:
         except Exception:
             hint.checking = hint.supported = False
 
-    def _reveal_link(self, tab, prior):
+    def _reveal_link(self, tab, prior, *, before_paint=False):
         if tab.prior is not prior:
             return
+        # A deliberate reveal or the 40s pixel cap can expose a committed but
+        # still unpainted response. Keep only the lightweight controls, never
+        # the snapshot, and never replay an in-place GET, POST or redirect.
+        guard = (before_paint and self.private and prior.committed
+                 and self._prior_current(tab, prior) and tab.private_wait is None
+                 and tab.url == prior.view.get_uri())
         self._release_prior(tab, prior)
-        self._arm_link_hint(tab, prior.view, prior.since)
+        self._arm_link_hint(tab, prior.view, prior.since, manual=guard)
 
     def _release_prior(self, tab, expected=None):
         if expected is None:
@@ -3287,7 +3318,7 @@ class Browser:
         label.set_max_width_chars(58)
         label.set_ellipsize(3)
         prior.banner.pack_start(label, False, False, 0)
-        prior.banner.pack_start(self._button('显示新页', lambda *_: self._reveal_link(tab, prior)),
+        prior.banner.pack_start(self._button('显示新页', lambda *_: self._reveal_link(tab, prior, before_paint=True)),
                                 False, False, 0)
         if self.private:
             def stop_preview(*_):
@@ -3308,7 +3339,7 @@ class Browser:
                 return False
             now = time.monotonic()
             if now - prior.since >= 40:
-                self._reveal_link(tab, prior)
+                self._reveal_link(tab, prior, before_paint=True)
                 return False
             if tab is not self.current() or not prior.view.get_mapped():
                 return True
@@ -3619,6 +3650,8 @@ class Browser:
     def _error(self, tab, message, retry=True):
         if tab not in self.tabs:
             return
+        tab.route_message = ''
+        self._clear_discard(tab)
         if tab.recovery is not None:
             tab.recovery.update()
         self._drop_private_wait(tab)
@@ -3704,11 +3737,97 @@ class Browser:
         self._error(tab, 'TLS 证书验证失败，连接已阻止。请检查网址或系统时间。', retry=False)
         return True
 
+    @staticmethod
+    def _retry_has_draft(tab):
+        return bool(tab.editing and tab.draft.strip() and tab.draft != tab.pending_url)
+
+    def _refresh_route_input(self, tab):
+        # Presentation only. Drafts remain in this tab's memory, never in the
+        # route controller, diagnostic text or another tab.
+        if not tab.failed or tab.home or not tab.route_message or tab.error_label is None:
+            self._clear_discard(tab)
+            return
+        conflict = self._retry_has_draft(tab)
+        message = tab.route_message
+        if conflict and not tab.lost_route:
+            # Retry is deliberately hidden until the draft is resolved. Give
+            # the two available actions, not the instructions for a hidden one.
+            message = '地址栏草稿尚未发送。按回车提交，或放弃草稿。'
+            if web_address(tab.pending_url):
+                message = '地址栏草稿尚未发送。按回车提交，或放弃草稿恢复原地址。'
+        elif conflict:
+            # Never replace a pending registration / cleanup hold.
+            message += '\n地址栏草稿尚未发送。连接后按回车提交。'
+        elif tab.unsent_submission:
+            message += '\n地址栏内容尚未发送。'
+        tab.message = message if tab.lost_route else '连接已恢复。' + message
+        tab.error_label.set_text(message)
+        tab.error_label.set_tooltip_text(message)
+        if conflict:
+            tab.retry_button.set_sensitive(False)
+            tab.retry_button.set_visible(False)
+            wanted = (tab.draft, tab.pending_url)
+            if tab.discard_offer != wanted:
+                self._clear_discard(tab)
+                # This callback owns one rendered input snapshot. Queued old
+                # clicks cannot discard an edited draft or another tab's input.
+                offer = tab.discard_offer = wanted
+                button = self._button(
+                    '放弃草稿，恢复原地址' if web_address(tab.pending_url) else '放弃草稿',
+                    lambda *_: self.discard_route_draft(tab, offer),
+                    '只清除此标签的未发送输入，返回原地址；不会发送请求')
+                button.set_no_show_all(True)
+                button.get_style_context().add_class('error-back')
+                tab.retry_button.get_parent().pack_start(button, False, False, 0)
+                tab.discard_button = button
+            tab.discard_button.set_sensitive(True)
+            tab.discard_button.set_visible(True)
+        elif not tab.lost_route:
+            self._clear_discard(tab)
+            allowed = (self._available() and tab.pending_method == 'GET'
+                       and web_address(tab.pending_url) and self.search.allows(tab.pending_url))
+            tab.retry_button.set_label('重试原页')
+            host = display_site_label(urlsplit(tab.pending_url).hostname or '') if web_address(tab.pending_url) else ''
+            tab.retry_button.set_tooltip_text('仅重新打开原页' + ('：' + host if host else ''))
+            tab.retry_button.set_sensitive(bool(allowed))
+            tab.retry_button.set_visible(bool(allowed))
+        else:
+            self._clear_discard(tab)
+            tab.retry_button.set_sensitive(False)
+            tab.retry_button.set_visible(False)
+
+    def _clear_discard(self, tab):
+        tab.discard_offer = None
+        if tab.discard_button is not None:
+            tab.discard_button.destroy()
+            tab.discard_button = None
+
+    def discard_route_draft(self, tab, offer):
+        if (self.destroying or self.revoking or tab not in self.tabs or tab is not self.current()
+                or tab.home or not tab.failed or not tab.route_message
+                or offer is None or tab.discard_offer is not offer
+                or (tab.draft, tab.pending_url) != offer or not self._retry_has_draft(tab)):
+            return
+        tab.draft, tab.editing, tab.unsent_submission = '', False, False
+        self._refresh_route_input(tab)
+        self._sync()
+
     def retry(self, tab):
+        has_draft = self._retry_has_draft(tab)
+        if tab.route_message and has_draft:
+            self._notice('未重试原页：请先处理地址栏中未发送的草稿。', tab)
+            return
         if tab.pending_method != 'GET' or not tab.pending_url:
             self._notice('此请求无法安全重试，请回到原页面再次操作')
             return
+        # An explicit retry after a website error may reissue only the
+        # proved main GET. The in-progress edit is not its input.
+        draft = tab.draft
         self._load(tab, tab.pending_url)
+        if has_draft and tab in self.tabs and not tab.editing and tab.draft == draft:
+            tab.editing = True
+            if self.current() is tab:
+                self._sync()
 
     def show_home(self):
         tab = self.current()
@@ -3778,6 +3897,11 @@ class Browser:
         loading = bool(tab.opening or tab.private_wait is not None or tab.view.is_loading())
         if stop_only and not loading:
             return
+        if (loading and self.private and tab.prior is not None and tab.prior.committed
+                and tab.prior.cover is not None and self._prior_current(tab, tab.prior)):
+            # The response has replaced native history. Stopping here must
+            # not strand the user on the new, still unpainted document.
+            self._reveal_link(tab, tab.prior, before_paint=True)
         manual = tab.link_hint if tab.link_hint is not None and tab.link_hint.manual else None
         if manual is not None and (not loading or manual.ended is not None):
             # A click on the Stop/Refresh control can land between the
@@ -3961,7 +4085,7 @@ class Browser:
                 ('返回模式选择页  Ctrl+Alt+0（系统快捷键）', None),
                 ('关闭当前标签  Ctrl+W', lambda *_: self.close_tab(self.current())),
                 ('退出当前窗口  Ctrl+Q', lambda *_: self.window.close())]
-        if self.route == 'nym' and self.private:
+        if self.route in ('tor', 'nym') and self.private:
             rows.insert(1, ('新建轻量标签（少加载图片和样式）', self._new_reduced_tab))
         self._popup_menu(button, rows)
 
@@ -4652,8 +4776,9 @@ class Browser:
                     headline = '此窗口已断开连接'
                     detail = getattr(self, 'disconnect_issue', '') or ('' if retryable else '正在等待连接退出。')
                 elif detail.rstrip('。') == '宿主报告网络暂不可用。恢复网络后请重新连接':
-                    headline = '等待主机网络恢复'
-                    detail = '主机报告网络暂不可用。请检查电脑的网络连接。'
+                    headline = '连接已中断' if retryable else '等待主机网络恢复'
+                    detail = ('上次中断时主机报告网络不可用。现在可尝试重新连接。' if retryable
+                              else '主机报告网络暂不可用。请检查电脑的网络连接。')
                 elif self.route == 'nym' and detail.rstrip('。') == '连接网关时，安全握手或 WebSocket 升级超时':
                     headline = '无法连接 Nym 网关'
                 elif detail.rstrip('。') == '已取消连接':
@@ -4669,10 +4794,13 @@ class Browser:
         if (self.route == 'nym' and not connecting and
                 detail.rstrip('。') == '连接网关时，安全握手或 WebSocket 升级超时'):
             diagnosis, detail = detail.rstrip('。'), '与网关建立安全连接超时。'
+        old_message = tab.route_message
+        tab.route_message = message
         changed = False
         if tab.recovery is not None:
             changed = tab.recovery.update(headline, detail, connecting and not hold, diagnosis)
-        if not changed and tab.message == message:
+        if not changed and old_message == message:
+            self._refresh_route_input(tab)
             return
         if getattr(self, 'notice_tab', None) is tab and getattr(self, 'notice_message', '') == tab.message:
             self.notice_until = 0
@@ -4686,6 +4814,7 @@ class Browser:
             tab.error_headline.set_text(headline)
         tab.error_label.set_text(message)
         tab.error_label.set_tooltip_text(message)
+        self._refresh_route_input(tab)
 
     @staticmethod
     def _interrupted_message(tab):
@@ -4708,15 +4837,15 @@ class Browser:
             self._tabs_changed()
             tab.label.set_text(tab.title)
             tab.label.set_tooltip_text(tab.title)
-        detail = '点「重试」重新打开网页。' if allowed else '请重新输入网址或搜索词，之前的操作未重发。'
-        if self.private and allowed:
-            detail = '网页尚未重新打开。点「重试」只打开当前标签页。'
+        detail = '网页尚未重新打开。点「重试原页」打开此标签。' if allowed else '之前的操作未重发。请重新输入网址或搜索词。'
+        tab.route_message = detail
         tab.message = '连接已恢复。' + detail
         if getattr(tab, 'error_headline', None) is not None:
             tab.error_headline.set_text('连接已恢复')
         tab.error_label.set_text(detail)
         tab.error_label.set_tooltip_text(tab.message)
         self._error_actions(tab, allowed)
+        self._refresh_route_input(tab)
         if tab is self.current():
             self._notice(tab.message, tab)
 
@@ -4824,7 +4953,7 @@ class Browser:
                     self._update_link_hint(tab, now)
                 if tab.opening and tab.opening.presentation is not None:
                     self._request_private_paint(tab, tab.view, tab.opening, now)
-                if self.route == 'nym' and (tab.slow_action is not None or tab.transfers is not None):
+                if self.route in ('tor', 'nym') and (tab.slow_action is not None or tab.transfers is not None):
                     self._update_slow_action(tab, now)
         elif ready and self.context is None and not shell_only:
             try:
@@ -4891,10 +5020,12 @@ class Browser:
             # Keep the ordinary saved document and all tabs. Private addresses are
             # only an in-memory manual retry candidate; neither mode auto-replays.
             if self.private:
-                tab.url = tab.draft = ''
+                tab.url = ''
+                if not tab.editing:
+                    tab.draft = ''
                 tab.title = '私密连接已停止'
                 tab.label.set_tooltip_text(tab.title)
-                tab.safe_restore = tab.editing = False
+                tab.safe_restore = False
                 self.closed_tabs.clear()
             tab.label.set_text(tab.title[:22])
             tab.pending_url = candidate

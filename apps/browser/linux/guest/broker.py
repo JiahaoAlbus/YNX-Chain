@@ -20,7 +20,8 @@ from guest import host_link
 from guest.chain import Coupling
 from guest.proxy import (CLIENT_TIMEOUT, CONNECT_CAUSES, CONNECT_PHASES,
                          MAX_CONNECT_MS, PORTS, STANDARD_FAILURE_REPS, Relay, verify_https)
-from guest.route import BIND, MODES, activated_socket, network_path, peer, cookie, uptime, tor_bootstrap_hint, first_stop_summary
+from guest.route import (BIND, MODES, TOR_PROOF_STAGES, activated_socket, network_path,
+                         peer, cookie, uptime, tor_bootstrap_hint, first_stop_summary)
 
 
 def session_options(mode, transport, base=BASE):
@@ -255,6 +256,7 @@ class Broker:
         self.directory_hint = self.rollover_at = self.directory_retry_at = None
         self.phase = ""
         self.tor_bootstrap = None
+        self.tor_proof_stages = None
         self.reason = ""
         self.connect_causes = set()
         self.last_standard_issue = None
@@ -401,6 +403,8 @@ class Broker:
                 packet["next_epoch"] = self.rollover_at
         if self.transport == "tor" and self.state == "bootstrapping" and self.tor_bootstrap:
             packet["tor_bootstrap"] = self.tor_bootstrap
+        if self.mode == "tor" and self.reason == "proof" and self.tor_proof_stages:
+            packet["tor_proof_stages"] = self.tor_proof_stages
         if self.reason == "host_link_lost" and self.host_detail:
             packet["host_detail"] = self.host_detail
         if self.nym_flow_requested:
@@ -503,6 +507,7 @@ class Broker:
         self.last_standard_issue = None
         self.progress, self.reason, self.phase = 0, "", ""
         self.tor_bootstrap = None
+        self.tor_proof_stages = None
         self.directory_hint = self.rollover_at = self.directory_retry_at = None
         self.last_transport = 0.0
         self.nym_lease = None
@@ -613,9 +618,20 @@ class Broker:
                     self.state == "checking" and uptime() - self.last_transport < 8.0 and
                     uptime() - self.last < 3.0 and self.same_link() and self.identity())
 
+        # Standalone Tor only. A terminal failure can release the existing
+        # second check immediately. A slow first check still gets its head
+        # start. Neither trigger admits a request or creates a third check.
+        failed_first = asyncio.Event() if self.mode == "tor" else None
+        stages = [None, None]
+
         async def attempt(host, uri, delay):
             if delay:
-                await asyncio.sleep(delay)
+                if failed_first is None:
+                    await asyncio.sleep(delay)
+                else:
+                    with suppress(TimeoutError):
+                        async with asyncio.timeout(delay):
+                            await failed_first.wait()
             if not current():
                 return False
             started = uptime()
@@ -635,8 +651,21 @@ class Broker:
                 return True
             except (OSError, ValueError, IndexError, asyncio.IncompleteReadError,
                     asyncio.LimitOverrunError) as exc:
+                detail = {}
+                if failed_first is not None:
+                    observed = stage
+                    # readuntil() saw EOF before the HTTP header terminator.
+                    # Never expose, parse or accept the fragment as a reply.
+                    if (stage == "headers" and isinstance(exc, asyncio.IncompleteReadError)
+                            and exc.expected is None):
+                        detail["header_eof"] = "partial" if exc.partial else "empty"
+                        observed = "headers_" + detail["header_eof"] + "_eof"
+                    if observed in TOR_PROOF_STAGES:
+                        stages[1 if delay else 0] = observed
+                    if not delay:
+                        failed_first.set()
                 log("https_error", mode=self.mode, target=host, category=type(exc).__name__,
-                    phase=stage, ms=int(1000*(uptime()-started)))
+                    phase=stage, ms=int(1000*(uptime()-started)), **detail)
                 return False
 
         # Only the two fixed TLS checks may race. No navigation, download,
@@ -662,6 +691,8 @@ class Broker:
                 job.cancel()
             await asyncio.gather(*jobs, return_exceptions=True)
         if generation == self.nonce:
+            if not self.end.is_set() and all(stages):
+                self.tor_proof_stages = stages
             self.stop("proof")
 
     async def watch(self):

@@ -2,10 +2,15 @@
 
 Run only inside the isolated Debian desktop (loopback, Xvfb, fresh use).
 These checks do not start or qualify a privacy network.
+Append --tor only with --light-blank or --reduced to run the same real
+GTK/WebKit loopback checks in Tor-only mode (not a real Tor connection).
 Append --manual-reveal to exercise Show, keyboard Stop and the local return
 on the second page instead of stopping it from the initial overlay.
 Append --light-blank to create a blank reduced-assets tab before sending a GET,
 check actual heading pixels and confirm the original tab still requests CSS.
+Append --recovery-draft for actual GTK input/keyboard/button dispatch through
+route loss, unsubmitted drafts, explicit discard and separate retry. It uses
+the same loopback-only fixture, not a real Tor/Nym connection.
 Append --recovery to exercise two tabs through a simulated route loss,
 unsuccessful reconnect, new session and explicit retry of one document.
 """
@@ -20,7 +25,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gtk_link_wait import (Browser, Proxy, Session, Gtk, Gdk, GLib, WebKit2, Search, faults,
-                           note, until, observed, LANDING, finish_jump, finish_style, style_snapshot)
+                           note, until, observed, LANDING, SOURCE, finish_jump, finish_style, style_snapshot)
 
 
 class RecoverySession(Session):
@@ -56,9 +61,12 @@ class RecoverySession(Session):
         self.busy, self.ticket, self.text = True, None, '正在连接 Nym 网关'
 
 
-def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=False, blank=False):
+def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=False, blank=False, draft=False, mode='nym'):
+    assert mode in ('nym', 'tor')
+    assert mode == 'nym' or (blank or reduced) and not (recovery or draft or manual or surface)
+    assert not draft or recovery
     session = RecoverySession() if recovery else Session()
-    browser = Browser('nym', session, Gtk, Gdk, GLib, WebKit2, Search)
+    browser = Browser(mode, session, Gtk, Gdk, GLib, WebKit2, Search)
     tab = browser.current()
     window = browser.window
     until(lambda: browser.context is not None and window.get_mapped())
@@ -135,6 +143,14 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
             assert tab.stack.get_visible_child_name() == 'web' and view.get_sensitive()
         return check
 
+    def key(name, *, control=False):
+        event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+        event.window = window.get_window()
+        event.send_event = True
+        event.keyval = Gdk.keyval_from_name(name)
+        event.state = Gdk.ModifierType.CONTROL_MASK if control else Gdk.ModifierType(0)
+        assert window.emit('key-press-event', event), 'owned window did not handle shortcut'
+
     def two_tabs(first):
         def counts():
             return tuple(observed('request', path) for path in ('/visible', '/styled', '/style.css'))
@@ -153,16 +169,46 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
             assert browser.current() is tab and counts() == (1, 1, 1)
             assert all(item.view is None and item.opening is None for item in (first, tab))
             assert control.get_sensitive() and window.get_size() == (width, height)
+            for item in (control, browser.address, browser.reload):
+                x, y = item.translate_coordinates(window, 0, 0)
+                w, h = item.get_allocated_width(), item.get_allocated_height()
+                assert 0 <= x < x + w <= width and 0 <= y < y + h <= height
             capture('recovery-' + name)
 
         assert first.safe_restore and tab.safe_restore and browser.manager.is_ephemeral()
         finish_style.clear()
+        if draft:
+            key('l', control=True)
+            until(lambda: window.get_focus() is browser.address)
+            browser.address.set_text('http://' + LANDING + '/hidden')
+            assert tab.editing and tab.draft == browser.address.get_text()
         session.fail('宿主报告网络暂不可用。恢复网络后请重新连接', 17)
         browser._poll()
         checkpoint('interrupted', tab.reconnect)
-        assert browser.context is None and '主机网络' in tab.error_headline.get_text()
+        assert browser.context is None and tab.error_headline.get_text() == '连接已中断'
+        assert '上次中断' in tab.recovery.phase.get_text()
         assert all(item.lost_route and not item.retry_button.get_visible() for item in (first, tab))
         assert tab.reconnect.get_label() == '新会话重连'
+        original_url = tab.pending_url
+        old_discard = None
+        if draft:
+            key('l', control=True)
+            until(lambda: (window.get_focus() is browser.address))
+            assert tab.draft == browser.address.get_text() == 'http://' + LANDING + '/hidden'
+            # Both URLs are controlled and allowed by the existing proxy.
+            # /hidden must remain at zero for this entire exercise.
+            browser.address.set_text('http://' + LANDING + '/hidden')
+            browser.address.emit('activate')
+            until(lambda: tab.discard_button is not None and tab.discard_button.get_mapped())
+            assert '尚未发送' in tab.error_label.get_text()
+            assert tab.pending_url == original_url and observed('request', '/hidden') == 0
+            old_discard = tab.discard_button
+            browser.address.set_text('http://' + LANDING + '/visible')
+            until(lambda: tab.discard_button is not old_discard and tab.discard_button.get_mapped())
+            old_discard.clicked()  # retired-widget event cannot target the new draft
+            assert tab.draft == browser.address.get_text() == 'http://' + LANDING + '/visible'
+            assert not tab.retry_button.get_mapped()
+            checkpoint('offline-unsent', tab.discard_button)
         tab.reconnect.clicked()
         browser._poll()
         checkpoint('connecting', tab.recovery.cancel)
@@ -182,10 +228,38 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
         assert not tab.recovery.disclosure.get_visible() and not tab.recovery.reason.get_text()
         session.restore()
         browser._poll()
-        checkpoint('connected', tab.retry_button)
+        if draft:
+            checkpoint('connected-draft', tab.discard_button)
+            expected = browser.address.get_text()
+            key('l', control=True)
+            until(lambda: (window.get_focus() is browser.address))
+            key('r', control=True)
+            browser.reload.clicked()  # actual toolbar handler, no direct retry substitute
+            tab.retry_button.clicked()  # queued event from the now-hidden Retry
+            assert tab.draft == expected == browser.address.get_text()
+            assert tab.pending_url == original_url and counts() == (1, 1, 1)
+            assert observed('request', '/hidden') == 0
+            assert (window.get_focus() is browser.address)
+            checkpoint('refresh-kept-draft', tab.discard_button)
+            button = tab.discard_button
+            button.grab_focus()
+            until(lambda: (window.get_focus() is button))
+            button.clicked()
+            until(lambda: tab.discard_button is None and tab.retry_button.get_mapped())
+            assert not tab.editing and not tab.unsent_submission
+            assert browser.address.get_text() == original_url and counts() == (1, 1, 1)
+            assert observed('request', '/hidden') == 0
+            key('l', control=True)
+            until(lambda: (window.get_focus() is browser.address))
+            bounds = browser.address.get_selection_bounds()
+            assert bounds[-2:] == (0, len(original_url)) and (len(bounds) == 2 or bool(bounds[0]))
+            checkpoint('discarded-no-request', tab.retry_button)
+        else:
+            checkpoint('connected', tab.retry_button)
         assert browser.manager.is_ephemeral()
         assert all(not item.lost_route and item.error_headline.get_text() == '连接已恢复'
-                   and item.retry_button.get_visible() and not item.reconnect.get_visible()
+                   and item.discard_button is None and item.retry_button.get_visible()
+                   and not item.reconnect.get_visible()
                    and not item.recovery.phase.get_visible() for item in (first, tab))
         # A new context still has to wait for styles. A response, a title
         # and a successful reconnect are not evidence of first paint.
@@ -198,6 +272,23 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
         assert counts() == (1, 2, 2)
         note('offline_two_tab_recovery', attempts=len(session.attempts), automaticGets=0,
              firstTabGets=1, secondTabGets=2)
+        if draft:
+            assert observed('request', '/hidden') == 0
+            # Use an unvisited controlled URL so a previously cached document
+            # cannot turn a missing request into an apparent successful Enter.
+            assert observed('request', '/source') == 0
+            key('l', control=True)
+            browser.address.set_text(SOURCE)
+            browser.address.emit('activate')
+            until(lambda: tab.committed and not tab.opening and tab.view
+                  and tab.view.get_sensitive() and not tab.view.is_loading()
+                  and tab.url == SOURCE and tab.view.get_title() == 'Starting page')
+            assert counts() == (1, 2, 2) and observed('request', '/hidden') == 0
+            assert observed('request', '/source') == 1
+            assert tab.committed_status == 200 and tab.view.get_mapped()
+            note('offline_draft_recovery', width=width, originalRetries=1, explicitNewGets=1,
+                 discardedDraftGets=0, automaticGets=0, keyboardHandler=True)
+
 
     def printed(fresh):
         # Wait for the GTK frame, not just the WebKit callback. On this
@@ -214,6 +305,75 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
             offset = row * stride + col * channels
             return max(raw[offset:offset+3]) < 65
         return sum(ink(x, y) for y in range(7, 75) for x in range(5, 365)) > 450
+
+    def settled_content(fresh, name):
+        # /hidden contains only the controlled heading on a white body. The
+        # old centered hint can coexist with heading pixels for a compositor
+        # frame after destroy(). Do not pass on DOM/title/state alone.
+        view = fresh.view
+        clock = window.get_frame_clock()
+        observations = []
+        last_sample = {}
+        seen = 0
+        settled = False
+
+        def frame(*_):
+            nonlocal seen, settled, last_sample
+            if settled:
+                return
+            seen += 1
+            ready = (browser.current() is fresh and fresh.view is view and fresh.committed
+                     and fresh.opening is None and not fresh.failed and not view.is_loading()
+                     and view.get_mapped() and view.get_sensitive()
+                     and fresh.stack.get_visible_child_name() == 'web')
+            parent = view.get_parent()
+            # Promotion must preserve this native surface and remove the hint,
+            # rather than merely hiding it under a new screenshot.
+            only_view = parent is not None and parent.get_children() == [view]
+            clean, white, count = False, 0, 0
+            if ready and only_view:
+                x, y = view.translate_coordinates(window, 0, 0)
+                w = min(388, view.get_allocated_width() - 8)
+                h = view.get_allocated_height() - 120
+                if (w > 0 and h > 0 and 0 <= x + 4 < x + 4 + w <= width
+                        and 0 <= y + 100 < y + 100 + h <= height):
+                    body = Gdk.pixbuf_get_from_window(window.get_window(), x + 4, y + 100, w, h)
+                    if body is not None:
+                        raw = body.get_pixels()
+                        stride, channels = body.get_rowstride(), body.get_n_channels()
+                        for row in range(h):
+                            for col in range(w):
+                                offset = row * stride + col * channels
+                                white += min(raw[offset:offset + 3]) >= 250
+                        count = w * h
+                        clean = white >= count * .995
+            heading = ready and only_view and printed(fresh)
+            sample = dict(frame=seen, ready=ready, onlyWebView=only_view,
+                          headingVisible=bool(heading), bodyWhitePixels=white, bodyPixels=count)
+            last_sample = sample
+            if len(observations) < 24:
+                observations.append(sample)
+            if heading and clean:
+                # Capture inside this same verified after-paint callback.
+                capture(name)
+                settled = True
+            else:
+                # Request another actual GTK paint, never declare success
+                # because a fixed interval elapsed.
+                window.queue_draw()
+
+        watch = clock.connect_after('after-paint', frame)
+        try:
+            window.queue_draw()
+            until(lambda: settled, 8)
+        except Exception:
+            capture(name + '-unsettled')
+            raise
+        finally:
+            clock.disconnect(watch)
+            note('settled_content_frame', screenshot=name, settled=settled,
+                 frames=seen, observations=observations, lastSample=last_sample)
+        assert settled and fresh.view is view and not fresh.opening
 
     def lighter(overlay):
         assert not tab.slow_action and tab.transfers.ended < tab.transfers.total
@@ -238,11 +398,10 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
         assert not fresh.failed and fresh.safe_restore and tab.home and not tab.view
         assert not fresh.view.get_settings().get_property('enable-webrtc')
         assert fresh.view.get_context() == original_context and fresh.view != original_view
-        assert browser.private and browser.route == 'nym' and browser.manager.is_ephemeral()
-        assert fresh.reduced_bar.get_mapped() and not tab.slow_action
+        assert browser.private and browser.route == mode and browser.manager.is_ephemeral()
+        assert fresh.reduced_bar.get_mapped() and fresh.reduced_route == mode and not tab.slow_action
         until(lambda: fresh.reduced_bar.restore.get_allocated_width() > 1)
-        until(lambda: printed(fresh), 8)
-        capture('reduced-page')
+        settled_content(fresh, 'reduced-page')
         fresh.reduced_bar.restore.clicked()
         assert not fresh.reduced_bar and not fresh.reduced and not fresh.view.is_loading()
         assert observed('request', '/hidden.css') == 1 and observed('request', '/hidden') == 2
@@ -252,7 +411,7 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
         assert observed('request', '/hidden') == 3 and not fresh.failed
         browser.reload_stop(stop_only=True)
         until(lambda: observed('peer_closed', '/hidden.css') == 2)
-        note('manual_reduced_reopen', width=width, originalRequests=1,
+        note('manual_reduced_reopen', mode=mode, width=width, originalRequests=1,
              reducedRequests=1, blockedStyleRequests=0, fullRefreshRequests=1)
 
     def empty_reduced():
@@ -275,8 +434,9 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
               and browser.current().reduced_bar.restore.get_allocated_width() > 1)
         fresh = browser.current()
         assert fresh.home and fresh.view is None and initial.view is None and initial.reduced is None
-        assert browser.private and browser.route == 'nym' and browser.manager.is_ephemeral()
+        assert browser.private and browser.route == mode and browser.manager.is_ephemeral()
         assert observed('request', '/hidden') == observed('request', '/hidden.css') == 0
+        assert fresh.reduced_route == mode
         assert fresh.reduced_bar.get_mapped() and window.get_size() == (width, height)
         capture('empty-light-tab')
         uri = 'http://' + LANDING + '/hidden'
@@ -287,8 +447,7 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
         assert fresh.url == uri and fresh.committed_status == 200 and not fresh.failed
         assert fresh.view.get_context() == context and not fresh.view.get_settings().get_property('enable-webrtc')
         assert observed('request', '/hidden') == 1 and not observed('request', '/hidden.css')
-        until(lambda: printed(fresh), 8)
-        capture('empty-light-content')
+        settled_content(fresh, 'empty-light-content')
         fresh.reduced_bar.restore.clicked()
         assert not fresh.reduced and not fresh.reduced_bar and not fresh.view.is_loading()
         assert observed('request', '/hidden') == 1
@@ -299,7 +458,7 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
         assert observed('request', '/hidden') == 2
         browser.reload_stop(stop_only=True)
         until(lambda: observed('peer_closed', '/hidden.css') == 1)
-        note('blank_reduced_tab', width=width, automaticRequests=0,
+        note('blank_reduced_tab', mode=mode, width=width, automaticRequests=0,
              reducedRequests=1, blockedStyleRequests=0, originalStyleRequests=1)
 
     def manual_stop(overlay):
@@ -392,7 +551,8 @@ if __name__ == '__main__':
     assert [name for _, name in socket.if_nameindex()] == ['lo']
     assert Path.home().resolve().parent.is_relative_to(Path('/tmp'))
     assert sys.argv[1:] in (['results'], ['results', '--manual-reveal'], ['results', '--reduced'],
-                            ['results', '--recovery'], ['results', '--surface'], ['results', '--light-blank'])
+                            ['results', '--recovery'], ['results', '--recovery-draft'], ['results', '--surface'], ['results', '--light-blank'],
+                            ['results', '--light-blank', '--tor'], ['results', '--reduced', '--tor'])
     out = Path('results')
     out.mkdir(mode=0o700)
     old = sys.excepthook
@@ -408,8 +568,9 @@ if __name__ == '__main__':
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             exercise(out, manual='--manual-reveal' in sys.argv[2:], reduced='--reduced' in sys.argv[2:],
-                     recovery='--recovery' in sys.argv[2:], surface='--surface' in sys.argv[2:],
-                     blank='--light-blank' in sys.argv[2:])
+                     recovery=any(flag in sys.argv[2:] for flag in ('--recovery', '--recovery-draft')),
+                     draft='--recovery-draft' in sys.argv[2:], surface='--surface' in sys.argv[2:],
+                     blank='--light-blank' in sys.argv[2:], mode='tor' if '--tor' in sys.argv[2:] else 'nym')
         finally:
             server.shutdown()
     if faults:

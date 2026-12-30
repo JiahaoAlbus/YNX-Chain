@@ -5,6 +5,8 @@ account, a disposable home, X11 and a private dbus session. No transport
 process, Tor, Nym, or public website participates. Waits use real clocks.
 Append --wait-preview-limit to keep the CSS response pending for the full
 visual limit. Without it the user explicitly selects "显示新页".
+--stop-unpainted exercises Esc before paint. --stop-covered clicks the
+preview's Stop button directly instead of revealing the page.
 """
 import json
 import os
@@ -40,6 +42,8 @@ DOC = b"""<!doctype html><title>Starting page</title>
 <a id="hidden" href="http://landing.invalid/hidden">background</a>"""
 events = []
 faults = []
+# The first-paint suite imports the same proxy without this CLI's stop flags.
+stop_unpainted = stop_covered = False
 first_snapshot = threading.Event()
 finish_jump = threading.Event()
 meta_snapshot = threading.Event()
@@ -115,7 +119,8 @@ class Proxy(socketserver.StreamRequestHandler):
         else:
             raise AssertionError('unexpected headers')
         note('request', path=path)
-        if path in ('/late', '/cancelled', '/meta-stop', '/hidden.css'):
+        if (path in ('/late', '/cancelled', '/meta-stop', '/hidden.css')
+                or (path == '/style.css' and stop_unpainted)):
             self.connection.settimeout(135)
             try:
                 assert self.connection.recv(1) == b""
@@ -202,6 +207,68 @@ def run(mode, timeout, wait_limit=False):
         assert original.cover.get_parent() is tab.page and original.banner.get_parent() is tab.page
         assert original.cover.get_mapped() and original.banner.get_mapped()
         assert not view.get_sensitive() and '上页预览' in original.banner.get_children()[0].get_text()
+
+    def awaiting_styles():
+        click('styled')
+        until(lambda: observed('request', '/styled') and tab.prior and tab.prior.surface is not None)
+        original = tab.prior
+        style_snapshot.set()
+        until(lambda: observed('request', '/style.css') and tab.url == 'http://' + LANDING + '/styled'
+              and view.get_title() == 'Awaiting styles')
+        until(lambda: tick() - original.since >= 1.3)
+        covered(original)
+        until(lambda: tab.transfers and tab.transfers.main_ended and tab.transfers.total > tab.transfers.ended)
+        assert not tab.transfers.main_failed and '项资源' in browser._page_transfer_note(tab)
+        assert original.banner.get_children()[2].get_label() == '停止'
+        note('blocked_styles_preview', mode=mode, main=tab.transfers.main_ended,
+             pending=tab.transfers.total - tab.transfers.ended, failed=tab.transfers.errors)
+        if stop_covered:
+            original.banner.get_children()[2].clicked()
+            assert original.surface is None and original.cover is None and original.banner is None
+            return
+        if not wait_limit:
+            original.banner.get_children()[1].clicked()
+        until(lambda: tab.prior is None and tab.link_hint and tab.link_hint.row
+              and tab.link_hint.row.get_mapped(), 46 if wait_limit else 5)
+        elapsed = tick() - original.since
+        assert not wait_limit or elapsed >= 40
+        assert original.surface is None and original.cover is None and original.banner is None
+        assert tab.link_hint.row.get_parent() is tab.first_host
+        assert view.get_sensitive() and view.is_loading() and tab.stack.get_visible_child_name() == 'web'
+        assert '秒' in tab.link_hint.label.get_text() and 'invalid' not in tab.link_hint.label.get_text()
+        note('styles_loading_inline', mode=mode, waited=round(elapsed, 2), manual=not wait_limit)
+
+    if stop_unpainted:
+        try:
+            awaiting_styles()
+            if not stop_covered:
+                key("Escape")
+            until(lambda: observed('peer_closed', '/style.css') and tab.stopped)
+            hint = tab.link_hint
+            assert hint and hint.ended is not None and hint.row.get_mapped(), 'no stopped-page controls'
+            assert '已停止' in hint.label.get_text() and not hint.spinner.get_visible()
+            assert hint.home.get_mapped() and not hint.stop.get_visible()
+            assert browser.reload_icon == 'view-refresh-symbolic'
+            # No implicit resubmit from another refresh, tab change or delayed load callback.
+            key('r', Gdk.ModifierType.CONTROL_MASK)
+            key('t', Gdk.ModifierType.CONTROL_MASK)
+            until(lambda: browser.current() is not tab)
+            select(1)
+            until(lambda: hint.home.get_mapped())
+            assert tab.stopped and tab.link_hint is hint and '正在加载' not in browser._page_status(tab)
+            hint.home.clicked()
+            until(lambda: tab.home and tab.link_hint is None)
+            assert tab.stack.get_visible_child_name() == 'home' and not tab.prior
+            assert observed('request', '/source') == observed('request', '/styled') == 1
+            assert observed('request', '/style.css') == 1
+            note('unpainted_link_stopped', mode=mode, waitedForExpiry=wait_limit, onPreview=stop_covered,
+                 requestsAfterStop=0, returnedHome=True)
+        finally:
+            style_snapshot.set()
+            finish_style.set()
+            browser.window.close()
+            until(lambda: browser.destroying)
+        return
 
     click('stop')
     until(lambda: observed('request', '/cancelled') and tab.private_wait is not None
@@ -301,31 +368,8 @@ def run(mode, timeout, wait_limit=False):
     browser._load(tab, SOURCE)
     until(lambda: tab.committed and not tab.opening and tab.view.get_title() == 'Starting page')
     view = tab.view
-    click('styled')
     try:
-        until(lambda: observed('request', '/styled') and tab.prior and tab.prior.surface is not None)
-        original = tab.prior
-        style_snapshot.set()
-        until(lambda: observed('request', '/style.css') and tab.url == 'http://' + LANDING + '/styled'
-              and view.get_title() == 'Awaiting styles')
-        until(lambda: tick() - original.since >= 1.3)
-        covered(original)
-        until(lambda: tab.transfers and tab.transfers.main_ended and tab.transfers.total > tab.transfers.ended)
-        assert not tab.transfers.main_failed and '项资源' in browser._page_transfer_note(tab)
-        assert original.banner.get_children()[2].get_label() == '停止'
-        note('blocked_styles_preview', mode=mode, main=tab.transfers.main_ended,
-             pending=tab.transfers.total - tab.transfers.ended, failed=tab.transfers.errors)
-        if not wait_limit:
-            original.banner.get_children()[1].clicked()
-        until(lambda: tab.prior is None and tab.link_hint and tab.link_hint.row
-              and tab.link_hint.row.get_mapped(), 46 if wait_limit else 5)
-        elapsed = tick() - original.since
-        assert not wait_limit or elapsed >= 40
-        assert original.surface is None and original.cover is None and original.banner is None
-        assert tab.link_hint.row.get_parent() is tab.first_host
-        assert view.get_sensitive() and view.is_loading() and tab.stack.get_visible_child_name() == 'web'
-        assert '秒' in tab.link_hint.label.get_text() and 'invalid' not in tab.link_hint.label.get_text()
-        note('styles_loading_inline', mode=mode, waited=round(elapsed, 2), manual=not wait_limit)
+        awaiting_styles()
     finally:
         style_snapshot.set()
         finish_style.set()
@@ -366,7 +410,11 @@ if __name__ == '__main__':
     assert [name for _, name in socket.if_nameindex()] == ['lo']
     assert Path.home().resolve().parent.is_relative_to(Path('/tmp'))
     assert sys.argv[1] in ('tor', 'nym') and sys.argv[2] in ('cancel', 'timeout')
-    assert sys.argv[3:] in ([], ['--wait-preview-limit'])
+    assert sys.argv[3:] in ([], ['--wait-preview-limit'], ['--stop-unpainted'],
+                            ['--stop-unpainted', '--wait-preview-limit'], ['--stop-covered'])
+    stop_covered = '--stop-covered' in sys.argv[3:]
+    stop_unpainted = stop_covered or '--stop-unpainted' in sys.argv[3:]
+    assert not stop_unpainted or sys.argv[2] == 'cancel'
     old_hook = sys.excepthook
     def trap(t, v, tb):
         faults.append(v)
@@ -377,7 +425,7 @@ if __name__ == '__main__':
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            run(sys.argv[1], sys.argv[2] == 'timeout', bool(sys.argv[3:]))
+            run(sys.argv[1], sys.argv[2] == 'timeout', '--wait-preview-limit' in sys.argv[3:])
         finally:
             server.shutdown()
     note('offline_gtk_pass', network='loopback only')

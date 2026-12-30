@@ -40,7 +40,7 @@ class RouteRecoveryTests(unittest.TestCase):
         self.pages = [ui.Tab(None, Widget(), Widget(), home=False, lost_route=True, failed=True,
                              error_label=Widget(), error_headline=Widget(), reconnect=Button(),
                              retry_button=Widget(), pending_method=method, pending_url=address,
-                             draft='private draft', editing=True)
+                             draft=address, editing=True)
                       for method, address in [('', ''), ('GET', 'https://target.invalid/?private')]]
         b.tabs = self.pages
         for page in b.tabs:
@@ -52,7 +52,8 @@ class RouteRecoveryTests(unittest.TestCase):
     def test_actual_host_loss_then_progress_then_gateway_failure(self):
         b, page, s = self.b, self.read, self.state
         b._poll()
-        self.assertIn('网络', page.error_headline.text)
+        self.assertEqual(page.error_headline.text, '连接已中断')
+        self.assertIn('上次中断', page.recovery.phase.text)
         self.assertTrue(page.reconnect.is_visible)
         self.assertEqual(page.reconnect.text, '新会话重连')
         self.assertIn(HOST, b.route_label.text)
@@ -82,7 +83,7 @@ class RouteRecoveryTests(unittest.TestCase):
             self.assertTrue(item.reconnect.is_visible and item.reconnect.sensitive)
         self.assertIn(HANDSHAKE, b.route_label.text)
         self.assertFalse(b.route_label.is_visible)
-        self.assertEqual(page.draft, 'private draft')
+        self.assertEqual(page.draft, page.pending_url)
         b._load.assert_not_called()
 
     def test_ready_context_only_enables_a_separate_explicit_get(self):
