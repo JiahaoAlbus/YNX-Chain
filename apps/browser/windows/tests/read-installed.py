@@ -276,6 +276,7 @@ def check_onion_return(statuses, m):
              "StatusRunningAtSelection", "StatusClearedAfterExit", "NoMediaDirectoryCreated",
              "DraftAndFocusRestored", "EmptyTabRestored")
     require(all(m.get("vmOnion" + name) is True for name in flags) and
+            m.get("vmOnionAddressState") == m.get("vmOnionHomeState") == "verified" and
             m.get("vmOnionPhase") == "cancelledAndResumed" and m.get("vmOnionReleaseNeedingImport") == GUEST and
             type(m.get("vmOnionExitCode")) is int and m["vmOnionExitCode"] == 0 and
             all(type(m.get(name)) is int and m[name] >= 0 for name in

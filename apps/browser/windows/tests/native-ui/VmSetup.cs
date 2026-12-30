@@ -377,15 +377,33 @@ sealed partial class Probe
         Require(VmIdle() && Unchanged() && !expired && watch.ElapsedMilliseconds < phaseEnd &&
             BrowserForeground(), "OnionResumeNotOwned");
         Click("OnionResume");
+        // The collapsing notice can cause a layout pass. Observe the actual
+        // editor after that transition, without sending any further input.
         Wait(() => Unchanged() && NoOnionReturnActions() && BrowserForeground() &&
             Field("Address").Current.HasKeyboardFocus, "OnionEditorDidNotResume", 3500, 55);
         Metric("vmOnionDraftAndFocusRestored", true);
         var field = Field("Address");
+        var home = Field("HomeSearch");
+        Require(!A.Equals(field, home) && BrowserForeground() && ModeFocusState() == "main",
+            "OnionClearHostChanged");
+        // Read each WPF peer as one cached sample. Resolving its properties
+        // one at a time used to report only OnionClearNotOwned. Keep the
+        // identity and final live checks on both sides of the snapshots.
+        var cache = DraftEditorCache();
+        var addressState = DraftEditorState(field, field.GetUpdatedCache(cache), "Address", "网址或搜索内容", draft);
+        var homeState = DraftEditorState(home, home.GetUpdatedCache(cache), "HomeSearch", "主页网址或搜索内容", draft);
+        Metric("vmOnionAddressState", addressState);
+        Metric("vmOnionHomeState", homeState);
+        Require(addressState == "verified", "OnionClearAddress_" + addressState);
+        Require(homeState == "verified", "OnionClearHome_" + homeState);
+        Require(Unchanged() && NoOnionReturnActions(), "OnionClearTabChanged");
+        Require(A.Equals(field, Field("Address")) && A.Equals(home, Field("HomeSearch")),
+            "OnionClearEditorReplaced");
         var edit = Pattern<ValuePattern>(field, ValuePattern.Pattern);
-        Require(GuideControl(field, ControlType.Edit, "Address", "网址或搜索内容") && Unchanged() &&
-            !edit.Current.IsReadOnly && edit.Current.Value == draft && A.Equals(field, Field("Address")) &&
-            field.Current.HasKeyboardFocus && !expired && watch.ElapsedMilliseconds < phaseEnd &&
-            BrowserForeground(), "OnionClearNotOwned");
+        Require(!edit.Current.IsReadOnly && edit.Current.Value == draft, "OnionClearDraftChanged");
+        Require(field.Current.HasKeyboardFocus && ModeFocusState() == "main", "OnionClearFocusChanged");
+        Require(!expired && watch.ElapsedMilliseconds < phaseEnd, "OnionClearDeadline");
+        Require(BrowserForeground(), "OnionClearForegroundChanged");
         edit.SetValue("");
         ConfirmVmSetupIsolation();
         Require(NoOnionReturnActions() && NoOnionActions() && Selected("Engine") == "Bing" &&

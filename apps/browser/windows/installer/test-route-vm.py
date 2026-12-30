@@ -234,6 +234,7 @@ class RouteVM(unittest.TestCase):
                  "DraftAndFocusRestored", "EmptyTabRestored")
         sample = {"vmOnion" + key: True for key in flags}
         sample.update(vmOnionPhase="cancelledAndResumed", vmOnionReleaseNeedingImport=reader.GUEST,
+                      vmOnionAddressState="verified", vmOnionHomeState="verified",
                       vmOnionExitCode=0, vmOnionToPickerMs=4, vmOnionCancelToExitMs=1)
         reader.check_onion_return(steps, sample)
         for key in steps:
