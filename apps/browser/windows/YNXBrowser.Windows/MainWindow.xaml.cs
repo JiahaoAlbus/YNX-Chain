@@ -118,7 +118,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 41 · WebView2";
+        Title = "YNX Browser · Windows QA 42 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -2342,8 +2342,8 @@ public partial class MainWindow : Window
         ReferenceEquals(Keyboard.FocusedElement, VmHelpClose);
 
     const string VmGuideTitle = "Tor / Nym 独立虚拟机说明";
-    const string VmX64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa25-win-x64.zip";
-    const string VmArm64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa25-win-arm64.zip";
+    const string VmX64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa26-win-x64.zip";
+    const string VmArm64Archive = "YNX-Browser-VM-0.4.3-windows-vm-qa26-win-arm64.zip";
     const string VmIntro = "本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n"
         + "81.38.1.1 可用原 .deb 或 .tar，二选一。已有 Linux 安装包可直接选用，无需再找另一份。\n\n"
         + "无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n";
@@ -2351,11 +2351,11 @@ public partial class MainWindow : Window
         + "\n以下仅供 ARM64 系统使用，不能混用\n" + VmArm64Archive;
     const string VmArm64First = VmIntro + "本机 Windows ARM64，请选择\n" + VmArm64Archive
         + "\n以下仅供 x64 系统使用，不能混用\n" + VmX64Archive;
-    const string VmUnsupported = "当前 Windows 系统架构不受 VM-QA25 支持。请停止操作，不要改用其他架构的包或绕过系统限制。";
+    const string VmUnsupported = "当前 Windows 系统架构不受 VM-QA26 支持。请停止操作，不要改用其他架构的包或绕过系统限制。";
     const string VmReadOnly = "\n\n只读说明。本窗口不会启动虚拟机，也不会传送网址、搜索词或个人资料。";
-    const string VmGuide = "\n请按发行方另行提供的 SHA-256 核对同次交付的 VM-QA25 和选用的原包。"
+    const string VmGuide = "\n请按发行方另行提供的 SHA-256 核对同次交付的 VM-QA26 和选用的原包。"
         + "\nPACKAGE.json 是文件清单，不能单独证明发布者身份。不要运行其他目录的同名程序。\n\n"
-        + "单用独立 ZIP 时，完整解压后在该目录双击 YNXBrowser.VM.exe · 0.4.3-windows-vm-qa25\n"
+        + "单用独立 ZIP 时，完整解压后在该目录双击 YNXBrowser.VM.exe · 0.4.3-windows-vm-qa26\n"
         + "新系统明确选择 81.38.1.1，点“继续”。首次导入任选一份，不要解压。\n"
         + "Linux 安装包\nynx-browser-vm-qa_81.38.1.1-1_all.deb\n"
         + "或原离线包\nYNX-Browser-Linux-Offline-81.38.1.1.tar\n"
@@ -2446,7 +2446,7 @@ public partial class MainWindow : Window
         if (!IsActive || closedWindow || clearing) return;
         if (active == null)
         {
-            MessageBox.Show(this, "尚未有已验证的活动标签页。\n\n选择网络菜单中的“打开 Tor / Nym 独立窗口…”使用虚拟机。未就绪的无痕标签不会改为普通标签。\n\n独立 VM-QA25 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");
+            MessageBox.Show(this, "尚未有已验证的活动标签页。\n\n选择网络菜单中的“打开 Tor / Nym 独立窗口…”使用虚拟机。未就绪的无痕标签不会改为普通标签。\n\n独立 VM-QA26 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");
             return;
         }
         string explanation = active.State.Private

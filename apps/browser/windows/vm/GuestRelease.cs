@@ -28,6 +28,14 @@ internal sealed class GuestRelease
         return (deb.Bytes, deb.Hash);
     }
 
+    internal GuestRelease? OtherArchiveLabel(string path)
+    {
+        string name = Path.GetFileName(path);
+        return All.FirstOrDefault(other => other != this &&
+            (name.Equals(other.Name, StringComparison.OrdinalIgnoreCase) ||
+             name.Equals(other.Installer?.Name, StringComparison.OrdinalIgnoreCase)));
+    }
+
     // This is an early usability check, not authentication. Renaming a file
     // can never admit it: Install still checks the entire held stream.
     internal void CheckSelection(string path, long bytes)
@@ -36,11 +44,9 @@ internal sealed class GuestRelease
         Guest.Require(extension.Equals(".tar", StringComparison.OrdinalIgnoreCase) ||
                       extension.Equals(".deb", StringComparison.OrdinalIgnoreCase),
                       "请选择原始离线包，不要解压或改动扩展名。");
-        string name = Path.GetFileName(path);
-        Guest.Require(!All.Any(other => other != this &&
-            (name.Equals(other.Name, StringComparison.OrdinalIgnoreCase) ||
-             name.Equals(other.Installer?.Name, StringComparison.OrdinalIgnoreCase))),
-             "文件名属于其他已收录版本。需要使用其他版本时，请返回版本选择。");
+        if (OtherArchiveLabel(path) is { } other)
+            throw new InvalidDataException(
+                $"文件名对应 {other.Release}，与所选的 {Release} 不同。尚未核验文件内容。");
         var expected = MediaForPath(path);
         Guest.Require(expected.Bytes == bytes,
                       $"文件大小与该版本不符。需要 {expected.Bytes:N0} 字节，当前为 {bytes:N0} 字节。");

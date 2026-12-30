@@ -20,12 +20,15 @@ static partial class Checks
         internal bool ImportAccepted = true, StartAccepted = true;
         internal int Selections, Archives, ImportPrompts, Imports, Folders, Consents;
         internal Action<SetupDialogs>? OnBack;
+        internal ArchiveChoice.Back Back = new();
+        internal readonly List<int?> Pages = [];
         internal IReadOnlyList<SetupChoice>? Choices;
         internal ReleaseAction Requested = ReleaseAction.Open;
         internal int VerificationRequests;
         internal Action<GuestRelease, string>? OnVerify;
-        public ReleaseRequest? ChooseRelease(IReadOnlyList<SetupChoice> choices)
+        public ReleaseRequest? ChooseRelease(IReadOnlyList<SetupChoice> choices, int? catalogPage)
         {
+            Pages.Add(catalogPage);
             Selections++;
             Choices = choices;
             return Release == null ? null : new ReleaseRequest(Release, Requested);
@@ -45,7 +48,7 @@ static partial class Checks
             {
                 OnBack = null;
                 change(this);
-                return new ArchiveChoice.Back();
+                return Back;
             }
             return Archive == null ? null : new ArchiveChoice.UseFile(Archive);
         }
@@ -320,6 +323,85 @@ static partial class Checks
                "explicit open after restoration checks inputs again without asking for original media");
     }
 
+    static void SelectionRecoveryChecks()
+    {
+        var current = GuestRelease.Default;
+        var rows = GuestRelease.All.Select(pin => new SetupChoice(pin.Release, false)).ToArray();
+        static string UnexpectedBrowse() => throw new InvalidOperationException("unexpected browse");
+        static ArchiveRecovery UnexpectedRecovery(string _) => throw new InvalidOperationException("unexpected recovery");
+        // Only the explicit back button can carry a page, never a path or a release.
+        foreach (var other in GuestRelease.All)
+        {
+            var selected = current == other ? GuestRelease.All[0] : current;
+            foreach (var label in new[] { other.Name, other.Installer?.Name }.OfType<string>())
+            {
+                string notice = "";
+                var back = ArchivePicker.Select(selected, label.ToUpperInvariant(), UnexpectedBrowse,
+                    path => (path, selected.Bytes), reason => { notice = reason; return ArchiveRecovery.Versions; });
+                Assert(back is ArchiveChoice.Back { CatalogPage: int page } &&
+                    notice.Contains(selected.Release) && notice.Contains(other.Release) && notice.Contains("尚未核验") &&
+                    notice.Contains($"第 {page + 1} 页") &&
+                    ReleaseRow.ForPage(rows, true, page).Any(row => row.Choice.Release == other.Release),
+                    "a mismatched approved label only helps locate the right page, even for equal lengths");
+            }
+        }
+        var first = GuestRelease.All[0];
+        var mismatch = ArchivePicker.Select(current, first.Name, UnexpectedBrowse,
+            path => (path, first.Bytes), _ => ArchiveRecovery.Versions);
+        var change = new SetupDialogs { Back = (ArchiveChoice.Back)mismatch!, OnBack = ui => ui.Release = null };
+        Assert(SetupFlow.Prepare(change, _ => false, (_, _) => throw new Exception("unexpected import")) == null &&
+            change.Pages.SequenceEqual(new int?[] { null, ReleaseRow.Pages(rows) - 1 }) &&
+            change.Archives == 1 && change.ImportPrompts == 0 && change.Folders == 0 && change.Consents == 0,
+            "back shows the matching page and cancelling there drops the file and intent");
+        Assert(ArchivePicker.Select(current, "unknown.tar", UnexpectedBrowse, path => (path, 1),
+            _ => ArchiveRecovery.Versions) is ArchiveChoice.Back { CatalogPage: null },
+            "an arbitrary label or size cannot suggest a version");
+        Refuse<UnauthorizedAccessException>(() => ArchivePicker.Select(current, first.Name, UnexpectedBrowse,
+            _ => throw new UnauthorizedAccessException(), UnexpectedRecovery), "access denied ends archive selection");
+        Refuse<IOException>(() => ArchivePicker.Select(current, first.Name, UnexpectedBrowse,
+            _ => throw new IOException(), UnexpectedRecovery), "generic IO cannot be mistaken for a busy file");
+        Refuse<IOException>(() => RuntimePicker.Select(() => "checked", _ => throw new IOException(),
+            _ => null, (_, _, _) => throw new Exception(), (_, _) => throw new Exception("unexpected retry")),
+            "unknown tool error stays terminal");
+
+        foreach (var code in new[] { unchecked((int)0x80070020), unchecked((int)0x80070021) })
+        {
+            IOException Busy() => new("unreported-file", code);
+            int picked = 0, opened = 0, prompts = 0;
+            var replacement = ArchivePicker.Select(current, current.Name, () => { picked++; return current.Installer!.Name; },
+                path => { opened++; return path == current.Name ? throw Busy() : (path, current.Installer!.Bytes); },
+                reason => {
+                    Assert(++prompts == 1 && picked == 0 && reason.Contains("占用") && !reason.Contains("unreported-file"),
+                           "a busy file is described without raw errors before the user elects to browse");
+                    return ArchiveRecovery.ChooseFile;
+                });
+            Assert(replacement == new ArchiveChoice.UseFile(current.Installer!.Name) &&
+                   opened == 2 && picked == 1 && prompts == 1, "only the hand-picked replacement was returned");
+            Assert(ArchivePicker.Select(current, first.Name, UnexpectedBrowse, _ => throw Busy(),
+                _ => ArchiveRecovery.Cancel) == null, "busy selection can be cancelled without another read");
+            int checkedBins = 0, pairs = 0, reviews = 0;
+            var runtime = RuntimePicker.Select(() => "tools", bin => { checkedBins++; return bin; },
+                _ => (++pairs == 1 ? "old" : "fresh", "vars"),
+                (bin, codePath, vars) => ++reviews == 1 ? throw Busy() : new(bin, codePath, vars, SetupDialogs.Files),
+                (error, bin) => {
+                    Assert(bin == "tools" && SelectionIssue.Busy(error) && reviews == 1, "known lock in review");
+                    return RuntimeRecovery.ChooseFirmware;
+                });
+            Assert(checkedBins == 2 && pairs == 2 && reviews == 2 && runtime?.Code == "fresh",
+                   "explicit firmware recovery does all checks again");
+            var verify = new SetupDialogs { Requested = ReleaseAction.VerifyOnly, OnVerify = (_, _) => throw Busy() };
+            Refuse<IOException>(() => SetupFlow.Prepare(verify, _ => false, (_, _) => throw new Exception()),
+                "a lock after file selection ends the read-only verification");
+            Assert(verify.Selections == 1 && verify.VerificationRequests == 1 && verify.Imports == 0 &&
+                   verify.Folders == 0, "no second request or fallback after a verification failure");
+            var import = new SetupDialogs();
+            Refuse<IOException>(() => SetupFlow.Prepare(import, _ => false, (_, _) => throw Busy()),
+                "never retry a write after import consent");
+            Assert(import.Imports == 1 && import.Selections == 1 && import.Folders == 0 && import.Consents == 0,
+                   "busy import did not return to the picker or launch");
+        }
+    }
+
     static void RuntimePickerChecks()
     {
         string bin = Path.GetFullPath("程序, QEMU/bin");
@@ -486,6 +568,7 @@ static partial class Checks
         VerifyOnlyChecks();
         InstalledCheckFlow();
         InstalledInputsChecks();
+        SelectionRecoveryChecks();
         RuntimePickerChecks();
         Assert(Marshal.SizeOf<NativeTaskConfig>() == 160 && Marshal.SizeOf<NativeTaskButton>() == 12 &&
                Marshal.OffsetOf<NativeTaskConfig>(nameof(NativeTaskConfig.Callback)).ToInt32() == 140 &&

@@ -55,7 +55,7 @@ internal sealed record ReleaseRequest(string Release, ReleaseAction Action);
 // Back command, which cannot carry a file, may revisit the version list.
 internal abstract record ArchiveChoice
 {
-    internal sealed record Back : ArchiveChoice;
+    internal sealed record Back(int? CatalogPage = null) : ArchiveChoice;
     internal sealed record UseFile(string Path) : ArchiveChoice;
 }
 internal enum RuntimeRequest { Exit, CheckInstaller, SelectInstallation, CheckInstalled }
@@ -90,7 +90,7 @@ internal sealed record ReleaseRow(int Id, SetupChoice Choice)
 // operations remain the authority; no path or UI label can approve a release.
 internal interface ISetupDialogs
 {
-    ReleaseRequest? ChooseRelease(IReadOnlyList<SetupChoice> choices);
+    ReleaseRequest? ChooseRelease(IReadOnlyList<SetupChoice> choices, int? catalogPage);
     ArchiveChoice? ChooseArchive(GuestRelease release, bool verifyOnly);
     void VerifyArchive(GuestRelease release, string path);
     bool ConfirmImport(GuestRelease release, string archive);
@@ -110,11 +110,12 @@ internal static class SetupFlow
     {
         GuestRelease selected;
         bool imported = false;
+        int? catalogPage = null;
         while (true)
         {
             phase?.Invoke("graphical version selection");
             var choices = GuestRelease.All.Select(pin => SetupChoice.Discover(pin, present)).ToArray();
-            var requested = ui.ChooseRelease(choices);
+            var requested = ui.ChooseRelease(choices, catalogPage);
             if (requested == null) return null;
             selected = GuestRelease.Exact(requested.Release)
                 ?? throw new InvalidDataException("Choose an approved full release number.");
@@ -141,7 +142,13 @@ internal static class SetupFlow
             phase?.Invoke(verifyOnly ? "read-only archive selection" : "original archive selection");
             var choice = ui.ChooseArchive(selected, verifyOnly);
             if (choice == null) return null;
-            if (choice is ArchiveChoice.Back) continue;
+            if (choice is ArchiveChoice.Back back)
+            {
+                // Discard the old action and selection. At most reopen a page,
+                // including when the next request will be verification only.
+                catalogPage = back.CatalogPage;
+                continue;
+            }
             if (choice is not ArchiveChoice.UseFile file || string.IsNullOrWhiteSpace(file.Path))
                 throw new InvalidDataException("未选择有效的离线包。本次未导入。");
             string archive = file.Path;
@@ -271,6 +278,63 @@ internal sealed record FirmwareRow(int Id, string Code, string Variables)
         page.SingleOrDefault(row => row.Id == id);
 }
 
+internal static class SelectionIssue
+{
+    // Only sharing and byte-range locks in the read-only pickers. Access denied,
+    // disk errors and any failure during verification/import end the request.
+    internal static bool Busy(Exception error) => error is IOException &&
+        (error.HResult == unchecked((int)0x80070020) || error.HResult == unchecked((int)0x80070021));
+
+    internal static bool CanReselect(Exception error) =>
+        error is InvalidDataException or FileNotFoundException or DirectoryNotFoundException || Busy(error);
+
+    internal static string Describe(Exception error, string item, string missing) =>
+        Busy(error) ? item + "正被占用或锁定。请等文件写入或复制完成后重新选择，或取消本次操作。" :
+        error is InvalidDataException ? error.Message : missing;
+}
+
+internal enum ArchiveRecovery { Cancel, ChooseFile, Versions }
+
+internal static class ArchivePicker
+{
+    internal static ArchiveChoice? Select(GuestRelease pin, string? nearby, Func<string?> browse,
+        Func<string, (string Name, long Length)> inspect, Func<string, ArchiveRecovery> recover)
+    {
+        while (true)
+        {
+            string? path = nearby ?? browse();
+            if (path == null) return null;
+            string? checkedName = null;
+            try
+            {
+                var file = inspect(path);
+                checkedName = file.Name;
+                pin.CheckSelection(file.Name, file.Length);
+                return new ArchiveChoice.UseFile(file.Name);
+            }
+            catch (Exception error) when (SelectionIssue.CanReselect(error))
+            {
+                string reason = SelectionIssue.Describe(error, "所选离线包",
+                    "请选择本机固定磁盘上可读取的原文件，不要选择快捷方式、云端占位文件或网络位置。");
+                int? page = null;
+                if (checkedName != null && pin.OtherArchiveLabel(checkedName) is { } other)
+                {
+                    // Only a page locator in the same reverse order as ForPage.
+                    // Never reuse this file or preselect the suggested version.
+                    page = GuestRelease.All.Reverse().TakeWhile(item => item != other).Count() / ReleaseRow.PageSize;
+                    reason += $"\n点「返回版本选择」查看第 {page + 1} 页。请按原包来源核实版本后重新选择。";
+                }
+                switch (recover(reason))
+                {
+                    case ArchiveRecovery.Versions: return new ArchiveChoice.Back(page);
+                    case ArchiveRecovery.ChooseFile: nearby = null; break;
+                    default: return null;
+                }
+            }
+        }
+    }
+}
+
 internal enum RuntimeRecovery { Cancel, ChooseFolder, ChooseFirmware }
 
 internal static class RuntimePicker
@@ -300,7 +364,7 @@ internal static class RuntimePicker
                 if (pair == null) return null;
                 return review(bin, pair.Value.Code, pair.Value.Variables);
             }
-            catch (Exception error) when (error is InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+            catch (Exception error) when (SelectionIssue.CanReselect(error))
             {
                 switch (recover(error, bin))
                 {

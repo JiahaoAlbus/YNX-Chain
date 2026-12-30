@@ -222,8 +222,8 @@ sealed partial class Probe
         Require(!page.IsEmpty && page.Width > 0 && page.Height > 0 &&
             (page.Right <= area.Left || page.Bottom <= area.Top), "VmGuideOverlapsPage");
         string text = Name(body).Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
-        const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa25-win-x64.zip";
-        const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa25-win-arm64.zip";
+        const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa26-win-x64.zip";
+        const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa26-win-arm64.zip";
         // Preflight resolves rid from the system, even if a process runs under emulation.
         var (local, recommended, other, alternate) = rid switch
         {
@@ -236,8 +236,8 @@ sealed partial class Probe
                                 "无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n";
         Require(text.StartsWith(included + $"本机 Windows {local}，请选择\n{recommended}\n以下仅供 {other} 系统使用，不能混用\n{alternate}\n",
             StringComparison.Ordinal), "VmGuideWrongSystemArchive");
-        Require(text.Contains("VM-QA25", StringComparison.Ordinal) &&
-            text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa25", StringComparison.Ordinal) &&
+        Require(text.Contains("VM-QA26", StringComparison.Ordinal) &&
+            text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa26", StringComparison.Ordinal) &&
             text.Contains("新系统明确选择 " + VmRelease, StringComparison.Ordinal) &&
             text.Contains("首次导入任选一份，不要解压", StringComparison.Ordinal) &&
             text.Contains(VmDeb + "\n或原离线包\n" + VmTar, StringComparison.Ordinal) &&
@@ -578,11 +578,41 @@ sealed partial class Probe
 
     void CaptureNewTab()
     {
-        NewBlank();
-        VerifyTabStripControls();
+        string original = initialModeTab ?? throw new Rejected("ModeStartupTabUnknown");
+        Require(!vmFocusUnresolved && GuideClosed() && NoOnionActions() && NoOnionReturnActions(),
+            "PreviewHostNotRestored");
+        CheckGuideHost(original, menuOpen: false);
+        RequireEmptyVmProfile();
+        Metric("modeStartupTabRestoredBeforePreview", true);
+
+        // Invoke can return before WPF processes a click. A blank caption,
+        // identity and address are identical before and after both actions.
+        string? observed = null;
+        bool FreshBlank(int count, string? retired = null)
+        {
+            if (!TabCountMatches(count)) return false;
+            var strip = Field("TabStrip");
+            var tabs = Pattern<SelectionPattern>(strip, SelectionPattern.Pattern).Current.GetSelection();
+            if (tabs.Length != 1 || tabs[0].Current.ProcessId != app!.Id) return false;
+            string id = tabs[0].Current.AutomationId;
+            if (!id.StartsWith("Tab_", StringComparison.Ordinal) || id.Length <= 4 ||
+                id == original || id == retired || !LocalModeState(OrdinaryMode, id, count, "")) return false;
+            observed = id;
+            return true;
+        }
+
+        NewBlank(() => FreshBlank(2));
+        string preview = observed ?? throw new Rejected("PreviewSelectionUnknown");
+        VerifyTabStripControls(original, preview);
         CaptureLocalTab("new-tab.png");
+        Require(LocalModeState(OrdinaryMode, preview, 1, ""), "PreviewSelectionChanged");
+        observed = null;
         Click("CloseTab");
-        Wait(() => Label("Identity") == "普通网络 · 新标签页" && Address() == "", "PreviewTabDidNotRetire", 4000);
+        Wait(() => FreshBlank(1, preview), "PreviewTabDidNotRetire", 4000);
+        CheckGuideHost(observed ?? throw new Rejected("PreviewReplacementUnknown"), menuOpen: false);
+        Require(GuideClosed() && NoOnionActions() && NoOnionReturnActions(), "PreviewUnexpectedPanel");
+        vmFocusUnresolved = false;
+        Metric("previewRetiredToFreshBlank", true);
     }
 
     void CaptureLocalTab(string filename)

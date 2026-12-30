@@ -9,7 +9,7 @@ namespace YNXBrowser.VM;
 internal static class Program
 {
     const string Help = """
-        YNX Browser VM · Windows QA25 · Debian ARM64
+        YNX Browser VM · Windows QA26 · Debian ARM64
         Double-click or use gui for native file/folder dialogs. No automatic downloads.
         gui
         self-check
@@ -121,6 +121,18 @@ internal static class Program
                 string detail = error switch
                 {
                     InvalidDataException or TimeoutException => error.Message,
+                    UnauthorizedAccessException when phase is "original archive selection" or
+                        "read-only archive selection" or "read-only archive verification" =>
+                        "当前无法读取所选离线包。请保留原件，以未提权的普通 Windows 账户核对文件与目录的读取权限。",
+                    UnauthorizedAccessException when phase == "local QEMU and firmware selection" =>
+                        "请以未提权的普通 Windows 账户核对 QEMU 和固件的读取权限。已导入的系统会保留。",
+                    IOException when phase == "read-only archive verification" && SelectionIssue.Busy(error) =>
+                        "原包正被占用或锁定，只读核验未完成。本次未导入或启动，请等待写入结束后重新选择。",
+                    IOException when phase is "original archive selection" or "read-only archive selection" or
+                        "read-only archive verification" =>
+                        "未能读取原包，请保留文件并检查本机磁盘和原件。本次未导入或启动。",
+                    IOException when phase == "local QEMU and firmware selection" =>
+                        "未能读取 QEMU 或固件，请检查本机磁盘和原件。已导入的系统会保留。",
                     UnauthorizedAccessException => "请使用未提权的普通 Windows 用户，核对本机目录权限，不要改用管理员启动。",
                     Win32Exception native => "Windows 错误 " + native.NativeErrorCode,
                     COMException native => "Windows 界面对话框错误 0x" + native.HResult.ToString("X8"),

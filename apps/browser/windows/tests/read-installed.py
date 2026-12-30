@@ -7,9 +7,9 @@ import re
 import stat
 
 
-VERSION = "0.4.3-windows-qa41"
-PROBE = "qa41-live-source-1"
-LAUNCHER = "0.4.3-windows-vm-qa25"
+VERSION = "0.4.3-windows-qa42"
+PROBE = "qa42-live-source-1"
+LAUNCHER = "0.4.3-windows-vm-qa26"
 GUEST = "81.38.1.1"
 DEBIAN_INSTALLER = {
   "name": "ynx-browser-vm-qa_81.38.1.1-1_all.deb",
@@ -57,8 +57,8 @@ MEDIA_UI = {
 }
 REQUIRED = (
     "freshRunnerAndPayload installAndVerifyShortcut coldStart coldNativeEntry ownedLocalWindowCapture "
-    "ownedNewTabPreview nativeVmEntryGuide nativeVmInstalledCheck "
-    "nativeModeMenu nativeVmSetupCancel nativeVmArchiveCancel nativeVmVerifyCancel nativeOnionReturn bingRenderedResult bingResultToIana "
+    "nativeVmEntryGuide nativeVmInstalledCheck "
+    "nativeModeMenu nativeVmSetupCancel nativeVmArchiveCancel nativeVmVerifyCancel nativeOnionReturn ownedNewTabPreview bingRenderedResult bingResultToIana "
     "retireSearchTabs ianaDirectHttps bookmarkVisibleOnSave newStandardTab downloadCsv completedDownloadLibrary "
     "privateTabSwitchAndClose onionAddressBoundary saveOwnedSecondaryTab exit closedProfile restartFromShortcut "
     "restoredIanaDocument restoredRecords deferredTabActivation reopenClosedTabReview edgePairedIana "
@@ -204,6 +204,7 @@ def log_focus(m):
             print(key, m[key])
     for key in ("modeBlockedSameAsBeforeInstall", "modeBlockedSameAsBeforeShortcut", "modeUnsentKeysOriginalTabRestored",
                 "modeDraftBlockedBeforeEntry", "modePrivatePopupHandleMatched", "modeOrdinaryPopupHandleMatched",
+                "modeStartupTabRestoredBeforePreview", "previewRetiredToFreshBlank",
                 "modeVmGuideReturnKeyboardObserved", "temporarySearchKeyboardFocusObserved", "ynxSearchKeyboardFocusObserved",
                 "ynxSearchOwnedModal", "ynxChineseLocalHit", "ynxEmptyLocalResult", "ynxEnglishLocalHit",
                 "ynxDefaultBingPreserved", "ynxReferenceContentObserved", "ynxSingleVisitCommitted",
@@ -241,6 +242,16 @@ def log_mode_focus_boundary(report):
                                   m.get(point + "BrowserSurface") == "visible")))
 
     print("modeBlockedLocalTarget", blocked_target(m))
+    # Samples of a stable failure, never an assertion of keyboard ownership.
+    if blocked_target(m) in ("focusConflict", "readyWithoutFocus"):
+        for key, categories in (
+                ("modeBlockedInputDesktop", ("bothInput", "bothNonInput", "inconsistent", "unknown")),
+                ("modeBlockedBrowserQueue", ("main", "noFocus", "inactive", "captureOrMenu",
+                                             "browserChild", "otherTarget", "unknown")),
+                ("modeBlockedPresentation", ("notCloaked", "cloaked", "unknown")),
+                ("modeBlockedButtonCenter", ("browserMain", "browserChild", "otherWindow", "noTarget", "notMeasured"))):
+            if m.get(key) in categories:
+                print(key, m[key])
     samples = m.get("modeFirstKeyboardObservations")
     before_draft = (
         m.get("modeFirstKeyboardRequest") == "notSentExternalForeground" and

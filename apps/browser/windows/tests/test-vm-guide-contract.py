@@ -81,8 +81,8 @@ def evaluate(root):
     values, fixed = guide_constants(source)
     guide = values.get('VmReadOnly', '') + values.get('VmGuide', '')
     unsupported = values.get('VmUnsupported', '') + values.get('VmReadOnly', '')
-    x64 = 'YNX-Browser-VM-0.4.3-windows-vm-qa25-win-x64.zip'
-    arm64 = 'YNX-Browser-VM-0.4.3-windows-vm-qa25-win-arm64.zip'
+    x64 = 'YNX-Browser-VM-0.4.3-windows-vm-qa26-win-x64.zip'
+    arm64 = 'YNX-Browser-VM-0.4.3-windows-vm-qa26-win-arm64.zip'
     choice = '81.38.1.1 可用原 .deb 或 .tar，二选一。'
     intro = ('本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n' +
              choice + '已有 Linux 安装包可直接选用，无需再找另一份。\n\n' +
@@ -139,7 +139,7 @@ def evaluate(root):
                   'Command' in node.attrib or 'NavigateUri' in node.attrib for node in panel.iter()))
     check('exact_vm_version_and_both_architectures',
           values.get('VmX64Archive') == x64 and values.get('VmArm64Archive') == arm64 and
-          all(s in guide for s in ('YNXBrowser.VM.exe · 0.4.3-windows-vm-qa25',
+          all(s in guide for s in ('YNXBrowser.VM.exe · 0.4.3-windows-vm-qa26',
                                    'YNX-Browser-Linux-Offline-81.38.1.1.tar', '81.21.1.1', '81.20.1.1')))
     check('system_archive_first_and_no_mixing', fixed and
           values.get('VmIntro') == intro and
@@ -154,7 +154,7 @@ def evaluate(root):
           all(choice in by_id[item].get('AutomationProperties.HelpText', '')
               for item in ('VmGuide', 'ModeVmGuide', 'ModeVmSetup')))
     check('unsupported_architecture_stops', fixed and
-          all(s in unsupported for s in ('不受 VM-QA25 支持', '请停止操作', '不会启动虚拟机', '不会传送网址、搜索词或个人资料')) and
+          all(s in unsupported for s in ('不受 VM-QA26 支持', '请停止操作', '不会启动虚拟机', '不会传送网址、搜索词或个人资料')) and
           not any(s in unsupported.lower() for s in ('.exe', '.zip', '.tar', '.deb', '双击')))
     check('separate_verified_emulator_and_consent',
           '另备并核验 QEMU 和固件' in guide and 'TCG 软件模拟较慢，明确同意后再启动' in guide)
@@ -165,7 +165,7 @@ def evaluate(root):
     menu = by_id.get('VmGuide')
     check('accessible_native_menu', menu is not None and menu.get('Click') == 'ShowVmGuide' and
           menu.get('InputGestureText') == 'Ctrl+Shift+P' and
-          all(s in menu.get('AutomationProperties.HelpText', '') for s in ('只读说明', 'VM-QA25', 'QEMU')))
+          all(s in menu.get('AutomationProperties.HelpText', '') for s in ('只读说明', 'VM-QA26', 'QEMU')))
     command = by_id.get('CheckInstalledVm', ET.Element('none'))
     result = by_id.get('VmCheckResult', ET.Element('none'))
     check('inspection_is_separate_and_cannot_start_from_guide',

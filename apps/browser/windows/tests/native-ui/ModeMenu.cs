@@ -19,7 +19,7 @@ sealed partial class Probe
     // Leave this set on an unresolved focus handoff. The outer stage
     // records the failure but must not continue interacting with the UI.
     bool vmFocusUnresolved;
-    const string ModeDraft = "QA41 本地菜单草稿";
+    const string ModeDraft = "QA42 本地菜单草稿";
     sealed record UnsentEscape(string Original, string? Ordinary, string? Private, ForegroundSample Foreground);
     UnsentEscape? unsentEscape;
     ForegroundSample? blockedBeforeFirstKey;
@@ -398,6 +398,44 @@ sealed partial class Probe
         return IsChild(main, info.Focus) ? "browserChild" : "otherTarget";
     }
 
+    // On an already failed focus prerequisite, sample only our own two
+    // threads. UOI_IO distinguishes a non-input desktop from an input desktop
+    // with another foreground window. Neither result authorizes interaction.
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    static extern uint GetCurrentThreadId();
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("user32.dll", ExactSpelling = true)]
+    static extern IntPtr GetThreadDesktop(uint thread);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("user32.dll", ExactSpelling = true)]
+    static extern bool GetUserObjectInformationW(IntPtr desktop, int index, out int value, uint length, IntPtr needed);
+
+    static string DesktopSample(bool? probe, bool? browser) => (probe, browser) switch
+    {
+        (true, true) => "bothInput",
+        (false, false) => "bothNonInput",
+        (null, _) or (_, null) => "unknown",
+        _ => "inconsistent"
+    };
+
+    string BlockedInputDesktop(int process)
+    {
+        static bool? Input(uint thread)
+        {
+            // Borrowed handle. No desktop name, session enumeration or switch.
+            IntPtr desktop = GetThreadDesktop(thread);
+            const int UOI_IO = 6;
+            return desktop != IntPtr.Zero &&
+                GetUserObjectInformationW(desktop, UOI_IO, out int active, sizeof(int), IntPtr.Zero)
+                ? active != 0 : null;
+        }
+        uint thread = GetWindowThreadProcessId(main, out uint pid);
+        if (thread == 0 || pid != process) return "unknown";
+        string state = DesktopSample(Input(GetCurrentThreadId()), Input(thread));
+        return GetWindowThreadProcessId(main, out uint owner) == thread && owner == pid ? state : "unknown";
+    }
+
     static bool ModePoint(double x, double y, double width, double height, out LinkPoint point)
     {
         point = default;
@@ -428,6 +466,10 @@ sealed partial class Probe
                 BlockedButtonState(focused, true, false) == "surfaceChanged" &&
                 BlockedButtonState(focused, true, true) == (focused ? "focusConflict" : "readyWithoutFocus"),
                 "ModeSurfaceClassification");
+        Require(DesktopSample(true, true) == "bothInput" && DesktopSample(false, false) == "bothNonInput" &&
+            DesktopSample(false, true) == "inconsistent" && DesktopSample(true, false) == "inconsistent" &&
+            DesktopSample(null, true) == "unknown" && DesktopSample(false, null) == "unknown",
+            "ModeDesktopClassification");
         Require(ModePoint(-1200, 300, 100, 30, out var point) && point.X == -1150 && point.Y == 315 &&
             !ModePoint(0, double.NaN, 100, 30, out _) && !ModePoint(int.MaxValue, 0, 100, 30, out _) &&
             !ModePoint(0, 0, 0, 30, out _), "ModePointClassification");
@@ -438,7 +480,7 @@ sealed partial class Probe
     // invoke, poll or expose the draft, button text or an external identity.
     string BlockedModeTarget(ForegroundSample external, string mode, string tab, int count, string draft)
     {
-        (string Queue, string Presentation, string Center, bool UiaFocus)? snapshot = null;
+        (string Queue, string Presentation, string Center, bool UiaFocus, string Desktop)? snapshot = null;
         string Observe()
         {
             if (app is not { } browser || !Owns(main, browser.Id, MainTitle) ||
@@ -460,6 +502,7 @@ sealed partial class Probe
             bool focused = current.HasKeyboardFocus;
             if (!Current()) return "sampleChanged";
             string queue = BlockedQueue(browser.Id);
+            string desktop = BlockedInputDesktop(browser.Id);
             const uint cloaked = 14; // DWMWA_CLOAKED on our own top-level window only.
             string presentation = DwmGetWindowAttribute(main, cloaked, out uint value, sizeof(uint)) != 0 ?
                 "unknown" : value == 0 ? "notCloaked" : "cloaked";
@@ -474,7 +517,7 @@ sealed partial class Probe
                 button.Current.HasKeyboardFocus == focused;
             bool clear = ModeWindows().Count == 0 && GetLastActivePopup(main) == main && GuideClosed() &&
                 Owns(main, browser.Id, MainTitle) && IsWindowEnabled(main) && !IsIconic(main);
-            if (same && clear) snapshot = (queue, presentation, center, focused);
+            if (same && clear) snapshot = (queue, presentation, center, focused, desktop);
             return BlockedButtonState(focused, same, clear);
         }
 
@@ -486,6 +529,7 @@ sealed partial class Probe
             if (!Current()) return "sampleChanged";
             if (snapshot is { } detail)
             {
+                Metric("modeBlockedInputDesktop", detail.Desktop);
                 Metric("modeBlockedBrowserQueue", detail.Queue);
                 Metric("modeBlockedPresentation", detail.Presentation);
                 Metric("modeBlockedButtonCenter", detail.Center);
@@ -1106,7 +1150,7 @@ sealed partial class Probe
         const string localDraft = ModeDraft;
         string original = SelectedModeTab();
         Require(LocalModeState(OrdinaryMode, original, 1, ""), "ModeRequiresSingleEmptyTab");
-        initialModeTab = original;
+        Require(original == initialModeTab, "ModeStartupTabChanged");
         Metric("modeVmGuideForegroundBefore", ForegroundKind(GetForegroundWindow()));
         Metric("modeVmGuideFocusInitial", ModeFocusState());
         ShowModeGuide(original);

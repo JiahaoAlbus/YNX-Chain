@@ -36,7 +36,7 @@ internal struct NativeTaskConfig
 [SupportedOSPlatform("windows10.0.19041")]
 internal sealed class NativeSetupDialogs : ISetupDialogs
 {
-    const string Caption = "YNX Browser VM · Windows QA25";
+    const string Caption = "YNX Browser VM · Windows QA26";
     const int Continue = 200, Cancel = 2;
     const uint AllowCancel = 0x0008, Timer = 0x0800, Marquee = 0x0400, NoDefaultRadio = 0x4000;
     const uint ClickButton = 0x0400 + 102, ProgressMarquee = 0x0400 + 107, EnableButton = 0x0400 + 111;
@@ -100,11 +100,11 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
         return (pressed, selected);
     }
 
-    public ReleaseRequest? ChooseRelease(IReadOnlyList<SetupChoice> choices)
+    public ReleaseRequest? ChooseRelease(IReadOnlyList<SetupChoice> choices, int? catalogPage)
     {
         const int More = 201, CheckOnly = 203, Previous = 204, Next = 205;
-        int page = 0, pages = ReleaseRow.Pages(choices);
-        bool showAll = false;
+        int page = catalogPage ?? 0, pages = ReleaseRow.Pages(choices);
+        bool showAll = catalogPage.HasValue;
         while (true)
         {
             var rows = ReleaseRow.ForPage(choices, showAll, page);
@@ -157,32 +157,28 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
             if (choice != browse && choice != Continue) return null;
             if (choice == browse) nearby = null;
         }
-        while (true)
-        {
-            string? path = nearby ?? Pick((verifyOnly ? "仅核验 " : "选择 ") + pin.Release + " 原始离线包（不要解压）", false,
+        return ArchivePicker.Select(pin, nearby,
+            () => Pick((verifyOnly ? "仅核验 " : "选择 ") + pin.Release + " 原始离线包（不要解压）", false,
                 pin.Installer != null ? "Linux 安装包或离线包" : "原始离线包",
                 pin.Installer != null ? "*.deb;*.tar" : "*.tar",
-                pin.Installer != null ? null : pin.Name, verifyOnly ? "选择待核验文件" : "选择原包");
-            if (path == null) return null;
-            try
+                pin.Installer != null ? null : pin.Name, verifyOnly ? "选择待核验文件" : "选择原包"),
+            path =>
             {
                 using var file = Storage.Input(path);
-                pin.CheckSelection(file.Name, file.Length);
-                return new ArchiveChoice.UseFile(file.Name);
-            }
-            catch (Exception error) when (error is InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+                return (file.Name, file.Length);
+            },
+            reason =>
             {
-                string reason = error is InvalidDataException ? error.Message :
-                    "请选择本机固定磁盘上可读取的原文件，不要选择快捷方式、云端占位文件或网络位置。";
                 const int versions = 202;
-                int action = Dialog("无法选择 " + pin.Release + " 的离线包", reason +
+                return Dialog("无法选择 " + pin.Release + " 的离线包", reason +
                     "\n\n该版本支持\n" + pin.Choices + "\n\n本次没有导入或修改任何文件。",
-                    [(Continue, "重新选择原包…"), (versions, "返回版本选择"), (Cancel, "取消")]).Button;
-                if (action == versions) return new ArchiveChoice.Back();
-                if (action != Continue) return null;
-                nearby = null;
-            }
-        }
+                    [(Continue, "重新选择原包…"), (versions, "返回版本选择"), (Cancel, "取消")]).Button switch
+                {
+                    versions => ArchiveRecovery.Versions,
+                    Continue => ArchiveRecovery.ChooseFile,
+                    _ => ArchiveRecovery.Cancel
+                };
+            });
     }
 
     public void VerifyArchive(GuestRelease pin, string path)
@@ -334,8 +330,8 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
     static RuntimeRecovery RecoverRuntime(Exception error, string? bin)
     {
         const int firmware = 201;
-        string reason = error is InvalidDataException ? error.Message :
-            "请确认本机安装和固件文件可读，未被移动或重定向。";
+        string reason = SelectionIssue.Describe(error, bin == null ? "所选 QEMU 程序" : "所选 QEMU 程序或固件",
+            "请确认本机安装和固件文件可读，未被移动或重定向。");
         List<(int, string)> actions = [];
         if (bin != null) actions.Add((firmware, "重选固件…"));
         actions.Add((Continue, "重选程序目录…"));

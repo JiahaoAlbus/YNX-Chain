@@ -60,7 +60,7 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'ynx-win'
           dotnet "$root/test/NativeUi.dll" --bundle "$root/extracted" --output "$root/observations" --timeout-seconds 360
           exit $LASTEXITCODE
-      - name: Verify QA41 installed launcher, media notices, foreground menu and private search settings
+      - name: Verify QA42 installed launcher, media notices, foreground menu and private search settings
         if: "!cancelled() && steps.windows_qa_build.outcome == 'success' && runner.environment == 'github-hosted'"
         timeout-minutes: 1
         env:
@@ -95,7 +95,7 @@ jobs:
             throw 'Window controller checks failed'
           }
           $report = Get-Content -Raw "$checks/RESULT.json" | ConvertFrom-Json
-          $qa41Cases = @(
+          $qa42Cases = @(
             'visible-host-while-awaiting-standard-completion',
             'failure-does-not-adopt-previous-site-title',
             'in-flight-tab-finder-labels-follow-only-live-public-sources',
@@ -105,10 +105,10 @@ jobs:
             'redirect-refusal-keeps-last-good-session',
             'redirect-success-restores-only-final-page'
           )
-          foreach ($expected in $qa41Cases) {
+          foreach ($expected in $qa42Cases) {
             $observed = @($report.observations.checks | Where-Object { $_.name -ceq $expected })
             if ($observed.Count -ne 1 -or $observed[0].status -cne 'PASS') {
-              throw "Missing, repeated or unsuccessful QA41 controller case $expected"
+              throw "Missing, repeated or unsuccessful QA42 controller case $expected"
             }
             Write-Host ("{0} {1}" -f $expected, $observed[0].status)
           }
@@ -116,7 +116,7 @@ jobs:
             $_.name -like "local-docs-*" -or $_.name -eq "once-search-inactive-window-keeps-focus-and-local-query-boundary" -or
             $_.name -like "network-*" -or $_.name -like "engine-list-*" -or $_.name -eq "companion-withdrawal-and-owned-dialog-before-launch"
           } | ForEach-Object { Write-Host ("{0} {1}" -f $_.name,$_.status) }
-      - name: Check VM QA25 Debian and tar media, launcher and private pipe without booting a guest
+      - name: Check VM QA26 Debian and tar media, launcher and private pipe without booting a guest
         if: "!cancelled() && steps.windows_qa_build.outcome == 'success' && runner.environment == 'github-hosted'"
         timeout-minutes: 3
         env:
@@ -158,7 +158,7 @@ jobs:
               $browser.routeVM.launcher -cne $manifest.launcher -or $browser.routeVM.archive -cne $manifest.filename) {
             throw 'Browser and standalone launchers diverged'
           }
-          if ($manifest.launcher -cne '0.4.3-windows-vm-qa25' -or $manifest.guest -cne '81.38' -or
+          if ($manifest.launcher -cne '0.4.3-windows-vm-qa26' -or $manifest.guest -cne '81.38' -or
               $manifest.requiredOfflineMedia.version -cne '81.38.1.1' -or
               $manifest.requiredOfflineMedia.archive -cne 'YNX-Browser-Linux-Offline-81.38.1.1.tar' -or
               $manifest.requiredOfflineMedia.archiveSHA256 -cne '6e48388700198ca3012fe15e5e913da59f6b1ea6b778e5f7c061a38a1840d803' -or

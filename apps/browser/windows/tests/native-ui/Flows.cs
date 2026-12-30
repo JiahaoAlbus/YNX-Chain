@@ -603,10 +603,13 @@ sealed partial class Probe
         Metric(kind + "PreservedPriorTabAndHistory", true);
     }
 
-    void NewBlank()
+    void NewBlank() => NewBlank(null);
+
+    void NewBlank(Func<bool>? selectionReady)
     {
         Click("NewTab");
-        Wait(() => Label("Identity") == "普通网络 · 新标签页" && Address() == "" && Selected("Tabs") == "新标签页", "NewTabNotReady", 10000);
+        Wait(() => Label("Identity") == "普通网络 · 新标签页" && Address() == "" && Selected("Tabs") == "新标签页" &&
+            (selectionReady == null || selectionReady()), "NewTabNotReady", 10000);
         Require(!Field("TabStrip").Current.IsOffscreen &&
             Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == "", "NativeHomeOrTabStripUnavailable");
     }
@@ -841,7 +844,7 @@ sealed partial class Probe
         }
     }
 
-    void VerifyTabStripControls()
+    void VerifyTabStripControls(string original, string preview)
     {
         var strip = Field("TabStrip");
         var selection = Pattern<SelectionPattern>(strip, SelectionPattern.Pattern).Current.GetSelection();
@@ -850,7 +853,9 @@ sealed partial class Probe
         string selectedId = selected.Current.AutomationId;
         Require(selectedId.StartsWith("Tab_", StringComparison.Ordinal), "TabIdentityMissing");
         var entries = Descendants(strip, ControlType.ListItem).Where(x => x.Current.ProcessId == app!.Id).ToArray();
-        Require(entries.Length >= 2 && entries.All(x => Name(x) == "新标签页"), "LocalPreviewTabEntriesMismatch");
+        Require(entries.Length == 2 && selectedId == preview && original != preview &&
+            entries.Select(x => x.Current.AutomationId).SequenceEqual(new[] { original, preview }) &&
+            entries.All(x => Name(x) == "新标签页"), "LocalPreviewTabEntriesMismatch");
         Wait(() => TabCountMatches(entries.Length), "LocalPreviewTabCountMismatch", 4000);
         var picker = Pattern<ExpandCollapsePattern>(Field("Tabs"), ExpandCollapsePattern.Pattern);
         Require(picker.Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "AllTabsPickerNotCollapsed");
@@ -937,6 +942,7 @@ sealed partial class Probe
         string original = SelectedModeTab();
         CheckGuideHost(original, menuOpen: false);
         Require(GuideClosed(), "VmGuideAlreadyVisible");
+        initialModeTab = original;
         string address = Address(), identity = Label("Identity"), tab = Selected("Tabs");
         InvokeGuideCommand("vmGuide", original, "VmGuide", "Tor / Nym 独立虚拟机说明…");
         CheckVmGuidePanel("vmGuide", original);
@@ -965,6 +971,7 @@ sealed partial class Probe
         };
         vmFocusUnresolved = true;
         string original = SelectedModeTab();
+        Require(original == initialModeTab, "VmInstalledStartupTabChanged");
         CheckGuideHost(original, menuOpen: false);
         Require(GuideClosed(), "VmGuideAlreadyVisible");
         InvokeGuideCommand(key, original, "CheckInstalledVm", "核验已装独立启动器");
@@ -1324,7 +1331,8 @@ sealed partial class Probe
             if (!Step("coldStart", 35, () => Launch(false))) return 1;
             Step("coldNativeEntry", 29, ColdEntry);
             Step("ownedLocalWindowCapture", 6, CaptureLocalTab);
-            Step("ownedNewTabPreview", 16, CaptureNewTab);
+            // Verify both read-only commands on the real shortcut tab before
+            // any temporary search editor, tab finder or close-last-tab action.
             Step("nativeVmEntryGuide", 10, VmEntryGuide);
             if (!vmFocusUnresolved)
                 Step("nativeVmInstalledCheck", 23, VmInstalledCheck);
@@ -1382,6 +1390,10 @@ sealed partial class Probe
             }
             if (!readOnlyVerified) NotTested("nativeOnionReturn", "ReadOnlyPickerExitNotVerified");
             else if (!Step("nativeOnionReturn", 40, VerifyOnionReturn)) return 1;
+            // This preview deliberately closes both tabs. Even a successful
+            // background isolation check must prove a fresh local tab here
+            // before any subsequent website request is allowed.
+            if (!Step("ownedNewTabPreview", 16, CaptureNewTab)) return 1;
             if (Step("bingRenderedResult", 36, Bing))
                 Step("bingResultToIana", 46, ClickResult);
             Metric("bingChallengeOrRefusal", searchChallenge);

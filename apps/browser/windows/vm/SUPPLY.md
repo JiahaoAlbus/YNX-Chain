@@ -1,12 +1,12 @@
-# Windows VM QA25 的本机供件与断网检查
+# Windows VM QA26 的本机供件与断网检查
 
-## QA25 两种封装共用 81.38.1.1
+## QA26 两种封装共用 81.38.1.1
 
 | 文件 | 字节 | SHA-256 |
 | --- | ---: | --- |
 | `ynx-browser-vm-qa_81.38.1.1-1_all.deb` | 794634432 | `1a155726a53c7ee29dcc50226c9a8f010c2033550b1c20d93c82889a7af46ba5` |
 | `YNX-Browser-Linux-Offline-81.38.1.1.tar` | 794654720 | `6e48388700198ca3012fe15e5e913da59f6b1ea6b778e5f7c061a38a1840d803` |
-| QA25 supply.json | 24872 | `4a34f2b07c33c19ef03750445e1be15a70c1ab0ac90ba42ac33d086ea25f2c32` |
+| QA26 supply.json | 24872 | `4a34f2b07c33c19ef03750445e1be15a70c1ab0ac90ba42ac33d086ea25f2c32` |
 
 任选一份，不要解压。选用 .deb 时，请区分 Linux 宿主安装包和来宾内部的应用包。此处只接受完整宿主安装包。81.37.1.1、81.36.1.1、81.35.1.1、81.34.1.1、81.33.1.1 也接受配套的两种原包。更早版本只用原 .tar。
 
@@ -14,7 +14,7 @@
 
 在只读原件上使用 Checks 的 `--verify-media-pair 81.38.1.1 <deb路径> <tar路径>` 可核对两种封装。该项不启动虚拟机，也不代表联网验收通过。
 
-Windows QA26 配套 VM-QA16。Windows QA27 至 QA30 附带 VM-QA17。Windows QA31 配套 VM-QA18。Windows QA32 配套 VM-QA19。Windows QA33 配套 VM-QA20。Windows QA34 配套 VM-QA21。Windows QA35 与 QA36 配套 VM-QA22。Windows QA37 至 QA39 配套 VM-QA23。Windows QA40 配套 VM-QA24。Windows QA41 可通过“打开 Tor / Nym 独立窗口…”启动随附的 VM-QA25。Ctrl+Shift+P 仅打开说明。普通用户可直接参照[首次使用](README.md)，不必构建或再次下载启动器。单独核验发行包时可使用下方命令。
+Windows QA26 配套 VM-QA16。Windows QA27 至 QA30 附带 VM-QA17。Windows QA31 配套 VM-QA18。Windows QA32 配套 VM-QA19。Windows QA33 配套 VM-QA20。Windows QA34 配套 VM-QA21。Windows QA35 与 QA36 配套 VM-QA22。Windows QA37 至 QA39 配套 VM-QA23。Windows QA40 配套 VM-QA24。Windows QA41 配套 VM-QA25。Windows QA42 可通过“打开 Tor / Nym 独立窗口…”启动随附的 VM-QA26。Ctrl+Shift+P 仅打开说明。普通用户可直接参照[首次使用](README.md)，不必构建或再次下载启动器。单独核验发行包时可使用下方命令。
 
 ## 来源和适用范围
 
@@ -125,7 +125,7 @@ python -I -B tests/check_catalog.py
 
 历史 QA8 的六个 radio 选择项来自同一排序，无默认新版本。新系统只安装到 `media-81.24.1.1`，不覆盖旧介质。启动仍先持有同根 `Session.lock` 再打开 `Profiles-v1.qcow2`；任何版本的 `Active.json` 未解决时，切换版本也不能绕过。跨版本关闭／校验失败回归随原 C# Checks 执行。本次只做离线源码检查；没有将启动器编译、旧来宾或其他平台验收当作同版 Tor／Nym 浏览成功。
 
-## QA25 与 Linux 81.38.1.1
+## QA26 与 Linux 81.38.1.1
 
 首次导入后，系统盘位于独立目录 media-81.38.1.1。切换前请在来宾内正常关机并等待资料盘核验完成。下列记录只用于文件核对，Windows 实机启动、关机和联网仍需单独验收。
 
@@ -446,7 +446,7 @@ python -I -B tests/installed.py --kit $kit --sha256 $approved --rid win-x64 --ou
 if ($LASTEXITCODE -ne 0) { throw '启动器成品验证失败' }
 ```
 
-### Windows VM QA25 与 81.38.1.1
+### Windows VM QA26 与 81.38.1.1
 
 下例使用 Windows x64 的已审核 QEMU 安装和唯一配套的 EDK2 固件，从原构建记录独立取得与主机架构对应的 ZIP 摘要。只有已明确同意本次慢速软件模拟时才能执行带 `--allow-tcg` 的命令。此步骤已包含成品自检，无需重复执行前一条命令。
 

@@ -61,7 +61,7 @@ class RouteVM(unittest.TestCase):
             info, archive = vm.receipt(root, rid, sha(raw))
             self.assertEqual(archive, folder / name)
             self.assertEqual(info["requiredOfflineMedia"]["version"], "81.38.1.1")
-            self.assertEqual(name, f"YNX-Browser-VM-0.4.3-windows-vm-qa25-{rid}.zip")
+            self.assertEqual(name, f"YNX-Browser-VM-0.4.3-windows-vm-qa26-{rid}.zip")
             self.assertEqual(info["supportedGuestMedia"]["81.31.1.1"], releases["81.31.1.1"])
             self.assertEqual(info["supportedGuestMedia"]["81.32.1.1"], releases["81.32.1.1"])
             self.assertEqual(info["supportedGuestMedia"]["81.33.1.1"], releases["81.33.1.1"])
@@ -109,6 +109,7 @@ class RouteVM(unittest.TestCase):
                 {"supportedGuestMedia": {k: v for k, v in releases.items() if k != "81.33.1.1"}},
             ])
             changes.extend([
+                {"launcher": "0.4.3-windows-vm-qa25"},
                 {"launcher": "0.4.3-windows-vm-qa24"},
                 {"launcher": "0.4.3-windows-vm-qa23"},
                 {"launcher": "0.4.3-windows-vm-qa22"},
