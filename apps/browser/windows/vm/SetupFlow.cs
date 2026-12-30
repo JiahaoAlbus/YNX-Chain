@@ -22,7 +22,33 @@ internal sealed record RuntimeReview(string SystemTool, string DiskTool, string 
 }
 
 internal sealed record HostRuntime(string Bin, string Code, string Variables, RuntimeReview Review);
-internal sealed record SetupChoice(string Release, bool Installed);
+internal sealed record SetupChoice(string Release, bool Installed)
+{
+    // Discovery is advisory. A denied directory is never an empty slot.
+    internal string? DirectoryIssue { get; private init; }
+    internal bool Unavailable => DirectoryIssue != null;
+    internal string Label => Release + "  ·  " + (Unavailable ? "目录不可用，仅可核验原包" :
+        Installed ? "发现目录，待核验" : "需要导入");
+
+    internal static SetupChoice Discover(GuestRelease pin, Func<GuestRelease, bool> present)
+    {
+        try { return new(pin.Release, present(pin)); }
+        catch (Exception error) when (error is UnauthorizedAccessException or InvalidDataException or IOException)
+        {
+            // A failed probe must not hide other releases or disclose paths.
+            // An explicit open still needs a successful, fresh presence check.
+            return new(pin.Release, false)
+            {
+                DirectoryIssue = error switch
+                {
+                    UnauthorizedAccessException => "当前账户没有读取权限",
+                    InvalidDataException => "路径未通过本机目录检查",
+                    _ => "目录暂时无法读取"
+                }
+            };
+        }
+    }
+}
 internal enum ReleaseAction { Open = 1, VerifyOnly = 2 }
 internal sealed record ReleaseRequest(string Release, ReleaseAction Action);
 // Cancelling the native picker still ends the request. Only an explicit
@@ -87,7 +113,7 @@ internal static class SetupFlow
         while (true)
         {
             phase?.Invoke("graphical version selection");
-            var choices = GuestRelease.All.Select(pin => new SetupChoice(pin.Release, present(pin))).ToArray();
+            var choices = GuestRelease.All.Select(pin => SetupChoice.Discover(pin, present)).ToArray();
             var requested = ui.ChooseRelease(choices);
             if (requested == null) return null;
             selected = GuestRelease.Exact(requested.Release)
@@ -101,7 +127,17 @@ internal static class SetupFlow
             // A read-only request always refers to the chosen original, even
             // if this version already has a local installation. It can neither
             // re-import it nor advance to QEMU preparation or launch consent.
-            if (!verifyOnly && present(selected)) break;
+            if (!verifyOnly)
+            {
+                // Never reinterpret a blocked row as a request to import, even
+                // if that directory changes while the chooser is open.
+                if (choices.Single(item => item.Release == selected.Release).DirectoryIssue is { } reason)
+                    throw new InvalidDataException(
+                        $"{selected.Release} 的本机目录（{selected.FolderName}）不可用。{reason}。未导入或启动。\n" +
+                        "请保留原资料，核对当前 Windows 账户、本机目录及读取权限。不要改用管理员运行。\n" +
+                        "返回版本选择后可点「仅核验原包…」，或明确选择其他可用版本。");
+                if (present(selected)) break;
+            }
             phase?.Invoke(verifyOnly ? "read-only archive selection" : "original archive selection");
             var choice = ui.ChooseArchive(selected, verifyOnly);
             if (choice == null) return null;

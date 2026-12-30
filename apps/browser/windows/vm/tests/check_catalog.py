@@ -1,4 +1,4 @@
-"""Offline QA24 source/selector checks; default requires the real pinned catalog.
+"""Offline QA25 source/selector checks; default requires the real pinned catalog.
 
 No substitute payload hashes, guest execution or native dialogs are used here.
 """
@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parents[1]
 EXPECTED = {"81.19.1.1": "81.19", "81.19.1.3": "81.19", "81.20.1.1": "81.20",
             "81.21.1.1": "81.21", "81.23.1.1": "81.23", "81.24.1.1": "81.24", "81.25.1.1": "81.25", "81.27.1.1": "81.27", "81.28.1.1": "81.28", "81.29.1.1": "81.29",
             "81.30.1.1": "81.30", "81.31.1.1": "81.31", "81.32.1.1": "81.32",
-            "81.33.1.1": "81.33", "81.34.1.1": "81.34", "81.35.1.1": "81.35", "81.36.1.1": "81.36", "81.37.1.1": "81.37"}
+            "81.33.1.1": "81.33", "81.34.1.1": "81.34", "81.35.1.1": "81.35", "81.36.1.1": "81.36", "81.37.1.1": "81.37", "81.38.1.1": "81.38"}
 ORIGINAL_ROWS = {
     '81.19.1.1': '3c58d76f8e96589b7cbab2e3da624a409d1722dd920e38d4c4a1df9542034fbc',
     '81.19.1.3': '01e639746600746c737faf258440f514de971c8025b10396bcbf75eb15f5e254',
@@ -45,10 +45,10 @@ def load(name, path):
     return module
 
 
-kit = load('qa24_prepare_checks', HERE / 'prepare.py')
-installed = load('qa24_installed_checks', HERE / 'tests/installed.py')
-offline = load('qa24_offline_checks', HERE / 'tests/check_offline.py')
-measure = load('qa24_measure', HERE / 'tests/measure_release.py')
+kit = load('qa25_prepare_checks', HERE / 'prepare.py')
+installed = load('qa25_installed_checks', HERE / 'tests/installed.py')
+offline = load('qa25_offline_checks', HERE / 'tests/check_offline.py')
+measure = load('qa25_measure', HERE / 'tests/measure_release.py')
 
 
 class CatalogSourceChecks(unittest.TestCase):
@@ -98,12 +98,12 @@ class CatalogSourceChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             measure.unique([('digest', 'a'), ('digest', 'b')])
 
-    def test_exact_eighteen_version_bindings(self):
+    def test_exact_nineteen_version_bindings(self):
         self.assertEqual(kit.SUPPORTED_GUESTS, EXPECTED)
         code = (HERE / 'GuestRelease.cs').read_text(encoding='utf-8')
-        for version, release in [('81.21', '81.21.1.1'), ('81.23', '81.23.1.1'), ('81.24', '81.24.1.1'), ('81.25', '81.25.1.1'), ('81.27', '81.27.1.1'), ('81.28', '81.28.1.1'), ('81.29', '81.29.1.1'), ('81.30', '81.30.1.1'), ('81.31', '81.31.1.1'), ('81.32', '81.32.1.1'), ('81.33', '81.33.1.1'), ('81.34', '81.34.1.1'), ('81.35', '81.35.1.1'), ('81.36', '81.36.1.1'), ('81.37', '81.37.1.1')]:
+        for version, release in [('81.21', '81.21.1.1'), ('81.23', '81.23.1.1'), ('81.24', '81.24.1.1'), ('81.25', '81.25.1.1'), ('81.27', '81.27.1.1'), ('81.28', '81.28.1.1'), ('81.29', '81.29.1.1'), ('81.30', '81.30.1.1'), ('81.31', '81.31.1.1'), ('81.32', '81.32.1.1'), ('81.33', '81.33.1.1'), ('81.34', '81.34.1.1'), ('81.35', '81.35.1.1'), ('81.36', '81.36.1.1'), ('81.37', '81.37.1.1'), ('81.38', '81.38.1.1')]:
             self.assertIn(f'("{version}", "{release}")', code)
-        self.assertIn('items.Count == 18', code)
+        self.assertIn('items.Count == 19', code)
         self.assertIn('items[3].Release == "81.21.1.1"', code)
         self.assertIn('items[4].Release == "81.23.1.1"', code)
         self.assertIn('items[5].Release == "81.24.1.1"', code)
@@ -119,14 +119,15 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertIn('items[15].Release == "81.35.1.1"', code)
         self.assertIn('items[16].Release == "81.36.1.1"', code)
         self.assertIn('items[17].Release == "81.37.1.1"', code)
+        self.assertIn('items[18].Release == "81.38.1.1"', code)
 
     def test_resolver_only_narrows_names_and_never_falls_back(self):
         names = {release: {'guestVersion': version} for release, version in EXPECTED.items()}
         for release in EXPECTED:
             self.assertEqual(kit.resolve_release(names, release), release)
-        for version in ('81.20', '81.21', '81.23', '81.24', '81.25', '81.27', '81.28', '81.29', '81.30', '81.31', '81.32', '81.33', '81.34', '81.35', '81.36', '81.37'):
+        for version in ('81.20', '81.21', '81.23', '81.24', '81.25', '81.27', '81.28', '81.29', '81.30', '81.31', '81.32', '81.33', '81.34', '81.35', '81.36', '81.37', '81.38'):
             self.assertEqual(kit.resolve_release(names, version), version + '.1.1')
-        for value in (None, '', '81.19', 'latest', '81.21.1.2', '81.23.1.2', '../81.23.1.1', '81.24.1.2', '../81.24.1.1', '81.25.1.2', '../81.25.1.1', '81.26', '81.26.1.1', '81.27.1.2', '../81.27.1.1', '81.28.1.2', '../81.28.1.1', '81.29.1.2', '../81.29.1.1', '81.30.1.2', '../81.30.1.1', '81.31.1.2', '../81.31.1.1', '81.32.1.2', '../81.32.1.1', '81.33.1.2', '../81.33.1.1', '81.34.1.2', '../81.34.1.1', '81.35.1.2', '../81.35.1.1', '81.36.1.2', '../81.36.1.1', '81.37.1.2', '../81.37.1.1'):
+        for value in (None, '', '81.19', 'latest', '81.21.1.2', '81.23.1.2', '../81.23.1.1', '81.24.1.2', '../81.24.1.1', '81.25.1.2', '../81.25.1.1', '81.26', '81.26.1.1', '81.27.1.2', '../81.27.1.1', '81.28.1.2', '../81.28.1.1', '81.29.1.2', '../81.29.1.1', '81.30.1.2', '../81.30.1.1', '81.31.1.2', '../81.31.1.1', '81.32.1.2', '../81.32.1.1', '81.33.1.2', '../81.33.1.1', '81.34.1.2', '../81.34.1.1', '81.35.1.2', '../81.35.1.1', '81.36.1.2', '../81.36.1.1', '81.37.1.2', '../81.37.1.1', '81.38.1.2', '../81.38.1.1'):
             with self.assertRaises(ValueError):
                 kit.resolve_release(names, value)
         del names['81.25.1.1']
@@ -229,6 +230,7 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertEqual((new['bytes'], new['imageBytes']), (795043840, 790233088))
         self.assertEqual(new['archiveSHA256'], 'da989a446521863a6d8c4403bed60a256ee6c8cbcd0fc181d894cc5164ca94fe')
         previous = deepcopy(data)
+        del previous['releases']['81.38.1.1']
         del previous['releases']['81.37.1.1']
         del previous['releases']['81.36.1.1']
         del previous['releases']['81.35.1.1']
@@ -262,6 +264,7 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertEqual((new['bytes'], new['imageBytes']), (794849280, 790036480))
         self.assertEqual(new['archiveSHA256'], 'ea91f23845cffc25b622b2896664fc64a5315d6022ca471cf76b1cd9969c71e1')
         previous = deepcopy(data)
+        del previous['releases']['81.38.1.1']
         del previous['releases']['81.37.1.1']
         del previous['releases']['81.36.1.1']
         del previous['releases']['81.35.1.1']
@@ -286,7 +289,7 @@ class CatalogSourceChecks(unittest.TestCase):
     def test_qa16_measurement_and_exact_qa15_catalog_preserved(self):
         data = self.catalog()
         releases = kit.reviewed_guests(data)
-        self.assertEqual(data['guest'], '81.37')
+        self.assertEqual(data['guest'], '81.38')
         new, prior = releases['81.33.1.1'], releases['81.32.1.1']
         self.assertEqual(new['archiveSHA256'], '867a402b40d2f838168658bc1eac8b45bf7f350e98125f3751267173c3996a7c')
         self.assertEqual((new['bytes'], new['imageBytes']), (795176960, 790364160))
@@ -294,6 +297,7 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertEqual(hashlib.sha256(row).hexdigest(), '371ffb185a465d0602a12639f5399b6359a6eaff1772c43b3881c36acaafdaa0')
         original = deepcopy(data)
         original['guest'] = '81.33'
+        del original['releases']['81.38.1.1']
         del original['releases']['81.37.1.1']
         del original['releases']['81.36.1.1']
         del original['releases']['81.35.1.1']
@@ -317,6 +321,7 @@ class CatalogSourceChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             kit.reviewed_guests(altered)
         previous = deepcopy(data)
+        del previous['releases']['81.38.1.1']
         del previous['releases']['81.37.1.1']
         del previous['releases']['81.36.1.1']
         del previous['releases']['81.35.1.1']
@@ -344,9 +349,10 @@ class CatalogSourceChecks(unittest.TestCase):
         row = releases['81.34.1.1']
         self.assertEqual(installed.picker_radio_id(releases, '81.34.1.1'), 1014)
         self.assertEqual(hashlib.sha256((json.dumps(row, indent=2) + '\n').encode()).hexdigest(), 'cd45485053cf73c737a2e047fbc346c93eeb16d55177df79a589b08257e5fd82')
-        self.assertEqual([k for k, v in releases.items() if 'debianInstaller' in v], ['81.33.1.1', '81.34.1.1', '81.35.1.1', '81.36.1.1', '81.37.1.1'])
+        self.assertEqual([k for k, v in releases.items() if 'debianInstaller' in v], ['81.33.1.1', '81.34.1.1', '81.35.1.1', '81.36.1.1', '81.37.1.1', '81.38.1.1'])
         previous = deepcopy(data)
         previous['guest'] = '81.33'
+        del previous['releases']['81.38.1.1']
         del previous['releases']['81.37.1.1']
         del previous['releases']['81.36.1.1']
         del previous['releases']['81.35.1.1']
@@ -368,6 +374,7 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertEqual(hashlib.sha256((json.dumps(row, indent=2) + '\n').encode()).hexdigest(), 'ae3e5272924b9068911c2934a615b3437cc08a2ce3a824576c0511bc700f2945')
         previous = deepcopy(data)
         previous['guest'] = '81.34'
+        del previous['releases']['81.38.1.1']
         del previous['releases']['81.37.1.1']
         del previous['releases']['81.36.1.1']
         del previous['releases']['81.35.1.1']
@@ -393,6 +400,7 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertEqual(hashlib.sha256((json.dumps(row, indent=2) + '\n').encode()).hexdigest(), 'ecb94c22c1ae2656fbed943194d6e7566f93e07367d60246298b2749b0f2b05b')
         previous = deepcopy(data)
         previous['guest'] = '81.35'
+        del previous['releases']['81.38.1.1']
         del previous['releases']['81.37.1.1']
         del previous['releases']['81.36.1.1']
         raw = (json.dumps(previous, ensure_ascii=False, indent=2) + '\n').encode()
@@ -417,6 +425,7 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertEqual(hashlib.sha256((json.dumps(row, indent=2) + '\n').encode()).hexdigest(), '00f8fa3960931c94de0b29042f01c05144c2bb302e68858c552903886494c298')
         previous = deepcopy(data)
         previous['guest'] = '81.36'
+        del previous['releases']['81.38.1.1']
         del previous['releases']['81.37.1.1']
         raw = (json.dumps(previous, ensure_ascii=False, indent=2) + '\n').encode()
         self.assertEqual(hashlib.sha256(raw).hexdigest(), '4b82cff4b04e427f4cbf85a3698dd30df97255b04daa94f1e6dea56ea1beff42')
@@ -429,6 +438,29 @@ class CatalogSourceChecks(unittest.TestCase):
         for old in ('81.36.1.1', '81.35.1.1', '81.34.1.1', '81.33.1.1'):
             mixed = deepcopy(data)
             mixed['releases']['81.37.1.1']['debianInstaller'] = releases[old]['debianInstaller']
+            with self.subTest(version=old), self.assertRaises(ValueError):
+                kit.reviewed_guests(mixed)
+
+    def test_8138_new_media_and_exact_vm24_catalog(self):
+        data = self.catalog()
+        releases = kit.reviewed_guests(data)
+        row = releases['81.38.1.1']
+        self.assertEqual(installed.picker_radio_id(releases, '81.38.1.1'), 1018)
+        self.assertEqual(hashlib.sha256((json.dumps(row, indent=2) + '\n').encode()).hexdigest(), '68265da1adda4008e2422480bb6b28464c796bd91175bc965c086005ac87753e')
+        previous = deepcopy(data)
+        previous['guest'] = '81.37'
+        del previous['releases']['81.38.1.1']
+        raw = (json.dumps(previous, ensure_ascii=False, indent=2) + '\n').encode()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), '09fa57ac0404db41808712db9c0e2593f72006b588ead9dcc9f9daac20641cca')
+        for field in ('name', 'sha256', 'bytes', 'dataTarOffset'):
+            altered = deepcopy(data)
+            changed = altered['releases']['81.38.1.1']['debianInstaller']
+            changed[field] = 'wrong' if field in ('name', 'sha256') else changed[field] + 1
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                kit.reviewed_guests(altered)
+        for old in ('81.37.1.1', '81.36.1.1', '81.35.1.1', '81.34.1.1', '81.33.1.1'):
+            mixed = deepcopy(data)
+            mixed['releases']['81.38.1.1']['debianInstaller'] = releases[old]['debianInstaller']
             with self.subTest(version=old), self.assertRaises(ValueError):
                 kit.reviewed_guests(mixed)
 
@@ -445,7 +477,7 @@ class CatalogSourceChecks(unittest.TestCase):
     def test_offline_summary_cannot_mix_previous_guest_components(self):
         # Field-level contract only. The standalone checker hashes the real tar and both records.
         releases = self.catalog()['releases']
-        for old, new in (('81.29.1.1', '81.30.1.1'), ('81.30.1.1', '81.31.1.1'), ('81.31.1.1', '81.32.1.1'), ('81.32.1.1', '81.33.1.1'), ('81.33.1.1', '81.34.1.1'), ('81.34.1.1', '81.35.1.1'), ('81.35.1.1', '81.36.1.1'), ('81.36.1.1', '81.37.1.1')):
+        for old, new in (('81.29.1.1', '81.30.1.1'), ('81.30.1.1', '81.31.1.1'), ('81.31.1.1', '81.32.1.1'), ('81.32.1.1', '81.33.1.1'), ('81.33.1.1', '81.34.1.1'), ('81.34.1.1', '81.35.1.1'), ('81.35.1.1', '81.36.1.1'), ('81.36.1.1', '81.37.1.1'), ('81.37.1.1', '81.38.1.1')):
             with self.subTest(release=new):
                 self.check_summary(releases[old], releases[new])
 
@@ -481,6 +513,7 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertEqual(installed.desktop_frames('81.35'), previous)
         self.assertEqual(installed.desktop_frames('81.36'), previous)
         self.assertEqual(installed.desktop_frames('81.37'), previous)
+        self.assertEqual(installed.desktop_frames('81.38'), previous)
         self.assertNotIn('startup-picker', installed.desktop_frames('81.25'))
 
     def test_missing_or_relabelled_release_cannot_pass_reviewed_set(self):
@@ -521,19 +554,19 @@ class CatalogSourceChecks(unittest.TestCase):
 
     def test_new_sealed_record_requires_exact_hash_and_retains_legacy_guard(self):
         code = (HERE / 'Models.cs').read_text(encoding='utf-8')
-        self.assertIn('(release.Version == "81.21" || release.Version == "81.23" || release.Version == "81.24" || release.Version == "81.25" || release.Version == "81.27" || release.Version == "81.28" || release.Version == "81.29" || release.Version == "81.30" || release.Version == "81.31" || release.Version == "81.32" || release.Version == "81.33" || release.Version == "81.34" || release.Version == "81.35" || release.Version == "81.36" || release.Version == "81.37") &&', code)
+        self.assertIn('(release.Version == "81.21" || release.Version == "81.23" || release.Version == "81.24" || release.Version == "81.25" || release.Version == "81.27" || release.Version == "81.28" || release.Version == "81.29" || release.Version == "81.30" || release.Version == "81.31" || release.Version == "81.32" || release.Version == "81.33" || release.Version == "81.34" || release.Version == "81.35" || release.Version == "81.36" || release.Version == "81.37" || release.Version == "81.38") &&', code)
         self.assertIn('Hash(receipt) == release.BuildHash', code)
         self.assertIn('release.Version == "81.19" ||', code)
         self.assertIn('!metadata.TryGetProperty("version", out _)', code)
 
     def test_compact_rule_remains_version_bound(self):
         code = (HERE / 'DesktopProbe.cs').read_text(encoding='utf-8')
-        self.assertIn('"81.20" or "81.21" or "81.23" or "81.24" or "81.25" or "81.27" or "81.28" or "81.29" or "81.30" or "81.31" or "81.32" or "81.33" or "81.34" or "81.35" or "81.36" or "81.37" => true', code)
+        self.assertIn('"81.20" or "81.21" or "81.23" or "81.24" or "81.25" or "81.27" or "81.28" or "81.29" or "81.30" or "81.31" or "81.32" or "81.33" or "81.34" or "81.35" or "81.36" or "81.37" or "81.38" => true', code)
         self.assertIn('"81.19" => false', code)
         self.assertIn('No reviewed layout for this guest.', code)
         self.assertIn('routeBanner < width', code)
 
-    def test_dialog_indices_preserve_seventeen_old_versions_and_new_last_entry(self):
+    def test_dialog_indices_preserve_eighteen_old_versions_and_new_last_entry(self):
         for index, release in enumerate(EXPECTED):
             self.assertEqual(installed.picker_radio_id(EXPECTED, release), 1000 + index)
         with self.assertRaises(ValueError):
@@ -569,7 +602,8 @@ class CatalogSourceChecks(unittest.TestCase):
             self.assertIn('Windows QA34', doc)
             self.assertIn('Windows QA35', doc)
             self.assertIn('Windows QA37 至 QA39 配套 VM-QA23', doc)
-            self.assertIn('Windows QA40', doc)
+            self.assertIn('Windows QA40 配套 VM-QA24', doc)
+            self.assertIn('Windows QA41', doc)
             self.assertIn(current['debianInstaller']['name'], doc)
             self.assertIn(current['debianInstaller']['sha256'], doc)
             self.assertIn('仅核对安装包…', doc)
@@ -596,13 +630,14 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertIn('Always hold Session.lock.', storage)
         self.assertIn('Path.Combine(root, "Active.json")', storage)
 
-    def test_qa24_versions_architectures_and_python_syntax(self):
+    def test_qa25_versions_architectures_and_python_syntax(self):
         project = ElementTree.parse(HERE / 'YNXBrowser.VM.csproj')
-        self.assertEqual(kit.VERSION, '0.4.3-windows-vm-qa24')
+        self.assertEqual(kit.VERSION, '0.4.3-windows-vm-qa25')
         self.assertEqual(project.findtext('./PropertyGroup/Version'), kit.VERSION)
         for leaf in ['Program.cs', 'Setup.cs', 'NativeSetupDialogs.cs', 'tests/installed.py']:
             code = (HERE / leaf).read_text(encoding='utf-8')
-            self.assertIn('Windows QA24', code)
+            self.assertIn('Windows QA25', code)
+            self.assertNotIn('Windows QA24', code)
             self.assertNotIn('Windows QA23', code)
             self.assertNotIn('Windows QA22', code)
             self.assertNotIn('Windows QA21', code)
@@ -619,7 +654,7 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertEqual(kit.MACHINE, {'win-x64': 0x8664, 'win-arm64': 0xAA64})
         ns = {'a': 'urn:schemas-microsoft-com:asm.v1'}
         manifest = ElementTree.parse(HERE / 'vm.manifest')
-        self.assertEqual(manifest.find('a:assemblyIdentity', ns).get('version'), '0.4.3.24')
+        self.assertEqual(manifest.find('a:assemblyIdentity', ns).get('version'), '0.4.3.25')
         for path in [*HERE.glob('*.py'), *(HERE / 'tests').glob('*.py')]:
             ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
 
@@ -638,9 +673,9 @@ def main():
     try:
         kit.reviewed_guests(kit.manifest(HERE / 'supply.json', kit.SUPPLY_SHA))
     except (KeyError, ValueError) as error:
-        print('Real reviewed eighteen-release catalog is missing or inconsistent: ' + str(error), file=sys.stderr)
+        print('Real reviewed nineteen-release catalog is missing or inconsistent: ' + str(error), file=sys.stderr)
         return 2
-    print('Real pinned eighteen-release catalog codec matched. No payload bytes or Windows execution tested.')
+    print('Real pinned nineteen-release catalog codec matched. No payload bytes or Windows execution tested.')
     return 0
 
 

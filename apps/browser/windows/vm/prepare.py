@@ -24,16 +24,16 @@ import zipfile
 from xml.etree import ElementTree
 
 HERE = Path(__file__).resolve().parent
-SUPPLY_SHA = "09fa57ac0404db41808712db9c0e2593f72006b588ead9dcc9f9daac20641cca"
+SUPPLY_SHA = "4a34f2b07c33c19ef03750445e1be15a70c1ab0ac90ba42ac33d086ea25f2c32"
 NUGET_SHA = "b7cffc8d4d34db26dd1e3c81bf8ed211122df892b26542306e8506b9ea66df89"
 SDK = "8.0.428"
-VERSION = "0.4.3-windows-vm-qa24"
+VERSION = "0.4.3-windows-vm-qa25"
 MACHINE = {"win-x64": 0x8664, "win-arm64": 0xAA64}
 SUPPORTED_GUESTS = {"81.19.1.1": "81.19", "81.19.1.3": "81.19",
                     "81.20.1.1": "81.20", "81.21.1.1": "81.21", "81.23.1.1": "81.23", "81.24.1.1": "81.24",
                     "81.25.1.1": "81.25", "81.27.1.1": "81.27", "81.28.1.1": "81.28", "81.29.1.1": "81.29",
                     "81.30.1.1": "81.30", "81.31.1.1": "81.31", "81.32.1.1": "81.32",
-                    "81.33.1.1": "81.33", "81.34.1.1": "81.34", "81.35.1.1": "81.35", "81.36.1.1": "81.36", "81.37.1.1": "81.37"}
+                    "81.33.1.1": "81.33", "81.34.1.1": "81.34", "81.35.1.1": "81.35", "81.36.1.1": "81.36", "81.37.1.1": "81.37", "81.38.1.1": "81.38"}
 PROGRAM = ("YNXBrowser.VM.csproj", "vm.manifest", "GuestProcess.cs", "HeadlessProbe.cs", "HostPulse.cs",
            "DiskNames.cs", "DesktopProbe.cs", "OfflineMedia.cs", "Setup.cs", "GuestRelease.cs",
            "Models.cs", "Program.cs", "SetupFlow.cs", "NativeSetupDialogs.cs", "Qemu.cs", "QemuSupply.cs", "RuntimeInputs.cs", "Storage.cs")
@@ -98,14 +98,17 @@ def reviewed_guests(supply):
     supported = SUPPORTED_GUESTS
     require(supply["schema"] == "ynx-windows-vm-public-inputs-v3" and
             releases.keys() == supported.keys() and
-            supply["guest"] == releases[max(releases)]["guestVersion"], "Expected exact reviewed guest set including 81.37.1.1. No disk was installed.")
+            supply["guest"] == releases[max(releases)]["guestVersion"], "Expected exact reviewed guest set including 81.38.1.1. No disk was installed.")
     require(releases["81.19.1.1"]["archiveSHA256"] ==
             "e5c675caa032d602ab5c30058dccd22a0fbc7f71954fbb1b53d46284cbf07f73",
             "Existing 81.19 archive identity changed.")
     guest_identities = {}
     for release, item in releases.items():
         guest = supported[release]
-        if release == "81.37.1.1":
+        if release == "81.38.1.1":
+            require(item.get("debianInstaller") == {"name": "ynx-browser-vm-qa_81.38.1.1-1_all.deb", "bytes": 794634432, "sha256": "1a155726a53c7ee29dcc50226c9a8f010c2033550b1c20d93c82889a7af46ba5", "dataTarOffset": 10432},
+                    "Unknown or incomplete Debian installer.")
+        elif release == "81.37.1.1":
             require(item.get("debianInstaller") == {"name": "ynx-browser-vm-qa_81.37.1.1-1_all.deb", "bytes": 795279552, "sha256": "1fa793537b3d58535c02d255afc6ce46f0b10b26ceb81b9ed1c9986dfd46cc84", "dataTarOffset": 10432},
                     "Unknown or incomplete Debian installer.")
         elif release == "81.36.1.1":

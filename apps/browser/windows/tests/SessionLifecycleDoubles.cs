@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 
 namespace System.Windows
@@ -521,6 +522,10 @@ namespace YNXBrowser.Windows
     {
         // Read-only USER32 queries supplied by the real RouteVM partial.
         public bool TestForeground = true, TestEnabled = true;
+        // Only the host identity is supplied by the controller harness.
+        // The real guide and launch handlers decide whether it is supported.
+        public (Architecture Host, Architecture Process, bool Windows10, bool Windows11) CompanionPlatform =
+            (RuntimeInformation.OSArchitecture, RuntimeInformation.OSArchitecture, true, true);
         IntPtr GetForegroundWindow() => TestForeground ? TestHandle : IntPtr.Zero;
         bool IsWindowEnabled(IntPtr handle) => handle == TestHandle && TestEnabled;
         public System.Windows.Controls.Button ReloadButton = new();

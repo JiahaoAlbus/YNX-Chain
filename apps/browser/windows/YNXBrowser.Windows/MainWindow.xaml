@@ -284,10 +284,10 @@
                 <Separator/>
                 <MenuItem x:Name="ModeGuideEntry" Header="Tor / Nym 虚拟机说明…" AutomationProperties.AutomationId="ModeVmGuide"
                           Click="ShowVmGuide" Padding="6,7" InputGestureText="Ctrl+Shift+P"
-                          AutomationProperties.HelpText="只读说明。81.37.1.1 可用原 .deb 或 .tar，二选一。不会切换网络或传送网址。"/>
+                          AutomationProperties.HelpText="只读说明。81.38.1.1 可用原 .deb 或 .tar，二选一。不会切换网络或传送网址。"/>
                 <MenuItem Header="打开 Tor / Nym 独立窗口…" AutomationProperties.AutomationId="ModeVmSetup"
                           Click="OpenVmSetup" Padding="6,7" FontWeight="SemiBold"
-                          AutomationProperties.HelpText="先选择虚拟机版本。81.37.1.1 可用原 .deb 或 .tar，二选一。需 Linux 离线包与已核验的 QEMU 和固件。当前标签的网络与内容保持不变。"/>
+                          AutomationProperties.HelpText="先选择虚拟机版本。81.38.1.1 可用原 .deb 或 .tar，二选一。需 Linux 离线包与已核验的 QEMU 和固件。当前标签的网络与内容保持不变。"/>
               </ContextMenu>
             </Button.ContextMenu>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -448,7 +448,7 @@
               <MenuItem Header="自定义搜索引擎…" AutomationProperties.AutomationId="CustomSearch" Click="EditCustom"/>
               <MenuItem Header="当前模式说明…" Click="ModeInformation"/>
               <MenuItem Header="Tor / Nym 独立虚拟机说明…" AutomationProperties.AutomationId="VmGuide" Click="ShowVmGuide"
-                        InputGestureText="Ctrl+Shift+P" AutomationProperties.HelpText="只读说明，按本机 Windows 架构提示 VM-QA24 文件。81.37.1.1 可用原 .deb 或 .tar，二选一。需另备 QEMU 和固件，不启动程序或传送网页。"/>
+                        InputGestureText="Ctrl+Shift+P" AutomationProperties.HelpText="只读说明，按本机 Windows 架构提示 VM-QA25 文件。81.38.1.1 可用原 .deb 或 .tar，二选一。需另备 QEMU 和固件，不启动程序或传送网页。"/>
               <MenuItem Header="核验已装独立启动器" AutomationProperties.AutomationId="CheckInstalledVm"
                         AutomationProperties.HelpText="只读核对随浏览器安装的 Tor / Nym 启动器文件。不会运行程序或联网。"
                         Click="CheckInstalledVm"/>

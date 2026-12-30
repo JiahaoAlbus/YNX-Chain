@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -11,13 +12,41 @@ namespace YNXBrowser.Setup;
 internal sealed record Entry(string Path, long Bytes, string SHA256);
 internal sealed record Payload(string Version, string Rid, Entry[] Files)
 {
-    public const string ExpectedVersion = "0.4.3-windows-qa40";
+    public const string ExpectedVersion = "0.4.3-windows-qa41";
     // Keep the old QA folders and shortcuts intact. These names are derived
     // from the accepted edition and RID only, never from a path in the ZIP.
     internal string InstallName => ExpectedVersion + "-" + Rid;
-    internal string ShortcutName => "YNX Browser Windows QA 40 (" + Rid + ").lnk";
+    internal string ShortcutName => "YNX Browser Windows QA 41 (" + Rid + ").lnk";
+
+    // Windows on ARM can run an x64 setup, but the installed RouteVM pair
+    // must match the host. Check both before reading or staging any payload.
+    internal static string NativeRid(Architecture system, Architecture process)
+    {
+        static string Name(Architecture value) => value switch
+        {
+            Architecture.Arm64 => "ARM64",
+            Architecture.X64 => "x64",
+            _ => value.ToString()
+        };
+
+        string rid = system switch
+        {
+            Architecture.Arm64 => "win-arm64",
+            Architecture.X64 => "win-x64",
+            _ => throw new PlatformNotSupportedException(
+                $"当前 Windows 架构为 {Name(system)}。本版仅支持 x64 和 ARM64。请联系发行方确认适用版本。")
+        };
+        if (process != system)
+            throw new PlatformNotSupportedException(
+                $"当前 Windows 为 {Name(system)}，安装器为 {Name(process)}。随包启动器需要与系统架构一致。\n" +
+                "没有更改已安装版本、快捷方式或浏览资料。\n\n" +
+                $"请向发行方获取 YNX-Browser-{ExpectedVersion}-{rid}.zip。\n" +
+                "核对 SHA-256 后完整解压到新文件夹，再运行其中的 Install-YNXBrowserQA.exe。");
+        return rid;
+    }
+
     const string RoutePrefix = "RouteVM/";
-    // Same fixed .NET 8.0.34 set as the standalone VM QA24 kit on both RIDs.
+    // Same fixed .NET 8.0.34 set as the standalone VM QA25 kit on both RIDs.
     const int RouteFileCount = 191;
     static readonly string[] RouteRequired =
     [

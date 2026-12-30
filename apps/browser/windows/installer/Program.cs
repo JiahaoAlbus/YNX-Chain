@@ -9,7 +9,7 @@ namespace YNXBrowser.Setup;
 
 static class Program
 {
-    const string Caption = "YNX Browser · Windows QA 40";
+    const string Caption = "YNX Browser · Windows QA 41";
     [STAThread]
     static int Main()
     {
@@ -17,12 +17,7 @@ static class Program
         bool verified = false;
         try
         {
-            string rid = RuntimeInformation.ProcessArchitecture switch
-            {
-                Architecture.Arm64 => "win-arm64",
-                Architecture.X64 => "win-x64",
-                _ => throw new PlatformNotSupportedException("Use the Windows ARM64 or x64 edition.")
-            };
+            string rid = Payload.NativeRid(RuntimeInformation.OSArchitecture, RuntimeInformation.ProcessArchitecture);
             using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("YNXBrowser.QA.Files.json")
                 ?? throw new InvalidDataException("Missing embedded file list.");
             var payload = Payload.Read(stream, rid);
@@ -35,13 +30,13 @@ static class Program
             string shortcut = Path.Combine(menu, payload.ShortcutName);
             Payload.CheckNewInstallation(target, shortcut);
             if (MessageBox.Show($"Install this unsigned Windows QA build for the current user?\n\n{target}\n\nA Start menu shortcut will be created. "
-                + "Includes VM-QA24. Bring one original Linux 81.37.1.1 file (.deb or .tar), QEMU and firmware for VM use. "
+                + "Includes VM-QA25. Bring one original Linux 81.38.1.1 file (.deb or .tar), QEMU and firmware for VM use. "
                 + "No protocol registration, WebView2 download or browser data changes are included.\n\n仅为当前用户安装此测试版并创建开始菜单快捷方式。"
                 + "\n独立虚拟机需另备并核验 QEMU 和固件。安装时不会自动下载或启动。"
-                + "\n81.37.1.1 可用原 .deb 或 .tar，二选一。已有 Linux 安装包可直接使用。"
-                + "\nynx-browser-vm-qa_81.37.1.1-1_all.deb"
-                + "\nYNX-Browser-Linux-Offline-81.37.1.1.tar"
-                + "\n不要解压。仅导入来宾数据，不执行 Debian 安装脚本。81.36.1.1、81.35.1.1、81.34.1.1、81.33.1.1 仍可二选一，更早版本只接受对应的原 .tar。"
+                + "\n81.38.1.1 可用原 .deb 或 .tar，二选一。已有 Linux 安装包可直接使用。"
+                + "\nynx-browser-vm-qa_81.38.1.1-1_all.deb"
+                + "\nYNX-Browser-Linux-Offline-81.38.1.1.tar"
+                + "\n不要解压。仅导入来宾数据，不执行 Debian 安装脚本。81.37.1.1、81.36.1.1、81.35.1.1、81.34.1.1、81.33.1.1 仍可二选一，更早版本只接受对应的原 .tar。"
                 + "\n保留旧版本和 Windows QA 测试资料。请先退出其他 QA 版本，避免同时使用同一资料目录。",
                 Caption, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
                 return 2;
@@ -52,7 +47,7 @@ static class Program
             payload.VerifyInstalled(target);
             verified = true;
             SaveShortcut(target, shortcut);
-            MessageBox.Show("Installed for the current user. Start YNX Browser Windows QA 40 from the Start menu.\n\n"
+            MessageBox.Show("Installed for the current user. Start YNX Browser Windows QA 41 from the Start menu.\n\n"
                 + target + "\n\n已安装。请从开始菜单启动。", Caption);
             return 0;
         }

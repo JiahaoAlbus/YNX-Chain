@@ -17,6 +17,12 @@ namespace YNXBrowser.Windows;
 
 public partial class MainWindow
 {
+    // Read the OS separately from the running executable. In particular, the
+    // installed launcher rejects native Windows 10 ARM64 as well as emulation.
+    internal static (Architecture Host, Architecture Process, bool Windows10, bool Windows11) CompanionPlatform =>
+        (RuntimeInformation.OSArchitecture, RuntimeInformation.ProcessArchitecture,
+         OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041), OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000));
+
     static Task<(Architecture Host, int Files)> InspectInstalledLauncherAsync(CancellationToken token)
         => Task.Run(() => InstalledRouteVM.Inspect(token), token);
 
@@ -101,6 +107,13 @@ public partial class MainWindow
         if (vmPickerInUse)
         {
             MessageBox.Show(this, "正在核对组件或独立窗口已打开。请先完成当前操作。", caption);
+            return;
+        }
+        if (VmHostIssue(CompanionPlatform) != null)
+        {
+            // The existing in-window guide has no launch action. Preserve
+            // the local draft and do not claim focus from another application.
+            if (OwnsInput()) ShowVmGuide(sender, e);
             return;
         }
         var intent = new PendingCompanion();
@@ -218,8 +231,8 @@ public partial class MainWindow
 // command line, search text, profile, or URL is an input to this launch.
 internal sealed class InstalledRouteVM : IDisposable
 {
-    const string BrowserVersion = "0.4.3-windows-qa40";
-    const string Launcher = "0.4.3-windows-vm-qa24";
+    const string BrowserVersion = "0.4.3-windows-qa41";
+    const string Launcher = "0.4.3-windows-vm-qa25";
     const string Exe = "YNXBrowser.VM.exe";
     const string Resource = "YNXBrowser.Windows.RouteVM.Pins.json";
     const int Count = 191;
@@ -323,6 +336,8 @@ internal sealed class InstalledRouteVM : IDisposable
     static InstalledRouteVM VerifyCore(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (MainWindow.VmHostIssue(MainWindow.CompanionPlatform) != null)
+            throw new PlatformNotSupportedException();
         string rid = RuntimeInformation.ProcessArchitecture switch
         {
             Architecture.X64 when RuntimeInformation.OSArchitecture == Architecture.X64 => "win-x64",

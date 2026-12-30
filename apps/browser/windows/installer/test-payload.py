@@ -19,9 +19,32 @@ shutil.copyfile(Path(__file__).with_name("Payload.cs"), out / "Payload.cs")
 (out / "Program.cs").write_text(r'''using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using YNXBrowser.Setup;
+
+// Exercise the same preflight before creating the disposable fixture.
+foreach (var (host, expected) in new[] { (Architecture.X64, "win-x64"), (Architecture.Arm64, "win-arm64") })
+{
+    if (Payload.NativeRid(host, host) != expected) throw new Exception("native installer RID mismatch");
+    foreach (Architecture process in new[] { Architecture.X64, Architecture.Arm64, Architecture.Arm, Architecture.X86 })
+    {
+        if (host == process) continue;
+        try { Payload.NativeRid(host, process); }
+        catch (PlatformNotSupportedException error) when (
+            error.Message.Contains($"YNX-Browser-{Payload.ExpectedVersion}-{expected}.zip") &&
+            error.Message.Contains("Install-YNXBrowserQA.exe") &&
+            error.Message.Contains("SHA-256") && error.Message.Contains("新文件夹")) { continue; }
+        throw new Exception("mismatched installer accepted or wrong next step");
+    }
+}
+foreach (Architecture unsupported in new[] { Architecture.X86, Architecture.Arm })
+{
+    try { Payload.NativeRid(unsupported, unsupported); }
+    catch (PlatformNotSupportedException error) when (!error.Message.Contains(".zip")) { continue; }
+    throw new Exception("unsupported host was offered an installer");
+}
 
 string src = Directory.CreateDirectory("source").FullName;
 string parent = Directory.CreateDirectory("test-programs").FullName;
@@ -57,8 +80,8 @@ var payload = Read(raw, rid);
 foreach (string architecture in new[] { "win-arm64", "win-x64" })
 {
     var edition = Read(raw with { Rid = architecture }, architecture);
-    Check(edition.InstallName == "0.4.3-windows-qa40-" + architecture);
-    Check(edition.ShortcutName == "YNX Browser Windows QA 40 (" + architecture + ").lnk");
+    Check(edition.InstallName == "0.4.3-windows-qa41-" + architecture);
+    Check(edition.ShortcutName == "YNX Browser Windows QA 41 (" + architecture + ").lnk");
     // An entry with the wrong filesystem kind still occupies its name.
     // Reject it before the full payload is copied or a shortcut is saved.
     string menu = Directory.CreateDirectory(Path.Combine(parent, architecture, "menu")).FullName;
@@ -84,15 +107,19 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     string qa37Link = Path.Combine(menu, "YNX Browser Windows QA 37 (" + architecture + ").lnk");
     string qa38Link = Path.Combine(menu, "YNX Browser Windows QA 38 (" + architecture + ").lnk");
     string qa39Link = Path.Combine(menu, "YNX Browser Windows QA 39 (" + architecture + ").lnk");
+    string qa40Link = Path.Combine(menu, "YNX Browser Windows QA 40 (" + architecture + ").lnk");
     File.WriteAllText(qa37Link, "unchanged");
     File.WriteAllText(qa38Link, "unchanged");
     File.WriteAllText(qa39Link, "unchanged");
+    File.WriteAllText(qa40Link, "unchanged");
     Refused(() => Payload.CheckNewInstallation(Path.Combine(menu, "new-install"), qa37Link));
     Refused(() => Payload.CheckNewInstallation(Path.Combine(menu, "new-install"), qa38Link));
     Refused(() => Payload.CheckNewInstallation(Path.Combine(menu, "new-install"), qa39Link));
+    Refused(() => Payload.CheckNewInstallation(Path.Combine(menu, "new-install"), qa40Link));
     Check(File.ReadAllText(qa37Link) == "unchanged");
     Check(File.ReadAllText(qa38Link) == "unchanged");
     Check(File.ReadAllText(qa39Link) == "unchanged");
+    Check(File.ReadAllText(qa40Link) == "unchanged");
     var previous = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa29-" + architecture));
     var last = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa30-" + architecture));
     var prior = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa31-" + architecture));
@@ -104,6 +131,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     var qa37 = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa37-" + architecture));
     var qa38 = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa38-" + architecture));
     var qa39 = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa39-" + architecture));
+    var qa40 = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa40-" + architecture));
     string marker = Path.Combine(previous.FullName, "keep.txt");
     string lastMarker = Path.Combine(last.FullName, "keep.txt");
     string priorMarker = Path.Combine(prior.FullName, "keep.txt");
@@ -115,6 +143,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     string qa37Marker = Path.Combine(qa37.FullName, "keep.txt");
     string qa38Marker = Path.Combine(qa38.FullName, "keep.txt");
     string qa39Marker = Path.Combine(qa39.FullName, "keep.txt");
+    string qa40Marker = Path.Combine(qa40.FullName, "keep.txt");
     File.WriteAllText(marker, "previous edition");
     File.WriteAllText(lastMarker, "QA30");
     File.WriteAllText(priorMarker, "QA31");
@@ -126,6 +155,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     File.WriteAllText(qa37Marker, "QA37");
     File.WriteAllText(qa38Marker, "QA38");
     File.WriteAllText(qa39Marker, "QA39");
+    File.WriteAllText(qa40Marker, "QA40");
     string current = Path.Combine(parent, edition.InstallName);
     string cleanMenu = Directory.CreateDirectory(Path.Combine(parent, architecture, "upgrade")).FullName;
     string retained = Path.Combine(cleanMenu, Path.GetFileName(priorLink));
@@ -148,6 +178,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa37", Rid = architecture }, architecture));
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa38", Rid = architecture }, architecture));
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa39", Rid = architecture }, architecture));
+    Refused(() => Read(raw with { Version = "0.4.3-windows-qa40", Rid = architecture }, architecture));
     Check(File.ReadAllText(marker) == "previous edition" && previous.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(lastMarker) == "QA30" && last.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(priorMarker) == "QA31" && prior.GetFileSystemInfos().Length == 1);
@@ -159,6 +190,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     Check(File.ReadAllText(qa37Marker) == "QA37" && qa37.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(qa38Marker) == "QA38" && qa38.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(qa39Marker) == "QA39" && qa39.GetFileSystemInfos().Length == 1);
+    Check(File.ReadAllText(qa40Marker) == "QA40" && qa40.GetFileSystemInfos().Length == 1);
 }
 string good = Path.Combine(parent, "clean");
 payload.InstallFiles(src, parent, good);
@@ -177,7 +209,8 @@ foreach (var bad in new[] { "RouteVM/nested/runtime.dll", "routevm/runtime.dll",
                             "RouteVM/ynx-browser-vm-qa_81.34.1.1-1_all.deb",
                             "RouteVM/ynx-browser-vm-qa_81.35.1.1-1_all.deb",
                             "RouteVM/ynx-browser-vm-qa_81.36.1.1-1_all.deb",
-                            "RouteVM/ynx-browser-vm-qa_81.37.1.1-1_all.deb" })
+                            "RouteVM/ynx-browser-vm-qa_81.37.1.1-1_all.deb",
+                            "RouteVM/ynx-browser-vm-qa_81.38.1.1-1_all.deb" })
     Refused(() => Read(raw with { Files = [..list[..^1], list[^1] with { Path = bad }] }, rid));
 Refused(() => Read(raw with { Files = list.Select(f => f.Path == "RouteVM/YNXBrowser.VM.exe"
     ? f with { Path = "RouteVM/different.dll" } : f).ToArray() }, rid));

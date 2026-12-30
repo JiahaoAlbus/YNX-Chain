@@ -1066,29 +1066,104 @@ static class Checks
             await w.TestWrites();
             Assert(!File.Exists(file), "private shortcut wrote a recovery record");
         });
+        foreach (var (scenario, system, process, win10, win11, indication) in new[]
+        {
+            ("win10-arm", Architecture.Arm64, Architecture.Arm64, true, false, "Windows 11 ARM64"),
+            ("emulated-x64", Architecture.Arm64, Architecture.X64, true, true, "win-arm64"),
+            ("wrong-arm", Architecture.X64, Architecture.Arm64, true, true, "win-x64"),
+            ("before-2004", Architecture.X64, Architecture.X64, false, false, "Windows 10 2004")
+        })
+        await Case("vm-host-unsupported-" + scenario, async file =>
+        {
+            var w = new MainWindow(file);
+            w.CompanionPlatform = (system, process, win10, win11);
+            await w.TestOpen(AddressPolicy.Blank, true);
+            w.TestDraft("unsent text");
+            int inspections = 0;
+            w.InspectInstalledLauncherAsync = _ => { inspections++; return Task.FromResult((system, 191)); };
+            await w.TestVmCheck();
+            string text = w.VmHelpText.Text;
+            Assert(inspections == 0 && w.VmCheckResult.Text.Contains("未核验") &&
+                text.Contains(indication) && text.Contains("不会启动虚拟机") && !text.Contains("unsent text") &&
+                !text.Contains(".zip") && !text.Contains(".exe") && !text.Contains(".deb") && !text.Contains(".tar"),
+                "unsupported OS or package offered a launcher or appeared verified");
+            w.TestCloseGuideButton();
+            await w.TestMenuClick();
+            Assert(w.VmHelpPanel.Visibility == System.Windows.Visibility.Visible && w.VmHelpText.Text == text &&
+                w.TestVerifications == 0 && w.TestLaunches == 0 && w.TestAddressText == "unsent text" &&
+                w.TestPrivateCount == 1 && TestHost.NavigatedUrls.Count == 0, "unsupported menu launch disturbed the tab");
+            w.TestClose();
+            await w.TestWrites();
+            Assert(!File.Exists(file), "unsupported system saved private state");
+        });
+        await Case("vm-host-win10-arm-onion-no-launch-or-replay", async file =>
+        {
+            var w = new MainWindow(file);
+            w.CompanionPlatform = (Architecture.Arm64, Architecture.Arm64, true, false);
+            await w.TestOpen(AddressPolicy.Blank, true);
+            string draft = new string('c', 56) + ".onion";
+            w.TestDraft(draft);
+            await w.TestSubmit();
+            Assert(w.OnionNotice.Visibility == System.Windows.Visibility.Visible, "local refusal missing");
+            w.TestForeground = false;
+            var other = new FakeText();
+            other.Focus();
+            await w.TestOnionClick();
+            Assert(ReferenceEquals(Keyboard.FocusedElement, other) &&
+                w.VmHelpPanel.Visibility == System.Windows.Visibility.Collapsed, "background request changed focus");
+            w.TestForeground = true;
+            await w.TestOnionClick();
+            Assert(w.VmHelpText.Text.Contains("Windows 11 ARM64") && !w.VmHelpText.Text.Contains(draft) &&
+                w.TestVerifications == 0 && w.TestLaunches == 0 &&
+                w.OnionReturn.Visibility == System.Windows.Visibility.Collapsed,
+                "ineligible VM was started or reported a launcher return");
+            w.TestCloseGuideButton();
+            Assert(w.TestAddressText == draft && w.TestPrivateCount == 1 && TestHost.NavigatedUrls.Count == 0,
+                "refusing the companion changed or submitted the draft");
+            w.TestClose();
+            await w.TestWrites();
+            Assert(!File.Exists(file), "blocked launcher saved private state");
+        });
+        foreach (var host in new[] { Architecture.Arm64, Architecture.X64 })
+        await Case("vm-host-supported-" + host, async file =>
+        {
+            var w = new MainWindow(file);
+            w.CompanionPlatform = (host, host, true, host == Architecture.Arm64);
+            await w.TestOpen(AddressPolicy.Blank);
+            int inspections = 0;
+            w.InspectInstalledLauncherAsync = _ => { inspections++; return Task.FromResult((host, 191)); };
+            await w.TestVmCheck();
+            Assert(inspections == 1 && w.VmCheckResult.Text.Contains("本次核验通过") &&
+                w.TestLaunches == 0 && w.TestVerifications == 0, "local verification started the companion");
+            w.TestCloseGuideButton();
+            await w.TestMenuClick();
+            Assert(w.TestVerifications == 1 && w.TestLaunches == 1 && TestHost.NavigatedUrls.Count == 0,
+                "explicit supported menu intent did not reach the original verified kit");
+            w.TestClose();
+        });
         await Case("qa11-vm-guide-uses-the-system-architecture-and-rejects-unsupported-hosts", file =>
         {
-            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa24-win-x64.zip";
-            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa24-win-arm64.zip";
+            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa25-win-x64.zip";
+            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa25-win-arm64.zip";
             string x64 = MainWindow.TestVmGuideFor(Architecture.X64);
             string arm64 = MainWindow.TestVmGuideFor(Architecture.Arm64);
             const string intro = "本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n"
-                + "81.37.1.1 可用原 .deb 或 .tar，二选一。已有 Linux 安装包可直接选用，无需再找另一份。\n\n"
+                + "81.38.1.1 可用原 .deb 或 .tar，二选一。已有 Linux 安装包可直接选用，无需再找另一份。\n\n"
                 + "无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n";
             Assert(x64.StartsWith(intro + "本机 Windows x64，请选择\n" + x64Zip + "\n以下仅供 ARM64 系统使用，不能混用\n" + arm64Zip + "\n", StringComparison.Ordinal)
                 && arm64.StartsWith(intro + "本机 Windows ARM64，请选择\n" + arm64Zip + "\n以下仅供 x64 系统使用，不能混用\n" + x64Zip + "\n", StringComparison.Ordinal),
                 "guide recommends an incompatible archive or omits the cross-architecture warning");
             foreach (string guide in new[] { x64, arm64 })
-                Assert(guide.Contains("ynx-browser-vm-qa_81.37.1.1-1_all.deb\n或原离线包\nYNX-Browser-Linux-Offline-81.37.1.1.tar") &&
+                Assert(guide.Contains("ynx-browser-vm-qa_81.38.1.1-1_all.deb\n或原离线包\nYNX-Browser-Linux-Offline-81.38.1.1.tar") &&
                     guide.Contains("首次导入任选一份，不要解压") && guide.Contains("不执行 Debian 安装脚本") &&
-                    guide.Contains("81.36.1.1、81.35.1.1、81.34.1.1、81.33.1.1 仍可二选一，更早版本首次导入只接受对应的原 .tar") &&
-                    guide.Contains("已有 81.36.1.1、81.35.1.1、81.34.1.1、81.33.1.1、81.32.1.1、81.31.1.1、81.30.1.1、81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1") && guide.Contains("明确选择复用，不必重导入或自动升级") &&
+                    guide.Contains("81.37.1.1、81.36.1.1、81.35.1.1、81.34.1.1、81.33.1.1 仍可二选一，更早版本首次导入只接受对应的原 .tar") &&
+                    guide.Contains("已有 81.37.1.1、81.36.1.1、81.35.1.1、81.34.1.1、81.33.1.1、81.32.1.1、81.31.1.1、81.30.1.1、81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1") && guide.Contains("明确选择复用，不必重导入或自动升级") &&
                     guide.Contains("另备并核验 QEMU 和固件") && guide.Contains("TCG 软件模拟较慢，明确同意后再启动") &&
                     guide.Contains("等待来宾实际验证") && guide.Contains("遇到系统拒绝时停止"), "guide omits a VM prerequisite");
             foreach (var architecture in new[] { Architecture.X86, Architecture.Arm, (Architecture)999 })
             {
                 string unavailable = MainWindow.TestVmGuideFor(architecture);
-                Assert(unavailable.Contains("不受 VM-QA24 支持") && unavailable.Contains("请停止操作") &&
+                Assert(unavailable.Contains("不受 VM-QA25 支持") && unavailable.Contains("请停止操作") &&
                     unavailable.Contains("不会启动虚拟机") && !unavailable.Contains(".zip") &&
                     !unavailable.Contains(".exe") && !unavailable.Contains(".tar") && !unavailable.Contains(".deb"),
                     "unsupported host offers an executable or fallback");
@@ -1111,9 +1186,9 @@ static class Checks
                 "the read-only guide must be part of this window, without a blocking dialog");
             string text = w.VmHelpText.Text;
             Assert(text == MainWindow.TestVmGuideFor(RuntimeInformation.OSArchitecture) &&
-                text.Contains("0.4.3-windows-vm-qa24-win-x64.zip") &&
-                text.Contains("0.4.3-windows-vm-qa24-win-arm64.zip") &&
-                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa24") &&
+                text.Contains("0.4.3-windows-vm-qa25-win-x64.zip") &&
+                text.Contains("0.4.3-windows-vm-qa25-win-arm64.zip") &&
+                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa25") &&
                 text.Contains("81.23.1.1") && text.Contains("81.21.1.1") && text.Contains("81.20.1.1") && text.Contains("不会启动虚拟机") &&
                 text.Contains("不能单独证明发布者身份") && !text.Contains(w.TestHomeText),
                 "guide misrepresents identity/launch authority or includes the active query");
@@ -1480,7 +1555,7 @@ static class Checks
                 w.TestModeInformation();
                 Assert(ReferenceEquals(System.Windows.MessageBox.LastOwner, w) &&
                     System.Windows.MessageBox.LastText.Contains("Ctrl+Shift+M") &&
-                    System.Windows.MessageBox.LastText.Contains("81.37.1.1 可用原 .deb 或 .tar，二选一。") &&
+                    System.Windows.MessageBox.LastText.Contains("81.38.1.1 可用原 .deb 或 .tar，二选一。") &&
                     System.Windows.MessageBox.LastText.Contains("Ctrl+Shift+P") &&
                     !System.Windows.MessageBox.LastText.Contains("保留这个草稿"), "network explanation lost its owner or exposed a draft");
             }
@@ -1520,6 +1595,35 @@ static class Checks
                 "late home editor replaced menu focus");
             w.TestClose();
         });
+        // A direct focus move (e.g. Tab or accessibility SetFocus) is not
+        // Ctrl+Shift+M and does not open the popup. The editor must not
+        // reclaim the button between that move and the user's next key.
+        foreach (bool privacy in new[] { false, true })
+        foreach (bool move in new[] { false, true })
+            await Case($"home-ready-private-{privacy}-direct-mode-focus-{move}", async file =>
+            {
+                var w = new MainWindow(file);
+                try
+                {
+                    await w.TestOpen(AddressPolicy.Blank, privacy);
+                    int count = TestHost.ControllerCalls;
+                    var gate = Gate();
+                    TestHost.ControllerSteps.Enqueue(() => gate.Task);
+                    var home = w.TestHomeOpen();
+                    await Wait(() => TestHost.ControllerCalls == count + 1);
+                    if (move) Assert(w.NetworkModeButton.Focus(), "mode button not focusable");
+                    int editorFocuses = w.HomeInput.FocusCalls;
+                    gate.SetResult();
+                    await home;
+                    Assert(w.TestCount == 2 && w.TestPrivateCount == (privacy ? 2 : 0) &&
+                        w.TestAddressText == "" && w.TestHomeText == "" && TestHost.NavigatedUrls.Count == 0,
+                        "local home changed the tab mode or loaded a page");
+                    Assert(move ? w.NetworkModeButton.IsKeyboardFocused && w.HomeInput.FocusCalls == editorFocuses :
+                        ReferenceEquals(Keyboard.FocusedElement, w.HomeInput) && w.HomeInput.FocusCalls == editorFocuses + 1,
+                        move ? "late home completion took focus from the mode button" : "home editor did not receive focus");
+                }
+                finally { w.TestClose(); }
+            });
         await Case("companion-withdrawal-and-owned-dialog-before-launch", async file =>
         {
             var withdrawn = new MainWindow.PendingCompanion();

@@ -36,7 +36,7 @@ internal struct NativeTaskConfig
 [SupportedOSPlatform("windows10.0.19041")]
 internal sealed class NativeSetupDialogs : ISetupDialogs
 {
-    const string Caption = "YNX Browser VM · Windows QA24";
+    const string Caption = "YNX Browser VM · Windows QA25";
     const int Continue = 200, Cancel = 2;
     const uint AllowCancel = 0x0008, Timer = 0x0800, Marquee = 0x0400, NoDefaultRadio = 0x4000;
     const uint ClickButton = 0x0400 + 102, ProgressMarquee = 0x0400 + 107, EnableButton = 0x0400 + 111;
@@ -114,11 +114,14 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
             if (showAll || rows.Length < choices.Count)
                 commands.Add((More, showAll ? "返回常用版本" : "所有版本…"));
             commands.Add((Cancel, "退出"));
+            string unavailable = !showAll && choices.Any(item => item.Unavailable)
+                ? "\n有版本目录不可用，请在「所有版本…」查看。仍可单独核验原包。" : "";
             var selected = Dialog(showAll ? $"所有版本 · 第 {page + 1} / {pages} 页" : "打开 YNX 浏览器",
-                "选中版本后点「继续」导入或打开。仅核验原包不会导入或启动。\n81.37.1.1 可用原 .deb 或 .tar，二选一。81.36.1.1、81.35.1.1、81.34.1.1、81.33.1.1 也支持两种原包。",
-                commands, rows.Select(row => (row.Id, row.Choice.Release +
-                    (row.Choice.Installed ? "  ·  发现目录，待核验" : "  ·  需要导入"))),
-                details: "各版本共用当前用户的资料盘。切换版本前，请先在虚拟机内正常关机。\n" +
+                "选中版本后点「继续」导入或打开。仅核验原包不会导入或启动。\n81.38.1.1 可用原 .deb 或 .tar，二选一。81.37.1.1、81.36.1.1、81.35.1.1、81.34.1.1、81.33.1.1 也支持两种原包。" + unavailable,
+                commands, rows.Select(row => (row.Id, row.Choice.Label)),
+                details: "首次导入 " + GuestRelease.Default.Release + " 需要以下原件之一，不要解压。\n" +
+                    GuestRelease.Default.Choices + "\n核验和导入无需 QEMU。启动另需已核实的 QEMU 和固件。\n\n" +
+                    "各版本共用当前用户的资料盘。切换版本前，请先在虚拟机内正常关机。\n" +
                     "每次启动都会重新核验文件，选择版本不会自动更新或连接隐私网络。",
                 caption: showAll ? Caption + $" · 所有版本 ({page + 1}/{pages})" : Caption);
             if (!commands.Any(entry => entry.Item1 == selected.Button)) return null;

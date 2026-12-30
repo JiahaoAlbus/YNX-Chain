@@ -19,7 +19,7 @@ sealed partial class Probe
     // Leave this set on an unresolved focus handoff. The outer stage
     // records the failure but must not continue interacting with the UI.
     bool vmFocusUnresolved;
-    const string ModeDraft = "QA40 本地菜单草稿";
+    const string ModeDraft = "QA41 本地菜单草稿";
     sealed record UnsentEscape(string Original, string? Ordinary, string? Private, ForegroundSample Foreground);
     UnsentEscape? unsentEscape;
     ForegroundSample? blockedBeforeFirstKey;
@@ -502,6 +502,97 @@ sealed partial class Probe
         }
     }
 
+    // Read once, only after a failed focus gate. A foreground HWND owned by
+    // this browser can be a second WPF surface. Never inspect a foreign UIA
+    // element or use this observation to authorize a key, activation or retry.
+    string FailedModeFocusSurface()
+    {
+        try
+        {
+            if (expired || watch.ElapsedMilliseconds >= phaseEnd || app is not { } browser ||
+                browser.HasExited || !Owns(main, browser.Id, MainTitle)) return "unknown";
+            uint thread = GetWindowThreadProcessId(main, out uint owner);
+            var front = GetForegroundWindow();
+            if (thread == 0 || owner != browser.Id || front == IntPtr.Zero ||
+                GetWindowThreadProcessId(front, out uint frontOwner) != thread || frontOwner != owner)
+                return "unconfirmed";
+            var info = new ModeThreadInfo { Size = (uint)Marshal.SizeOf<ModeThreadInfo>() };
+            if (!GetGUIThreadInfo(thread, ref info) || info.Active != front) return "unconfirmed";
+            string target = info.Focus == IntPtr.Zero ? "none" :
+                info.Focus == main ? "main" :
+                IsChild(main, info.Focus) ? "child" :
+                ModeWindow(info.Focus, thread) && DraftPopupKind(info.Focus) == "modeMenu" ? "modeMenu" : "unknown";
+            var after = new ModeThreadInfo { Size = info.Size };
+            return !expired && watch.ElapsedMilliseconds < phaseEnd && GetForegroundWindow() == front &&
+                GetGUIThreadInfo(thread, ref after) && after.Active == front && after.Focus == info.Focus &&
+                Owns(main, browser.Id, MainTitle) && GetForegroundWindow() == front ? target : "changed";
+        }
+        catch (Exception error) when (error is Rejected or ElementNotAvailableException or
+            ElementNotEnabledException or InvalidOperationException or COMException or IOException or
+            System.ComponentModel.Win32Exception or UnauthorizedAccessException or ArgumentException or
+            NotSupportedException or TimeoutException or DllNotFoundException or EntryPointNotFoundException)
+        {
+            return "unknown";
+        }
+    }
+
+    // The job log may be available without result.json. Emit only fixed
+    // categories, not UI strings, window identifiers, event arguments or errors.
+    static string ModeTimeoutSummary(string key, IReadOnlyDictionary<string, object> samples, string surface)
+    {
+        string phase = key switch
+        {
+            "modeDraftEntry" => "beforeDraft",
+            "modePrivateBeforeEscape" => "privateBefore",
+            "modePrivateAfterEscape" => "privateAfter",
+            "modeStandardBeforeEscape" => "standardBefore",
+            "modeStandardAfterEscape" => "standardAfter",
+            _ => "unknown"
+        };
+        object? Read(string suffix) => samples.TryGetValue(key + suffix, out var value) ? value : null;
+        static string Owner(object? sample) => sample switch
+        {
+            "external" => "external", "browserWindow" => "ownedWindow", "main" => "main",
+            "captureOrMenu" => "captureOrMenu", "noKeyboardFocus" => "noFocus",
+            "otherFocus" => "otherFocus", "foregroundChanged" => "changed", _ => "unknown"
+        };
+        string request = Read("ImmediateFocus") switch
+        {
+            true => "reportedFocus", false => "reportedNoFocus",
+            _ => Read("RequestedAtMs") is long ? "attempted" : "notSent"
+        };
+        string focus = surface is "sameExternal" or "main" or "child" or "modeMenu" or
+            "none" or "changed" or "unconfirmed" ? surface : "unknown";
+        string popup = focus == "modeMenu" ? "modeMenu" :
+            Read("Guard") is "visibleWpfPopup" ? "visible" : "unconfirmed";
+        // The provider may report a focused control while Win32 still
+        // reports another owner. Never equate those two observations.
+        string peer = Read("EditorFocus") switch
+        {
+            "address" => "address", "home" => "home", "neither" => "neitherEditor",
+            _ when focus == "sameExternal" && samples.TryGetValue("modeBlockedButtonUiaFocus", out var value)
+                && value is bool held => held ? "buttonReported" : "buttonNotReported",
+            _ => "unknown"
+        };
+        return $"phase={phase} first={Owner(Read("Initial"))} last={Owner(Read("Last"))} " +
+            $"setFocus={request} popup={popup} sampledTarget={focus} uia={peer}";
+    }
+
+    void ReportModeTimeout(string key, bool sameExternal)
+    {
+        string surface = sameExternal ? "sameExternal" : FailedModeFocusSurface();
+        string summary;
+        lock (gate)
+        {
+            if (expired) return;
+            summary = ModeTimeoutSummary(key, metrics, surface);
+            metrics["modeFocusFailure"] = summary;
+        }
+        try { Console.WriteLine("modeFocusFailure " + summary); }
+        catch (Exception error) when (error is IOException or ObjectDisposedException)
+        { /* The original failure and its result.json observation remain authoritative. */ }
+    }
+
     void FocusModeButton(string key, string mode, string tab, int count, string draft, bool prerequisite,
         bool foregroundOnly = false)
     {
@@ -620,6 +711,13 @@ sealed partial class Probe
             Metric("modeFirstKeyboardObservations", observations);
             RecordLaunchForeground("modeBlocked");
             Metric("modeBlockedLocalTarget", BlockedModeTarget(waitingOwner, mode, tab, count, draft));
+            ReportModeTimeout(key, sameExternal: true);
+            throw;
+        }
+        catch (Rejected ex) when (!prerequisite && (ex.Message == "ModeButtonFocusMissing" ||
+            ex.Message.StartsWith("ModeButtonFocusMissing_", StringComparison.Ordinal)))
+        {
+            ReportModeTimeout(key, sameExternal: false);
             throw;
         }
         vmFocusUnresolved = false;
