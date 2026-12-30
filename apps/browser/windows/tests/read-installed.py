@@ -7,11 +7,17 @@ import re
 import stat
 
 
-VERSION = "0.4.3-windows-qa33"
-PROBE = "qa33-vm-inputs-1"
-LAUNCHER = "0.4.3-windows-vm-qa20"
-GUEST = "81.34.1.1"
+VERSION = "0.4.3-windows-qa34"
+PROBE = "qa34-vm-verify-1"
+LAUNCHER = "0.4.3-windows-vm-qa21"
+GUEST = "81.35.1.1"
 DEBIAN_INSTALLER = {
+  "name": "ynx-browser-vm-qa_81.35.1.1-1_all.deb",
+  "bytes": 795545792,
+  "sha256": "6776bcd552feb9d6f4eb97e8389345d210cdf8784e8b144a2faf2e5598e9f8ab",
+  "dataTarOffset": 10432
+}
+VM20_INSTALLER = {
   "name": "ynx-browser-vm-qa_81.34.1.1-1_all.deb",
   "bytes": 794890432,
   "sha256": "46b0b2a327611262cf2437b3460abc359e71e7de7ab33604e815b5a083e1df99",
@@ -29,11 +35,12 @@ MEDIA_UI = {
     "nativeModeMenu": "modeVmGuideMediaChoice",
     "nativeVmSetupCancel": "vmPickerMediaChoice",
     "nativeVmArchiveCancel": "vmArchiveMediaChoice",
+    "nativeVmVerifyCancel": "vmVerifyMediaChoice",
 }
 REQUIRED = (
     "freshRunnerAndPayload installAndVerifyShortcut coldStart coldNativeEntry ownedLocalWindowCapture "
     "ownedNewTabPreview nativeVmEntryGuide "
-    "nativeModeMenu nativeVmSetupCancel nativeVmArchiveCancel bingRenderedResult bingResultToIana "
+    "nativeModeMenu nativeVmSetupCancel nativeVmArchiveCancel nativeVmVerifyCancel bingRenderedResult bingResultToIana "
     "retireSearchTabs ianaDirectHttps bookmarkVisibleOnSave newStandardTab downloadCsv completedDownloadLibrary "
     "privateTabSwitchAndClose onionAddressBoundary saveOwnedSecondaryTab exit closedProfile restartFromShortcut "
     "restoredIanaDocument restoredRecords deferredTabActivation reopenClosedTabReview edgePairedIana "
@@ -108,16 +115,17 @@ def check_media(rid, vm, files, companion):
     raw = regular(catalog_path, 1024 * 1024).read_bytes()
     catalog = json.loads(raw, object_pairs_hook=unique)
     require(hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest() ==
-            "2e40ea93ed7d2561e844cefccb50713250aeee270a843aff95e22df9dc3e01dc", "guest catalog mismatch")
+            "21faeb689f819a1d7c1cd8e112f891c649abf3431683720945703202c7fa37d6", "guest catalog mismatch")
     need = catalog["releases"][GUEST]
-    require(catalog["guest"] == need["guestVersion"] == "81.34" and need["version"] == GUEST and
+    require(catalog["guest"] == need["guestVersion"] == "81.35" and need["version"] == GUEST and
             need["archive"] == f"YNX-Browser-Linux-Offline-{GUEST}.tar" and
-            need["archiveSHA256"] == "f5a9e0f8938a2e68f4f5ddebc3259554b16fc0394e7d2a423fe40193ef7b5f08" and
+            need["archiveSHA256"] == "8085906c85c9a2696d971c5c9091c301966fcd5833f68c2163456869700fe335" and
             canonical(need.get("debianInstaller")) == canonical(DEBIAN_INSTALLER) and
+            canonical(catalog["releases"]["81.34.1.1"].get("debianInstaller")) == canonical(VM20_INSTALLER) and
             canonical(catalog["releases"]["81.33.1.1"].get("debianInstaller")) == canonical(PRIOR_INSTALLER) and
             all("debianInstaller" not in row for version, row in catalog["releases"].items()
-                if version not in (GUEST, "81.33.1.1")) and
-            companion["launcher"] == LAUNCHER and companion["rid"] == rid and companion["guest"] == "81.34" and
+                if version not in (GUEST, "81.34.1.1", "81.33.1.1")) and
+            companion["launcher"] == LAUNCHER and companion["rid"] == rid and companion["guest"] == "81.35" and
             companion["sha256"] == vm["sha256"] and companion["filename"] == vm["archive"] and
             canonical(companion["requiredOfflineMedia"]) == canonical(vm["requiredOfflineMedia"]) == canonical(need) and
             canonical(companion["supportedGuestMedia"]) == canonical(catalog["releases"]) and
@@ -183,6 +191,18 @@ def log_focus(m):
             print(key, m[key])
 
 
+def blocked_target(metrics):
+    # These observations never authorize input. Missing, stale and untrusted
+    # values cannot stand in for the installed user's foreground.
+    if metrics.get("modeFirstKeyboardRequest") != "notSentExternalForeground":
+        return "unobserved"
+    known = ("ownerLost", "inactiveSurface", "popupOrGuide", "localStateChanged", "missing",
+             "wrongControl", "disabled", "notFocusable", "notVisible", "focusConflict",
+             "surfaceChanged", "readyWithoutFocus", "sampleChanged", "unavailable")
+    state = metrics.get("modeBlockedLocalTarget")
+    return state if state in known else "unobserved"
+
+
 def log_mode_focus_boundary(report):
     """Summarize existing samples only. Never infer ownership from a class name."""
     stage = report["stages"].get("nativeModeMenu", {})
@@ -198,6 +218,7 @@ def log_mode_focus_boundary(report):
                 (not launched or (m.get(point + "SameAsBeforeShortcut") is True and
                                   m.get(point + "BrowserSurface") == "visible")))
 
+    print("modeBlockedLocalTarget", blocked_target(m))
     samples = m.get("modeFirstKeyboardObservations")
     before_draft = (
         m.get("modeFirstKeyboardRequest") == "notSentExternalForeground" and
@@ -220,12 +241,33 @@ def log_mode_focus_boundary(report):
         print("modeFocusBoundary", "externalContinuityUnconfirmed")
 
 
+def check_verify_picker(statuses, m):
+    # The new non-importing picker must have its own foreground-bound trip.
+    # Neither the ordinary archive dialog nor the standalone VM can attest it.
+    require(all(statuses.get(name) == "PASSED" for name in
+                ("nativeModeMenu", "nativeVmSetupCancel", "nativeVmArchiveCancel", "nativeVmVerifyCancel")),
+            "missing launcher prerequisite")
+    observed = ("DirectChildFromInstalledRouteVM", "InitiallyUnselected", "MediaChoice",
+                "StatusRunningAtSelection", "DialogOwned", "ClosePosted", "NoMediaDirectoryCreated",
+                "StatusClearedAfterExit", "OriginalMenuUsable", "PreservedTabAddressAndMode")
+    require(all(m.get("vmVerify" + suffix) is True for suffix in observed) and
+            m.get("vmVerifyReleaseNeedingImport") == m.get("vmVerifySelectedRelease") == GUEST and
+            m.get("vmVerifyFocusGuard") == m.get("vmVerifyReturnGuard") == "verified" and
+            m.get("vmVerifyPhase") == "cancelledAndExited" and
+            type(m.get("vmVerifyExitCode")) is int and m["vmVerifyExitCode"] == 0 and
+            all(type(m.get(key)) is int and m[key] >= 0 for key in
+                ("vmVerifyToPickerMs", "vmVerifyToArchiveMs", "vmVerifyCancelToExitMs")),
+            "unverified read-only VM picker")
+
+
 def check(report):
     m, stages = report["metrics"], report["stages"]
     statuses = {name: value["status"] for name, value in stages.items()}
     for stage, metric in MEDIA_UI.items():
         if statuses.get(stage) == "PASSED":
             require(m.get(metric) is True, "missing VM media instructions at " + stage)
+    if statuses.get("nativeVmVerifyCancel") == "PASSED":
+        check_verify_picker(statuses, m)
     if statuses.get("ownedPrivateTabControls") == "PASSED":
         # Supplemental observations never replace keyboard checks.
         require(all(m.get(key) is True for key in TAB_CONTROLS) and
@@ -242,7 +284,8 @@ def check(report):
     if statuses.get("nativeModeMenu") == "PASSED":
         require(all(m.get(key) is True for key in EDITORS) and
                 all(m.get(key) == "verified" for key in EDITOR_OBSERVATIONS) and
-                "modeDraftBlockedBeforeEntry" not in m and "modeFirstKeyboardRequest" not in m,
+                "modeDraftBlockedBeforeEntry" not in m and "modeFirstKeyboardRequest" not in m and
+                "modeBlockedLocalTarget" not in m,
                 "private or returning ordinary editors unverified")
     if statuses.get("nativeNarrowModeAndEngine") == "PASSED":
         require(statuses.get("ynxSearchRetire") == "PASSED" and
@@ -252,7 +295,7 @@ def check(report):
         require(statuses.get("nativeModeMenu") == "FAILED" and statuses.get("modeMenuFailureIsolation") == "PASSED"
                 and m.get("modeUnsentKeysOriginalTabRestored") is True
                 and all(statuses.get(k) == "NOT_TESTED" for k in
-                        ("nativeVmSetupCancel", "nativeVmArchiveCancel", "ynxSearchKeyboardFocus",
+                        ("nativeVmSetupCancel", "nativeVmArchiveCancel", "nativeVmVerifyCancel", "ynxSearchKeyboardFocus",
                          "nativeNarrowModeAndEngine"))
                 and "ynxSearchKeyboardFocusObserved" not in m, "unverified keyboard boundary")
     if statuses.get("ynxSearchLocal") == "PASSED":

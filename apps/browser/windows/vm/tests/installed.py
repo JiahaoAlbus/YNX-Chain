@@ -140,7 +140,7 @@ def self_check(exe, work, rid, approved, expected):
                     b"No disk was installed" in failure.stderr, "Bad archive reached an unexpected stage.")
     # Incorrect local files bearing the published name are not installers.
     # Exercise both native entry points without a VM or writable user profile.
-    for version in ("81.33.1.1", "81.34.1.1"):
+    for version in ("81.33.1.1", "81.34.1.1", "81.35.1.1"):
         wrapper = releases[version]["debianInstaller"]
         forged_name = work / wrapper["name"]
         forged_name.write_bytes(b"!<arch>\n")
@@ -211,7 +211,7 @@ def desktop(exe, work, options):
 
 def desktop_frames(guest):
     screens = ("first-standard", "window-picker", "returned-standard")
-    return ("startup-picker", *screens) if guest in ("81.27", "81.28", "81.29", "81.30", "81.31", "81.32", "81.33", "81.34") else screens
+    return ("startup-picker", *screens) if guest in ("81.27", "81.28", "81.29", "81.30", "81.31", "81.32", "81.33", "81.34", "81.35") else screens
 
 
 def picker_radio_id(releases, selected):
@@ -274,19 +274,24 @@ def installed_picker(exe, work):
         folder.mkdir(parents=True)
     env = dict(clean_env(work), USERPROFILE=str(profile), APPDATA=str(roaming), LOCALAPPDATA=str(local))
     releases = kit.reviewed_guests(kit.manifest(kit.HERE / "supply.json", kit.SUPPLY_SHA))
-    for selected in (None, *sorted(releases)):
+    # Keep every original import-cancellation observation and exercise the
+    # read-only button separately on both current and older reviewed releases.
+    actions = [(key, False) for key in (None, *sorted(releases))]
+    actions.extend((key, True) for key in ("81.35.1.1", "81.34.1.1", "81.33.1.1", "81.32.1.1"))
+    for selected, verify_only in actions:
         args = [] if selected is None else ["gui"]
         child = subprocess.Popen([str(exe), *args], cwd=work, stdin=subprocess.DEVNULL,
                                  env=env, creationflags=subprocess.CREATE_NO_WINDOW)
         try:
-            picker = visible("YNX Browser VM · Windows QA20", "version")
+            picker = visible("YNX Browser VM · Windows QA21", "version")
             if selected is not None:
                 if selected != sorted(releases)[-1]:
                     post(picker, 0x400 + 102, 201)
-                    picker = visible("YNX Browser VM · Windows QA20 · 所有版本", "all versions")
+                    picker = visible("YNX Browser VM · Windows QA21 · 所有版本", "all versions")
                 post(picker, 0x400 + 110, picker_radio_id(releases, selected))  # TDM_CLICK_RADIO_BUTTON
-                post(picker, 0x400 + 102, 200)   # TDM_CLICK_BUTTON, Continue
-                chooser = visible("选择 " + selected + " 原始离线包（不要解压）", "offline archive")
+                post(picker, 0x400 + 102, 203 if verify_only else 200)  # Verify only or Continue
+                title = ("仅核验 " if verify_only else "选择 ") + selected + " 原始离线包（不要解压）"
+                chooser = visible(title, "read-only archive" if verify_only else "offline archive")
                 post(chooser, 0x10, 0)           # WM_CLOSE leaves file selection empty
             else:
                 post(picker, 0x400 + 102, 2)     # Cancel from the double-click entry
@@ -296,7 +301,7 @@ def installed_picker(exe, work):
                 child.terminate()
                 child.wait(timeout=5)
     kit.require(not (local / "YNXBrowserVM").exists(), "Cancellation wrote user data.")
-    print("PASS installed Windows QA20 version selection and archive picker cancellation. No guest started.")
+    print("PASS installed Windows QA21 version selection, import and read-only picker cancellations. No guest started.")
 
 
 def valid_inputs(args):

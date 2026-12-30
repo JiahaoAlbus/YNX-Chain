@@ -7,7 +7,7 @@ static partial class Checks
     {
         internal static readonly RuntimeReview Files = SampleReview();
         internal RuntimeReview Review => Files;
-        internal string? Release = "81.34.1.1", Archive = @"D:\资料, 原包\81.34.1.1.tar", Qemu = @"C:\Program Files\QEMU, 本机";
+        internal string? Release = "81.35.1.1", Archive = @"D:\资料, 原包\81.35.1.1.tar", Qemu = @"C:\Program Files\QEMU, 本机";
         internal string Code = @"D:\审核的固件\AAVMF_CODE.fd", Variables = @"D:\审核的固件\AAVMF_VARS.fd";
         internal HostRuntime? ConsentedRuntime;
         internal RuntimeRequest Next = RuntimeRequest.SelectInstallation;
@@ -19,9 +19,25 @@ static partial class Checks
         internal int Selections, Archives, ImportPrompts, Imports, Folders, Consents;
         internal Action<SetupDialogs>? OnBack;
         internal IReadOnlyList<SetupChoice>? Choices;
-        public string? ChooseRelease(IReadOnlyList<SetupChoice> choices) { Selections++; Choices = choices; return Release; }
-        public ArchiveChoice? ChooseArchive(GuestRelease release)
+        internal ReleaseAction Requested = ReleaseAction.Open;
+        internal int VerificationRequests;
+        internal Action<GuestRelease, string>? OnVerify;
+        public ReleaseRequest? ChooseRelease(IReadOnlyList<SetupChoice> choices)
         {
+            Selections++;
+            Choices = choices;
+            return Release == null ? null : new ReleaseRequest(Release, Requested);
+        }
+        public void VerifyArchive(GuestRelease release, string path)
+        {
+            VerificationRequests++;
+            Assert(Requested == ReleaseAction.VerifyOnly && release.Release == Release && path == Archive,
+                   "read-only check uses current exact release and file");
+            OnVerify?.Invoke(release, path);
+        }
+        public ArchiveChoice? ChooseArchive(GuestRelease release, bool verifyOnly)
+        {
+            Assert(verifyOnly == (Requested == ReleaseAction.VerifyOnly), "picker reflects the requested action");
             Archives++;
             if (OnBack is { } change)
             {
@@ -135,27 +151,79 @@ static partial class Checks
                "invalid reselection stops before revisiting the archive");
     }
 
+    static void VerifyOnlyChecks()
+    {
+        static void NoImport(string _, GuestRelease pin) => throw new InvalidOperationException("unexpected import");
+        static bool NoSetup(SetupDialogs ui) => ui.ImportPrompts == 0 && ui.Imports == 0 &&
+            ui.Folders == 0 && ui.InstallerChecks == 0 && ui.Consents == 0 && ui.ShownSource == null;
+        foreach (var pin in GuestRelease.All)
+        foreach (bool present in new[] { false, true })
+        foreach (string archive in pin.Installer == null ? new[] { pin.Name } : new[] { pin.Name, pin.Installer.Name })
+        {
+            var probe = new SetupDialogs { Requested = ReleaseAction.VerifyOnly, Release = pin.Release, Archive = archive };
+            var phases = new List<string>();
+            var result = SetupFlow.Prepare(probe, x => x == pin && present, NoImport, phases.Add);
+            Assert(result == null && probe.VerificationRequests == 1 && probe.Archives == 1 &&
+                   probe.Selections == 1 && NoSetup(probe) &&
+                   phases.SequenceEqual(new[] { "graphical version selection", "read-only archive selection",
+                                                "read-only archive verification" }),
+                   "separate read-only action never imports or launches " + pin.Release);
+        }
+        foreach (string? selection in new string?[] { null, "   " })
+        {
+            var cancel = new SetupDialogs { Requested = ReleaseAction.VerifyOnly, Archive = selection };
+            if (selection == null)
+                Assert(SetupFlow.Prepare(cancel, _ => true, NoImport) == null, "cancel read-only picker");
+            else
+                Refuse<InvalidDataException>(() => SetupFlow.Prepare(cancel, _ => true, NoImport), "empty path");
+            Assert(NoSetup(cancel) && cancel.VerificationRequests == 0, "empty selection cannot authorize a check or launch");
+        }
+        var failed = new SetupDialogs
+        {
+            Requested = ReleaseAction.VerifyOnly,
+            OnVerify = (pin, path) => { using var invalid = Bytes("not an approved archive"); OfflineMedia.Verify(invalid, pin); }
+        };
+        Refuse<InvalidDataException>(() => SetupFlow.Prepare(failed, _ => true, NoImport), "failed media check is not success");
+        Assert(failed.VerificationRequests == 1 && NoSetup(failed), "failed check cannot fall through to installed version");
+        var back = new SetupDialogs { Requested = ReleaseAction.VerifyOnly, OnBack = ui =>
+        {
+            ui.Release = "81.33.1.1";
+            ui.Archive = GuestRelease.Named(ui.Release).Installer!.Name;
+        }};
+        Assert(SetupFlow.Prepare(back, _ => true, NoImport) == null && NoSetup(back) &&
+               back.Selections == 2 && back.Archives == 2 && back.VerificationRequests == 1,
+               "reselect a different exact release; forget the previous read-only file");
+        foreach (ReleaseAction action in new[] { default, (ReleaseAction)999 })
+        {
+            var invalidAction = new SetupDialogs { Requested = action };
+            Refuse<InvalidDataException>(() => SetupFlow.Prepare(invalidAction, _ => true, NoImport), "reject unknown release action");
+            Assert(invalidAction.Archives == 0 && invalidAction.VerificationRequests == 0 && NoSetup(invalidAction),
+                   "unknown action cannot launch an installed release");
+        }
+    }
+
     static void SetupFlowChecks()
     {
         int before = assertions;
         ArchiveBackChecks();
+        VerifyOnlyChecks();
         Assert(Marshal.SizeOf<NativeTaskConfig>() == 160 && Marshal.SizeOf<NativeTaskButton>() == 12 &&
                Marshal.OffsetOf<NativeTaskConfig>(nameof(NativeTaskConfig.Callback)).ToInt32() == 140 &&
                Marshal.OffsetOf<NativeTaskButton>(nameof(NativeTaskButton.Text)).ToInt32() == 4,
                "official 64-bit TaskDialog packed ABI, no native call");
-        var latest = GuestRelease.Exact("81.34.1.1")!;
+        var latest = GuestRelease.Exact("81.35.1.1")!;
         var clean = GuestRelease.All.Select(pin => new SetupChoice(pin.Release, false)).ToArray();
         var quick = ReleaseRow.ForPage(clean, false);
         Assert(quick.Length == 1 && quick[0].Choice.Release == latest.Release &&
                quick[0].Id == 999 + clean.Length, "first launch shows latest, keeping the reviewed ID");
         Assert(ReleaseRow.Selected(quick, 0) == null && ReleaseRow.Selected(quick, 1000) == null,
                "neither a missing nor a hidden selection advances");
-        foreach (var (previous, id) in new[] { ("81.29.1.1", 1009), ("81.30.1.1", 1010), ("81.31.1.1", 1011), ("81.32.1.1", 1012), ("81.33.1.1", 1013) })
+        foreach (var (previous, id) in new[] { ("81.29.1.1", 1009), ("81.30.1.1", 1010), ("81.31.1.1", 1011), ("81.32.1.1", 1012), ("81.33.1.1", 1013), ("81.34.1.1", 1014) })
         {
             var installedBefore = clean.Select(c => c with { Installed = c.Release == previous }).ToArray();
             var upgrade = ReleaseRow.ForPage(installedBefore, false);
             Assert(upgrade.Length == 2 && ReleaseRow.Selected(upgrade, id) == previous &&
-                   upgrade[0].Id == id && ReleaseRow.Selected(upgrade, 1014) == latest.Release,
+                   upgrade[0].Id == id && ReleaseRow.Selected(upgrade, 1015) == latest.Release,
                    "existing guest stays first and the new medium requires explicit selection: " + previous);
             Assert(ReleaseRow.Selected(quick, id) == null, "a stale row cannot select the new import");
         }
@@ -239,30 +307,31 @@ static partial class Checks
         var alsoInstalled = GuestRelease.Named("81.31.1.1");
         var prior = GuestRelease.Named("81.32.1.1");
         var paired = GuestRelease.Named("81.33.1.1");
-        var media = new HashSet<string> { olderMedia.Release, alsoInstalled.Release, prior.Release, paired.Release };
+        var previousMedia = GuestRelease.Named("81.34.1.1");
+        var media = new HashSet<string> { olderMedia.Release, alsoInstalled.Release, prior.Release, paired.Release, previousMedia.Release };
         bool Available(GuestRelease pin) => media.Contains(pin.Release);
         void ImportUpgrade(string archive, GuestRelease pin)
         {
-            Assert(pin == latest && media.Add(pin.Release), "upgrade imports only the explicitly selected 81.34 media once");
+            Assert(pin == latest && media.Add(pin.Release), "upgrade imports only the explicitly selected 81.35 media once");
         }
         var upgradeUi = new SetupDialogs { ImportAccepted = false };
         Assert(SetupFlow.Prepare(upgradeUi, Available, ImportUpgrade) == null &&
-               media.SetEquals([olderMedia.Release, alsoInstalled.Release, prior.Release, paired.Release]) && upgradeUi.Folders == 0 && upgradeUi.Consents == 0,
-               "cancelling import retains 81.30, 81.31, 81.32 and 81.33 without switching or prompting for an older system");
+               media.SetEquals([olderMedia.Release, alsoInstalled.Release, prior.Release, paired.Release, previousMedia.Release]) && upgradeUi.Folders == 0 && upgradeUi.Consents == 0,
+               "cancelling import retains 81.30, 81.31, 81.32, 81.33 and 81.34 without switching or prompting for an older system");
         upgradeUi.ImportAccepted = true;
         upgradeUi.StartAccepted = false;
         Assert(SetupFlow.Prepare(upgradeUi, Available, ImportUpgrade) == null &&
-               media.SetEquals([olderMedia.Release, alsoInstalled.Release, prior.Release, paired.Release, latest.Release]) && upgradeUi.Imports == 1 && upgradeUi.Consents == 1,
+               media.SetEquals([olderMedia.Release, alsoInstalled.Release, prior.Release, paired.Release, previousMedia.Release, latest.Release]) && upgradeUi.Imports == 1 && upgradeUi.Consents == 1,
                "cancelling emulation keeps all verified installations and launches none");
         upgradeUi.StartAccepted = true;
-        foreach (var explicitMedia in new[] { latest, paired, prior, alsoInstalled, olderMedia })
+        foreach (var explicitMedia in new[] { latest, previousMedia, paired, prior, alsoInstalled, olderMedia })
         {
             upgradeUi.Release = explicitMedia.Release;
             var reopened = SetupFlow.Prepare(upgradeUi, Available, ImportUpgrade);
             Assert(reopened?.GuestVersion == explicitMedia.Release && upgradeUi.Imports == 1 && upgradeUi.Archives == 2,
                    "each coinstalled version can be selected explicitly without reading another tar");
         }
-        Assert(upgradeUi.Consents == 6, "each reopen needs its own TCG consent after cancellation");
+        Assert(upgradeUi.Consents == 7, "each reopen needs its own TCG consent after cancellation");
 
         foreach (string stage in new[] { "version", "archive", "import", "folder", "tcg" })
         {
@@ -280,6 +349,7 @@ static partial class Checks
             Assert(writes == (stage is "folder" or "tcg" ? 1 : 0), "cancel preserves already authorized import only at " + stage);
         }
         foreach (string unknown in new[] {
+            "81.35", "81.35.1.2", "../81.35.1.1",
             "81.34", "81.34.1.2", "../81.34.1.1",
             "81.33", "81.33.1.2", "../81.33.1.1",
             "81.32", "81.32.1.2", "../81.32.1.1",

@@ -19,7 +19,7 @@ sealed partial class Probe
     // Leave this set on an unresolved focus handoff. The outer stage
     // records the failure but must not continue interacting with the UI.
     bool vmFocusUnresolved;
-    const string ModeDraft = "QA33 本地菜单草稿";
+    const string ModeDraft = "QA34 本地菜单草稿";
     sealed record UnsentEscape(string Original, string? Ordinary, string? Private, IntPtr Foreground);
     UnsentEscape? unsentEscape;
     IntPtr blockedBeforeFirstKey;
@@ -356,7 +356,52 @@ sealed partial class Probe
         return info.Focus == main ? "main" : "noKeyboardFocus";
     }
 
-    void FocusModeButton(string key, string mode, string tab, int count, string draft, bool prerequisite)
+    // One read-only sample AFTER an unsent keyboard request failed. Check
+    // the owned surface separately from foreground ownership. Never focus,
+    // invoke, poll or expose the draft, button text or an external identity.
+    string BlockedModeTarget(ForegroundSample external, string mode, string tab, int count, string draft)
+    {
+        string Observe()
+        {
+            if (app is not { } browser || !Owns(main, browser.Id, MainTitle) ||
+                !Matches(browser, Path.Combine(target, "YNXBrowser.exe"))) return "ownerLost";
+            if (!IsWindowVisible(main) || IsIconic(main) || !IsWindowEnabled(main)) return "inactiveSurface";
+            if (GetLastActivePopup(main) != main || ModeWindows().Count != 0 || !GuideClosed())
+                return "popupOrGuide";
+            if (!LocalModeState(mode, tab, count, draft)) return "localStateChanged";
+            var button = Control("Mode");
+            if (button == null) return "missing";
+            var current = button.Current;
+            if (current.ProcessId != browser.Id || current.ControlType != ControlType.Button ||
+                current.AutomationId != "Mode" || current.Name != mode) return "wrongControl";
+            if (!current.IsEnabled) return "disabled";
+            if (!current.IsKeyboardFocusable) return "notFocusable";
+            var bounds = current.BoundingRectangle;
+            if (current.IsOffscreen || bounds.IsEmpty || bounds.Width <= 0 || bounds.Height <= 0)
+                return "notVisible";
+            if (current.HasKeyboardFocus) return "focusConflict";
+            if (!A.Equals(button, Control("Mode")) || ModeWindows().Count != 0 ||
+                GetLastActivePopup(main) != main) return "surfaceChanged";
+            return "readyWithoutFocus";
+        }
+
+        bool Current() => !expired && watch.ElapsedMilliseconds < phaseEnd && external.StillForeground();
+        try
+        {
+            if (!Current()) return "sampleChanged";
+            string sample = Observe();
+            return Current() ? sample : "sampleChanged";
+        }
+        catch (Exception error) when (error is Rejected or ElementNotAvailableException or
+            ElementNotEnabledException or InvalidOperationException or COMException or IOException or
+            System.ComponentModel.Win32Exception or UnauthorizedAccessException)
+        {
+            return "unavailable";
+        }
+    }
+
+    void FocusModeButton(string key, string mode, string tab, int count, string draft, bool prerequisite,
+        bool foregroundOnly = false)
     {
         // UIA Invoke alone does not first focus the placement button as a
         // normal click would. Keep focus on a stable WPF element, not a tab
@@ -365,12 +410,15 @@ sealed partial class Probe
         bool requested = false;
         long start = watch.ElapsedMilliseconds;
         IntPtr waitingWindow = GetForegroundWindow();
+        var waitingOwner = new ForegroundSample(waitingWindow);
         string initial = ModeFocusState();
         Metric(key + "Initial", initial);
         if (initial == "external") Metric(key + "ExternalCategory", ExternalForegroundCategory());
         static bool Unowned(string value) => value is "unknown" or "external" or "sharedConsole" or
             "unverifiedConsole" or "probeWindow" or "browserWindow";
-        bool waitForOwner = Unowned(initial);
+        // The additional read-only picker never requests a focus transfer
+        // from any background state, including an idle host desktop.
+        bool waitForOwner = foregroundOnly || Unowned(initial);
         // Only a stable external window before any focus request can leave
         // the original tab eligible for independent readback, or the two
         // known draft tabs eligible for independent retirement.
@@ -469,6 +517,7 @@ sealed partial class Probe
             Metric("modeFirstKeyboardRequest", "notSentExternalForeground");
             Metric("modeFirstKeyboardObservations", observations);
             RecordLaunchForeground("modeBlocked");
+            Metric("modeBlockedLocalTarget", BlockedModeTarget(waitingOwner, mode, tab, count, draft));
             throw;
         }
         vmFocusUnresolved = false;

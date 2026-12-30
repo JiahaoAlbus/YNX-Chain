@@ -1203,6 +1203,7 @@ sealed partial class Probe
                 NotTested("nativeModeMenu", "GuideFocusNotVerified");
                 NotTested("nativeVmSetupCancel", "GuideFocusNotVerified");
                 NotTested("nativeVmArchiveCancel", "InitialPickerExitNotVerified");
+                NotTested("nativeVmVerifyCancel", "GuideFocusNotVerified");
                 return 1;
             }
             // A failed new-menu assertion stays failed. Continue the existing
@@ -1214,6 +1215,7 @@ sealed partial class Probe
                 if (vmFocusUnresolved)
                 {
                     NotTested("nativeVmSetupCancel", "MenuFocusNotVerified");
+                    NotTested("nativeVmVerifyCancel", "MenuFocusNotVerified");
                     NotTested("nativeVmArchiveCancel", "InitialPickerExitNotVerified");
                     if (unsentEscape == null || !Step("modeMenuFailureIsolation", 5, RetireUnsentModeTabs))
                         return 1;
@@ -1228,10 +1230,18 @@ sealed partial class Probe
                 if (!Step("nativeVmSetupCancel", 38, VerifyVmSetupCancel))
                 {
                     NotTested("nativeVmArchiveCancel", "InitialPickerExitNotVerified");
+                    NotTested("nativeVmVerifyCancel", "InitialPickerExitNotVerified");
                     if (vmFocusUnresolved || !Step("vmSetupFailureIsolation", 5, ConfirmVmSetupIsolation)) return 1;
                 }
-                else if (!Step("nativeVmArchiveCancel", 48, VerifyVmArchiveCancel) &&
-                    (vmFocusUnresolved || !Step("vmArchiveFailureIsolation", 5, ConfirmVmSetupIsolation))) return 1;
+                else if (!Step("nativeVmArchiveCancel", 48, VerifyVmArchiveCancel))
+                {
+                    NotTested("nativeVmVerifyCancel", "ArchivePickerExitNotVerified");
+                    if (vmFocusUnresolved || !Step("vmArchiveFailureIsolation", 5, ConfirmVmSetupIsolation)) return 1;
+                }
+                else if (!modeVerified)
+                    NotTested("nativeVmVerifyCancel", "MenuFocusNotVerified");
+                else if (!Step("nativeVmVerifyCancel", 48, VerifyVmReadOnlyCancel) &&
+                    (vmFocusUnresolved || !Step("vmVerifyFailureIsolation", 5, ConfirmVmSetupIsolation))) return 1;
             }
             if (Step("bingRenderedResult", 36, Bing))
                 Step("bingResultToIana", 46, ClickResult);

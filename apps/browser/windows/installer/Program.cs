@@ -9,7 +9,7 @@ namespace YNXBrowser.Setup;
 
 static class Program
 {
-    const string Caption = "YNX Browser · Windows QA 33";
+    const string Caption = "YNX Browser · Windows QA 34";
     [STAThread]
     static int Main()
     {
@@ -36,13 +36,13 @@ static class Program
             if (File.Exists(shortcut) || Directory.Exists(target))
                 throw new IOException("An install folder or shortcut already exists. It was not changed.\n" + target);
             if (MessageBox.Show($"Install this unsigned Windows QA build for the current user?\n\n{target}\n\nA Start menu shortcut will be created. "
-                + "Includes VM-QA20. Bring one original Linux 81.34.1.1 file (.deb or .tar), QEMU and firmware for VM use. "
+                + "Includes VM-QA21. Bring one original Linux 81.35.1.1 file (.deb or .tar), QEMU and firmware for VM use. "
                 + "No protocol registration, WebView2 download or browser data changes are included.\n\n仅为当前用户安装此测试版并创建开始菜单快捷方式。"
                 + "\n独立虚拟机需另备并核验 QEMU 和固件。安装时不会自动下载或启动。"
-                + "\n81.34.1.1 可用原 .deb 或 .tar，二选一。已有 Linux 安装包可直接使用。"
-                + "\nynx-browser-vm-qa_81.34.1.1-1_all.deb"
-                + "\nYNX-Browser-Linux-Offline-81.34.1.1.tar"
-                + "\n不要解压。仅导入来宾数据，不执行 Debian 安装脚本。81.33.1.1 仍可二选一，更早版本只接受对应的原 .tar。"
+                + "\n81.35.1.1 可用原 .deb 或 .tar，二选一。已有 Linux 安装包可直接使用。"
+                + "\nynx-browser-vm-qa_81.35.1.1-1_all.deb"
+                + "\nYNX-Browser-Linux-Offline-81.35.1.1.tar"
+                + "\n不要解压。仅导入来宾数据，不执行 Debian 安装脚本。81.34.1.1、81.33.1.1 仍可二选一，更早版本只接受对应的原 .tar。"
                 + "\n保留旧版本和 Windows QA 测试资料。请先退出其他 QA 版本，避免同时使用同一资料目录。",
                 Caption, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
                 return 2;
@@ -51,7 +51,7 @@ static class Program
             payload.VerifyInstalled(target);
             verified = true;
             SaveShortcut(target, shortcut);
-            MessageBox.Show("Installed for the current user. Start YNX Browser Windows QA 33 from the Start menu.\n\n"
+            MessageBox.Show("Installed for the current user. Start YNX Browser Windows QA 34 from the Start menu.\n\n"
                 + target + "\n\n已安装。请从开始菜单启动。", Caption);
             return 0;
         }

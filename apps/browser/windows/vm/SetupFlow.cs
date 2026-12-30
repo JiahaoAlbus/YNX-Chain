@@ -23,6 +23,8 @@ internal sealed record RuntimeReview(string SystemTool, string DiskTool, string 
 
 internal sealed record HostRuntime(string Bin, string Code, string Variables, RuntimeReview Review);
 internal sealed record SetupChoice(string Release, bool Installed);
+internal enum ReleaseAction { Open = 1, VerifyOnly = 2 }
+internal sealed record ReleaseRequest(string Release, ReleaseAction Action);
 // Cancelling the native picker still ends the request. Only an explicit
 // Back command, which cannot carry a file, may revisit the version list.
 internal abstract record ArchiveChoice
@@ -54,8 +56,9 @@ internal sealed record ReleaseRow(int Id, SetupChoice Choice)
 // operations remain the authority; no path or UI label can approve a release.
 internal interface ISetupDialogs
 {
-    string? ChooseRelease(IReadOnlyList<SetupChoice> choices);
-    ArchiveChoice? ChooseArchive(GuestRelease release);
+    ReleaseRequest? ChooseRelease(IReadOnlyList<SetupChoice> choices);
+    ArchiveChoice? ChooseArchive(GuestRelease release, bool verifyOnly);
+    void VerifyArchive(GuestRelease release, string path);
     bool ConfirmImport(GuestRelease release, string archive);
     void Import(GuestRelease release, Action install);
     RuntimeRequest PrepareRuntime(GuestRelease release, bool imported, QemuSupply source);
@@ -75,19 +78,33 @@ internal static class SetupFlow
         {
             phase?.Invoke("graphical version selection");
             var choices = GuestRelease.All.Select(pin => new SetupChoice(pin.Release, present(pin))).ToArray();
-            string? requested = ui.ChooseRelease(choices);
+            var requested = ui.ChooseRelease(choices);
             if (requested == null) return null;
-            selected = GuestRelease.Exact(requested)
+            selected = GuestRelease.Exact(requested.Release)
                 ?? throw new InvalidDataException("Choose an approved full release number.");
-            // Recheck after selection; a displayed status is never installation authority.
-            if (present(selected)) break;
-            phase?.Invoke("original archive selection");
-            var choice = ui.ChooseArchive(selected);
+            bool verifyOnly = requested.Action switch
+            {
+                ReleaseAction.Open => false,
+                ReleaseAction.VerifyOnly => true,
+                _ => throw new InvalidDataException("Unknown release action. Nothing was started.")
+            };
+            // A read-only request always refers to the chosen original, even
+            // if this version already has a local installation. It can neither
+            // re-import it nor advance to QEMU preparation or launch consent.
+            if (!verifyOnly && present(selected)) break;
+            phase?.Invoke(verifyOnly ? "read-only archive selection" : "original archive selection");
+            var choice = ui.ChooseArchive(selected, verifyOnly);
             if (choice == null) return null;
             if (choice is ArchiveChoice.Back) continue;
             if (choice is not ArchiveChoice.UseFile file || string.IsNullOrWhiteSpace(file.Path))
                 throw new InvalidDataException("未选择有效的离线包。本次未导入。");
             string archive = file.Path;
+            if (verifyOnly)
+            {
+                phase?.Invoke("read-only archive verification");
+                ui.VerifyArchive(selected, archive);
+                return null;
+            }
             phase?.Invoke("original archive import consent");
             if (!ui.ConfirmImport(selected, archive)) return null;
             phase?.Invoke("offline archive verification and import");

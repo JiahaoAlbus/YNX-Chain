@@ -36,7 +36,7 @@ internal struct NativeTaskConfig
 [SupportedOSPlatform("windows10.0.19041")]
 internal sealed class NativeSetupDialogs : ISetupDialogs
 {
-    const string Caption = "YNX Browser VM · Windows QA20";
+    const string Caption = "YNX Browser VM · Windows QA21";
     const int Continue = 200, Cancel = 2;
     const uint AllowCancel = 0x0008, Timer = 0x0800, Marquee = 0x0400, NoDefaultRadio = 0x4000;
     const uint ClickButton = 0x0400 + 102, ProgressMarquee = 0x0400 + 107, EnableButton = 0x0400 + 111;
@@ -100,32 +100,33 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
         return (pressed, selected);
     }
 
-    public string? ChooseRelease(IReadOnlyList<SetupChoice> choices)
+    public ReleaseRequest? ChooseRelease(IReadOnlyList<SetupChoice> choices)
     {
-        const int More = 201;
+        const int More = 201, CheckOnly = 203;
         bool showAll = false;
         while (true)
         {
             var rows = ReleaseRow.ForPage(choices, showAll);
-            List<(int, string)> commands = [(Continue, "继续")];
+            List<(int, string)> commands = [(Continue, "继续"), (CheckOnly, "仅核验原包…")];
             if (showAll || rows.Length < choices.Count)
                 commands.Add((More, showAll ? "返回常用版本" : "所有版本…"));
             commands.Add((Cancel, "退出"));
             var selected = Dialog(showAll ? "所有版本" : "打开 YNX 浏览器",
-                "请选择版本。首次使用需导入匹配的离线包，已有资料会保留。\n81.34.1.1 可用原 .deb 或 .tar，二选一。81.33.1.1 也支持这两种原包。",
+                "选中版本后点「继续」导入或打开。仅核验原包不会导入或启动。\n81.35.1.1 可用原 .deb 或 .tar，二选一。81.34.1.1、81.33.1.1 也支持两种原包。",
                 commands, rows.Select(row => (row.Id, row.Choice.Release +
                     (row.Choice.Installed ? "  ·  已导入" : "  ·  需要导入"))),
                 details: "各版本共用当前用户的资料盘。切换版本前，请先在虚拟机内正常关机。\n" +
                     "每次启动都会重新核验文件，选择版本不会自动更新或连接隐私网络。",
                 caption: showAll ? Caption + " · 所有版本" : Caption);
             if (selected.Button == More) { showAll = !showAll; continue; }
-            if (selected.Button != Continue) return null;
-            if (ReleaseRow.Selected(rows, selected.Radio) is string version) return version;
+            if (selected.Button is not (Continue or CheckOnly)) return null;
+            if (ReleaseRow.Selected(rows, selected.Radio) is string version)
+                return new ReleaseRequest(version, selected.Button == CheckOnly ? ReleaseAction.VerifyOnly : ReleaseAction.Open);
             Notice("请先选择一个版本", "没有导入文件或启动虚拟机。");
         }
     }
 
-    public ArchiveChoice? ChooseArchive(GuestRelease pin)
+    public ArchiveChoice? ChooseArchive(GuestRelease pin, bool verifyOnly)
     {
         bool Available(string path)
         {
@@ -142,17 +143,17 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
         {
             const int browse = 201;
             int choice = Dialog("找到与所选版本同名的离线包", nearby +
-                "\n\n继续后可核对预期摘要并决定是否导入。",
+                (verifyOnly ? "\n\n本次只核验原包，不导入、不启动。" : "\n\n继续后可核对预期摘要并决定是否导入。"),
                 [(Continue, "选择此文件"), (browse, "浏览其他位置…"), (Cancel, "取消")]).Button;
             if (choice != browse && choice != Continue) return null;
             if (choice == browse) nearby = null;
         }
         while (true)
         {
-            string? path = nearby ?? Pick("选择 " + pin.Release + " 原始离线包（不要解压）", false,
+            string? path = nearby ?? Pick((verifyOnly ? "仅核验 " : "选择 ") + pin.Release + " 原始离线包（不要解压）", false,
                 pin.Installer != null ? "Linux 安装包或离线包" : "原始离线包",
                 pin.Installer != null ? "*.deb;*.tar" : "*.tar",
-                pin.Installer != null ? null : pin.Name, "选择原包");
+                pin.Installer != null ? null : pin.Name, verifyOnly ? "选择待核验文件" : "选择原包");
             if (path == null) return null;
             try
             {
@@ -166,13 +167,40 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
                     "请选择本机固定磁盘上可读取的原文件，不要选择快捷方式、云端占位文件或网络位置。";
                 const int versions = 202;
                 int action = Dialog("无法选择 " + pin.Release + " 的离线包", reason +
-                    "\n\n该版本支持\n" + pin.Choices + "\n\n尚未导入任何文件。",
+                    "\n\n该版本支持\n" + pin.Choices + "\n\n本次没有导入或修改任何文件。",
                     [(Continue, "重新选择原包…"), (versions, "返回版本选择"), (Cancel, "取消")]).Button;
                 if (action == versions) return new ArchiveChoice.Back();
                 if (action != Continue) return null;
                 nearby = null;
             }
         }
+    }
+
+    public void VerifyArchive(GuestRelease pin, string path)
+    {
+        Storage.RequireOrdinaryUser();
+        string digest = pin.MediaForPath(path).Hash;
+        if (Dialog("仅核验 " + pin.Release + " 的原包？",
+            "原始文件：\n" + path + "\n\n预期整包 SHA-256：\n" + digest +
+            "\n\n只读核验所选文件。不会导入、检查已安装系统或启动虚拟机。",
+            [(Continue, "开始只读核验"), (Cancel, "取消")]).Button != Continue) return;
+        WaitForWork("正在核验 " + pin.Release + " 的原包",
+            "正在读取整包和两份磁盘。不会解压或写入资料，动画不表示完成比例。", () =>
+        {
+            using var input = Storage.Input(path);
+            // Reopen under the same local input policy as import. Check the
+            // selected wrapper again before reading its full authenticated data.
+            pin.CheckSelection(input.Name, input.Length);
+            try { Guest.Require(OfflineMedia.Verify(input, pin) == pin, "原包与所选版本不一致。"); }
+            catch (InvalidDataException error)
+            {
+                throw new InvalidDataException("原包核验未通过。请核对发行号和文件来源。本次未导入或启动。\n" +
+                                               error.Message, error);
+            }
+        });
+        Notice("原包核验通过 · " + pin.Release,
+            "整包 SHA-256：\n" + digest + "\n\n发行记录、清单、系统盘和空白资料盘与所选版本一致。" +
+            "\n本次未导入，未启动虚拟机。要导入或打开，请重新进入启动器并选择「继续」。");
     }
 
     public bool ConfirmImport(GuestRelease pin, string path) => Dialog("导入 " + pin.Release + "？",

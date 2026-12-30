@@ -7,7 +7,7 @@ namespace YNXBrowser.VM;
 // executable. Never read a catalog from an installation, media or an argument.
 internal sealed class GuestRelease
 {
-    const string CatalogDigest = "2e40ea93ed7d2561e844cefccb50713250aeee270a843aff95e22df9dc3e01dc";
+    const string CatalogDigest = "21faeb689f819a1d7c1cd8e112f891c649abf3431683720945703202c7fa37d6";
     internal string Version { get; }
     internal string Release { get; }
     internal string Prefix => "YNX-Browser-Linux-Offline-" + Release;
@@ -82,12 +82,13 @@ internal sealed class GuestRelease
                       ("81.31", "81.31.1.1") or
                       ("81.32", "81.32.1.1") or
                       ("81.33", "81.33.1.1") or
-                      ("81.34", "81.34.1.1") &&
+                      ("81.34", "81.34.1.1") or
+                      ("81.35", "81.35.1.1") &&
                       data.GetProperty("archive").GetString() == Name &&
                       data.GetProperty("guestArchitecture").GetString() == "aarch64" &&
                       data.GetProperty("profileSchema").GetInt32() == 1, "Incompatible reviewed guest.");
         bool hasDebian = data.TryGetProperty("debianInstaller", out var package);
-        Guest.Require(hasDebian == (Release is "81.33.1.1" or "81.34.1.1"), "Unexpected Debian installer binding.");
+        Guest.Require(hasDebian == (Release is "81.33.1.1" or "81.34.1.1" or "81.35.1.1"), "Unexpected Debian installer binding.");
         if (hasDebian)
         {
             Installer = new(package.GetProperty("name").GetString() ?? "",
@@ -145,7 +146,7 @@ internal sealed class GuestRelease
             .Select(property => new GuestRelease(property.Name, property.Value))
             .OrderBy(x => x.Release, StringComparer.Ordinal).ToList();
         Guest.Require(root.GetProperty("schema").GetString() == "ynx-windows-vm-public-inputs-v3" &&
-                      items.Count == 15 && items[0].Release == "81.19.1.1" && items[1].Release == "81.19.1.3" &&
+                      items.Count == 16 && items[0].Release == "81.19.1.1" && items[1].Release == "81.19.1.3" &&
                       items[2].Release == "81.20.1.1" && items[3].Release == "81.21.1.1" &&
                       items[4].Release == "81.23.1.1" && items[5].Release == "81.24.1.1" &&
                       items[6].Release == "81.25.1.1" && items[7].Release == "81.27.1.1" &&
@@ -156,6 +157,7 @@ internal sealed class GuestRelease
                       items[12].Release == "81.32.1.1" &&
                       items[13].Release == "81.33.1.1" &&
                       items[14].Release == "81.34.1.1" &&
+                      items[15].Release == "81.35.1.1" &&
                       items[0].ArchiveHash == "e5c675caa032d602ab5c30058dccd22a0fbc7f71954fbb1b53d46284cbf07f73" &&
                       items[^1].Version == root.GetProperty("guest").GetString() &&
                       items.Select(item => item.ArchiveHash).Distinct().Count() == items.Count &&
