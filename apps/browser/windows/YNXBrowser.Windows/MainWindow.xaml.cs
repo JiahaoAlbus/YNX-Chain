@@ -99,7 +99,8 @@ public partial class MainWindow : Window
     SearchChoice? ordinarySearch = SearchChoice.Default;
     SearchChoice? Selection => active?.State.Private == true ? active.PrivateSearch : ordinarySearch;
     Task<CoreWebView2Environment>? ordinaryEnvironment;
-    Task<List<TabState>?>? initialRecovery;
+    readonly record struct RecoveryEntry(TabState Original, bool Eligible);
+    Task<List<RecoveryEntry>?>? initialRecovery;
     RuntimeTab? active;
     sealed record PickerSlot(RuntimeTab Owner, RuntimeTab Tab, long Generation);
     PickerSlot? picker;
@@ -117,7 +118,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 38 · WebView2";
+        Title = "YNX Browser · Windows QA 39 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -1566,20 +1567,29 @@ public partial class MainWindow : Window
         return values;
     }
 
-    static Task<List<TabState>?> BeginRecoveryRead(string path) => Task.Run<List<TabState>?>(() =>
+    static Task<List<RecoveryEntry>?> BeginRecoveryRead(string path) => Task.Run<List<RecoveryEntry>?>(() =>
     {
         try
         {
             // Allow explicit clear or atomic replacement while consuming the
             // original file. The generation check discards a pre-clear read.
-            using var input = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read,
-                FileShare.Read | FileShare.Delete));
-            var values = ReadRecoveryRecords(input.ReadToEnd());
+            string data;
+            using (var input = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.Read | FileShare.Delete)))
+                data = input.ReadToEnd();
+            var values = ReadRecoveryRecords(data);
             var ids = new HashSet<Guid>();
+            var entries = new List<RecoveryEntry>(values.Count);
             foreach (var item in values)
+            {
                 if (item.Id == Guid.Empty || !ids.Add(item.Id) || string.IsNullOrWhiteSpace(item.Url))
                     return null;
-            return values;
+                // Compute eligibility for dormant tabs on the existing reader.
+                // The dispatcher still owns publication, and the real navigation
+                // is independently checked when the user selects a saved page.
+                if (!item.Private) entries.Add(new(item, AddressPolicy.CanOpen(item.Url)));
+            }
+            return entries;
         }
         catch (FileNotFoundException) { return []; }
         catch (DirectoryNotFoundException) { return []; }
@@ -1598,18 +1608,17 @@ public partial class MainWindow : Window
         {
             var read = initialRecovery ?? BeginRecoveryRead(state);
             initialRecovery = null;
-            var values = await read;
+            var saved = await read;
             if (closedWindow || clearing || generation != lifecycleGeneration) return;
-            if (values == null) throw new JsonException("Unreadable saved session");
-            var saved = values.Where(x => !x.Private).ToArray();
+            if (saved == null) throw new JsonException("Unreadable saved session");
             var existing = recoveryOrder.ToHashSet();
-            recoveryOrder.InsertRange(0, saved.Where(x => !existing.Contains(x.Id)).Select(x => x.Id));
-            foreach (var value in saved)
+            recoveryOrder.InsertRange(0, saved.Select(x => x.Original.Id).Where(id => !existing.Contains(id)));
+            foreach (var (value, eligible) in saved)
             {
                 pendingRestore[value.Id] = value;
                 // Keep blocked/unknown addresses in the recovery file. They
                 // never become a startup navigation or a search phrase.
-                if (!AddressPolicy.CanOpen(value.Url)) continue;
+                if (!eligible) continue;
                 bool hasAddress = value.Url != AddressPolicy.Blank;
                 all.Add(new RuntimeTab(value with { Url = AddressPolicy.Blank })
                 {
@@ -1629,6 +1638,9 @@ public partial class MainWindow : Window
                     first.ResumeOnSelection = false;
                 }
                 Show(first.State.Id);
+                // A restored blank is as editable as a fresh one. The same
+                // foreground, pointer, draft and user-focus checks apply.
+                if (first.Saved == null) OfferFirstAddress(first.State.Id);
                 await first.Startup;
             }
             else if (all.Count > 0)
@@ -2225,6 +2237,19 @@ public partial class MainWindow : Window
     // A read-only inventory result belongs to this panel opening. Never pass
     // a verified kit or a launch request between inspection and the real picker.
     bool vmPickerInUse;
+    // Keep the original local process handle if observation fails. Another
+    // menu choice can check that exact process without guessing from a PID.
+    (IDisposable Handle, IDisposable Files, Func<bool> Exited)? unconfirmedPicker;
+
+    void ReleasePickerObservation()
+    {
+        if (unconfirmedPicker is not { } pending) return;
+        unconfirmedPicker = null;
+        // Drop the observer and its verification holds, never kill a guest.
+        try { pending.Handle.Dispose(); }
+        finally { pending.Files.Dispose(); }
+    }
+
     CancellationTokenSource? vmCheck;
 
     void ForgetVmCheck()
@@ -2420,7 +2445,7 @@ public partial class MainWindow : Window
     async Task SubmitHome()
     {
         if (Welcome.Visibility != Visibility.Visible || closedWindow || clearing) return;
-        await SubmitAddress();
+        await SubmitAddress(fromHome: true);
     }
 
     async void HomeGo(object s, RoutedEventArgs e) => await SubmitHome();
@@ -2454,6 +2479,7 @@ public partial class MainWindow : Window
     // Only a direct host submitted through a native editor warrants a launcher.
     // Keep just the owner ID, never a copy of the draft or a launch argument.
     Guid? onionOrigin;
+    bool onionFromHome;
     PendingCompanion? onionRequest;
 
     // Inspect only the literal authority. URI normalization or unescaping must
@@ -2490,12 +2516,13 @@ public partial class MainWindow : Window
         return true;
     }
 
-    void OfferOnionLauncher()
+    void OfferOnionLauncher(bool fromHome)
     {
         if (active is not { } tab || tab.Draft != Address.Text || tab.ReviewAddress != null ||
             !all.Contains(tab) || openingPrivate != 0 || !LooksLikeOnionHost(tab.Draft)) return;
         onionOrigin = tab.State.Id;
-        OnionLauncher.IsEnabled = !vmPickerInUse;
+        onionFromHome = fromHome;
+        OnionLauncher.IsEnabled = !vmPickerInUse && unconfirmedPicker == null;
         OnionNotice.Visibility = Visibility.Visible;
     }
 
@@ -2505,6 +2532,13 @@ public partial class MainWindow : Window
         onionOrigin = null;
         onionRequest?.Withdraw(this, EventArgs.Empty);
         onionRequest = null;
+        onionFromHome = false;
+        OnionReturn.Visibility = Visibility.Collapsed;
+        HideOnionOffer();
+    }
+
+    void HideOnionOffer()
+    {
         OnionNotice.Visibility = Visibility.Collapsed;
         if (!closedWindow && !clearing && active != null && Security.Text == AddressPolicy.OnionWarning)
             Security.Text = HoldOrdinaryEntry ? PrivateEntryPending :
@@ -2513,7 +2547,25 @@ public partial class MainWindow : Window
 
     void CloseOnionNotice(object sender, RoutedEventArgs e) => WithdrawOnionNotice();
 
-    Task SubmitAddress()
+    bool HasOnionDraft => !closedWindow && !clearing && active is { Draft: not null } tab &&
+        tab.State.Id == onionOrigin && all.Contains(tab) && !HoldOrdinaryEntry && openingPrivate == 0 &&
+        (!onionFromHome || Welcome.Visibility == Visibility.Visible);
+
+    void ResumeOnionEdit(object sender, RoutedEventArgs e)
+    {
+        // Never restore text from a snapshot. Only an explicit click can focus
+        // the same live editor. User edits (even editing back) retire the offer.
+        if (!ReferenceEquals(sender, OnionResume) || OnionReturn.Visibility != Visibility.Visible ||
+            !HasOnionDraft || !OnionResume.IsVisible || !OnionResume.IsEnabled || FinderIsOpen ||
+            BrowserMenu.IsSubmenuOpen || Tabs.IsDropDownOpen || Engine.IsDropDownOpen) return;
+        var editor = onionFromHome ? HomeInput : Address;
+        var origin = onionOrigin;
+        if (editor.IsVisible && !editor.IsReadOnly && OwnsInput() && editor.Focus() &&
+            onionOrigin == origin && OnionReturn.Visibility == Visibility.Visible)
+            WithdrawOnionNotice();
+    }
+
+    Task SubmitAddress(bool fromHome = false)
     {
         if (closedWindow || clearing) return Task.CompletedTask;
         if (HoldOrdinaryEntry || (openingPrivate > 0 && active?.State.Private != true))
@@ -2537,7 +2589,7 @@ public partial class MainWindow : Window
         if (!AddressPolicy.TryInput(Address.Text, provider, out var target, out var local, out var problem))
         {
             Security.Text = problem;
-            if (problem == AddressPolicy.OnionWarning) OfferOnionLauncher();
+            if (problem == AddressPolicy.OnionWarning) OfferOnionLauncher(fromHome);
             return Task.CompletedTask;
         }
         if (active == null)
@@ -2959,6 +3011,7 @@ public partial class MainWindow : Window
             return;
         }
         if (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.Escape && onionOrigin != null &&
+            (OnionNotice.Visibility == Visibility.Visible || OnionReturn.Visibility == Visibility.Visible) &&
             !Engine.IsDropDownOpen && !Tabs.IsDropDownOpen && !BrowserMenu.IsSubmenuOpen && !FinderIsOpen)
         {
             e.Handled = true;
@@ -3002,6 +3055,7 @@ public partial class MainWindow : Window
         if (e.Cancel) return;
         DismissTabFinder();
         closedWindow = true;
+        ReleasePickerObservation();
         WithdrawOnionNotice();
         CloseVmGuide(this, new());
         closedPages.Clear();

@@ -323,6 +323,77 @@ sealed partial class Probe
     void VerifyVmArchiveCancel() => VerifyVmDialog(VmInteraction.ImportPicker);
     void VerifyVmReadOnlyCancel() => VerifyVmDialog(VmInteraction.VerifyPicker);
 
+    // Launch through the actual choice on an empty ordinary tab. No address
+    // may be sent to the separate program, pasted, or submitted as a search.
+    void VerifyOnionReturn()
+    {
+        const string key = "vmOnion";
+        Metric(key + "Phase", "prerequisites");
+        ConfirmVmSetupIsolation();
+        string original = SelectedModeTab();
+        string draft = new string('a', 55) + "d.onion";
+        Require(original == initialModeTab && Selected("Engine") == "Bing" && NoOnionActions() &&
+            NoOnionReturnActions() && VmCompanionStatus(running: false) && BrowserForeground(),
+            "OnionInitialTabChanged");
+        CheckInstalledVmEntry();
+        SetModeDraft(OrdinaryMode, original, 1, draft);
+        vmFocusUnresolved = true;
+        Require(BrowserForeground() && NoOnionActions() && NoOnionReturnActions() &&
+            LocalModeState(OrdinaryMode, original, 1, draft) && watch.ElapsedMilliseconds < phaseEnd && !expired,
+            "OnionGoNotOwned");
+        Click("Go");
+        Wait(() => Control("OnionLauncher") is { } button && GuideControl(button, ControlType.Button,
+            "OnionLauncher", "打开 Tor 和 Nym 独立启动器") && NoOnionReturnActions() &&
+            Control("OnionNoticeText") is { Current.IsOffscreen: false } note &&
+            !Name(note).Contains(draft, StringComparison.Ordinal), "OnionLaunchChoiceMissing", 3000, 55);
+        RequireEmptyVmProfile();
+        Require(VmIdle() && VmCompanionStatus(running: false) && LocalModeState(OrdinaryMode, original, 1, draft) &&
+            Selected("Engine") == "Bing" && ModeWindows().Count == 0 && BrowserForeground() &&
+            !expired && watch.ElapsedMilliseconds < phaseEnd, "OnionLaunchNotOwned");
+        Metric(key + "Phase", "invokeInstalledPrompt");
+        long started = watch.ElapsedMilliseconds;
+        GetSystemTimeAsFileTime(out long before);
+        Click("OnionLauncher");
+        ObserveVmDialog(VmInteraction.ExitVersion, key, key, original, draft, started, before);
+    }
+
+    bool NoOnionReturnActions() => Control("OnionReturnText") is not { Current.IsOffscreen: false } &&
+        Control("OnionResume") is not { Current.IsOffscreen: false } &&
+        Control("OnionReturnDismiss") is not { Current.IsOffscreen: false };
+
+    void ResumeOnionEditing(string original, string draft)
+    {
+        bool Unchanged() => LocalModeState(OrdinaryMode, original, 1, draft) && Selected("Engine") == "Bing" &&
+            ModeWindows().Count == 0 && NoOnionActions() && VmCompanionStatus(running: false);
+        Wait(() => BrowserForeground() && Unchanged() &&
+            Control("OnionReturnText") is { Current.IsOffscreen: false } status &&
+            Name(status) == "独立启动器已关闭。地址未传送，当前网络未改变。" &&
+            Control("OnionResume") is { } resume &&
+            GuideControl(resume, ControlType.Button, "OnionResume", "继续编辑原输入") &&
+            Control("OnionReturnDismiss") is { } close &&
+            GuideControl(close, ControlType.Button, "OnionReturnDismiss", "关闭返回提示"),
+            "OnionReturnNotOffered", 5200, 75);
+        Metric("vmOnionStatusClearedAfterExit", true);
+        Require(VmIdle() && Unchanged() && !expired && watch.ElapsedMilliseconds < phaseEnd &&
+            BrowserForeground(), "OnionResumeNotOwned");
+        Click("OnionResume");
+        Wait(() => Unchanged() && NoOnionReturnActions() && BrowserForeground() &&
+            Field("Address").Current.HasKeyboardFocus, "OnionEditorDidNotResume", 3500, 55);
+        Metric("vmOnionDraftAndFocusRestored", true);
+        var field = Field("Address");
+        var edit = Pattern<ValuePattern>(field, ValuePattern.Pattern);
+        Require(GuideControl(field, ControlType.Edit, "Address", "网址或搜索内容") && Unchanged() &&
+            !edit.Current.IsReadOnly && edit.Current.Value == draft && A.Equals(field, Field("Address")) &&
+            field.Current.HasKeyboardFocus && !expired && watch.ElapsedMilliseconds < phaseEnd &&
+            BrowserForeground(), "OnionClearNotOwned");
+        edit.SetValue("");
+        ConfirmVmSetupIsolation();
+        Require(NoOnionReturnActions() && NoOnionActions() && Selected("Engine") == "Bing" &&
+            BrowserForeground(), "OnionHomeNotRestored");
+        Metric("vmOnionEmptyTabRestored", true);
+        vmFocusUnresolved = false;
+    }
+
     void VerifyVmDialog(VmInteraction path)
     {
         bool archive = path != VmInteraction.ExitVersion;
@@ -357,6 +428,16 @@ sealed partial class Probe
         GetSystemTimeAsFileTime(out long before);
         // No direct launcher call, synthetic command line or retry.
         InvokeMode(popup, "ModeVmSetup");
+        ObserveVmDialog(path, key, launch, original, "", started, before);
+    }
+
+    void ObserveVmDialog(VmInteraction path, string key, string launch, string original, string draft,
+        long started, long before)
+    {
+        string phase = launch + "Phase";
+        bool archive = path != VmInteraction.ExitVersion;
+        bool onion = draft.Length != 0;
+        Require(!onion || (!archive && launch == "vmOnion" && key == launch), "UnexpectedOnionDialog");
         Metric(phase, "identifyChild");
         Process? observed = null;
         Wait(() => (observed = SingleVmCandidate()) != null, "VmChildMissing", 7500, 80);
@@ -365,7 +446,7 @@ sealed partial class Probe
         Require(GetProcessTimes(handle, out long created, out _, out _, out _) &&
             before > 0 && created >= before, "VmChildNotFresh");
         VerifyVmProcess(child, created);
-        Metric(archive ? key + "DirectChildFromInstalledRouteVM" : "vmDirectChildFromInstalledRouteVM", true);
+        Metric(archive || onion ? key + "DirectChildFromInstalledRouteVM" : "vmDirectChildFromInstalledRouteVM", true);
 
         Metric(phase, "verifyPicker");
         IntPtr window = IntPtr.Zero;
@@ -388,8 +469,15 @@ sealed partial class Probe
         Metric(key + "MediaChoice", true);
         CheckInstalledVmEntry();
         RequireEmptyVmProfile();
-        Require(LocalModeState(OrdinaryMode, original, 1, "") && Selected("Engine") == "Bing",
+        Require(LocalModeState(OrdinaryMode, original, 1, draft) && Selected("Engine") == "Bing",
             "VmSetupChangedOriginalTab");
+        if (onion)
+        {
+            Wait(() => VmCompanionStatus(running: true) && NoOnionActions() && NoOnionReturnActions() &&
+                LocalModeState(OrdinaryMode, original, 1, draft) && VmFocused(child, window, thread),
+                "OnionPickerStatusMissing", 2700, 65);
+            Metric(key + "StatusRunningAtSelection", true);
+        }
         bool runningAtPicker = false;
         if (archive) window = OpenVmArchivePicker(child, created, window, thread, original, path, out runningAtPicker);
         Metric(phase, "cancel");
@@ -422,6 +510,13 @@ sealed partial class Probe
         RequireEmptyVmProfile();
         Metric(key + "NoMediaDirectoryCreated", true);
         Metric(launch + "ForegroundAfter", ForegroundKind(GetForegroundWindow()));
+        if (onion)
+        {
+            Metric(phase, "resumeDraft");
+            ResumeOnionEditing(original, draft);
+            Metric(phase, "cancelledAndResumed");
+            return;
+        }
         FocusModeButton(launch + "Return", OrdinaryMode, original, 1, "", prerequisite: true,
             foregroundOnly: path == VmInteraction.VerifyPicker);
         Wait(() => LocalModeState(OrdinaryMode, original, 1, "") && Selected("Engine") == "Bing" &&

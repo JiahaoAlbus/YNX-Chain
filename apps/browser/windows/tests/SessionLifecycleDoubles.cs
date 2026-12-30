@@ -551,12 +551,15 @@ namespace YNXBrowser.Windows
         public FakeGuideScroll VmHelpScroll = new();
         public System.Windows.Controls.Button VmHelpClose = new();
         public System.Windows.Controls.Button NetworkModeButton = new();
-        public System.Windows.Controls.Button OnionLauncher = new();
+        public System.Windows.Controls.Button OnionLauncher = new(), OnionResume = new();
+        public FakeText OnionReturn = new() { Visibility = System.Windows.Visibility.Collapsed };
         public FakeText OnionNotice = new() { Visibility = System.Windows.Visibility.Collapsed };
         public FakeText CompanionStatus = new() { Visibility = System.Windows.Visibility.Collapsed };
         // No executable, real process or GUI. Keep the launcher's actual click,
         // cancellation and foreground checks on the serial controller context.
-        public Task TestVerification = Task.CompletedTask;
+        public Task TestVerification = Task.CompletedTask, TestChildExit = Task.CompletedTask;
+        public bool TestChildEnded, TestExitUnavailable;
+        public int TestExitReads, TestChildDisposals, TestPinDisposals;
         public int TestVerifications, TestLaunches;
         public Action? TestBeforeStart;
         public bool TestOwnedModal;
@@ -567,17 +570,30 @@ namespace YNXBrowser.Windows
             await TestVerification;
             return new CompanionDouble(this);
         }
-        sealed class CompanionDouble(MainWindow owner) : IDisposable
+        sealed class CompanionDouble(MainWindow owner, bool child = false) : IDisposable
         {
             internal CompanionDouble? Start(Func<bool> take)
             {
                 owner.TestBeforeStart?.Invoke();
                 if (!take()) return null;
                 owner.TestLaunches++;
-                return this;
+                return new CompanionDouble(owner, true);
             }
-            internal Task WaitForExitAsync() => Task.CompletedTask;
-            public void Dispose() { }
+            internal Task WaitForExitAsync() => owner.TestChildExit;
+            internal bool HasExited
+            {
+                get
+                {
+                    owner.TestExitReads++;
+                    if (owner.TestExitUnavailable) throw new InvalidOperationException("unavailable");
+                    return owner.TestChildEnded;
+                }
+            }
+            public void Dispose()
+            {
+                if (child) owner.TestChildDisposals++;
+                else owner.TestPinDisposals++;
+            }
         }
         public System.Windows.Controls.MenuItem ModeGuideEntry = new();
         public FakePopup TabFinder = new();

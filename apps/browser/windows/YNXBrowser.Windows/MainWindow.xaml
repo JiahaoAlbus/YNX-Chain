@@ -479,6 +479,23 @@
                    Text=".onion 地址未发送。请在独立窗口选择 Tor，验证通过后手动输入地址。"/>
       </DockPanel>
     </Border>
+    <!-- A separate return action cannot accidentally invoke the old launch button. -->
+    <Border x:Name="OnionReturn" DockPanel.Dock="Top" Visibility="Collapsed" Padding="12,6"
+            Background="{StaticResource SoftBlue}" BorderBrush="{StaticResource Hairline}" BorderThickness="0,0,0,1">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+          <Button x:Name="OnionResume" AutomationProperties.AutomationId="OnionResume" Click="ResumeOnionEdit"
+                  AutomationProperties.Name="继续编辑原输入" AutomationProperties.HelpText="返回原输入框，不提交地址。"
+                  Foreground="{StaticResource KleinBlue}" Background="White" FontWeight="SemiBold">继续编辑</Button>
+          <Button AutomationProperties.AutomationId="OnionReturnDismiss" Click="CloseOnionNotice" Margin="4,0,0,0"
+                  AutomationProperties.Name="关闭返回提示" AutomationProperties.AcceleratorKey="Esc"
+                  ToolTip="保留输入并关闭提示 · Esc">关闭</Button>
+        </StackPanel>
+        <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                   AutomationProperties.AutomationId="OnionReturnText" Foreground="#233247"
+                   Text="独立启动器已关闭。地址未传送，当前网络未改变。"/>
+      </DockPanel>
+    </Border>
     <Border DockPanel.Dock="Top" x:Name="OnceBar" Visibility="Collapsed" Background="#EFF3F9" Padding="12,4">
       <DockPanel>
         <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="CancelSearchOnce" Click="CancelOnceSearch"

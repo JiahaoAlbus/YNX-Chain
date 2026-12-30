@@ -1,4 +1,4 @@
-# Windows QA 38 packaging
+# Windows QA 39 packaging
 
 Use a fresh local output directory outside the source tree. From the installer source directory on an authorized Windows QA machine, run the following commands with .NET SDK 8.0.428 and Python 3.
 
@@ -26,19 +26,19 @@ On the disposable Windows runner the existing install step still returns the exi
 python -IB ../tests/read-installed.py --root $root --rid win-x64 --commit $env:GITHUB_SHA
 ```
 
-The reader checks QA38, probe `qa38-live-source-1`, the combined ZIP, the installer inventory, the launcher and the probe binary. A full pass requires all 42 stages, including the independent installed-file check and cancellation from the read-only media picker. If the foreground remains external, the probe can use verified controls in its own window to check local search after the mode test has safely restored the ordinary tab. In that case `ynxSearchKeyboardFocus` and `nativeNarrowModeAndEngine` stay untested and the run stays incomplete. The separate `ynxSearchReference` step requires the actual HTTPS document and a single committed visit. No browser profile or desktop capture is needed by the reader.
+The reader checks QA39, probe `qa39-live-source-1`, the combined ZIP, the installer inventory, the launcher and the probe binary. A full pass requires all 43 stages, including the independent installed-file check, cancellation from the read-only media picker and restoration of an onion draft after closing the launcher. If the foreground remains external, the probe can use verified controls in its own window to check local search after the mode test has safely restored the ordinary tab. In that case `ynxSearchKeyboardFocus` and `nativeNarrowModeAndEngine` stay untested and the run stays incomplete. The separate `ynxSearchReference` step requires the actual HTTPS document and a single committed visit. No browser profile or desktop capture is needed by the reader.
 
 The final compact-window check uses a new private tab and verifies that the ordinary engine and page survive its closure. It confirms the Ctrl+Shift+M binding, acquires and reads actual button focus, directs Enter and Escape to verified foreground controls, then reads the returned focus without correcting it. The physical Ctrl+Shift+M and Ctrl+Shift+E chords need a separate keyboard check on an active Windows desktop. The controller cases exercise their handlers offline.
 
 The installed mode-menu check reads both native text fields after Escape returns focus to the network button. It requires a verified private draft and then the restored ordinary draft. Both fields must be editable. The report records separate field states without the entered text, alongside the two boolean observations `modePrivateEditorsReady` and `modeOrdinaryEditorsRestored` for this check. The controller tests cover the waiting period and failure paths that the live run cannot time reliably.
 
-The QA38 installer checks both destination names before consent and again before copying. A file or a directory at either location stops setup. The final moves still refuse overwrites. Its isolated payload checks preserve QA29, QA30, QA31, QA32, QA33, QA34 and QA35 markers, exercise both RID names and reject earlier manifests. The UI probe checks the two media options in the installer notice, both read-only guides and the launcher's version picker. It cancels the file chooser without inspecting shell entries or selecting a file. This does not demonstrate an import, a guest boot or either privacy route. VM use still requires the bundled VM-QA23, a verified QEMU runtime and firmware, and user consent.
+The QA39 installer checks both destination names before consent and again before copying. A file or a directory at either location stops setup. The final moves still refuse overwrites. Its isolated payload checks preserve QA29, QA30, QA31, QA32, QA33, QA34 and QA35 markers, exercise both RID names and reject earlier manifests. The UI probe checks the two media options in the installer notice, both read-only guides and the launcher's version picker. It cancels the file chooser without inspecting shell entries or selecting a file. This does not demonstrate an import, a guest boot or either privacy route. VM use still requires the bundled VM-QA23, a verified QEMU runtime and firmware, and user consent.
 
 ## Offline checks
 
 ```powershell
 python -IB test-route-vm.py
-python -IB test-payload.py --output (Join-Path $env:RUNNER_TEMP 'ynx-qa38-copy-check')
+python -IB test-payload.py --output (Join-Path $env:RUNNER_TEMP 'ynx-qa39-copy-check')
 ```
 
 These checks use synthetic files and an isolated .NET 8 console project. Windows user consent, shortcut creation, the installed program and the VM menu require the real Windows QA run. The menu opens a separate launcher. Only a verified, explicitly started guest can test Tor or Nym. Respect all Windows policy denials.

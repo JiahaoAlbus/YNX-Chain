@@ -1357,6 +1357,7 @@ sealed partial class Probe
                 }
                 else if (!Step("modeMenuFailureIsolation", 5, ConfirmModeIsolation)) return 1;
             }
+            bool readOnlyVerified = false;
             if (!independentAfterModeFailure)
             {
                 if (!Step("nativeVmSetupCancel", 38, VerifyVmSetupCancel))
@@ -1372,9 +1373,15 @@ sealed partial class Probe
                 }
                 else if (!modeVerified)
                     NotTested("nativeVmVerifyCancel", "MenuFocusNotVerified");
-                else if (!Step("nativeVmVerifyCancel", 48, VerifyVmReadOnlyCancel) &&
-                    (vmFocusUnresolved || !Step("vmVerifyFailureIsolation", 5, ConfirmVmSetupIsolation))) return 1;
+                else
+                {
+                    readOnlyVerified = Step("nativeVmVerifyCancel", 48, VerifyVmReadOnlyCancel);
+                    if (!readOnlyVerified && (vmFocusUnresolved ||
+                        !Step("vmVerifyFailureIsolation", 5, ConfirmVmSetupIsolation))) return 1;
+                }
             }
+            if (!readOnlyVerified) NotTested("nativeOnionReturn", "ReadOnlyPickerExitNotVerified");
+            else if (!Step("nativeOnionReturn", 40, VerifyOnionReturn)) return 1;
             if (Step("bingRenderedResult", 36, Bing))
                 Step("bingResultToIana", 46, ClickResult);
             Metric("bingChallengeOrRefusal", searchChallenge);

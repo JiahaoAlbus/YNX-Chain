@@ -84,6 +84,7 @@ if route.is_file():
 else:
     route_raw = None
     ui = 'Task OpenVmSetup(object sender, RoutedEventArgs e) => throw new NotSupportedException();'
+resume = 'ResumeOnionEdit(OnionResume, new());' if 'void ResumeOnionEdit(' in source else 'throw new NotSupportedException();'
 dismiss = 'CloseOnionNotice(this, new());' if 'void CloseOnionNotice(' in source else 'throw new NotSupportedException();'
 (project / 'CompanionAccessors.cs').write_text("""using System;
 using System.Threading.Tasks;
@@ -94,6 +95,7 @@ namespace YNXBrowser.Windows;
 public partial class MainWindow {
  public Task TestOnionClick() => TestHost.Track(OpenVmSetup(OnionLauncher, new()));
  public Task TestMenuClick() => TestHost.Track(OpenVmSetup(new System.Windows.Controls.MenuItem(), new()));
+ public void TestOnionResume() => """ + resume + """
  public void TestOnionDismiss() => """ + dismiss + '\n' + ui + '\n}\n')
 chrome = args.source.with_name('BrowserChrome.cs')
 if chrome.is_file():
@@ -126,10 +128,10 @@ namespace YNXBrowser.Windows;
 public partial class MainWindow {
  public MainWindow(string isolatedStateFile){state=isolatedStateFile;InitializeComponent();LoadSearch();}
  public void TestDelayRecovery(Task signal){
-  async Task<System.Collections.Generic.List<TabState>?> Read(){
-   await signal;return await BeginRecoveryRead(state);
+  async Task<T> Read<T>(Func<string,Task<T>> worker){
+   await signal;return await worker(state);
   }
-  initialRecovery=Read();
+  initialRecovery=Read(BeginRecoveryRead);
  }
  public Task TestOpenPicker(){PickerOpened(this,EventArgs.Empty);return TestHost.Track(picker?.Tab.Startup??Task.CompletedTask);}
  public void TestDismissPicker()=>PickerClosed(this,EventArgs.Empty);
@@ -419,6 +421,17 @@ if xaml_path.is_file():
             ids['OnionLauncher'].get('Click') == ids['ModeVmSetup'].get('Click') == 'OpenVmSetup' and
             ids['OnionDismiss'].get('Click') == 'CloseOnionNotice' and
             ids['OnionDismiss'].get('AutomationProperties.AcceleratorKey') == 'Esc',
+        'onion_return_never_reuses_the_launcher': all(k in ids for k in
+            ('OnionReturnText', 'OnionResume', 'OnionReturnDismiss')) and
+            ids['OnionReturnText'].get('TextWrapping') == 'Wrap' and
+            ids['OnionReturnText'].get('AutomationProperties.LiveSetting') == 'Polite' and
+            ids['OnionReturnText'].get('Text') == '独立启动器已关闭。地址未传送，当前网络未改变。' and
+            ids['OnionResume'].get('Click') == 'ResumeOnionEdit' and
+            ids['OnionResume'].get('AutomationProperties.Name') == '继续编辑原输入' and
+            ids['OnionReturnDismiss'].get('Click') == 'CloseOnionNotice' and
+            ids['OnionReturnDismiss'].get('AutomationProperties.AcceleratorKey') == 'Esc' and
+            all(ids[k].tag.endswith('}Button') and ids[k].get('Focusable') != 'False' and
+                ids[k].get('IsDefault') != 'True' for k in ('OnionResume', 'OnionReturnDismiss')),
         'keyboard_and_tab_lookup': ids['Address'].get('AutomationProperties.AcceleratorKey') == 'Ctrl+L' and
             ids['TabSearch'].get('Click') == 'FindTabs' and
             ids['TabSearch'].get('AutomationProperties.AcceleratorKey') == 'Ctrl+Shift+A' and

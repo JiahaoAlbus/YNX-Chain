@@ -51,6 +51,29 @@ public partial class MainWindow
         CompanionStatus.Visibility = status.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    const string VmExitUnknown = "退出未确认 · 从网络菜单复查";
+
+    // A failed wait does not establish either a bad installation or an exit.
+    // Only the existing process is checked. Even a confirmed result consumes
+    // this click, so opening a new selector always requires another choice.
+    void RecheckCompanionExit()
+    {
+        if (unconfirmedPicker is not { } pending || !OwnsInput()) return;
+        bool ended;
+        try { ended = pending.Exited(); }
+        catch (Exception error) when (error is Win32Exception or InvalidOperationException or NotSupportedException)
+        { ended = false; }
+        if (!ended)
+        {
+            SetCompanionStatus(VmExitUnknown);
+            return;
+        }
+        ReleasePickerObservation();
+        SetCompanionStatus("");
+        if (onionOrigin != null) OnionLauncher.IsEnabled = true;
+        else Security.Text = "已确认启动器关闭。需要时请重新选择。";
+    }
+
     // This is an explicit companion launch. Never navigate, copy a tab or
     // switch the native WebView's route, even when the companion is refused.
     async void OpenVmSetup(object sender, RoutedEventArgs e)
@@ -70,6 +93,11 @@ public partial class MainWindow
                 !OnionLauncher.IsEnabled || !OwnsInput()) return;
         }
         else if (sender is not System.Windows.Controls.MenuItem) return;
+        if (unconfirmedPicker != null)
+        {
+            RecheckCompanionExit();
+            return;
+        }
         if (vmPickerInUse)
         {
             MessageBox.Show(this, "正在核对组件或独立窗口已打开。请先完成当前操作。", caption);
@@ -87,9 +115,10 @@ public partial class MainWindow
         SetCompanionStatus("正在核对独立窗口组件…");
         long generation = lifecycleGeneration;
         string finalStatus = "";
-        bool launched = false;
+        bool launched = false, exited = false;
+        IDisposable? files = null;
         bool Current() => !closedWindow && !clearing && generation == lifecycleGeneration &&
-            (!fromNotice || launched || (onionRequest == intent && active?.State.Id == onionOrigin));
+            (!fromNotice || (onionRequest == intent && HasOnionDraft));
         bool Foreground() => IsActive && IsWindowEnabled(window) && GetForegroundWindow() == window;
         // Application deactivation withdraws the pending click. Window
         // deactivation alone also occurs for our own Save/Download dialogs.
@@ -107,7 +136,8 @@ public partial class MainWindow
         }
         try
         {
-            using var kit = await Task.Run(InstalledRouteVM.Verify);
+            var kit = await Task.Run(InstalledRouteVM.Verify);
+            files = kit;
             if (!Current()) return;
             if (HasOwnedModal(window))
             {
@@ -117,19 +147,34 @@ public partial class MainWindow
                 if (!Current()) return;
             }
             if (intent.Withdrawn || !Foreground()) { finalStatus = retry; return; }
-            using var child = kit.Start(() => intent.Take(Current() && Foreground()));
+            var child = kit.Start(() => intent.Take(Current() && Foreground()));
             if (child == null) { finalStatus = retry; return; }
             launched = true;
-            Detach();
-            if (fromNotice) WithdrawOnionNotice();
-            SetCompanionStatus("独立启动器运行中");
-            // No kill on native browser exit. The guest owns its profile and
-            // shutdown sequence. The launcher presents all guest errors itself.
-            await child.WaitForExitAsync();
+            try
+            {
+                Detach();
+                // Retain only the existing revocable identity until the process
+                // ends. The selector gets neither the address nor a return URI.
+                if (fromNotice) HideOnionOffer();
+                SetCompanionStatus("独立启动器运行中");
+                await child.WaitForExitAsync();
+                exited = true; // cancellation and a normal guest exit can both return zero
+            }
+            finally
+            {
+                if (exited || closedWindow) child.Dispose();
+                else
+                {
+                    // Keep the original verified files pinned while this exact
+                    // launcher could still be running. No PID-based lookup.
+                    unconfirmedPicker = (child, kit, () => child.HasExited);
+                    files = null;
+                }
+            }
         }
         catch (Exception ex)
         {
-            if (!Current()) return;
+            if (launched || !Current()) return;
             SetCompanionStatus("");
             string message = ex switch
             {
@@ -147,14 +192,23 @@ public partial class MainWindow
         finally
         {
             Detach();
+            files?.Dispose();
             vmPickerInUse = false;
             bool current = Current();
-            if (onionRequest == intent) WithdrawOnionNotice();
+            if (onionRequest == intent)
+            {
+                if (current && exited)
+                {
+                    onionRequest = null;
+                    OnionReturn.Visibility = Visibility.Visible;
+                }
+                else WithdrawOnionNotice();
+            }
             // A later submission can show its own notice while this check
             // drains. Enable its button without acting on the new request.
-            if (onionOrigin != null) OnionLauncher.IsEnabled = true;
+            if (onionOrigin != null) OnionLauncher.IsEnabled = unconfirmedPicker == null;
             if (current) ForgetVmCheck(); // Discard any "in use" notice when the picker exits.
-            SetCompanionStatus(current ? finalStatus : "");
+            SetCompanionStatus(unconfirmedPicker != null ? VmExitUnknown : current ? finalStatus : "");
         }
     }
 }
@@ -164,7 +218,7 @@ public partial class MainWindow
 // command line, search text, profile, or URL is an input to this launch.
 internal sealed class InstalledRouteVM : IDisposable
 {
-    const string BrowserVersion = "0.4.3-windows-qa38";
+    const string BrowserVersion = "0.4.3-windows-qa39";
     const string Launcher = "0.4.3-windows-vm-qa23";
     const string Exe = "YNXBrowser.VM.exe";
     const string Resource = "YNXBrowser.Windows.RouteVM.Pins.json";

@@ -597,6 +597,196 @@ static class Checks
         await observed;
     }
 
+    static async Task CheckBlankRecoveryInput()
+    {
+        foreach (string start in new[] { "empty", "background", "other-control", "draft", "saved-web" })
+        await Case("startup-restored-editor-" + start, async file =>
+        {
+            const string deferred = "https://qa.invalid/second";
+            Seed(file, start == "saved-web" ? "https://qa.invalid/first" : AddressPolicy.Blank, deferred);
+            var original = File.ReadAllText(file);
+            Keyboard.FocusedElement = null;
+            var w = new MainWindow(file) { TestForeground = start != "background" };
+            if (start == "other-control") w.NetworkModeButton.Focus();
+            if (start == "draft") w.TestDraft("local draft");
+            var gate = Gate();
+            TestHost.ControllerSteps.Enqueue(() => gate.Task);
+            var restoring = w.TestRestore();
+            await Wait(() => TestHost.ControllerCalls == 1);
+            Assert(w.Address.FocusCalls == (start == "empty" ? 1 : 0) &&
+                (start != "empty" || ReferenceEquals(Keyboard.FocusedElement, w.Address)) &&
+                (start != "other-control" || w.NetworkModeButton.IsKeyboardFocused) &&
+                (start != "draft" || w.TestAddressText == "local draft"),
+                "deferred blank did not honor first editor ownership before controller readiness");
+            gate.SetResult();
+            await restoring;
+            await w.TestWrites();
+            Assert(w.TestCount == 2 && w.TestViewCount == 1 && !TestHost.NavigatedUrls.Contains(deferred) &&
+                (start == "saved-web" || (TestHost.NavigatedUrls.Count == 0 && File.ReadAllText(file) == original)),
+                "startup mutated records or started a second controller");
+            w.TestClose();
+        });
+        await Case("startup-filter-preserves-blocked-records", async file =>
+        {
+            Seed(file, "https://unavailable.onion/", AddressPolicy.Blank, "https://qa.invalid/later");
+            var original = File.ReadAllText(file);
+            Keyboard.FocusedElement = null;
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            Assert(w.TestCount == 2 && w.TestViewCount == 1 && TestHost.NavigatedUrls.Count == 0 &&
+                File.ReadAllText(file) == original && w.OnionNotice.Visibility == System.Windows.Visibility.Collapsed,
+                "recovery promoted a blocked record or discarded the original file");
+            w.TestClose();
+        });
+    }
+
+    static async Task CheckSelectorReturn()
+    {
+        string host = new string('c', 56) + ".onion";
+        static bool ReturnVisible(MainWindow w) => w.OnionReturn.Visibility == System.Windows.Visibility.Visible;
+        foreach (bool privacy in new[] { false, true })
+        foreach (bool home in new[] { false, true })
+        await Case($"selector-return-private-{privacy}-home-{home}", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            if (privacy) await w.TestOpen(AddressPolicy.Blank, true);
+            w.TestChromeWidth(534);
+            w.TestOnceOpen();
+            w.OnceOptions.Children.Single(b => Equals(b.Tag, "Yandex")).Press();
+            var mode = w.TestMode;
+            var engine = w.TestEngine;
+            var origin = w.TestSelected;
+            // The button that submitted the address is authoritative, even if
+            // an accessibility client did not first focus the target field.
+            if (home) { w.TestHomeDraft(host); await w.TestHomeSubmit(); }
+            else { w.TestOnceHomeFocus(); w.TestDraft(host); await w.TestSubmit(); }
+            var exit = Gate();
+            w.TestChildExit = exit.Task;
+            var waiting = w.TestOnionClick();
+            Assert(!waiting.IsCompleted && !ReturnVisible(w) &&
+                w.OnionNotice.Visibility == System.Windows.Visibility.Collapsed &&
+                w.CompanionStatus.Text == "独立启动器运行中", "running selector advertised an early return");
+            await w.TestOnionClick();
+            var external = new FakeText();
+            external.Focus();
+            w.TestForeground = false;
+            exit.SetResult();
+            await waiting;
+            Assert(ReturnVisible(w) && w.CompanionStatus.Text == "" && w.TestChildDisposals == 1 &&
+                w.TestLaunches == 1 && w.TestVerifications == 1 && ReferenceEquals(Keyboard.FocusedElement, external),
+                "missing draft return or implicit foreground/launch on exit");
+            w.TestOnionResume();
+            Assert(ReturnVisible(w) && ReferenceEquals(Keyboard.FocusedElement, external),
+                "background return took another window's focus");
+            w.TestForeground = true;
+            w.TestOnionResume();
+            Assert(!ReturnVisible(w) && ReferenceEquals(Keyboard.FocusedElement, home ? w.HomeInput : w.Address) &&
+                w.TestMode == mode && w.TestEngine == engine && w.TestSelected == origin && w.TestOnceEngine == "Yandex" &&
+                w.TestAddressText == host && w.TestHomeText == host && TestHost.NavigatedUrls.Count == 0,
+                "resume changed draft, provider, focus, selected tab, or network");
+            w.NetworkModeButton.Focus();
+            w.TestOnionResume();
+            Assert(w.NetworkModeButton.IsKeyboardFocused, "stale resume command moved focus");
+            w.TestClose();
+        });
+        foreach (string action in new[] { "edit-back", "switch-back", "stop", "navigate", "close", "exit", "clear", "new-offer" })
+        await Case("selector-running-retire-" + action, async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            await w.TestOpen(AddressPolicy.Blank, true);
+            w.TestDraft(host);
+            await w.TestSubmit();
+            var exit = Gate();
+            w.TestChildExit = exit.Task;
+            var waiting = w.TestOnionClick();
+            switch (action)
+            {
+                case "edit-back": w.TestDraft("changed"); w.TestDraft(host); break;
+                case "switch-back": w.TestShow(0); w.TestShow(1); break;
+                case "stop": w.TestStop(); break;
+                case "navigate": w.TestCore(1).ReplayStart(5, false, "https://new.invalid/"); break;
+                case "close": await w.TestCloseTab(); break;
+                case "clear": await w.TestClear(); break;
+                case "new-offer": w.TestHomeDraft("sub." + host); await w.TestHomeSubmit(); break;
+                case "exit": w.TestClose(); break;
+            }
+            exit.SetResult();
+            await waiting;
+            Assert(!ReturnVisible(w) && w.TestLaunches == 1 && w.TestChildDisposals == 1 &&
+                TestHost.NavigatedUrls.Count == 0, "old process exit revived a withdrawn offer");
+            if (action == "new-offer")
+                Assert(w.OnionNotice.Visibility == System.Windows.Visibility.Visible && w.OnionLauncher.IsEnabled,
+                    "new submission was lost during child shutdown");
+            if (action != "exit") w.TestClose();
+        });
+        await Case("selector-return-withdrawal-never-selects-or-opens-an-editor", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            foreach (string action in new[] { "escape", "dismiss", "edit" })
+            {
+                w.TestDraft(host);
+                await w.TestSubmit();
+                await w.TestOnionClick();
+                Assert(ReturnVisible(w), "no return action after known exit");
+                w.NetworkModeButton.Focus();
+                if (action == "escape") Assert(w.TestTabKey(Key.Escape, ModifierKeys.None), "Escape inactive");
+                else if (action == "dismiss") w.TestOnionDismiss();
+                else { w.TestDraft("new"); w.TestDraft(host); }
+                w.TestOnionResume();
+                Assert(!ReturnVisible(w) && w.NetworkModeButton.IsKeyboardFocused && w.TestAddressText == host &&
+                    TestHost.NavigatedUrls.Count == 0, "dismissal altered or reactivated the draft");
+            }
+            w.TestClose();
+        });
+        await Case("selector-unobserved-exit-close-drops-only-original-handle", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            w.TestChildExit = Task.FromException(new InvalidOperationException());
+            await w.TestMenuClick();
+            var other = new FakeText();
+            other.Focus();
+            w.TestForeground = false;
+            await w.TestMenuClick();
+            Assert(w.TestVerifications == 1 && w.TestExitReads == 0 && w.TestChildDisposals == 0 &&
+                ReferenceEquals(Keyboard.FocusedElement, other), "background operation touched the original process");
+            w.TestClose();
+            Assert(w.TestLaunches == 1 && w.TestChildDisposals == 1 && w.TestPinDisposals == 1,
+                "window close lost the original handles");
+        });
+        await Case("selector-unobserved-exit-never-relaunches", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            w.TestDraft(host);
+            await w.TestSubmit();
+            w.TestChildExit = Task.FromException(new InvalidOperationException("private detail"));
+            await w.TestOnionClick();
+            Assert(!ReturnVisible(w) && w.TestChildDisposals == 0 && w.TestPinDisposals == 0 &&
+                w.CompanionStatus.Text.Contains("退出未确认") && !w.CompanionStatus.Text.Contains("private detail"),
+                "unconfirmed child was released or misreported");
+            w.TestExitUnavailable = true;
+            await w.TestMenuClick();
+            w.TestExitUnavailable = false;
+            await w.TestMenuClick();
+            Assert(w.TestLaunches == 1 && w.TestExitReads == 2 && w.TestChildDisposals == 0 &&
+                w.TestPinDisposals == 0, "duplicate child or released pins after wait failure");
+            w.TestChildEnded = true;
+            await w.TestMenuClick();
+            Assert(w.TestLaunches == 1 && w.TestExitReads == 3 && w.TestChildDisposals == 1 && !ReturnVisible(w) &&
+                w.TestPinDisposals == 1 && w.CompanionStatus.Text.Length == 0,
+                "status check started another child or revived a stale offer");
+            w.TestChildExit = Task.CompletedTask;
+            await w.TestMenuClick();
+            Assert(w.TestLaunches == 2 && w.TestChildDisposals == 2 && w.TestPinDisposals == 2 &&
+                !ReturnVisible(w), "new explicit menu action could not start");
+            w.TestClose();
+        });
+    }
+
     static async Task CheckOnionOffer()
     {
         // Synthetic grammar only. The browser never validates or resolves the address.
@@ -774,6 +964,8 @@ static class Checks
     {
         root = Path.GetFullPath(Environment.GetCommandLineArgs()[1]);
         Directory.CreateDirectory(root);
+        await CheckBlankRecoveryInput();
+        await CheckSelectorReturn();
         await CheckOnionOffer();
         await CheckLibrary();
         await CheckReopening();

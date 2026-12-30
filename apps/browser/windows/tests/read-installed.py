@@ -7,8 +7,8 @@ import re
 import stat
 
 
-VERSION = "0.4.3-windows-qa38"
-PROBE = "qa38-live-source-1"
+VERSION = "0.4.3-windows-qa39"
+PROBE = "qa39-live-source-1"
 LAUNCHER = "0.4.3-windows-vm-qa23"
 GUEST = "81.36.1.1"
 DEBIAN_INSTALLER = {
@@ -46,7 +46,7 @@ MEDIA_UI = {
 REQUIRED = (
     "freshRunnerAndPayload installAndVerifyShortcut coldStart coldNativeEntry ownedLocalWindowCapture "
     "ownedNewTabPreview nativeVmEntryGuide nativeVmInstalledCheck "
-    "nativeModeMenu nativeVmSetupCancel nativeVmArchiveCancel nativeVmVerifyCancel bingRenderedResult bingResultToIana "
+    "nativeModeMenu nativeVmSetupCancel nativeVmArchiveCancel nativeVmVerifyCancel nativeOnionReturn bingRenderedResult bingResultToIana "
     "retireSearchTabs ianaDirectHttps bookmarkVisibleOnSave newStandardTab downloadCsv completedDownloadLibrary "
     "privateTabSwitchAndClose onionAddressBoundary saveOwnedSecondaryTab exit closedProfile restartFromShortcut "
     "restoredIanaDocument restoredRecords deferredTabActivation reopenClosedTabReview edgePairedIana "
@@ -268,6 +268,20 @@ def check_verify_picker(statuses, m):
             "unverified read-only VM picker")
 
 
+def check_onion_return(statuses, m):
+    # This is a closed chooser, not proof of a running VM or a Tor visit.
+    require(statuses.get("nativeVmVerifyCancel") == statuses.get("nativeOnionReturn") == "PASSED",
+            "missing installed onion launcher observation")
+    flags = ("DirectChildFromInstalledRouteVM", "InitiallyUnselected", "MediaChoice",
+             "StatusRunningAtSelection", "StatusClearedAfterExit", "NoMediaDirectoryCreated",
+             "DraftAndFocusRestored", "EmptyTabRestored")
+    require(all(m.get("vmOnion" + name) is True for name in flags) and
+            m.get("vmOnionPhase") == "cancelledAndResumed" and m.get("vmOnionReleaseNeedingImport") == GUEST and
+            type(m.get("vmOnionExitCode")) is int and m["vmOnionExitCode"] == 0 and
+            all(type(m.get(name)) is int and m[name] >= 0 for name in
+                ("vmOnionToPickerMs", "vmOnionCancelToExitMs")), "incomplete installed onion return")
+
+
 def check_installed_files(m):
     require(m.get("vmInstalledCheckRid") in ("win-x64", "win-arm64") and
             m["vmInstalledCheckRid"] == m.get("bundledVmRid") and
@@ -294,6 +308,8 @@ def check(report):
         check_installed_files(m)
     if statuses.get("nativeVmVerifyCancel") == "PASSED":
         check_verify_picker(statuses, m)
+    if statuses.get("nativeOnionReturn") == "PASSED":
+        check_onion_return(statuses, m)
     if statuses.get("ownedPrivateTabControls") == "PASSED":
         # Supplemental observations never replace keyboard checks.
         require(all(m.get(key) is True for key in TAB_CONTROLS) and

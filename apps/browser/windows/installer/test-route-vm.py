@@ -227,6 +227,26 @@ class RouteVM(unittest.TestCase):
         with self.assertRaises(reader.Rejected):
             reader.check_verify_picker(steps, {k.replace("vmVerify", "vmArchive"): v for k, v in observed.items()})
 
+    def test_onion_resume_requires_its_own_child_and_return(self):
+        steps = dict.fromkeys(("nativeVmVerifyCancel", "nativeOnionReturn"), "PASSED")
+        flags = ("DirectChildFromInstalledRouteVM", "InitiallyUnselected", "MediaChoice",
+                 "StatusRunningAtSelection", "StatusClearedAfterExit", "NoMediaDirectoryCreated",
+                 "DraftAndFocusRestored", "EmptyTabRestored")
+        sample = {"vmOnion" + key: True for key in flags}
+        sample.update(vmOnionPhase="cancelledAndResumed", vmOnionReleaseNeedingImport=reader.GUEST,
+                      vmOnionExitCode=0, vmOnionToPickerMs=4, vmOnionCancelToExitMs=1)
+        reader.check_onion_return(steps, sample)
+        for key in steps:
+            for invalid in ("FAILED", "NOT_TESTED"):
+                with self.assertRaises(reader.Rejected):
+                    reader.check_onion_return({**steps, key: invalid}, sample)
+        for key, value in sample.items():
+            for invalid in ([None, 1, "true", False] if value is True else [None, False, -1, "wrong"]):
+                with self.assertRaises(reader.Rejected, msg=key):
+                    reader.check_onion_return(steps, {**sample, key: invalid})
+        with self.assertRaises(reader.Rejected):
+            reader.check_onion_return(steps, {k.replace("vmOnion", "vmVerify"): v for k, v in sample.items()})
+
     def test_blocked_focus_is_observation_only_and_never_reveals_untrusted_data(self):
         gate = dict(modeFirstKeyboardRequest="notSentExternalForeground")
         for value in ("readyWithoutFocus", "notFocusable", "popupOrGuide", "sampleChanged", "unavailable"):
