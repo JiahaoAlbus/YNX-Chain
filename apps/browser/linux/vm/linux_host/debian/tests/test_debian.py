@@ -126,6 +126,9 @@ class LinuxMenu(unittest.TestCase):
     def test_upgrade_8136_offers_explicit_switch_preserving_old_system_and_profile(self):
         self.check_preserved_upgrade("81.36.1.1")
 
+    def test_upgrade_8137_offers_explicit_switch_preserving_old_system_and_profile(self):
+        self.check_preserved_upgrade("81.37.1.1")
+
     def check_preserved_upgrade(self, version):
         self.older(version)
         plan = menu.plan(launcher, self.root)
@@ -161,6 +164,95 @@ class LinuxMenu(unittest.TestCase):
         self.assertEqual(old.read_bytes(), b"test disk 81.19.1.3")
         self.assertEqual(common.read_json(self.selection), {
             "current": r.VERSION, "previous": "81.19.1.3", "profileSchema": 1})
+
+    def publish_then_interrupt(self):
+        self.older()
+        current = self.selection.read_bytes()
+        original = launcher.atomic_json
+
+        def interrupt(path, value):
+            if path == self.selection:
+                raise OSError("interrupted after publishing")
+            return original(path, value)
+
+        with mock.patch.object(launcher, "atomic_json", side_effect=interrupt):
+            with self.assertRaisesRegex(OSError, "after publishing"):
+                self.install()
+        target = self.root / "releases" / r.VERSION
+        self.assertTrue(target.is_dir())
+        self.assertEqual(self.selection.read_bytes(), current)
+        return target, current
+
+    def test_continue_complete_upgrade_only_after_consent(self):
+        target, current = self.publish_then_interrupt()
+        before = (target / "Browser.qcow2").stat()
+        profile = self.profile.stat()
+        with self.assertRaisesRegex(ValueError, "未被选中"):
+            menu.plan(launcher, self.root)
+        review = menu.plan(launcher, self.root, offer_recovery=True)
+        self.assertEqual(review.action, "resume_upgrade")
+        with mock.patch.object(menu, "confirm", return_value=False):
+            self.assertEqual(menu.run(launcher, self.root, (), True, None, None), 0)
+        self.assertEqual(self.selection.read_bytes(), current)
+        with mock.patch.object(launcher, "copy_verified", side_effect=AssertionError("recopy")):
+            result = menu.install(launcher, self.root, review, "unused")
+        self.assertEqual(result.action, "start")
+        self.assertTrue(os.path.samestat(before, (target / "Browser.qcow2").stat()))
+        self.assertTrue(os.path.samestat(profile, self.profile.stat()))
+        self.assertEqual(self.profile.read_bytes(), b"existing profile")
+        self.assertEqual(common.read_json(self.selection), {
+            "current": r.VERSION, "previous": "81.19.1.3", "profileSchema": 1})
+        launcher.rollback(self.root)
+        with self.assertRaisesRegex(ValueError, "回退"):
+            menu.plan(launcher, self.root, offer_recovery=True)
+        self.assertEqual(common.read_json(self.selection)["current"], "81.19.1.3")
+
+    def test_interrupted_upgrade_rechecks_media_before_selection(self):
+        target, current = self.publish_then_interrupt()
+        disk = target / "Browser.qcow2"
+        disk.chmod(0o600)
+        unchanged = disk.read_bytes()
+        disk.write_bytes(b"X" * len(unchanged))
+        review = menu.plan(launcher, self.root, offer_recovery=True)
+        with self.assertRaisesRegex(ValueError, "摘要"):
+            menu.install(launcher, self.root, review, "unused")
+        disk.write_bytes(unchanged)
+        review = menu.plan(launcher, self.root, offer_recovery=True)
+        self.template.write_bytes(b"different")
+        with self.assertRaisesRegex(ValueError, "摘要"):
+            menu.install(launcher, self.root, review, "unused")
+        self.assertEqual(self.selection.read_bytes(), current)
+        self.assertEqual(self.profile.read_bytes(), b"existing profile")
+
+    def test_interrupted_upgrade_rejects_late_changes_and_lock(self):
+        target, current = self.publish_then_interrupt()
+        review = menu.plan(launcher, self.root, offer_recovery=True)
+        with common.gate(self.root):
+            with self.assertRaises(RuntimeError):
+                menu.install(launcher, self.root, review, "unused")
+        inspected = []
+        def during_check(path, _tool):
+            inspected.append(path)
+            if path == target / "EmptyProfiles.qcow2":
+                self.profile.write_bytes(b"new work")
+        with mock.patch.object(launcher, "check_qcow", side_effect=during_check):
+            with self.assertRaisesRegex(ValueError, "确认"):
+                menu.install(launcher, self.root, review, "unused")
+        self.assertEqual(len(inspected), 4)
+        self.assertEqual(self.selection.read_bytes(), current)
+        self.assertEqual(self.profile.read_bytes(), b"new work")
+        newer = menu.plan(launcher, self.root, offer_recovery=True)
+        moving = target / "EmptyProfiles.qcow2"
+        moving.rename(self.work / "earlier")
+        moving.write_bytes(self.template.read_bytes())
+        with self.assertRaisesRegex(ValueError, "确认"):
+            menu.install(launcher, self.root, newer, "unused")
+        self.assertEqual(self.selection.read_bytes(), current)
+        marker = self.root / "active.json"
+        marker.write_bytes(b"indeterminate")
+        with self.assertRaises(ValueError):
+            menu.plan(launcher, self.root, offer_recovery=True)
+        self.assertEqual(marker.read_bytes(), b"indeterminate")
 
     def test_change_between_consent_and_install_rejected_in_original_gate(self):
         self.older()
@@ -290,6 +382,20 @@ class LinuxMenu(unittest.TestCase):
         self.assertEqual(dialog.run.call_count, 2)
         self.assertTrue(menu.confirm(gtk, selected, False))
         self.assertEqual(dialog.run.call_count, 2)
+
+    def test_continue_upgrade_discloses_consequences_and_cancel_is_default(self):
+        gtk = mock.Mock()
+        dialog = gtk.MessageDialog.return_value
+        dialog.run.return_value = gtk.ResponseType.CANCEL
+        pending = menu.Plan("resume_upgrade", "81.19.1.3", "selection", (1,))
+        self.assertFalse(menu.confirm(gtk, pending, True))
+        text = dialog.format_secondary_text.call_args.args[0]
+        for token in ("81.19.1.3", "尚未启用", "保留", "取消", "TCG", "几分钟"):
+            self.assertIn(token, text)
+        self.assertNotIn(menu.ROOT_NAME, text)
+        self.assertIn(menu.ROOT_NAME, gtk.Label.call_args.kwargs["label"])
+        self.assertIn("同意模拟", dialog.add_button.call_args.args[0])
+        dialog.set_default_response.assert_called_once_with(gtk.ResponseType.CANCEL)
 
     def abandoned(self):
         self.install()

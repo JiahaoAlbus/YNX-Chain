@@ -116,6 +116,7 @@ class Plan:
     selection: str | None
     profile: tuple | None
     interrupted: tuple | None = None
+    published: tuple | None = None
 
     @property
     def needs_import(self):
@@ -234,8 +235,25 @@ def plan(api, root, *, offer_recovery=False):
             r.require(version(name) <= version(r.VERSION), "存在更新的安装记录，不会降级。")
     r.require(current in r.APPROVED, "未确认的已有版本，已保留原系统和资料。")
     release_at(api, releases / current, current)
-    if current != r.VERSION:
-        r.require(not present(target), "新版目录已存在但未被选中。请核实升级或回退记录，不会自动替换。")
+    if current != r.VERSION and present(target):
+        # The old selector can outlive a completed rename if power is lost.
+        # An intentional rollback or ambiguous state must never be undone.
+        r.require(offer_recovery and not interrupted and value["previous"] != r.VERSION,
+                  "新版目录已存在但未被选中。请核实升级或回退记录，不会自动替换。")
+        previous = value["previous"]
+        if previous is not None:
+            r.require(previous in r.APPROVED and version(previous) < version(current),
+                      "存在未确认的回退记录，不会切换版本。")
+            release_at(api, releases / previous, previous)
+        release_at(api, target, r.VERSION)
+        copies = {"release.json", *r.TOOLS, "Browser.qcow2", "EmptyProfiles.qcow2"}
+        r.require({f.name for f in target.iterdir()} == copies, "新版目录中有未确认文件，不会切换版本。")
+        # Pin identities as well as contents across the user's confirmation.
+        published = []
+        for path in [target, selection, *(target / name for name in sorted(copies))]:
+            s = path.lstat()
+            published.append((s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns))
+        return Plan("resume_upgrade", current, r.sha(raw), stamp, published=tuple(published))
     prior = interrupted_session(root, current) if interrupted else None
     return Plan("start" if current == r.VERSION else "upgrade", current, r.sha(raw), stamp, prior)
 
@@ -290,11 +308,38 @@ def checked_session(api, root, expected):
         api.gate = original
 
 
+def resume_upgrade(api, root, initial, qemu_img):
+    """Select a complete, verified copy after explicit desktop consent."""
+    package = r.BASE / "tools"
+    target = root / "releases" / r.VERSION
+    record = api.validate_release(package)
+    r.require(record["version"] == r.VERSION and api.digest(package / "release.json") == r.APPROVED[r.VERSION],
+              "系统包发行记录已变化。请核对安装包。")
+
+    def verify_disks(directory):
+        for filename, key in (("Browser.qcow2", "imageSHA256"), ("EmptyProfiles.qcow2", "templateSHA256")):
+            disk = directory / filename
+            r.require(api.digest(disk) == record[key], "系统盘或空白模板摘要不符。未更改版本和个人资料。")
+            api.check_qcow(disk, qemu_img)
+
+    verify_disks(r.BASE / "payload")
+    with api.gate(root):
+        r.require(plan(api, root, offer_recovery=True) == initial, UNCONFIRMED)
+        r.require(api.validate_release(target) == record, UNCONFIRMED)
+        verify_disks(target)
+        r.require(plan(api, root, offer_recovery=True) == initial, UNCONFIRMED)
+        api.atomic_json(root / "selection.json", {"current": r.VERSION, "previous": initial.current,
+                                                 "profileSchema": 1})
+
+
 def install(api, root, initial, qemu_img):
     r.require(initial.needs_import, "当前版本无需重复安装。")
-    with checked_session(api, root, initial):
-        api.install(r.BASE / "tools", r.BASE / "payload/Browser.qcow2",
-                    r.BASE / "payload/EmptyProfiles.qcow2", root, qemu_img)
+    if initial.action == "resume_upgrade":
+        resume_upgrade(api, root, initial, qemu_img)
+    else:
+        with checked_session(api, root, initial):
+            api.install(r.BASE / "tools", r.BASE / "payload/Browser.qcow2",
+                        r.BASE / "payload/EmptyProfiles.qcow2", root, qemu_img)
     updated = plan(api, root)
     r.require(updated.action == "start" and updated.profile == initial.profile, UNCONFIRMED)
     return updated
@@ -335,31 +380,46 @@ def runtime(api):
 def confirm(Gtk, state, tcg):
     if not tcg and not state.needs_import and state.profile is not None and state.interrupted is None:
         return True
-    action = {"install": "安装并启动", "resume": "继续安装并启动",
-              "upgrade": "升级并启动", "start": "启动"}[state.action]
+    action = {"install": "安装并启动", "resume": "继续安装", "upgrade": "升级并启动",
+              "resume_upgrade": "继续升级", "start": "启动"}[state.action]
+    title = "YNX 浏览器  " + r.VERSION
+    if state.action in ("upgrade", "resume_upgrade"):
+        title = "升级到 YNX 浏览器 " + r.VERSION
     body = []
     if state.interrupted is not None:
-        body.append("上次运行在电脑重启前中断。将先检查原资料盘，保留中断记录，再打开浏览器。"
-                    "普通标签页可能重新加载，隐私连接需重新建立。")
-        action = "检查资料并" + action
-    if state.needs_import:
+        body.append("上次关机中断了浏览器。将先检查原资料盘并保留记录。普通标签页可能重新加载，隐私连接需重新建立。")
+        action = "检查并" + action
+    if state.action == "resume_upgrade":
+        body.append(f"当前使用 {state.current}。新版已复制，尚未启用。核对完整后会启动新版，保留旧版和个人资料。取消可保留原选择。")
+    elif state.needs_import:
         if state.current:
-            body.append(f"已安装 {state.current}。新版使用新的系统盘，保留旧版本和原资料盘。")
-        body.append("当前用户下需约 760 MiB 用于系统盘，另请保留至少 3 GiB 可用空间和内存。")
+            body.append(f"将从 {state.current} 升级，新版沿用你的资料。旧版系统盘会保留。")
+        elif state.action == "resume":
+            body.append("本机已有未启用的系统盘。将先核对完整性，再继续安装。")
+        body.append("系统盘约占 760 MiB，另需至少 3 GiB 可用磁盘和 3 GiB 可用内存。")
     if state.profile is None:
-        body.append("首次启动会初始化本机资料。")
-    body.append("资料位置  ~/" + ROOT_NAME + "/")
+        body.append("首次打开时会在本机创建个人资料。")
     if tcg:
-        body.append("本机不能使用 ARM64 KVM。使用 TCG 软件模拟可能需要几分钟甚至更久。本次是否同意使用？")
-        action = "同意本次软件模拟并" + action
-    body.append("进入桌面后按 Ctrl+Alt+0 选择窗口或正常关机。")
-    dialog = Gtk.MessageDialog(text="YNX 浏览器虚拟机  " + r.VERSION, message_type=Gtk.MessageType.QUESTION,
+        body.append("此设备无法使用 ARM64 硬件加速。本次使用 TCG 软件模拟，启动可能需要几分钟或更久。")
+        action = "同意模拟并" + action
+    body.append("进入桌面后按 Ctrl+Alt+0 切换窗口或关机。")
+    dialog = Gtk.MessageDialog(text=title, message_type=Gtk.MessageType.QUESTION,
                                buttons=Gtk.ButtonsType.NONE)
-    dialog.set_title("YNX Browser VM")
+    dialog.set_title("YNX 浏览器虚拟机")
     dialog.format_secondary_text("\n\n".join(body))
-    dialog.add_button("取消", Gtk.ResponseType.CANCEL)
-    dialog.add_button(action, Gtk.ResponseType.OK)
+    details = Gtk.Expander.new_with_mnemonic("本机资料位置 (_D)")
+    location = Gtk.Label(label="~/" + ROOT_NAME + "/")
+    location.set_selectable(True)
+    location.set_xalign(0)
+    location.set_margin_top(6)
+    details.add(location)
+    dialog.get_message_area().pack_start(details, False, False, 0)
+    details.show_all()
+    cancel = dialog.add_button("取消", Gtk.ResponseType.CANCEL)
+    accept = dialog.add_button(action, Gtk.ResponseType.OK)
+    accept.get_style_context().add_class("suggested-action")
     dialog.set_default_response(Gtk.ResponseType.CANCEL)
+    cancel.grab_focus()
     try:
         return dialog.run() == Gtk.ResponseType.OK
     finally:
