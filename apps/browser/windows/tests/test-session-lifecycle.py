@@ -68,7 +68,7 @@ if has_home:
 has_reopen = 'async void OpenReviewedAddress(' in source
 if has_reopen:
     adapted = adapted.replace('async void OpenReviewedAddress(', 'async Task OpenReviewedAddress(', 1)
-(project / 'MainWindow.cs').write_text(adapted)
+(project / 'MainWindow.cs').write_text(adapted, encoding="utf-8")
 # Compile the real selector event and its last pre-launch check. Substitute
 # only the installed kit and the Win32/WPF boundary. No process can be started.
 route = args.source.with_name('RouteVM.cs')

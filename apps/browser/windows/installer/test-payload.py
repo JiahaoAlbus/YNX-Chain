@@ -12,10 +12,10 @@ args = parser.parse_args()
 out = args.output.resolve()
 out.mkdir(mode=0o700)
 shutil.copyfile(Path(__file__).with_name("Payload.cs"), out / "Payload.cs")
-(out / "NuGet.Config").write_text("<configuration><packageSources><clear/></packageSources></configuration>")
+(out / "NuGet.Config").write_text("<configuration><packageSources><clear/></packageSources></configuration>", encoding="utf-8")
 (out / "Check.csproj").write_text("""<Project Sdk="Microsoft.NET.Sdk">
 <PropertyGroup><TargetFramework>net8.0</TargetFramework><OutputType>Exe</OutputType><Nullable>enable</Nullable>
-<UseSharedCompilation>false</UseSharedCompilation></PropertyGroup></Project>""")
+<UseSharedCompilation>false</UseSharedCompilation></PropertyGroup></Project>""", encoding="utf-8")
 (out / "Program.cs").write_text(r'''using System;
 using System.IO;
 using System.Linq;
@@ -257,7 +257,7 @@ File.Delete(Path.Combine(src, "WebView2Loader.dll"));
 Refused(() => payload.InstallFiles(src, parent, fail));
 Check(!Directory.Exists(fail));
 Console.WriteLine("PASS: edition collision checks, exact copy and installed readback, RouteVM closure, unrelated-file exclusion, no overwrite, invalid paths, architecture, hash and missing-file rejection. Windows UI and shortcut not run.");
-''')
+''', encoding="utf-8")
 env = dict(os.environ, DOTNET_CLI_HOME=str(out / "home"), NUGET_PACKAGES=str(out / "packages"),
            DOTNET_GENERATE_ASPNET_CERTIFICATE="false", DOTNET_CLI_TELEMETRY_OPTOUT="1",
            DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE="true", DOTNET_ADD_GLOBAL_TOOLS_TO_PATH="false")
