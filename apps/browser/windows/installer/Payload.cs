@@ -11,11 +11,11 @@ namespace YNXBrowser.Setup;
 internal sealed record Entry(string Path, long Bytes, string SHA256);
 internal sealed record Payload(string Version, string Rid, Entry[] Files)
 {
-    public const string ExpectedVersion = "0.4.3-windows-qa35";
+    public const string ExpectedVersion = "0.4.3-windows-qa36";
     // Keep the old QA folders and shortcuts intact. These names are derived
     // from the accepted edition and RID only, never from a path in the ZIP.
     internal string InstallName => ExpectedVersion + "-" + Rid;
-    internal string ShortcutName => "YNX Browser Windows QA 35 (" + Rid + ").lnk";
+    internal string ShortcutName => "YNX Browser Windows QA 36 (" + Rid + ").lnk";
     const string RoutePrefix = "RouteVM/";
     // Same fixed .NET 8.0.34 set as the standalone VM QA22 kit on both RIDs.
     const int RouteFileCount = 191;
@@ -118,6 +118,22 @@ internal sealed record Payload(string Version, string Rid, Entry[] Files)
     {
         CheckRouteFolder(target);
         foreach (var f in Files) Verify(Resolve(target, f.Path, false), f);
+    }
+
+    internal static void RequireVacant(string path)
+    {
+        // A directory named *.lnk also blocks the shortcut, and a regular
+        // file can occupy the installation path. Propagate inaccessible paths.
+        try { _ = File.GetAttributes(path); }
+        catch (FileNotFoundException) { return; }
+        catch (DirectoryNotFoundException) { return; }
+        throw new IOException("An existing item occupies this installation or shortcut path. It was not changed.\n" + path);
+    }
+
+    internal static void CheckNewInstallation(string target, string shortcut)
+    {
+        RequireVacant(target);
+        RequireVacant(shortcut);
     }
 
     public void InstallFiles(string source, string parent, string target)

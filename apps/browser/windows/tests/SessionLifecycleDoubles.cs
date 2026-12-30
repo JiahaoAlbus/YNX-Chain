@@ -283,6 +283,7 @@ namespace Microsoft.Web.WebView2.Core
         public Uri? CurrentUri;
         public string Source => CurrentUri?.AbsoluteUri ?? "about:blank";
         public event EventHandler<EventArgs>? SourceChanged;
+        public void SignalSource() => SourceChanged?.Invoke(this, EventArgs.Empty);
         public void OpenDefaultDownloadDialog() { }
         public PermissionArgs AskPermission()
         {
@@ -403,8 +404,8 @@ namespace YNXBrowser.Windows
             set { if (undoEnabled && !value) UndoResets++; undoEnabled = value; }
         }
         string text = "";
-        public int Writes, FocusCalls;
-        public string Text { get => text; set { text = value; Writes++; } }
+        public int Reads, Writes, FocusCalls;
+        public string Text { get { Reads++; return text; } set { text = value; Writes++; } }
         public override bool Focus() { FocusCalls++; return base.Focus(); }
         public void Clear() => Text = "";
         public void SelectAll()
@@ -431,7 +432,9 @@ namespace YNXBrowser.Windows
         public bool IsKeyboardFocusWithin => ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, this);
         public bool IsDropDownOpen;
         public object? SelectedItem;
-        public object? Tag;
+        object? tag;
+        public int TagWrites;
+        public object? Tag { get => tag; set { tag = value; TagWrites++; } }
         public object? ItemsSource { set { SelectedIndex = -1; } }
         public int SelectedIndex = -1;
         public int ScrollRequests;
@@ -480,7 +483,12 @@ namespace YNXBrowser.Windows
         public System.Collections.IList Items = new List<object>();
         public int SelectedIndex = -1;
         public object? SelectedItem => SelectedIndex >= 0 && SelectedIndex < Items.Count ? Items[SelectedIndex] : null;
-        public System.Collections.IList? ItemsSource { set { Items = value ?? new List<object>(); SelectedIndex = -1; } }
+        System.Collections.IList? source;
+        public System.Collections.IList? ItemsSource
+        {
+            get => source;
+            set { source = value; Items = value ?? new List<object>(); SelectedIndex = -1; }
+        }
         public void ScrollIntoView(object item) { }
     }
     public class FakeMenu { public bool IsSubmenuOpen, IsEnabled; public string? ToolTip; }

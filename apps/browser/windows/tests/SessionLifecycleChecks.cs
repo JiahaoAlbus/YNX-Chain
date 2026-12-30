@@ -1769,6 +1769,182 @@ static class Checks
             w.TestClose();
             Assert(Urls(file).SequenceEqual(new[] { "https://qa.invalid/standard" }), "private recovery after switch");
         });
+        await Case("visible-host-while-awaiting-standard-completion", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            var core = w.TestCore(0);
+            core.AutoComplete = false;
+            w.TestDraft("https://results.invalid/search?q=local");
+            await w.TestSubmit();
+            Assert(w.TestTitle(0) == "results.invalid" && w.TestIdentity == "普通网络 · results.invalid" &&
+                   w.StopButton.IsVisible && TestHost.NavigatedUrls.Count == 1,
+                   "the first live page was still labelled as a blank tab or exposed the query");
+            core.DocumentTitle = "Search results";
+            core.Complete(core.Latest);
+            Assert(w.TestTitle(0) == "Search results", "the completed title was not restored");
+            core.NavigateFromPage("https://docs.invalid/entry", true);
+            var second = core.Latest;
+            Assert(w.TestTitle(0) == "docs.invalid" && w.TestAddressText == "https://docs.invalid/entry" &&
+                   w.StopButton.IsVisible, "the clicked destination was labelled with the old site");
+            w.TestDraft("未提交的输入");
+            core.CurrentUri = new Uri("https://final.invalid/chapter");
+            core.SignalSource();
+            Assert(w.TestTitle(0) == "final.invalid" && w.TestAddressText == "未提交的输入" &&
+                   w.TestIdentity == "普通网络 · final.invalid", "the changed live source lost its draft or title");
+            core.DocumentTitle = "Chapter";
+            core.Complete(second);
+            Assert(w.TestTitle(0) == "Chapter" && w.TestAddressText == "未提交的输入" &&
+                   TestHost.NavigatedUrls.Count == 2, "the final title was stale or navigation was replayed");
+            w.TestClose();
+            Assert(Urls(file).SequenceEqual(new[] { "https://final.invalid/chapter" }), "the wrong address was saved");
+        });
+        await Case("failure-does-not-adopt-previous-site-title", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen("https://previous.invalid/ok");
+            var core = w.TestCore(0);
+            core.AutoComplete = false;
+            core.NavigateFromPage("https://failed.invalid/next", true);
+            core.DocumentTitle = "Previous site";
+            core.Complete(core.Latest, false);
+            Assert(w.TestTitle(0) == "failed.invalid" && w.TestIdentity == "普通网络 · failed.invalid" &&
+                   !w.StopButton.IsVisible && w.ReloadButton.IsVisible, "failed destination adopted unconfirmed metadata");
+            w.TestClose();
+            Assert(Urls(file).SequenceEqual(new[] { "https://previous.invalid/ok" }),
+                   "the failed page replaced the successful recovery record");
+        });
+        await Case("in-flight-tab-finder-labels-follow-only-live-public-sources", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen("https://first.invalid/start");
+            await w.TestOpen(AddressPolicy.Blank, true);
+            await w.TestOpen("https://foreground.invalid/active");
+            w.TestDraft("普通窗口草稿");
+            var ctrlShift = System.Windows.Input.ModifierKeys.Control | System.Windows.Input.ModifierKeys.Shift;
+            Assert(w.TestTabKey(System.Windows.Input.Key.A, ctrlShift) && w.TestFinderOpen, "finder did not open");
+            w.TestFindText("newhost.invalid");
+            var previous = w.TestCore(0);
+            var secret = w.TestCore(1);
+            previous.AutoComplete = secret.AutoComplete = false;
+            previous.NavigateFromPage("https://newhost.invalid/x?token=do-not-show", true);
+            var displayed = w.TabFindResults.Items;
+            secret.NavigateFromPage("https://hidden.invalid/item", true);
+            Assert(ReferenceEquals(displayed, w.TabFindResults.Items), "invisible private navigation disturbed the Standard list");
+            previous.CurrentUri = new Uri("https://newhost.invalid/another?token=do-not-show");
+            previous.SignalSource();
+            Assert(ReferenceEquals(displayed, w.TabFindResults.Items), "same displayed host rebuilt and scrolled the filtered list");
+            Assert(w.TestHits().SequenceEqual(new[] { "newhost.invalid" }) && w.TestTitle(0) == "newhost.invalid" &&
+                   w.TestTitle(1) == "无痕标签页" && w.TestSelected == 2 && w.TestAddressText == "普通窗口草稿",
+                   "live label, finder scope, selection or draft was incorrect");
+            w.TestStripSelect(1);
+            Assert(w.TestTitle(1) == "无痕 · hidden.invalid" && !w.TestFinderOpen, "private live host did not follow the selected scope");
+            w.TestStripSelect(2);
+            Assert(w.TestTitle(1) == "无痕标签页" && w.TestAddressText == "普通窗口草稿", "a switch exposed the private host");
+            w.TestClose();
+            Assert(Urls(file).SequenceEqual(new[] { "https://first.invalid/start", "https://foreground.invalid/active" }),
+                   "pending or private location was saved");
+        });
+        await Case("same-live-source-does-not-revisit-unchanged-window-controls", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            var core = w.TestCore(0);
+            core.AutoComplete = false;
+            core.NavigateFromPage("https://steady.invalid/one", true);
+            int identity = w.Identity.Reads, mode = w.ModeLabel.Reads, downloads = w.TransferCount.Reads;
+            core.SignalSource();
+            core.DocumentTitle = "Ready";
+            core.Complete(core.Latest);
+            Assert(w.Identity.Reads == identity && w.ModeLabel.Reads == mode && w.TransferCount.Reads == downloads,
+                   "a duplicate source or unchanged completion ran the full window presentation again");
+            Assert(w.TestTitle(0) == "Ready" && w.ReloadButton.IsVisible && !w.StopButton.IsVisible &&
+                   w.TestAddressText == "https://steady.invalid/one" && w.TestStatus.StartsWith("HTTPS"),
+                   "finishing the unchanged source missed an essential update");
+            w.TestClose();
+        });
+        await Case("renderer-retirement-ignores-unowned-source-until-next-navigation", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen("https://kept.invalid/document");
+            var core = w.TestCore(0);
+            w.TestDraft("不得重放");
+            var label = w.TestTitle(0);
+            core.FailRenderer();
+            core.CurrentUri = new Uri("https://late.invalid/stale");
+            core.SignalSource();
+            Assert(w.TestTitle(0) == label && w.TestAddressText == "不得重放" && w.TestIdentity == "普通网络 · kept.invalid" &&
+                   w.TestStatus.Contains("已停止") && TestHost.NavigatedUrls.Count == 1,
+                   "a late source after renderer failure replaced a retired tab's identity");
+            w.TestDraft("https://verified.invalid/after");
+            await w.TestSubmit();
+            Assert(w.TestIdentity == "普通网络 · verified.invalid" && TestHost.NavigatedUrls.Count == 2,
+                   "an explicit new navigation was suppressed with the stale source");
+            w.TestClose();
+        });
+        await Case("tab-switch-does-not-republish-invariant-count-or-search-hint", async file =>
+        {
+            var w = new MainWindow(file);
+            for (int i = 0; i < 12; i++) await w.TestOpen(AddressPolicy.Blank);
+            w.TestDraft("last draft");
+            int counts = w.Tabs.TagWrites, hints = w.OnceHint.Writes;
+            foreach (int index in new[] { 4, 0, 10, 11 })
+            {
+                w.TestStripSelect(index);
+                Assert(w.TestActiveCloseCount == 1 && w.TestCloseId(index) == "CloseTab" &&
+                       w.TestSelected == index && w.TestPickerCount == 12, "tab selection and accessible close target diverged");
+            }
+            Assert(w.Tabs.TagWrites == counts && w.OnceHint.Writes == hints && w.TestAddressText == "last draft",
+                   "unchanged tab count or temporary search hint was rewritten on every selection");
+            await w.TestCloseIndex(3);
+            Assert(w.TestActiveCloseCount == 1 && w.TestPickerCount == 11 && w.TestSelected == 10 &&
+                   w.TestCloseId(10) == "CloseTab" && w.TestAddressText == "last draft", "moved active label was not rebound after removal");
+            await w.TestCloseIndex(10);
+            Assert(w.TestActiveCloseCount == 1 && w.TestPickerCount == 10 && w.TestCloseId(9) == "CloseTab" &&
+                   w.TestAddressText == "" && TestHost.NavigatedUrls.Count == 0, "removed active label left stale state or caused a request");
+            w.TestClose();
+        });
+        foreach (bool refused in new[] { true, false })
+        {
+            await Case(refused ? "redirect-refusal-keeps-last-good-session" : "redirect-success-restores-only-final-page", async file =>
+            {
+                const string previous = "https://start.invalid/verified";
+                const string dormant = "https://dormant.invalid/later";
+                const string entry = "https://jump.invalid/result";
+                const string landing = "https://landing.invalid/document";
+                Seed(file, previous, dormant);
+                var w = new MainWindow(file);
+                await w.TestRestore();
+                var core = w.TestCore(0);
+                core.AutoComplete = false;
+                core.NavigateFromPage(entry, true);
+                ulong request = core.Latest;
+                Assert(!core.ReplayStart(request, url: landing), "an allowed redirect was blocked");
+                Assert(w.TestTitle(0) == "jump.invalid" && w.TestIdentity == "普通网络 · jump.invalid",
+                    "the requested redirect was exposed as the loaded host");
+                core.CurrentUri = new Uri(landing);
+                core.SignalSource();
+                Assert(w.TestTitle(0) == "landing.invalid" && w.TestAddressText == landing && w.StopButton.IsVisible,
+                    "the confirmed redirect was not shown before load completion");
+                core.DocumentTitle = refused ? "Unaccepted document" : "Verified landing";
+                core.Complete(request, true, http: refused ? 403 : 200);
+                string keep = refused ? previous : landing;
+                Assert(w.TestTitle(0) == (refused ? "landing.invalid" : "Verified landing") &&
+                       (refused ? w.TestStatus.Contains("403") : w.TestStatus.StartsWith("HTTPS")) &&
+                       w.ReloadButton.IsVisible, "redirect title and completion status disagree");
+                w.TestClose();
+                var history = File.ReadAllLines(Path.Combine(Path.GetDirectoryName(file)!, "history.jsonl"));
+                Assert(Urls(file).SequenceEqual(new[] { keep, dormant }) && history.Length == (refused ? 1 : 2) &&
+                       !history.Any(line => line.Contains("jump.invalid") || line.Contains("Unaccepted document")),
+                       "intermediate, refused or missing recovery entry");
+                var next = new MainWindow(file);
+                await next.TestRestore();
+                Assert(next.TestCount == 2 && next.TestAddressText == keep &&
+                       TestHost.NavigatedUrls.SequenceEqual(new[] { previous, entry, keep }),
+                       "restart replayed the redirect, a failed document or an unselected saved tab");
+                next.TestClose();
+            });
+        }
         await Case("completion-preserves-live-identity-without-rewriting-label", async file =>
         {
             var w = new MainWindow(file);

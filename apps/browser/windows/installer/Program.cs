@@ -9,7 +9,7 @@ namespace YNXBrowser.Setup;
 
 static class Program
 {
-    const string Caption = "YNX Browser · Windows QA 35";
+    const string Caption = "YNX Browser · Windows QA 36";
     [STAThread]
     static int Main()
     {
@@ -33,8 +33,7 @@ static class Program
             string parent = Path.Combine(local, "Programs", "YNXBrowserQA");
             string target = Path.Combine(parent, payload.InstallName);
             string shortcut = Path.Combine(menu, payload.ShortcutName);
-            if (File.Exists(shortcut) || Directory.Exists(target))
-                throw new IOException("An install folder or shortcut already exists. It was not changed.\n" + target);
+            Payload.CheckNewInstallation(target, shortcut);
             if (MessageBox.Show($"Install this unsigned Windows QA build for the current user?\n\n{target}\n\nA Start menu shortcut will be created. "
                 + "Includes VM-QA22. Bring one original Linux 81.36.1.1 file (.deb or .tar), QEMU and firmware for VM use. "
                 + "No protocol registration, WebView2 download or browser data changes are included.\n\n仅为当前用户安装此测试版并创建开始菜单快捷方式。"
@@ -46,12 +45,14 @@ static class Program
                 + "\n保留旧版本和 Windows QA 测试资料。请先退出其他 QA 版本，避免同时使用同一资料目录。",
                 Caption, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
                 return 2;
+            // The user may leave the consent prompt open while the menu changes.
+            Payload.CheckNewInstallation(target, shortcut);
             payload.InstallFiles(AppContext.BaseDirectory, parent, target);
             installed = target;
             payload.VerifyInstalled(target);
             verified = true;
             SaveShortcut(target, shortcut);
-            MessageBox.Show("Installed for the current user. Start YNX Browser Windows QA 35 from the Start menu.\n\n"
+            MessageBox.Show("Installed for the current user. Start YNX Browser Windows QA 36 from the Start menu.\n\n"
                 + target + "\n\n已安装。请从开始菜单启动。", Caption);
             return 0;
         }
@@ -67,6 +68,8 @@ static class Program
 
     static void SaveShortcut(string target, string destination)
     {
+        // The copy and verification can take time. Never overwrite a new link.
+        Payload.RequireVacant(destination);
         var instance = new ShellLink();
         try
         {

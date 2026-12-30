@@ -85,6 +85,7 @@ public partial class MainWindow : Window
     }
     readonly ObservableCollection<TabLabel> tabLabels = [];
     Guid? revealedTab;
+    int activeLabelIndex = -1;
     bool titlesBound, privateLabelsVisible;
     // Unopened records remain until a matching successful navigation replaces them.
     readonly Dictionary<Guid, TabState> pendingRestore = [];
@@ -116,7 +117,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 35 · WebView2";
+        Title = "YNX Browser · Windows QA 36 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -295,9 +296,11 @@ public partial class MainWindow : Window
     {
         if (onceMenu != null) return;
         var choice = active?.OnceSearch;
-        OnceHint.Text = choice == null ? "" :
+        string hint = choice == null ? "" :
             "本次 · " + (choice.Engine == "Custom" ? "自定义" : choice.Engine) + "    默认设置不变";
-        OnceBar.Visibility = choice == null ? Visibility.Collapsed : Visibility.Visible;
+        if (OnceHint.Text != hint) OnceHint.Text = hint;
+        var visibility = choice == null ? Visibility.Collapsed : Visibility.Visible;
+        if (OnceBar.Visibility != visibility) OnceBar.Visibility = visibility;
         if (active != null && Selection == null && (Security.Text == UnknownSearch || Security.Text == active.Status))
             Security.Text = choice == null ? UnknownSearch : active.Status;
     }
@@ -742,7 +745,12 @@ public partial class MainWindow : Window
             tab.ReviewAddress = null;
         }
         tab.LivePage = page;
-        tab.State = tab.State with { Url = source };
+        // A changed live source retires the previous title, even if a later
+        // redirect returns to the old URL. Recovery still points to the last
+        // completed document. Never label a pending page with a draft or query.
+        tab.TitleUrl = null;
+        string fallback = page?.IdnHost ?? (tab.State.Private ? "Private tab" : "New tab");
+        tab.State = tab.State with { Url = source, Title = fallback };
         return true;
     }
 
@@ -890,12 +898,17 @@ public partial class MainWindow : Window
         };
         view.CoreWebView2.SourceChanged += (_, _) =>
         {
-            if (closedWindow || clearing || !all.Contains(runtime) || runtime.NavigationGeneration != lifecycleGeneration)
+            // SourceChanged carries no navigation ID. After a renderer failure,
+            // wait for a new allowed NavigationStarting before taking its source.
+            if (closedWindow || clearing || !all.Contains(runtime) || runtime.NavigationGeneration != lifecycleGeneration ||
+                (runtime.RendererStopped && runtime.NavigationId == null))
                 return;
             // The live source, never a requested URL or the previous tab's
             // selection, is the visible page identity while resources load.
-            if (ObserveSource(runtime, view.CoreWebView2.Source) && active == runtime)
-                Present(runtime);
+            var source = view.CoreWebView2.Source;
+            if (runtime.State.Url == source || !ObserveSource(runtime, source)) return;
+            UpdateTitle(runtime);
+            if (active == runtime) Present(runtime);
         };
         view.CoreWebView2.NavigationCompleted += (_, e) =>
         {
@@ -904,27 +917,30 @@ public partial class MainWindow : Window
             if (closedWindow || clearing || !all.Contains(runtime) || runtime.NavigationId != navigation ||
                 runtime.NavigationGeneration != lifecycleGeneration)
                 return;
-            UpdateNavigationButton(runtime);
             var failure = NavigationFailure(e, runtime.StopRequestedFor == navigation);
             runtime.StopRequestedFor = null;
             // A policy-cancelled redirect completes under the original navigation ID.
             if (failure != null && runtime.Status is AddressPolicy.OnionWarning or UnsupportedScheme)
                 failure = runtime.Status;
             var source = view.CoreWebView2.Source;
+            bool sameSource = runtime.State.Url == source;
             if (!ObserveSource(runtime, source))
             {
                 if (failure != null) SetStatus(runtime, failure);
+                else UpdateNavigationButton(runtime);
                 return;
             }
             bool success = failure == null;
             if (success) runtime.RendererStopped = false;
             var page = runtime.LivePage;
-            string title = page == null ? (runtime.State.Private ? "Private tab" : "New tab") : view.CoreWebView2.DocumentTitle;
+            // On failure WebView2 can still expose the preceding document's title.
+            string title = page == null ? (runtime.State.Private ? "Private tab" : "New tab")
+                : success ? view.CoreWebView2.DocumentTitle : page.IdnHost;
             if (string.IsNullOrWhiteSpace(title)) title = page!.IdnHost;
             runtime.TitleUrl = success ? page?.AbsoluteUri : null;
             if (runtime.State.Title != title) runtime.State = runtime.State with { Title = title };
-            SetStatus(runtime, failure ?? (page == null ? "就绪" : page.Scheme == "https"
-                ? "HTTPS · 证书由网页组件校验" : "HTTP · 未加密连接"));
+            runtime.Status = failure ?? (page == null ? "就绪" : page.Scheme == "https"
+                ? "HTTPS · 证书由网页组件校验" : "HTTP · 未加密连接");
             if (success && source != AddressPolicy.Blank && runtime.NavigationCanRecord)
             {
                 if (!runtime.State.Private)
@@ -939,7 +955,17 @@ public partial class MainWindow : Window
                 runtime.CanRecordNavigation = true;
             }
             UpdateTitle(runtime);
-            if (active == runtime) Present(runtime);
+            if (active != runtime) return;
+            // SourceChanged (or selecting this tab) has already presented the
+            // live document. Reconcile only completion controls and the editor,
+            // including a same-address submit which can normalize the text.
+            if (sameSource && page != null && runtime.Engine == EngineState.Available &&
+                view.Visibility == Visibility.Visible && Welcome.Visibility == Visibility.Collapsed)
+            {
+                UpdateNavigationButton(runtime);
+                PresentStatusAndEditors(runtime);
+            }
+            else Present(runtime);
         };
         view.CoreWebView2.ProcessFailed += (_, _) =>
         {
@@ -1334,6 +1360,11 @@ public partial class MainWindow : Window
         if (Identity.Text != identity) Identity.Text = identity;
         string mode = item.State.Private ? "无痕 · 普通网络" : "普通网络";
         if (ModeLabel.Text != mode) ModeLabel.Text = mode;
+        PresentStatusAndEditors(item);
+    }
+
+    void PresentStatusAndEditors(RuntimeTab item)
+    {
         string status = Selection is null && item.OnceSearch is null
             ? UnknownSearch : item.Status;
         if (HoldOrdinaryEntry) status = PrivateEntryPending;
@@ -1461,9 +1492,14 @@ public partial class MainWindow : Window
                     else tabLabels[i].Rename(title);
                 }
             }
-            Tabs.Tag = all.Count;
-            foreach (var label in tabLabels) label.SetActive(label.Id == active?.State.Id);
+            if (Tabs.Tag is not int count || count != all.Count) Tabs.Tag = all.Count;
             int selected = active == null ? -1 : all.IndexOf(active);
+            // Refresh only replaces labels in place or trims the tail. A
+            // rebuilt strip can contain a new label at the same selected slot.
+            if (activeLabelIndex != selected && activeLabelIndex >= 0 && activeLabelIndex < tabLabels.Count)
+                tabLabels[activeLabelIndex].SetActive(false);
+            if (selected >= 0) tabLabels[selected].SetActive(true);
+            activeLabelIndex = selected;
             if (Tabs.SelectedIndex != selected) Tabs.SelectedIndex = selected;
             if (TabStrip.SelectedIndex != selected) TabStrip.SelectedIndex = selected;
             if (active != null && selected >= 0 && revealedTab != active.State.Id)
@@ -1488,7 +1524,7 @@ public partial class MainWindow : Window
 
     void UpdateTitle(RuntimeTab tab)
     {
-        RefreshTabFinder();
+        if (active?.State.Private == tab.State.Private) RefreshTabFinder();
         int index = all.IndexOf(tab);
         if (index < 0 || index >= tabTitles.Count) return;
         string title = TabTitle(tab);
@@ -2677,6 +2713,9 @@ public partial class MainWindow : Window
         var hits = all.Where(t => t.State.Private == active.State.Private)
                       .Select(t => new TabFindHit(t.State.Id, FindLabel(t)))
                       .Where(hit => hit.Label.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+        // A fresh path, query or title can leave the visible list unchanged.
+        // Do not disturb the user's scroll position while another tab loads.
+        if (TabFindResults.ItemsSource is List<TabFindHit> shown && shown.SequenceEqual(hits)) return;
         Guid? selected = (TabFindResults.SelectedItem as TabFindHit)?.Id;
         TabFindResults.ItemsSource = hits;
         int index = hits.FindIndex(hit => hit.Id == selected);

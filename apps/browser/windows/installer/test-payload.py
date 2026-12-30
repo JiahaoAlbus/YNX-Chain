@@ -57,29 +57,57 @@ var payload = Read(raw, rid);
 foreach (string architecture in new[] { "win-arm64", "win-x64" })
 {
     var edition = Read(raw with { Rid = architecture }, architecture);
-    Check(edition.InstallName == "0.4.3-windows-qa35-" + architecture);
-    Check(edition.ShortcutName == "YNX Browser Windows QA 35 (" + architecture + ").lnk");
+    Check(edition.InstallName == "0.4.3-windows-qa36-" + architecture);
+    Check(edition.ShortcutName == "YNX Browser Windows QA 36 (" + architecture + ").lnk");
+    // An entry with the wrong filesystem kind still occupies its name.
+    // Reject it before the full payload is copied or a shortcut is saved.
+    string menu = Directory.CreateDirectory(Path.Combine(parent, architecture, "menu")).FullName;
+    string proposed = Path.Combine(parent, architecture, edition.InstallName);
+    string shortcut = Path.Combine(menu, edition.ShortcutName);
+    Payload.CheckNewInstallation(proposed, shortcut);
+    Directory.CreateDirectory(shortcut);
+    Refused(() => Payload.CheckNewInstallation(proposed, shortcut));
+    Check(!Directory.Exists(proposed) && !File.Exists(proposed) && Directory.Exists(shortcut));
+    string other = Path.Combine(menu, "free.lnk");
+    File.WriteAllText(proposed, "occupied");
+    Refused(() => Payload.CheckNewInstallation(proposed, other));
+    Check(File.ReadAllText(proposed) == "occupied" && !File.Exists(other));
+    string priorLink = Path.Combine(menu, "YNX Browser Windows QA 35 (" + architecture + ").lnk");
+    File.WriteAllText(priorLink, "unchanged");
+    Refused(() => Payload.CheckNewInstallation(Path.Combine(menu, "new-install"), priorLink));
+    Refused(() => Payload.CheckNewInstallation(menu, other));
+    Check(File.ReadAllText(priorLink) == "unchanged" && !File.Exists(other));
     var previous = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa29-" + architecture));
     var last = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa30-" + architecture));
     var prior = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa31-" + architecture));
     var qa32 = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa32-" + architecture));
     var qa33 = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa33-" + architecture));
     var qa34 = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa34-" + architecture));
+    var qa35 = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa35-" + architecture));
     string marker = Path.Combine(previous.FullName, "keep.txt");
     string lastMarker = Path.Combine(last.FullName, "keep.txt");
     string priorMarker = Path.Combine(prior.FullName, "keep.txt");
     string qa32Marker = Path.Combine(qa32.FullName, "keep.txt");
     string qa33Marker = Path.Combine(qa33.FullName, "keep.txt");
     string qa34Marker = Path.Combine(qa34.FullName, "keep.txt");
+    string qa35Marker = Path.Combine(qa35.FullName, "keep.txt");
     File.WriteAllText(marker, "previous edition");
     File.WriteAllText(lastMarker, "QA30");
     File.WriteAllText(priorMarker, "QA31");
     File.WriteAllText(qa32Marker, "QA32");
     File.WriteAllText(qa33Marker, "QA33");
     File.WriteAllText(qa34Marker, "QA34");
+    File.WriteAllText(qa35Marker, "QA35");
     string current = Path.Combine(parent, edition.InstallName);
+    string cleanMenu = Directory.CreateDirectory(Path.Combine(parent, architecture, "upgrade")).FullName;
+    string retained = Path.Combine(cleanMenu, Path.GetFileName(priorLink));
+    File.WriteAllText(retained, "prior edition");
+    string fresh = Path.Combine(cleanMenu, edition.ShortcutName);
+    Payload.CheckNewInstallation(current, fresh);
     edition.InstallFiles(src, parent, current);
     edition.VerifyInstalled(current);
+    Refused(() => Payload.CheckNewInstallation(current, fresh));
+    Check(File.ReadAllText(retained) == "prior edition" && !File.Exists(fresh));
     Refused(() => edition.InstallFiles(src, parent, current));
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa29", Rid = architecture }, architecture));
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa30", Rid = architecture }, architecture));
@@ -87,12 +115,14 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa32", Rid = architecture }, architecture));
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa33", Rid = architecture }, architecture));
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa34", Rid = architecture }, architecture));
+    Refused(() => Read(raw with { Version = "0.4.3-windows-qa35", Rid = architecture }, architecture));
     Check(File.ReadAllText(marker) == "previous edition" && previous.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(lastMarker) == "QA30" && last.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(priorMarker) == "QA31" && prior.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(qa32Marker) == "QA32" && qa32.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(qa33Marker) == "QA33" && qa33.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(qa34Marker) == "QA34" && qa34.GetFileSystemInfos().Length == 1);
+    Check(File.ReadAllText(qa35Marker) == "QA35" && qa35.GetFileSystemInfos().Length == 1);
 }
 string good = Path.Combine(parent, "clean");
 payload.InstallFiles(src, parent, good);
@@ -156,7 +186,7 @@ Check(!Directory.Exists(fail));
 File.Delete(Path.Combine(src, "WebView2Loader.dll"));
 Refused(() => payload.InstallFiles(src, parent, fail));
 Check(!Directory.Exists(fail));
-Console.WriteLine("PASS: exact copy and installed readback, RouteVM closure, unrelated-file exclusion, no overwrite, invalid paths, architecture, hash and missing-file rejection. Windows UI and shortcut not run.");
+Console.WriteLine("PASS: edition collision checks, exact copy and installed readback, RouteVM closure, unrelated-file exclusion, no overwrite, invalid paths, architecture, hash and missing-file rejection. Windows UI and shortcut not run.");
 ''')
 env = dict(os.environ, DOTNET_CLI_HOME=str(out / "home"), NUGET_PACKAGES=str(out / "packages"),
            DOTNET_GENERATE_ASPNET_CERTIFICATE="false", DOTNET_CLI_TELEMETRY_OPTOUT="1",
