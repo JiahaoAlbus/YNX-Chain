@@ -94,3 +94,41 @@ one ACK byte (0x06). The server checks its retained IDE peer again before
 returning 0x06 and closing. The reader requires that exact byte, EOF and
 current admission before returning the status. This handshake acknowledges
 delivery only. Missing acknowledgments cannot cause installation or replay.
+
+### Node operator integration on macOS
+
+The separate node/ development build supplies the P03 read method directly.
+It shares the pinned C peer observation code with the Go implementation.
+It implements the E11READ2 wire in Node, without linking the Go archive or
+installing an adapter. Keep the development output out of the privileged tree.
+
+    cd node
+    python3 build.py "$NODE_INCLUDE" "$FRESH_OUTPUT/build"
+    E11_DEVELOPMENT_BUILD="$FRESH_OUTPUT/build" node --test peer.test.mjs
+    node ide-check.mjs "$P03_DEVELOPER" "$FRESH_OUTPUT"
+
+Use Node 26.7.0 arm64 and its matching headers. The last command requires
+YNX_IDE_REVIEW_SDK and YNX_ORIGINAL_CLOUD_ROOT from the P03 review tests.
+It stages a modified copy of the pinned PUBLIC interruption test only. It
+checks the real gateway response and the signer spy under a non-root peer.
+It never registers the test process. The native binding uses Node's private
+socket handle to inspect the exact connected descriptor. Verify this again
+on any Node update. A missing handle fails closed.
+
+Only the separately commissioned core adapter may supply
+createReservationInspector(acquireOriginalReadLease) as inspectSignerReservation.
+The acquisition method receives the original admission, immutable selection
+and bounded signal. It must return an exclusive connected, unread, binary
+net.Socket as socket, installer containing the independently pinned lowercase
+hex cdhash and auditSHA256, assertCurrent({signal}) returning true only for
+the same retained context, and release() throwing on any cleanup debt.
+Acquisition and validation must honor cancellation and retain the original
+operation and installation authority. The process must be root and match
+both pins at each check. Never learn the pins from the live socket. The
+operator owns cleanup on partial acquisition. The wire module alone does
+not check identity and must never be exposed as a provider.
+
+The development tests use isolated unprivileged child processes. They check
+framing separately from the refusal of an unprivileged peer. An authenticated
+root connection, commissioning, installed approval policy, and a positive
+original Go receiver observation remain unverified.
