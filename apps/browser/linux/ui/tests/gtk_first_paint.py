@@ -6,6 +6,9 @@ Append --home-light to check explicit resource choice on the same blank tab,
 keeping the draft and engine until Enter. The control tab still requests CSS.
 Append --tor with --home-light, --light-blank or --reduced to run the real
 GTK/WebKit loopback checks in Tor-only mode (not a real Tor connection).
+Append --resource-status (optionally --tor) to keep an image pending after
+the main response, verify the current document footer/tooltip, then use Esc
+and require that the one pending request closes without retrying.
 Append --manual-reveal to exercise Show, keyboard Stop and the local return
 on the second page instead of stopping it from the initial overlay.
 Append --light-blank to create a blank reduced-assets tab before sending a GET,
@@ -27,7 +30,8 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gtk_link_wait import (Browser, Proxy, Session, Gtk, Gdk, GLib, WebKit2, Search, faults,
-                           note, until, observed, LANDING, SOURCE, finish_jump, finish_style, style_snapshot)
+                           note, until, observed, LANDING, SOURCE, finish_jump, finish_style,
+                           style_snapshot, resource_status_snapshot)
 
 
 class RecoverySession(Session):
@@ -63,9 +67,9 @@ class RecoverySession(Session):
         self.busy, self.ticket, self.text = True, None, '正在连接 Nym 网关'
 
 
-def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=False, blank=False, draft=False, home_light=False, mode='nym'):
+def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=False, blank=False, draft=False, home_light=False, resources=False, mode='nym'):
     assert mode in ('nym', 'tor')
-    assert mode == 'nym' or (blank or reduced or home_light) and not (recovery or draft or manual or surface)
+    assert mode == 'nym' or (blank or reduced or home_light or resources) and not (recovery or draft or manual or surface)
     assert not draft or recovery
     session = RecoverySession() if recovery else Session()
     browser = Browser(mode, session, Gtk, Gdk, GLib, WebKit2, Search)
@@ -152,6 +156,46 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
         event.keyval = Gdk.keyval_from_name(name)
         event.state = Gdk.ModifierType.CONTROL_MASK if control else Gdk.ModifierType(0)
         assert window.emit('key-press-event', event), 'owned window did not handle shortcut'
+
+    def resource_status():
+        resource_status_snapshot.set()
+        finish_jump.set()
+        uri = 'http://' + LANDING + '/visible'
+        browser._load(tab, uri)
+        until(lambda: observed('request', '/pending.png') == 1 and tab.committed and not tab.opening
+              and tab.view.get_sensitive() and tab.view.is_loading() and tab.transfers
+              and tab.transfers.main_ended and tab.transfers.committed_at is not None)
+        browser._poll()
+        until(lambda: '项资源' in browser.status.get_text())
+        text = browser.status.get_text()
+        assert 'HTTP 200' in text and '主文档已接收' in text and 'Esc 停止' in text
+        assert browser.status.get_tooltip_text() == text and browser.reload_icon == 'process-stop-symbolic'
+        assert observed('request', '/visible') == 1
+
+        def screenshot(name):
+            clock = window.get_frame_clock()
+            frames = []
+            def frame(*_):
+                if not frames:
+                    capture(name)
+                frames.append(True)
+            watch = clock.connect_after('after-paint', frame)
+            try:
+                window.queue_draw()
+                until(lambda: frames)
+            finally:
+                clock.disconnect(watch)
+        screenshot('resource-wait')
+        key('Escape')
+        until(lambda: tab.stopped and observed('peer_closed', '/pending.png') == 1)
+        browser._poll()
+        assert not tab.home and tab.view.get_uri() == uri
+        assert '已停止' in browser.status.get_text() and '项资源' not in browser.status.get_text()
+        assert browser.reload_icon == 'view-refresh-symbolic'
+        assert observed('request', '/visible') == observed('request', '/pending.png') == 1
+        screenshot('resource-stopped')
+        note('resource_status_stopped', mode=mode, width=width, mainGets=1, imageGets=1,
+             automaticRetries=0, routeReady=browser._ready())
 
     def two_tabs(first):
         def counts():
@@ -545,6 +589,9 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
 
     style_snapshot.set()
     try:
+        if resources:
+            resource_status()
+            return
         if blank or home_light:
             empty_reduced()
             return
@@ -599,7 +646,8 @@ if __name__ == '__main__':
     assert sys.argv[1:] in (['results'], ['results', '--manual-reveal'], ['results', '--reduced'],
                             ['results', '--recovery'], ['results', '--recovery-draft'], ['results', '--surface'], ['results', '--light-blank'],
                             ['results', '--light-blank', '--tor'], ['results', '--reduced', '--tor'],
-                            ['results', '--home-light'], ['results', '--home-light', '--tor'])
+                            ['results', '--home-light'], ['results', '--home-light', '--tor'],
+                            ['results', '--resource-status'], ['results', '--resource-status', '--tor'])
     out = Path('results')
     out.mkdir(mode=0o700)
     old = sys.excepthook
@@ -617,7 +665,8 @@ if __name__ == '__main__':
             exercise(out, manual='--manual-reveal' in sys.argv[2:], reduced='--reduced' in sys.argv[2:],
                      recovery=any(flag in sys.argv[2:] for flag in ('--recovery', '--recovery-draft')),
                      draft='--recovery-draft' in sys.argv[2:], surface='--surface' in sys.argv[2:],
-                     blank='--light-blank' in sys.argv[2:], home_light='--home-light' in sys.argv[2:], mode='tor' if '--tor' in sys.argv[2:] else 'nym')
+                     blank='--light-blank' in sys.argv[2:], home_light='--home-light' in sys.argv[2:],
+                     resources='--resource-status' in sys.argv[2:], mode='tor' if '--tor' in sys.argv[2:] else 'nym')
         finally:
             server.shutdown()
     if faults:

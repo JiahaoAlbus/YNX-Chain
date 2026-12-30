@@ -48,6 +48,7 @@ first_snapshot = threading.Event()
 finish_jump = threading.Event()
 meta_snapshot = threading.Event()
 style_snapshot = threading.Event()
+resource_status_snapshot = threading.Event()
 finish_style = threading.Event()
 tick = time.monotonic
 origin = tick()
@@ -109,7 +110,7 @@ class Proxy(socketserver.StreamRequestHandler):
         method, path, _ = line.decode('ascii').strip().split()
         allowed = (('/source', '/cancelled', '/late', '/jump', '/final', '/favicon.ico', '/middle', '/meta')
                    if host == HOST else ('/visible', '/meta-stop', '/favicon.ico', '/styled', '/style.css',
-                                         '/hidden', '/hidden.css'))
+                                         '/hidden', '/hidden.css', '/pending.png'))
         assert method == 'GET' and path in allowed
         for _ in range(90):
             field = self.rfile.readline(4096)
@@ -119,7 +120,7 @@ class Proxy(socketserver.StreamRequestHandler):
         else:
             raise AssertionError('unexpected headers')
         note('request', path=path)
-        if (path in ('/late', '/cancelled', '/meta-stop', '/hidden.css')
+        if (path in ('/late', '/cancelled', '/meta-stop', '/hidden.css', '/pending.png')
                 or (path == '/style.css' and stop_unpainted)):
             self.connection.settimeout(135)
             try:
@@ -148,6 +149,8 @@ class Proxy(socketserver.StreamRequestHandler):
         elif path == '/visible':
             assert finish_jump.wait(12)
             content = b'<!doctype html><title>Destination</title><p>A visible destination.</p>'
+            if resource_status_snapshot.is_set():
+                content += b'<img src="/pending.png" alt="controlled pending image">'
         elif path in ('/styled', '/hidden'):
             if path == '/styled':
                 assert style_snapshot.wait(12)

@@ -2035,6 +2035,7 @@ class Browser:
         self.notice_until = time.monotonic() + 6
         if self.current() is self.notice_tab:
             self.status.set_text(message)
+            self.status.set_tooltip_text(message)
             self.status.show()
 
     @staticmethod
@@ -2081,6 +2082,25 @@ class Browser:
         if view and (tab.opening or view.is_loading()):
             uri = tab.pending_url or view.get_uri() or ''
             host = urlsplit(uri).hostname if web_address(uri) else None
+            transfers = tab.transfers
+            if (self.current() is tab and not tab.internal and tab.committed and not tab.pending_url
+                    and tab.navigation_ticket is not None and tab.navigation_ticket is tab.started_ticket
+                    and uri == tab.url == tab.committed_response_url
+                    and 100 <= tab.committed_status <= 599 and transfers is not None
+                    and not transfers.terminal and not transfers.partial and transfers.main_known
+                    and transfers.main_ended and not transfers.main_failed and transfers.committed_at is not None
+                    and transfers.total > transfers.ended):
+                # Receiving the main document is not proof of paint or of
+                # route health. Show only this navigation's observed counters.
+                text = 'HTTP ' + str(tab.committed_status) + ' · ' + transfers.summary()
+                if transfers.errors:
+                    text += f' · {transfers.errors} 项失败或取消'
+                text += f' · {display_seconds(time.monotonic(), transfers.began)} 秒'
+                if (not self.destroying and not self.revoking and self.context is not None
+                        and self._ready() and getattr(self, '_picker', None) is None
+                        and not getattr(self, 'dialogs', None)):
+                    text += ' · Esc 停止'
+                return (host + ' · ' if host else '') + text
             return '网页正在加载' + (' · ' + host if host else '') + '…'
         if tab.internal:
             return '本地搜索'
@@ -2111,6 +2131,7 @@ class Browser:
         else:
             text = self._page_status(tab)
         self.status.set_text(text)
+        self.status.set_tooltip_text(text or None)
         self.status.set_visible(bool(text))
 
     def current(self):

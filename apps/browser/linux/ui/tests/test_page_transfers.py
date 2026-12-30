@@ -131,5 +131,74 @@ class PageTransferTests(unittest.TestCase):
         self.assertEqual(self.t.transfers.summary(), '')
 
 
+class VisibleResourceStatus(unittest.TestCase):
+    def browser(self):
+        b = fixture.ControlTests().browser()
+        view = Mock()
+        view.get_uri.return_value = 'https://current.invalid/page'
+        view.is_loading.return_value = True
+        ticket = object()
+        tab = ui.Tab(None, None, None, view=view, home=False, committed=True,
+                     url=view.get_uri(), committed_response_url=view.get_uri(), committed_status=200,
+                     navigation_ticket=ticket, started_ticket=ticket,
+                     transfers=ui.PageTransfers(began=100, committed_at=101, total=4, ended=2,
+                                                errors=1, main_known=True, main_ended=True))
+        b.tabs = [tab]
+        b.controller.ready = lambda: True
+        return b, tab
+
+    def test_main_response_resource_wait_errors_and_stop_hint_are_distinct(self):
+        for mode in ('tor', 'nym'):
+            with self.subTest(mode=mode):
+                b, tab = self.browser()
+                b.route = mode
+                with patch.object(ui.time, 'monotonic', return_value=176):
+                    text = b._page_status(tab)
+                for value in ('HTTP 200', '主文档已接收', '等待 2 项资源', '1 项失败或取消', '76 秒', 'Esc 停止'):
+                    self.assertIn(value, text)
+                self.assertNotIn('已显示', text)  # response is never a paint claim
+
+    def test_narrow_status_preserves_the_entire_message_as_tooltip(self):
+        b, tab = self.browser()
+        b._sync_status()
+        self.assertEqual(getattr(b.status, 'tooltip', None), b.status.text)
+        self.assertIn('项资源', b.status.text)
+
+    def test_old_navigation_unknown_partial_and_pending_target_do_not_borrow_counters(self):
+        b, tab = self.browser()
+        for obj, key, val in [(tab, 'navigation_ticket', object()), (tab, 'navigation_ticket', None),
+                (tab, 'pending_url', 'https://next.invalid/'),
+                (tab, 'committed_response_url', 'https://old.invalid/'), (tab, 'committed_status', 0),
+                (tab.transfers, 'main_known', False), (tab.transfers, 'main_failed', True),
+                (tab.transfers, 'main_ended', False), (tab.transfers, 'partial', True),
+                (tab.transfers, 'terminal', True)]:
+            with self.subTest(key=key), patch.object(obj, key, val):
+                self.assertNotIn('项资源', b._page_status(tab))
+        tab.stopped = True
+        self.assertEqual(b._page_status(tab), '已停止加载')
+
+    def test_stop_hint_is_omitted_when_its_actual_dispatch_would_not_stop(self):
+        b, tab = self.browser()
+        unavailable = [('destroying', True), ('revoking', True), ('context', None),
+                       ('_picker', object()), ('dialogs', {object()})]
+        for key, val in unavailable:
+            with self.subTest(key=key), patch.object(b, key, val, create=True):
+                self.assertNotIn('Esc', b._page_status(tab))
+        b.controller.ready = lambda: False
+        self.assertNotIn('Esc', b._page_status(tab))
+        b.current = lambda: None
+        self.assertNotIn('项资源', b._page_status(tab))
+
+    def test_http_failure_is_not_hidden_and_another_tab_never_receives_old_status(self):
+        b, tab = self.browser()
+        tab.committed_status = 429
+        self.assertIn('HTTP 429', b._page_status(tab))
+        b.tabs.append(ui.Tab(None, None, None))
+        b.current = lambda: b.tabs[-1]
+        b._sync_status()
+        self.assertEqual(b.status.text, '')
+        self.assertIsNone(b.status.tooltip)
+
+
 if __name__ == '__main__':
     unittest.main()
