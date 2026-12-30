@@ -3440,8 +3440,22 @@ class Browser:
         label.set_max_width_chars(58)
         label.set_ellipsize(3)
         prior.banner.pack_start(label, False, False, 0)
-        prior.banner.pack_start(self._button('显示新页', lambda *_: self._reveal_link(tab, prior, before_paint=True)),
-                                False, False, 0)
+
+        def reveal_preview(button):
+            # This click belongs to the selected tab and this exact preview.
+            # Automatic paint/expiry can still release background previews.
+            if self.current() is not tab or not self._prior_current(tab, prior):
+                return
+            focused = (getattr(self, 'window', None) is not None
+                       and self.window.get_focus() is button)
+            self._reveal_link(tab, prior, before_paint=True)
+            if (focused and not self.destroying and not self.revoking and self.current() is tab
+                    and tab in self.tabs and tab.view is prior.view and tab.prior is None
+                    and not tab.home and not tab.failed and not tab.lost_route and self._ready()
+                    and prior.view.get_sensitive()):
+                prior.view.grab_focus()
+
+        prior.banner.pack_start(self._button('显示新页', reveal_preview), False, False, 0)
         if self.private:
             def stop_preview(*_):
                 if self.current() is tab and tab.prior is prior and self._prior_current(tab, prior):

@@ -248,6 +248,59 @@ class NymRelayCancellationTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
 
 
+    async def test_repeated_stop_cannot_retain_retired_flow_accounting(self):
+        # Actual buffered local transport, no IP socket or Nym process.
+        outgoing, peer = socket.socketpair()
+        outgoing.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        upstream_reader, upstream_writer = await asyncio.open_connection(sock=outgoing)
+        client = Writer()
+        relay = proxy.Relay('nym', lambda: True, lambda: True, observe_streams=True)
+        incoming = reader(b'\x05\x01\x00' + REQUEST + bytes(256 * 1024))
+        jobs = []
+        try:
+            with patch.object(proxy, 'backend', new_callable=AsyncMock,
+                              return_value=(upstream_reader, upstream_writer)) as backend:
+                relay.accept(incoming, client)
+                jobs = list(relay.tasks)
+                async def backpressured():
+                    while upstream_writer.transport.get_write_buffer_size() == 0:
+                        await asyncio.sleep(0)
+                await asyncio.wait_for(backpressured(), 1)
+                self.assertEqual(relay.streams.snapshot()['active'], 1)
+                relay.stop()
+                # A following shutdown/stop may arrive as run() joins its
+                # already-cancelled transfers. No delayed/fake cleanup task.
+                asyncio.get_running_loop().call_soon(relay.stop)
+                await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), 1)
+                await asyncio.sleep(0)
+                snapshot = relay.streams.snapshot()
+                self.assertEqual(snapshot['active'], 0)
+                self.assertEqual((snapshot['opened'], snapshot['closed']), (1, 1))
+                self.assertEqual(relay.tasks, set())
+                self.assertEqual(upstream_writer.transport.get_write_buffer_size(), 0)
+                self.assertTrue(client.closed)
+                backend.assert_awaited_once()
+                # Explicitly start a new local relay request in the new
+                # generation; no old bytes or request are replayed.
+                next_client = Writer()
+                backend.return_value = (reader(b'new-response-DATA', eof=True), Writer())
+                relay.accept(reader(b'\x05\x01\x00' + REQUEST, eof=True), next_client)
+                jobs = list(relay.tasks)
+                await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), 1)
+                self.assertTrue(bytes(next_client.data).endswith(b'new-response-DATA'))
+                snapshot = relay.streams.snapshot()
+                self.assertEqual(snapshot['active'], 0)
+                self.assertEqual((snapshot['opened'], snapshot['closed']), (2, 2))
+                self.assertEqual(backend.await_count, 2)
+        finally:
+            relay.stop()
+            await asyncio.gather(*jobs, return_exceptions=True)
+            upstream_writer.transport.abort()
+            with suppress(OSError):
+                await upstream_writer.wait_closed()
+            peer.close()
+            await asyncio.sleep(0)
+
     async def test_normal_close_preserves_and_flushes_queued_bytes(self):
         outgoing, peer = socket.socketpair()
         peer.setblocking(False)

@@ -7,6 +7,8 @@ Append --wait-preview-limit to keep the CSS response pending for the full
 visual limit. Without it the user explicitly selects "显示新页".
 --stop-unpainted exercises Esc before paint. --stop-covered clicks the
 preview's Stop button directly instead of revealing the page.
+The ordinary --stop-unpainted branch also checks a queued background Reveal
+click, owned keyboard activation/focus and the existing preview button bounds.
 """
 import json
 import os
@@ -230,7 +232,31 @@ def run(mode, timeout, wait_limit=False):
             assert original.surface is None and original.cover is None and original.banner is None
             return
         if not wait_limit:
-            original.banner.get_children()[1].clicked()
+            reveal = original.banner.get_children()[1]
+            # Reuse this preview and the same pending CSS request. A queued
+            # old button event must not reveal a hidden tab or select it.
+            other = browser.new_tab()
+            until(lambda: browser.current() is other and not view.get_mapped())
+            reveal.clicked()
+            assert browser.current() is other and tab.prior is original
+            assert original.cover is not None and not view.get_sensitive()
+            select(1)
+            until(lambda: original.banner.get_mapped())
+            window = browser.window
+            for button in original.banner.get_children()[1:]:
+                assert button.get_mapped() and button.get_sensitive()
+                x, y = button.translate_coordinates(window, 0, 0)
+                w, h = button.get_allocated_width(), button.get_allocated_height()
+                assert 0 <= x < x + w <= window.get_allocated_width()
+                assert 0 <= y < y + h <= window.get_allocated_height()
+            reveal.grab_focus()
+            until(lambda: window.get_focus() is reveal)
+            assert reveal.activate(), 'native Reveal widget has no activation'
+            until(lambda: window.get_focus() is view)
+            assert observed('request', '/source') == observed('request', '/styled') == 1
+            assert observed('request', '/style.css') == 1
+            note('preview_reveal_owned_focus', mode=mode, backgroundRevealBlocked=True,
+                 width=window.get_allocated_width(), mainRequests=1, assetRequests=1)
         until(lambda: tab.prior is None and tab.link_hint and tab.link_hint.row
               and tab.link_hint.row.get_mapped(), 46 if wait_limit else 5)
         elapsed = tick() - original.since

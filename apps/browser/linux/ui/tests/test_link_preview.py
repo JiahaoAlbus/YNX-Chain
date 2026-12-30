@@ -62,6 +62,55 @@ class LinkPreviewTests(unittest.TestCase):
         self.v.reload.assert_not_called()
         self.v.go_back.assert_not_called()
 
+    def reveal_button(self, prior):
+        return prior.banner.pack_start.call_args_list[1].args[0]
+
+    def test_preview_reveal_from_a_hidden_tab_cannot_remove_its_cover(self):
+        prior, _ = self.commit()
+        reveal = self.reveal_button(prior)
+        self.switch(1)
+        reveal.action(reveal)
+        self.assertIs(self.tab.prior, prior)
+        self.assertIsNotNone(prior.cover)
+        self.v.set_sensitive.assert_called_once_with(False)
+        self.assertIsNone(self.other.prior)
+        self.no_replay()
+
+    def test_explicit_preview_reveal_returns_owned_keyboard_focus_to_the_page(self):
+        prior, _ = self.commit()
+        reveal = self.reveal_button(prior)
+        self.b.window = Mock()
+        self.b.window.get_focus.return_value = reveal
+        reveal.action(reveal)
+        self.assertIsNone(self.tab.prior)
+        self.v.grab_focus.assert_called_once_with()
+        self.v.set_sensitive.assert_called_with(True)
+        self.no_replay()
+
+    def test_automatic_preview_release_never_takes_keyboard_focus(self):
+        prior, _ = self.commit()
+        self.b.window = Mock()
+        self.b.window.get_focus.return_value = self.reveal_button(prior)
+        self.b._reveal_link(self.tab, prior, before_paint=True)
+        self.assertIsNone(self.tab.prior)
+        self.v.grab_focus.assert_not_called()
+        self.no_replay()
+
+    def test_preview_reveal_does_not_take_focus_from_the_address_or_new_document(self):
+        prior, _ = self.commit()
+        reveal = self.reveal_button(prior)
+        self.b.window = Mock()
+        self.b.window.get_focus.return_value = object()  # e.g. the address editor
+        reveal.action(reveal)
+        self.v.grab_focus.assert_not_called()
+        # The old event also cannot remove a new navigation's different cover.
+        replacement = ui.PreviousPage(self.v, 'next.example', surface=object())
+        self.tab.prior = replacement
+        reveal.action(reveal)
+        self.assertIs(self.tab.prior, replacement)
+        self.v.grab_focus.assert_not_called()
+        self.no_replay()
+
     def test_switch_and_hidden_commit_keep_only_the_source_tabs_cover(self):
         prior, observe = self.commit()
         stale = self.v.call_async_javascript_function.call_args.args[-2]

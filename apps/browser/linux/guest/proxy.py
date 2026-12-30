@@ -1004,11 +1004,16 @@ class Relay:
             for t in tasks:
                 t.cancel()
             _close_owned_stream(wr, discard=discard)
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
-            if flow is not None:
-                with suppress(Exception):
-                    flow.finish()
+            try:
+                if tasks:
+                    await asyncio.gather(*tasks, return_exceptions=True)
+            finally:
+                # Another stop may cancel this join. Socket abort and transfer
+                # cancellation already happened above; always release this
+                # owner's accounting, without delaying or hiding cancellation.
+                if flow is not None:
+                    with suppress(Exception):
+                        flow.finish()
             # A bounded local observer must not delay the wire reply or own a stream.
             if report is not None:
                 with suppress(Exception):
