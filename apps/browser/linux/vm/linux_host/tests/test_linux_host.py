@@ -1,5 +1,6 @@
 """Offline tests: real owner-scoped filesystem and UNIX QMP, no VM or Internet."""
 import contextlib
+import errno
 import hashlib
 import importlib.util
 import json
@@ -146,10 +147,10 @@ class FilesystemTests(unittest.TestCase):
         previous = (self.state / 'selection.json').read_bytes()
         self.make_package('81.11.1.1')
         actual_copy = launcher.copy_verified
-        def interrupted(source, target, expected, mode=0o444):
+        def interrupted(source, target, expected, mode=0o444, **options):
             if Path(target).name == 'Browser.qcow2':
                 raise OSError('controlled interrupted copy')
-            return actual_copy(source, target, expected, mode)
+            return actual_copy(source, target, expected, mode, **options)
         with mock.patch.object(launcher, 'copy_verified', side_effect=interrupted):
             with self.assertRaises(OSError):
                 self.install()
@@ -311,6 +312,65 @@ class FilesystemTests(unittest.TestCase):
             common.copy_verified(self.image, destination, '0' * 64)
         self.assertFalse(destination.exists())
         self.assertEqual(self.image.read_bytes(), before)
+
+    def test_image_clone_reads_back_destination_and_keeps_own_inode(self):
+        original = self.image.read_bytes()
+        def clone(dst, request, src):
+            self.assertEqual(request, 42)
+            self.assertEqual(os.pread(src, len(original), 0), original)
+            os.write(dst, original)
+        with mock.patch.object(common.fcntl, 'FICLONE', 42, create=True), \
+                mock.patch.object(common.fcntl, 'ioctl', side_effect=clone) as call:
+            outcome = self.install()
+        self.assertEqual(call.call_count, 1)
+        disk = Path(outcome['installed']) / 'Browser.qcow2'
+        self.assertFalse(disk.samefile(self.image))
+        self.assertEqual(stat.S_IMODE(disk.stat().st_mode), 0o444)
+        self.image.write_bytes(b'new package')
+        self.assertEqual(disk.read_bytes(), original)
+
+    def test_corrupt_clone_never_changes_selection(self):
+        def wrong(dst, _request, src):
+            os.write(dst, bytes(os.fstat(src).st_size))
+        with mock.patch.object(common.fcntl, 'FICLONE', 42, create=True), \
+                mock.patch.object(common.fcntl, 'ioctl', side_effect=wrong):
+            with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                self.install()
+        self.assertFalse((self.state / 'selection.json').exists())
+        self.assertEqual(list((self.state / 'releases').iterdir()), [])
+
+    def test_unsupported_reflink_streams_but_denial_and_partial_write_stop(self):
+        dst = self.root / 'test-copy'
+        source = self.image.read_bytes()
+        digest = common.digest(self.image)
+        def exercise(error, partial=False):
+            def refuse(out, *_):
+                if partial:
+                    os.pwrite(out, b'x', 0)
+                raise OSError(error, 'controlled image copy')
+            with mock.patch.object(common.fcntl, 'FICLONE', 42, create=True), \
+                    mock.patch.object(common.fcntl, 'ioctl', side_effect=refuse):
+                common.copy_verified(self.image, dst, digest, clone_image=True)
+        for error in (errno.ENOTTY, errno.EOPNOTSUPP, errno.EXDEV, errno.EINVAL):
+            exercise(error)
+            self.assertEqual(dst.read_bytes(), source)
+            dst.unlink()
+        for error in (errno.EPERM, errno.EACCES, errno.ENOSPC, errno.EIO, errno.EOPNOTSUPP):
+            with self.assertRaises(OSError) as result:
+                exercise(error, partial=error == errno.EOPNOTSUPP)
+            self.assertEqual(result.exception.errno, error)
+            self.assertFalse(dst.exists())
+
+    def test_copy_failure_preserves_replacement_destination(self):
+        path = self.root / 'destination'
+        def replaced(*_):
+            path.unlink()
+            path.write_bytes(b'unrelated')
+            raise OSError(errno.EIO, 'controlled replacement')
+        with mock.patch.object(common, '_clone_image', side_effect=replaced):
+            with self.assertRaises(OSError):
+                common.copy_verified(self.image, path, common.digest(self.image), clone_image=True)
+        self.assertEqual(path.read_bytes(), b'unrelated')
 
     def test_bad_release_schema_preserves_original(self):
         record = common.read_json(self.package / 'release.json')

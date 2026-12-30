@@ -206,7 +206,7 @@ def install(package, image, template, root, qemu_img):
                 copy_verified(package / name, stage / name, metadata['files'][name],
                               0o555 if name == 'launcher.py' else 0o444)
             copy_verified(package / 'release.json', stage / 'release.json', digest(package / 'release.json'))
-            copy_verified(image, stage / 'Browser.qcow2', metadata['imageSHA256'])
+            copy_verified(image, stage / 'Browser.qcow2', metadata['imageSHA256'], clone_image=True)
             copy_verified(template, stage / 'EmptyProfiles.qcow2', metadata['templateSHA256'])
             validate_release(stage)
             fsync_dir(stage)

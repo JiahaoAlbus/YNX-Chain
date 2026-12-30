@@ -1,5 +1,6 @@
 """Small, owner-scoped file operations; never repair or replace unknown data."""
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -97,7 +98,25 @@ def atomic_json(path, value):
         temporary.unlink(missing_ok=True)
 
 
-def copy_verified(source, target, expected, mode=0o444):
+def _clone_image(src, dest):
+    """Only the immutable guest OS is eligible. No link to the source inode."""
+    request = getattr(fcntl, 'FICLONE', None)
+    if request is None or os.fstat(src).st_dev != os.fstat(dest).st_dev:
+        return False
+    try:
+        fcntl.ioctl(dest, request, src)
+    except OSError as error:
+        # Only a clean, unsupported operation may use the existing streaming copy.
+        # A permission, storage or I/O error must abort this installation.
+        if error.errno not in (errno.EOPNOTSUPP, errno.ENOTTY, errno.ENOSYS, errno.EXDEV, errno.EINVAL):
+            raise
+        if os.fstat(dest).st_size or os.lseek(dest, 0, os.SEEK_CUR) or os.lseek(src, 0, os.SEEK_CUR):
+            raise
+        return False
+    return True
+
+
+def copy_verified(source, target, expected, mode=0o444, *, clone_image=False):
     if not HASH.fullmatch(expected):
         raise ValueError('A SHA-256 pin is required')
     source_state = regular(source)
@@ -106,13 +125,24 @@ def copy_verified(source, target, expected, mode=0o444):
         opened = os.fstat(infd)
         if (source_state.st_dev, source_state.st_ino) != (opened.st_dev, opened.st_ino):
             raise ValueError('Input replaced while opening')
-        outfd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        outfd = os.open(target, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        created = None
         try:
-            sha = hashlib.sha256()
-            with os.fdopen(outfd, 'wb') as output:
-                while data := os.read(infd, 1024 * 1024):
-                    sha.update(data)
-                    output.write(data)
+            with os.fdopen(outfd, 'r+b') as output:
+                created = os.fstat(outfd)
+                sha = hashlib.sha256()
+                if clone_image and _clone_image(infd, outfd):
+                    os.fsync(outfd)
+                    if os.fstat(outfd).st_size != opened.st_size:
+                        raise ValueError('Incomplete system image clone')
+                    # Hash the actual new inode, even if the package was just verified.
+                    output.seek(0)
+                    while data := output.read(1024 * 1024):
+                        sha.update(data)
+                else:
+                    while data := os.read(infd, 1024 * 1024):
+                        sha.update(data)
+                        output.write(data)
                 after = os.fstat(infd)
                 if (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) != (
                         after.st_size, after.st_mtime_ns, after.st_ctime_ns):
@@ -122,8 +152,12 @@ def copy_verified(source, target, expected, mode=0o444):
                 output.flush()
                 os.fchmod(output.fileno(), mode)
                 os.fsync(output.fileno())
+                if not os.path.samestat(created, regular(target)):
+                    raise ValueError('Destination replaced during copy')
         except BaseException:
-            Path(target).unlink(missing_ok=True)
+            with contextlib.suppress(FileNotFoundError):
+                if created is not None and os.path.samestat(created, Path(target).lstat()):
+                    Path(target).unlink()
             raise
     finally:
         os.close(infd)
