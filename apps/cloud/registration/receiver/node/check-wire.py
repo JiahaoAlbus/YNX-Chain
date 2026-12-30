@@ -12,7 +12,7 @@ def verify(path,digest):
         raise ValueError(path)
 def check():
     verify(go/'inputs.json','d1eabab5759bf70abc6d77abef219880359c3b48cd01693a453b69f28934cca7')
-    verify(node/'BUILD.json','0bf730264682ce05dd876269f70da07bf2f507fdef55b961368f8c39b017131c')
+    verify(node/'BUILD.json','df819cfb9a8bac2b823d641932b55410b3ae8d1a3b1036977867f498058053d5')
     for name,h in json.loads((go/'inputs.json').read_text()).items():
         verify(src/name,h)
     for name,h in json.loads((node/'BUILD.json').read_text())['files'].items():

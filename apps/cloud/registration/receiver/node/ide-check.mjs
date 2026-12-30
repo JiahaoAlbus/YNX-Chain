@@ -33,6 +33,28 @@ const generated=original.replace(/from '(\.\.?\/[^']+)'/g,(_,rel)=>'from '+JSON.
 assert.ok(generated.includes('assert.equal(denied,2)'));
 const testPath=join(out,'gateway.test.mjs');
 writeFileSync(testPath,generated+`
+test('interrupted reservation lookup times out, preserves the original ID and bars signing during drain',async t=>{
+ const {createReservationInspector}=await import('./build/operator.mjs');
+ const h=await installGateway(t);
+ const late=Promise.withResolvers();
+ let calls=0,releases=0;
+ const inspect=createReservationInspector(()=>{calls++;return late.promise});
+ h.inspector.override=(_,admission,selection,signal)=>inspect(admission,selection,{signal});
+ const match={code:'deployment_reservation_unknown',status:503,requestId:id,recovery:'unknown'};
+ try{
+  await assert.rejects(h.owner.inspectSignerReservation(h.projectHandle,id,h.opts),match);
+  await assert.rejects(h.owner.signPrepared(h.projectHandle,id,h.opts),match);
+  assert.equal(calls,1);
+  assert.deepEqual(h.calls,[]);
+  assert.deepEqual(await h.owner.reviewPrepared(h.projectHandle,id),h.first);
+ }finally{
+  late.resolve({release(){releases++}});
+  await new Promise(resolve=>setImmediate(resolve));
+ }
+ assert.equal(releases,1);
+ assert.equal(calls,1);
+ assert.deepEqual(h.calls,[]);
+});
 async function startPublicPeer(t){
  const {spawn}=await import('node:child_process');
  const {mkdtemp,rm}=await import('node:fs/promises');
@@ -51,5 +73,5 @@ async function startPublicPeer(t){
 const result=spawnSync(process.execPath,['--test','--test-name-pattern=^interrupted reservation lookup',testPath],{encoding:'utf8',timeout:30000});
 process.stdout.write(result.stdout);process.stderr.write(result.stderr);
 assert.equal(result.status,0);
-assert.match(result.stdout,/pass 1\b/);
+assert.match(result.stdout,/pass 2\b/);
 assert.equal(readFileSync(file,'utf8'),original);

@@ -104,7 +104,7 @@ installing an adapter. Keep the development output out of the privileged tree.
 
     cd node
     python3 build.py "$NODE_INCLUDE" "$FRESH_OUTPUT/build"
-    E11_DEVELOPMENT_BUILD="$FRESH_OUTPUT/build" node --test peer.test.mjs
+    E11_DEVELOPMENT_BUILD="$FRESH_OUTPUT/build" node --test peer.test.mjs lifecycle.test.mjs
     node ide-check.mjs "$P03_DEVELOPER" "$FRESH_OUTPUT"
 
 Use Node 26.7.0 arm64 and its matching headers. The last command requires
@@ -128,6 +128,15 @@ both pins at each check. Never learn the pins from the live socket. The
 operator owns cleanup on partial acquisition. The wire module alone does
 not check identity and must never be exposed as a provider.
 
+Keep one inspector instance for the lifetime of the admitted operator. The
+five-second timer bounds the asynchronous caller even when a provider ignores
+cancellation. It cannot interrupt synchronous native work. The original
+request digest remains busy until late acquisition and cleanup settle. A
+failed cleanup fences that request for this inspector's lifetime. Resolve
+cleanup debt with the original custodian before replacing the operator.
+No local timeout or process restart authorizes a retry. Other original
+requests remain independent. Persistent ownership stays with the host.
+
 The development tests use isolated unprivileged child processes. They check
 framing separately from the refusal of an unprivileged peer. An authenticated
 root connection, commissioning, installed approval policy, and a positive
@@ -141,7 +150,7 @@ environment used by assemble.py.
 
     python3 node/check-wire.py "$RECEIVER_BUILD" "$NODE_BUILD" "$NEW_OUTPUT"
 
-This check targets Go inputs d1eabab5 and Node BUILD.json 0bf73026. It checks
+This check targets Go inputs d1eabab5 and Node BUILD.json df819cfb. It checks
 their hashes before and after the run, and overlays only the Go test file.
 The unprivileged child uses the actual Node addon for macOS peer observations.
 Four cases exercise wire framing on an isolated connection. The Go receiver
