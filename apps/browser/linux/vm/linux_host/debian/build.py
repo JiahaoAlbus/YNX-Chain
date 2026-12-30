@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Inspect an existing QA tar, or package only its verified runtime on Debian."""
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -55,9 +56,11 @@ def qcow_header(data):
               "Unexpected standalone qcow2 header.")
 
 
-def scan(source, stage=None):
-    """Only exact regular members. No tar paths, attributes or commands are extracted."""
-    whole = stage is not None
+def scan(source, stage=None, *, index=None):
+    """Read only fixed members. An export index requires the same full scan as disk staging."""
+    r.require(index is None or (stage is None and not index), "Choose one fresh packaging target.")
+    whole = stage is not None or index is not None
+    offsets = {}
     before = regular(source)
     r.require(before.st_size == r.ARCHIVE_BYTES, "Wrong archive length.")
     count = 0
@@ -96,18 +99,26 @@ def scan(source, stage=None):
                 header = read(104)
                 qcow_header(header)
                 if whole:
-                    target = stage / PREFIX / leaf
-                    target.parent.mkdir(parents=True, exist_ok=True)
+                    if stage is not None:
+                        target = stage / PREFIX / leaf
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        sink = target.open("xb")
+                    else:
+                        offsets[leaf] = (stream.tell() - len(header), size, expected)
+                        sink = nullcontext()
                     current = hashlib.sha256(header)
-                    with target.open("xb") as output:
-                        output.write(header)
+                    with sink as output:
+                        if output is not None:
+                            output.write(header)
                         left = size - len(header)
                         while left:
                             block = read(min(1 << 20, left))
                             current.update(block)
-                            output.write(block)
+                            if output is not None:
+                                output.write(block)
                             left -= len(block)
-                        os.fchmod(output.fileno(), 0o444)
+                        if output is not None:
+                            os.fchmod(output.fileno(), 0o444)
                     r.require(current.hexdigest() == expected, "Unapproved disk digest.")
                 else:
                     stream.seek(size - len(header), os.SEEK_CUR)
@@ -126,8 +137,12 @@ def scan(source, stage=None):
     r.records({name: small[name] for name in r.PACKAGED - r.DISKS.keys()})
     if whole:
         r.require(count == r.ARCHIVE_BYTES and total.hexdigest() == r.ARCHIVE_SHA256, "Unapproved tar digest.")
-        for leaf in sorted(r.PACKAGED - r.DISKS.keys()):
-            write(stage / PREFIX / leaf, small[leaf], 0o444)
+        if index is not None:
+            index.update(offsets)
+            index.update({k: small[k] for k in r.PACKAGED - r.DISKS.keys()})
+        else:
+            for leaf in sorted(r.PACKAGED - r.DISKS.keys()):
+                write(stage / PREFIX / leaf, small[leaf], 0o444)
     return {"release": meta["version"], "members": len(seen), "sourceBytesRead": count,
             "archiveSHA256": total.hexdigest() if whole else None, "diskBodiesVerified": whole,
             "guest": meta["guest"], "guestBootTested": False, "releaseSHA256": r.RELEASE_SHA256,

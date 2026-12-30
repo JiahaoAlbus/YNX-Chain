@@ -18,6 +18,7 @@ import common
 import launcher
 import menu
 import release as r
+import stream_deb
 
 
 class LinuxMenu(unittest.TestCase):
@@ -532,6 +533,62 @@ class DebianLayout(unittest.TestCase):
             start = stage / build.PREFIX
             saved = {str(p.relative_to(start)): p.read_bytes() for p in start.rglob("*") if p.is_file()}
             self.assertEqual(saved, {name: fake[name] for name in r.PACKAGED})
+            # Low-space export uses one output file and no on-disk copies of the
+            # images. It has to agree with the staged runtime, including permissions.
+            result = stream_deb.package(archive, self.work / "stream")
+            target = self.work / "stream" / build.DEB
+            self.assertEqual(result["sha256"], r.sha(target.read_bytes()))
+            self.assertTrue(result["diskBodiesVerified"])
+            self.assertFalse(result["installed"] or result["guestBootTested"])
+            self.assertEqual({f.name for f in target.parent.iterdir()}, {build.DEB, "PACKAGE.json"})
+            self.assertEqual(archive.read_bytes(), data)
+            layout = {}
+            with target.open("rb") as src:
+                self.assertEqual(src.read(8), b"!<arch>\n")
+                for member in ("debian-binary", "control.tar", "data.tar"):
+                    hdr = src.read(60)
+                    self.assertEqual(hdr[:16].strip().decode("ascii"), member)
+                    block = src.read(int(hdr[48:58]))
+                    if member == "debian-binary":
+                        self.assertEqual(block, b"2.0\n")
+                        continue
+                    with tarfile.open(fileobj=io.BytesIO(block), mode="r:") as tar:
+                        root = "DEBIAN/" if member == "control.tar" else ""
+                        for entry in tar:
+                            self.assertEqual((entry.uid, entry.gid, entry.mtime), (0, 0, build.EPOCH))
+                            if entry.isdir():
+                                self.assertEqual(entry.mode, 0o755)
+                                continue
+                            self.assertTrue(entry.isfile() and not entry.linkname)
+                            name = root + entry.name.removeprefix("./")
+                            self.assertNotIn(name, layout)
+                            layout[name] = (tar.extractfile(entry).read(), entry.mode)
+                self.assertFalse(src.read())
+            build.package_layout(stage)
+            reference = {str(f.relative_to(stage)): (f.read_bytes(), stat.S_IMODE(f.stat().st_mode))
+                         for f in stage.rglob("*") if f.is_file()}
+            self.assertEqual(layout, reference)
+            with self.assertRaises(FileExistsError):
+                stream_deb.package(archive, target.parent)
+            self.assertEqual(result["sha256"], r.sha(target.read_bytes()))
+            if sys.platform == "linux" and Path("/usr/bin/dpkg-deb").is_file():
+                checked = build.build(archive, self.work / "dpkg")
+                self.assertEqual(result, checked)
+                self.assertEqual(target.read_bytes(), (self.work / "dpkg" / build.DEB).read_bytes())
+            # The second read must not export data that changed after the scan.
+            original = stream_deb._ar
+            with mock.patch.object(stream_deb, "_ar") as ar:
+                def changed(out, name, size):
+                    if name == "data.tar":
+                        with archive.open("r+b") as fp:
+                            fp.seek(data.index(fake["payload/Browser.qcow2"]))
+                            fp.write(b"X")
+                    return original(out, name, size)
+                ar.side_effect = changed
+                with self.assertRaisesRegex(ValueError, "Disk changed"):
+                    stream_deb.package(archive, self.work / "raced")
+                self.assertFalse(list((self.work / "raced").iterdir()))
+            archive.write_bytes(data)
             with mock.patch.object(r, "ARCHIVE_SHA256", r.sha(b"different tar")):
                 with self.assertRaisesRegex(ValueError, "tar digest"):
                     build.scan(archive, self.work / "bad-tar")
