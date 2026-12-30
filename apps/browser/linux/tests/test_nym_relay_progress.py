@@ -328,5 +328,39 @@ class NymRelayLoggingTests(unittest.TestCase):
         self.assertEqual((owner.reason, owner.first_stop), ("cancelled", "cancelled"))
 
 
+    def test_attachment_summary_is_bounded_and_stop_does_not_claim_drained(self):
+        owner = self.owner()
+        totals = owner.relay.streams
+        totals.clock = lambda: 100.
+        flow = proxy._RelayFlow(totals)
+        flow.note('client', 'read_wait')
+        # Saturate every permitted statistic; no per-stream identifiers exist.
+        for name in totals.counts:
+            totals.counts[name] = totals.LIMIT
+        for name in totals.max_wait:
+            totals.max_wait[name] = 2**31 - 1
+        totals.max_no_payload = 2**31 - 1
+        with patch.object(broker, 'log'), patch.object(nym_session, 'write_runtime_summary') as write:
+            owner.stop('cancelled')
+            self.assertEqual(owner.reason, 'cancelled')
+            stopped = json.loads(write.call_args.args[0])
+            self.assertEqual(stopped['phase'], 'stop')
+            self.assertEqual(stopped['basis'], 'attachment')
+            self.assertEqual(stopped['active'], 1)
+            self.assertEqual(stopped['waiting']['client_read'], 1)
+            flow.finish()
+            owner.report_nym_streams('closed')
+            closed = json.loads(write.call_args.args[0])
+            self.assertEqual(closed['active'], 0)
+            self.assertTrue(all(value == 0 for value in closed['waiting'].values()))
+            self.assertEqual(closed['phase'], 'closed')
+            self.assertEqual(write.call_count, 2)
+            for call in write.call_args_list:
+                self.assertLessEqual(len(call.args[0]), 4096)
+                self.assertEqual(call.kwargs, {'fd': 1})
+                packet = json.loads(call.args[0])
+                self.assertTrue(set(packet).isdisjoint({'host', 'identity', 'pid', 'url', 'stream_id'}))
+
+
 if __name__ == "__main__":
     unittest.main()

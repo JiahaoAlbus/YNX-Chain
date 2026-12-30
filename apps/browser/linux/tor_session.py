@@ -70,6 +70,7 @@ POLL_SECONDS = 0.5
 BOOTSTRAP_REPORT_SECONDS = 5.0
 HEARTBEAT_SECONDS = 2.0
 CONTROL_SECONDS = 2.0
+CONTROL_POLL_SECONDS = 0.20
 # The socket can appear before Tor serves AUTH. The network is still disabled.
 COLD_AUTH_SECONDS = 8.0
 # Under TCG the control socket may accept while Tor is still busy starting.
@@ -1215,6 +1216,30 @@ class Control:
         self.sock = sock
         self.wait_check = wait_check
 
+    def _reply_chunks(self, size: int, deadline: float, check):
+        # Receiving a fragment is not a liveness check. Bound the time to the
+        # next owner/cancellation poll even if every recv returns some bytes.
+        poll_at = time.monotonic() + CONTROL_POLL_SECONDS
+        while True:
+            now = time.monotonic()
+            if now >= deadline:
+                raise Blocked("control_timeout")
+            until = deadline if check is None else min(deadline, poll_at)
+            if now < until:
+                self.sock.settimeout(until - now)
+                try:
+                    chunk = self.sock.recv(size)
+                except TimeoutError:
+                    if check is None:
+                        raise
+                else:
+                    if not chunk:
+                        raise Blocked("control_closed")
+                    yield chunk
+                    continue
+            check()
+            poll_at = time.monotonic() + CONTROL_POLL_SECONDS
+
     def _exchange(self, request: bytes, deadline: float, wait_check=None) -> list[str]:
         if any(ch in request for ch in (b"\r", b"\n", b"\0")):
             raise Blocked("control_protocol")
@@ -1232,24 +1257,14 @@ class Control:
             self.sock.settimeout(min(CONTROL_SECONDS, remaining()))
             self.sock.sendall(request + b"\r\n")
             buffer = bytearray()
-            while not buffer.endswith(b"250 OK\r\n"):
-                self.sock.settimeout(remaining() if wait_check is None else min(0.20, remaining()))
-                try:
-                    chunk = self.sock.recv(4096)
-                except TimeoutError:
-                    if wait_check is None:
-                        raise
-                    # Poll the parent/session even after startup. Keep the
-                    # partially received frame. Never resend the command.
-                    wait_check()
-                    continue
-                if not chunk:
-                    raise Blocked("control_closed")
+            for chunk in self._reply_chunks(4096, deadline, wait_check):
                 buffer.extend(chunk)
                 if len(buffer) > MAX_CONTROL_BYTES:
                     raise Blocked("control_limit")
                 if len(buffer) >= 4 and buffer[:4] not in (b"250-", b"250 "):
                     raise Blocked("control_rejected")
+                if buffer.endswith(b"250 OK\r\n"):
+                    break
         except TimeoutError as exc:
             raise Blocked("control_timeout") from exc
         except OSError as exc:
@@ -1309,28 +1324,18 @@ class Control:
         # Do not request the Bridge value. All compared settings are public.
         expected = (f"250-Socks5Proxy={CHAIN_UPSTREAM}\r\n250-UseBridges={int(active)}\r\n"
                     f"250 DisableNetwork={int(not active)}\r\n").encode("ascii")
-        def limit(*, reading=False):
+        try:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise Blocked("control_timeout")
-            self.sock.settimeout(min(0.20, remaining) if reading and self.wait_check else remaining)
-        try:
-            limit()
+            self.sock.settimeout(remaining)
             self.sock.sendall(b"GETCONF Socks5Proxy UseBridges DisableNetwork\r\n")
-            while expected:
-                limit(reading=True)
-                try:
-                    part = self.sock.recv(256)
-                except TimeoutError:
-                    if self.wait_check is None:
-                        raise
-                    self.wait_check()
-                    continue
-                if not part:
-                    raise Blocked("control_closed")
+            for part in self._reply_chunks(256, deadline, self.wait_check):
                 if not expected.startswith(part):
                     raise Blocked("chain_config")
                 expected = expected[len(part):]
+                if not expected:
+                    break
             if time.monotonic() >= deadline:
                 raise Blocked("control_timeout")
         except TimeoutError:

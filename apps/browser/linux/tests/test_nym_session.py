@@ -1034,7 +1034,7 @@ class GatewayHandshakeControls(unittest.TestCase):
             write.assert_not_called()
             child.line(1, self.sample, True)
             self.assertEqual(json.loads(write.call_args.args[0]),
-                             dict(nym.gateway_step_record(self.sample), boottime=6.125))
+                             dict(nym.gateway_step_record(self.sample), boottime=6.125, operation='unknown'))
             write.side_effect = BlockingIOError
             child.line(1, self.sample, True)
             child.line(1, self.sample, True)
@@ -1334,6 +1334,52 @@ class GatewayDeadlineControls(unittest.TestCase):
         unknown = nym.Diagnostics()
         unknown.line(b'Unknown gateway issue')
         self.assertIsNone(unknown.reason)
+
+
+class GatewayOperationObservationControls(unittest.TestCase):
+    def test_actual_child_binds_fixed_operation_without_exporting_argv(self):
+        sample = GatewayHandshakeControls.sample
+        for operation in ('init', 'list-gateways', 'add-gateway', 'switch-gateway',
+                          'ynx-reviewed-directory', 'run', 'unrecognised'):
+            with self.subTest(operation=operation):
+                startup = mock.Mock() if operation == 'run' else None
+                owner = SimpleNamespace(environment={'YNX_RUNTIME_DIAGNOSTICS': '1'},
+                    supply=SimpleNamespace(fd=99, stat=SimpleNamespace(st_dev=1, st_ino=2)),
+                    root=Path('/DATA-unused'), child=None, chain_upstream=False)
+                process = SimpleNamespace(pid=1234, stdout=io.BytesIO(), stderr=io.BytesIO())
+                argv = ['DATA-client', '--no-banner', operation, '--id', 'PRIVATE-DATA-fixture']
+                with (mock.patch.object(nym.subprocess, 'Popen', return_value=process),
+                      mock.patch.object(nym, 'process_birth', return_value=(os.getpid(), os.getpgrp(), 1)),
+                      mock.patch.object(nym.Path, 'stat', return_value=owner.supply.stat)):
+                    child = nym.Child(owner, argv, 4096, startup)
+                for worker in child.threads:
+                    worker.join(1)
+                    self.assertFalse(worker.is_alive())
+                with (mock.patch.object(nym, 'write_runtime_summary') as write,
+                      mock.patch.object(nym.time, 'CLOCK_BOOTTIME', 7, create=True),
+                      mock.patch.object(nym.time, 'clock_gettime', return_value=100.125)):
+                    child.line(1, sample, True)
+                value = json.loads(write.call_args.args[0])
+                self.assertEqual(value.get('operation'), nym.exec_stage(argv, startup))
+                self.assertEqual(value['phase'], 'secure_upgrade')
+                self.assertEqual(value['state'], 'timeout')
+                self.assertEqual(value['failure_class'], 'none')
+                self.assertLess(len(write.call_args.args[0]), 320)
+                self.assertNotIn('PRIVATE-DATA-fixture', write.call_args.args[0].decode())
+                self.assertNotIn('pid', value)
+                self.assertIsNone(child.failure)
+
+    def test_preflight_is_distinct_from_backend_operation(self):
+        with (mock.patch.dict(nym.os.environ, {'YNX_RUNTIME_DIAGNOSTICS': '1'}),
+              mock.patch.object(nym, '_PREFLIGHT_DIAGNOSTIC_FRAMES', 0),
+              mock.patch.object(nym.time, 'CLOCK_BOOTTIME', 7, create=True),
+              mock.patch.object(nym.time, 'clock_gettime', return_value=100.125),
+              mock.patch.object(nym, 'write_runtime_summary') as write):
+            nym._gateway_preflight_report('secure_upgrade', 'timeout', time.monotonic(), 8.)
+        value = json.loads(write.call_args.args[0])
+        self.assertEqual(value.get('operation'), 'preflight')
+        self.assertEqual(value['failure_class'], 'none')
+        self.assertEqual(value['limit_ms'], 8000)
 
 
 class FiniteDiagnosticControls(unittest.TestCase):
@@ -2041,7 +2087,7 @@ class GatewayPreflight(unittest.TestCase):
             self.assertEqual(nym._PREFLIGHT_DIAGNOSTIC_FRAMES, 32)
             item = json.loads(output.call_args.args[0])
             expected = nym.gateway_step_record(b'YNX_GATEWAY_STEP phase=secure_upgrade event=timeout elapsed_ms=1250 limit_ms=8000 class=none')
-            self.assertEqual(item, dict(expected, boottime=12.125))
+            self.assertEqual(item, dict(expected, boottime=12.125, operation='preflight'))
             self.assertLess(len(output.call_args.args[0]), 256)
             self.assertTrue(set(item).isdisjoint({'host', 'profile', 'identity', 'endpoint', 'address'}))
 

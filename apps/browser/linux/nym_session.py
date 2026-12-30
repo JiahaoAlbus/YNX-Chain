@@ -506,6 +506,7 @@ def _gateway_preflight_report(phase, event, started, limit, failure_class='none'
         value = gateway_step_record(raw)
         if value is not None:
             value['boottime'] = round(time.clock_gettime(time.CLOCK_BOOTTIME), 3)
+            value['operation'] = 'preflight'
             # Reuse the existing bounded nonblocking diagnostic writer. No
             # new destination, raw SDK logging, readiness or deadline action.
             write_runtime_summary(encoded(value) + b'\n')
@@ -1174,6 +1175,7 @@ class Child:
         self.owner = owner
         self.limit = limit
         self.startup = startup
+        self.gateway_step_operation = exec_stage(argv, startup)
         self.diagnostics = Diagnostics()
         self.diagnostic_budget = (512 if owner.environment.get('YNX_RUNTIME_DIAGNOSTICS') == '1' else 0)
         self.gateway_step_budget = 32 if self.diagnostic_budget else 0
@@ -1278,6 +1280,7 @@ class Child:
                             self.diagnostic_budget -= 1
                             self.gateway_step_budget -= 1
                             item['boottime'] = round(time.clock_gettime(time.CLOCK_BOOTTIME), 3)
+                            item['operation'] = getattr(self, 'gateway_step_operation', 'unknown')
                             # Never block the reader or change route status on a full journal.
                             try:
                                 write_runtime_summary(encoded(item) + b'\n')

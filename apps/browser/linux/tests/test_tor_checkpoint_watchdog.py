@@ -346,6 +346,59 @@ runpy.run_path(script, run_name='__main__')
         self.assertEqual(control.command.call_count, 3)
         launch.assert_called_once()
 
+    def test_continuous_startup_bytes_do_not_defer_cancel_to_the_end_of_the_frame(self):
+        for seeded in (False, True):
+            clock = [0.0]
+            wire = cases.MemoryControl()
+            data = iter(cases.PROTOCOL_INFO)
+            stop = tor.StopRequest()
+            def receive(_):
+                clock[0] = round(clock[0] + 0.1, 1)
+                stop.set()
+                return bytes([next(data)])
+            def check():
+                if stop.is_set():
+                    raise tor.Cancelled
+            wire.recv = receive
+            with self.subTest(seeded=seeded), patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]):
+                with self.assertRaises(tor.Cancelled):
+                    tor.Control(wire).wait_for_protocol(420, check, seeded=seeded)
+                self.assertLessEqual(clock[0], 0.20)
+                self.assertEqual(wire.requests, [b"PROTOCOLINFO 1\r\n"])
+
+    def test_fragment_progress_preserves_guard_and_absolute_deadline_for_both_readers(self):
+        for chain in (False, True):
+            for outcome in ("owner_closed", "control_timeout", "success"):
+                clock, checks = [0.0], []
+                wire = cases.MemoryControl()
+                response = (b"250-Socks5Proxy=127.0.0.1:19052\r\n250-UseBridges=1\r\n250 DisableNetwork=0\r\n"
+                            if chain else b"250-process/pid=1024\r\n250 OK\r\n")
+                parts = iter([response[:2], response[2:5], response[5:7], response[7:]])
+                def receive(_):
+                    clock[0] = round(clock[0] + 0.1, 1)
+                    return next(parts)
+                def check():
+                    checks.append(clock[0])
+                    if outcome == "owner_closed":
+                        raise tor.Blocked("owner_closed")
+                wire.recv = receive
+                control = tor.Control(wire, wait_check=check)
+                deadline = 0.3 if outcome == "control_timeout" else 2.0
+                def exchange():
+                    if chain:
+                        control.check_chain_config(deadline, active=True)
+                    else:
+                        self.assertEqual(control.command(tor.QUERY, deadline), {"process/pid": "1024"})
+                with self.subTest(chain=chain, outcome=outcome), \
+                     patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]):
+                    if outcome == "success":
+                        exchange()
+                    else:
+                        with self.assertRaisesRegex(tor.Blocked, "^" + outcome + "$"):
+                            exchange()
+                    self.assertEqual(checks, [0.2])
+                    self.assertEqual(len(wire.requests), 1)
+
     def test_live_partial_replies_retain_deadline_and_cancel_without_reissue(self):
         for chain in (False, True):
             wire = cases.MemoryControl(b"250-", TimeoutError(), b"process/pid=1024\r\n250 OK\r\n")
