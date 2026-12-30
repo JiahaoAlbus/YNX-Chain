@@ -11,6 +11,7 @@ internal sealed record Options(Operation Mode, string? Record, string? Image, st
                                string? Bundle = null, string? GuestVersion = null, string? ExpectedRelease = null)
 {
     internal bool Run => Mode is Operation.Run or Operation.Open;
+    internal RuntimeReview? ConfirmedRuntime { get; init; }
 
     internal static Options Parse(string[] args)
     {
@@ -146,7 +147,7 @@ internal static class Guest
         var metadata = doc.RootElement;
         if (metadata.TryGetProperty("debSHA256", out _))
             Require((release.Version == "81.19" ||
-                     (release.Version == "81.21" || release.Version == "81.23" || release.Version == "81.24" || release.Version == "81.25" || release.Version == "81.27" || release.Version == "81.28" || release.Version == "81.29" || release.Version == "81.30" || release.Version == "81.31" || release.Version == "81.32" || release.Version == "81.33") &&
+                     (release.Version == "81.21" || release.Version == "81.23" || release.Version == "81.24" || release.Version == "81.25" || release.Version == "81.27" || release.Version == "81.28" || release.Version == "81.29" || release.Version == "81.30" || release.Version == "81.31" || release.Version == "81.32" || release.Version == "81.33" || release.Version == "81.34") &&
                      Hash(receipt) == release.BuildHash) &&
                     !metadata.TryGetProperty("guest", out _) &&
                     !metadata.TryGetProperty("launcher", out _) && !metadata.TryGetProperty("version", out _),

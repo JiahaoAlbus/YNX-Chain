@@ -2,7 +2,26 @@ using System.Runtime.InteropServices;
 
 namespace YNXBrowser.VM;
 
-internal sealed record HostRuntime(string Bin, string Code, string Variables);
+// One graphical launch only. No on-disk trust list, command-line override or
+// inference of vendor approval from the user's local file hashes.
+internal sealed record RuntimeReview(string SystemTool, string DiskTool, string Code, string Variables)
+{
+    internal static RuntimeReview Read(Stream system, Stream disk, Stream code, Stream variables)
+    {
+        var review = new RuntimeReview(Guest.Hash(system), Guest.Hash(disk), Guest.Hash(code), Guest.Hash(variables));
+        Guest.Require(review.Code != review.Variables, "CODE 和 VARS 内容相同，请重新核对配对的固件。");
+        return review;
+    }
+
+    internal void Recheck(Stream system, Stream disk, string codeHash, string varsHash)
+    {
+        Guest.Require(Code == codeHash && Variables == varsHash &&
+                      SystemTool == Guest.Hash(system) && DiskTool == Guest.Hash(disk),
+                      "QEMU 或固件在确认后发生变化。本次未启动，请重新核对来源和文件。");
+    }
+}
+
+internal sealed record HostRuntime(string Bin, string Code, string Variables, RuntimeReview Review);
 internal sealed record SetupChoice(string Release, bool Installed);
 internal enum RuntimeRequest { Exit, CheckInstaller, SelectInstallation }
 
@@ -87,6 +106,7 @@ internal static class SetupFlow
         if (!ui.ConfirmStart(selected, runtime)) return null;
         // Same parser and exact release selection as the audited CLI. No shell.
         return Options.Parse(["open", "--guest", selected.Release, "--qemu-dir", runtime.Bin,
-                              "--firmware-code", runtime.Code, "--firmware-vars", runtime.Variables, "--allow-tcg"]);
+                              "--firmware-code", runtime.Code, "--firmware-vars", runtime.Variables, "--allow-tcg"])
+            with { ConfirmedRuntime = runtime.Review };
     }
 }

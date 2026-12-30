@@ -7,11 +7,17 @@ import re
 import stat
 
 
-VERSION = "0.4.3-windows-qa31"
-PROBE = "qa31-vm-media-1"
-LAUNCHER = "0.4.3-windows-vm-qa18"
-GUEST = "81.33.1.1"
+VERSION = "0.4.3-windows-qa32"
+PROBE = "qa32-vm-inputs-1"
+LAUNCHER = "0.4.3-windows-vm-qa19"
+GUEST = "81.34.1.1"
 DEBIAN_INSTALLER = {
+  "name": "ynx-browser-vm-qa_81.34.1.1-1_all.deb",
+  "bytes": 794890432,
+  "sha256": "46b0b2a327611262cf2437b3460abc359e71e7de7ab33604e815b5a083e1df99",
+  "dataTarOffset": 10432
+}
+PRIOR_INSTALLER = {
     "name": "ynx-browser-vm-qa_81.33.1.1-1_all.deb",
     "bytes": 795146432,
     "sha256": "1bb482985d50f156aa028b2a0d67374f1a68542344967dd86d8c2b4e16405755",
@@ -102,14 +108,16 @@ def check_media(rid, vm, files, companion):
     raw = regular(catalog_path, 1024 * 1024).read_bytes()
     catalog = json.loads(raw, object_pairs_hook=unique)
     require(hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest() ==
-            "642715386f9a1eb8e6a2ab0cc3a8deaed2b86bcef3aeb5a30307f5738db824e1", "guest catalog mismatch")
+            "2e40ea93ed7d2561e844cefccb50713250aeee270a843aff95e22df9dc3e01dc", "guest catalog mismatch")
     need = catalog["releases"][GUEST]
-    require(catalog["guest"] == need["guestVersion"] == "81.33" and need["version"] == GUEST and
+    require(catalog["guest"] == need["guestVersion"] == "81.34" and need["version"] == GUEST and
             need["archive"] == f"YNX-Browser-Linux-Offline-{GUEST}.tar" and
-            need["archiveSHA256"] == "867a402b40d2f838168658bc1eac8b45bf7f350e98125f3751267173c3996a7c" and
+            need["archiveSHA256"] == "f5a9e0f8938a2e68f4f5ddebc3259554b16fc0394e7d2a423fe40193ef7b5f08" and
             canonical(need.get("debianInstaller")) == canonical(DEBIAN_INSTALLER) and
-            all("debianInstaller" not in row for version, row in catalog["releases"].items() if version != GUEST) and
-            companion["launcher"] == LAUNCHER and companion["rid"] == rid and companion["guest"] == "81.33" and
+            canonical(catalog["releases"]["81.33.1.1"].get("debianInstaller")) == canonical(PRIOR_INSTALLER) and
+            all("debianInstaller" not in row for version, row in catalog["releases"].items()
+                if version not in (GUEST, "81.33.1.1")) and
+            companion["launcher"] == LAUNCHER and companion["rid"] == rid and companion["guest"] == "81.34" and
             companion["sha256"] == vm["sha256"] and companion["filename"] == vm["archive"] and
             canonical(companion["requiredOfflineMedia"]) == canonical(vm["requiredOfflineMedia"]) == canonical(need) and
             canonical(companion["supportedGuestMedia"]) == canonical(catalog["releases"]) and

@@ -36,7 +36,7 @@ internal struct NativeTaskConfig
 [SupportedOSPlatform("windows10.0.19041")]
 internal sealed class NativeSetupDialogs : ISetupDialogs
 {
-    const string Caption = "YNX Browser VM · Windows QA18";
+    const string Caption = "YNX Browser VM · Windows QA19";
     const int Continue = 200, Cancel = 2;
     const uint AllowCancel = 0x0008, Timer = 0x0800, Marquee = 0x0400, NoDefaultRadio = 0x4000;
     const uint ClickButton = 0x0400 + 102, ProgressMarquee = 0x0400 + 107, EnableButton = 0x0400 + 111;
@@ -112,7 +112,7 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
                 commands.Add((More, showAll ? "返回常用版本" : "所有版本…"));
             commands.Add((Cancel, "退出"));
             var selected = Dialog(showAll ? "所有版本" : "打开 YNX 浏览器",
-                "请选择版本。首次使用需导入匹配的离线包，已有资料会保留。\n81.33.1.1 可用原 .deb 或 .tar，二选一。",
+                "请选择版本。首次使用需导入匹配的离线包，已有资料会保留。\n81.34.1.1 可用原 .deb 或 .tar，二选一。81.33.1.1 也支持这两种原包。",
                 commands, rows.Select(row => (row.Id, row.Choice.Release +
                     (row.Choice.Installed ? "  ·  已导入" : "  ·  需要导入"))),
                 details: "各版本共用当前用户的资料盘。切换版本前，请先在虚拟机内正常关机。\n" +
@@ -144,12 +144,32 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
             int choice = Dialog("找到与所选版本同名的离线包", nearby +
                 "\n\n继续后可核对预期摘要并决定是否导入。",
                 [(Continue, "选择此文件"), (browse, "浏览其他位置…"), (Cancel, "取消")]).Button;
-            if (choice != browse) return choice == Continue ? nearby : null;
+            if (choice != browse && choice != Continue) return null;
+            if (choice == browse) nearby = null;
         }
-        return Pick("选择 " + pin.Release + " 原始离线包（不要解压）", false,
-            pin.Installer != null ? "Linux 安装包或离线包" : "原始离线包",
-            pin.Installer != null ? "*.deb;*.tar" : "*.tar",
-            pin.Installer != null ? null : pin.Name, "选择原包");
+        while (true)
+        {
+            string? path = nearby ?? Pick("选择 " + pin.Release + " 原始离线包（不要解压）", false,
+                pin.Installer != null ? "Linux 安装包或离线包" : "原始离线包",
+                pin.Installer != null ? "*.deb;*.tar" : "*.tar",
+                pin.Installer != null ? null : pin.Name, "选择原包");
+            if (path == null) return null;
+            try
+            {
+                using var file = Storage.Input(path);
+                pin.CheckSelection(file.Name, file.Length);
+                return file.Name;
+            }
+            catch (Exception error) when (error is InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+            {
+                string reason = error is InvalidDataException ? error.Message :
+                    "请选择本机固定磁盘上可读取的原文件，不要选择快捷方式、云端占位文件或网络位置。";
+                if (Dialog("无法选择 " + pin.Release + " 的离线包", reason +
+                    "\n\n该版本支持\n" + pin.Choices + "\n\n尚未导入任何文件。",
+                    [(Continue, "重新选择原包…"), (Cancel, "取消")]).Button != Continue) return null;
+                nearby = null;
+            }
+        }
     }
 
     public bool ConfirmImport(GuestRelease pin, string path) => Dialog("导入 " + pin.Release + "？",
@@ -163,7 +183,7 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
             "首次需要读取并复制原版系统，速度取决于本机磁盘。此动画不代表完成比例。\n\n" +
             "请等待本步骤安全完成。不会覆盖已有资料，也不会在导入后自动启动。", install);
 
-    static void WaitForWork(string title, string message, Action work)
+    internal static void WaitForWork(string title, string message, Action work)
     {
         Task? worker = null;
         TaskDialogCallback callback = (window, notification, wparam, _, _) =>
@@ -240,6 +260,32 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
 
     public HostRuntime? ChooseRuntime()
     {
+        Storage.RequireOrdinaryUser();
+        while (true)
+        {
+            try { return SelectTools(); }
+            catch (Exception error) when (error is InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+            {
+                string reason = error is InvalidDataException ? error.Message :
+                    "请确认本机安装和固件文件可读，未被移动、重定向或占用。";
+                if (Dialog("请核对 QEMU 与固件", reason +
+                    "\n\n尚未启动。可重新选择已核实的本机安装，或取消并保留已导入的系统。",
+                    [(Continue, "重新选择目录…"), (Cancel, "取消")]).Button != Continue) return null;
+            }
+        }
+    }
+
+    static HostRuntime ReviewTools(string bin, string code, string variables)
+    {
+        HostRuntime? review = null;
+        WaitForWork("正在核对所选 QEMU 和固件", "正在读取两份程序及 CODE、VARS 的本机文件摘要。" +
+            "\n不会执行程序。完成后仍需确认是否启动。",
+            () => review = Setup.CheckedRuntime(bin, code, variables));
+        return review ?? throw new InvalidDataException("未能核对所选文件。");
+    }
+
+    static HostRuntime? SelectTools()
+    {
         string? selected = Pick("选择已核实的 QEMU 安装目录或 bin 目录", true, "", "", null, "使用此 QEMU 目录");
         if (selected == null) return null;
         string bin = Setup.CheckedToolDirectory(selected);
@@ -251,7 +297,7 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
             int choice = Dialog("选择 ARM64 启动固件", "在所选 QEMU 安装中找到一对 EDK2 文件：\n\n" +
                 pair.Code + "\n" + pair.Variables,
                 [(Continue, "使用这对固件"), (manual, "手动选择其他两份固件…"), (Cancel, "取消")]).Button;
-            if (choice == Continue) return Setup.CheckedRuntime(bin, pair.Code, pair.Variables);
+            if (choice == Continue) return ReviewTools(bin, pair.Code, pair.Variables);
             if (choice != manual) return null;
         }
         else
@@ -265,16 +311,20 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
         string? code = Pick("选择 ARM64 固件 CODE 文件", false, "固件文件", "*.fd", null, "选择 CODE");
         if (code == null) return null;
         string? variables = Pick("选择与 CODE 同目录配对的 VARS 文件", false, "固件文件", "*.fd", null, "选择 VARS");
-        return variables == null ? null : Setup.CheckedRuntime(bin, code, variables);
+        return variables == null ? null : ReviewTools(bin, code, variables);
     }
 
     public bool ConfirmStart(GuestRelease pin, HostRuntime runtime) => Dialog("打开 " + pin.Release + "？",
         "本机 QEMU 目录：\n" + runtime.Bin + "\n固件 CODE：\n" + runtime.Code + "\n固件 VARS：\n" +
         runtime.Variables + "\n\n这是 ARM64 TCG 软件模拟，可能明显较慢，不会自动降级到其他执行方式。" +
-        "\n本程序不下载、安装或批准 QEMU；请先核实它及固件来源。所有原校验仍会执行。" +
+        "\n请先独立核实来源。可展开详情比对文件摘要，启动前会复核本次选择。" +
         "\n\n启动后请保留启动器控制台。在来宾按 Ctrl+Alt+0 选择关闭虚拟机，等待资料盘检查完成。" +
         "\n来宾内的 Tor/Nym 仍须独立连接并通过验证，本机提示不代表隐私连接成功。",
-        [(Continue, "我同意慢速 TCG，打开此版本"), (Cancel, "取消")]).Button == Continue;
+        [(Continue, "我同意慢速 TCG，打开此版本"), (Cancel, "取消")],
+        details: "本次文件的 SHA-256，仅供比对，不代表发布方认证。\n" +
+            "qemu-system-aarch64.exe\n" + runtime.Review.SystemTool +
+            "\nqemu-img.exe\n" + runtime.Review.DiskTool +
+            "\nCODE\n" + runtime.Review.Code + "\nVARS\n" + runtime.Review.Variables).Button == Continue;
 
     internal static void Notice(string title, string message) =>
         Dialog(title, message, [(Cancel, "确定")]);

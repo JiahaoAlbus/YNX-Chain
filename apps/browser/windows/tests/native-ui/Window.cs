@@ -151,7 +151,7 @@ sealed partial class Probe
                 text.Contains(VmDeb, StringComparison.Ordinal) && text.Contains(VmTar, StringComparison.Ordinal) &&
                 text.Contains("另备并核验 QEMU 和固件", StringComparison.Ordinal) &&
                 text.Contains("不要解压。仅导入来宾数据，不执行 Debian 安装脚本", StringComparison.Ordinal) &&
-                text.Contains("旧版本只接受对应的原 .tar", StringComparison.Ordinal), "SetupMediaNoticeMissing");
+                text.Contains("81.33.1.1 仍可二选一，更早版本只接受对应的原 .tar", StringComparison.Ordinal), "SetupMediaNoticeMissing");
             Metric("setupVmMediaChoice", true);
         }
         // A Win32 message box may expose its single acknowledgement as
@@ -222,8 +222,8 @@ sealed partial class Probe
         Require(!page.IsEmpty && page.Width > 0 && page.Height > 0 &&
             (page.Right <= area.Left || page.Bottom <= area.Top), "VmGuideOverlapsPage");
         string text = Name(body).Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
-        const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa18-win-x64.zip";
-        const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa18-win-arm64.zip";
+        const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa19-win-x64.zip";
+        const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa19-win-arm64.zip";
         // Preflight resolves rid from the system, even if a process runs under emulation.
         var (local, recommended, other, alternate) = rid switch
         {
@@ -236,14 +236,14 @@ sealed partial class Probe
                                 "无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n";
         Require(text.StartsWith(included + $"本机 Windows {local}，请选择\n{recommended}\n以下仅供 {other} 系统使用，不能混用\n{alternate}\n",
             StringComparison.Ordinal), "VmGuideWrongSystemArchive");
-        Require(text.Contains("VM-QA18", StringComparison.Ordinal) &&
-            text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa18", StringComparison.Ordinal) &&
+        Require(text.Contains("VM-QA19", StringComparison.Ordinal) &&
+            text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa19", StringComparison.Ordinal) &&
             text.Contains("新系统明确选择 " + VmRelease, StringComparison.Ordinal) &&
             text.Contains("首次导入任选一份，不要解压", StringComparison.Ordinal) &&
             text.Contains(VmDeb + "\n或原离线包\n" + VmTar, StringComparison.Ordinal) &&
             text.Contains("只读取原包并核验来宾数据，不执行 Debian 安装脚本", StringComparison.Ordinal) &&
-            text.Contains("旧版本首次导入只接受对应的原 .tar", StringComparison.Ordinal) &&
-            text.Contains("已有 81.32.1.1、81.31.1.1、81.30.1.1、81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1", StringComparison.Ordinal) &&
+            text.Contains("81.33.1.1 仍可二选一，更早版本首次导入只接受对应的原 .tar", StringComparison.Ordinal) &&
+            text.Contains("已有 81.33.1.1、81.32.1.1、81.31.1.1、81.30.1.1、81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1", StringComparison.Ordinal) &&
             text.Contains("明确选择复用，不必重导入或自动升级", StringComparison.Ordinal) &&
             text.Contains("另备并核验 QEMU 和固件", StringComparison.Ordinal) &&
             text.Contains("TCG 软件模拟较慢，明确同意后再启动", StringComparison.Ordinal),

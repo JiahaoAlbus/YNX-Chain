@@ -37,6 +37,10 @@ internal static class Setup
         if (expected != null)
             Guest.Require(archive.Length == expected.MediaForPath(path).Bytes,
                           "文件格式或版本不匹配。请选与版本对应的原包，勿解压或更改扩展名。");
+        // Keep CLI malformed-media failures at the ordinary verification stage.
+        // Do not read a full package or create a directory when elevated.
+        OfflineMedia.CheckLength(archive, expected);
+        Storage.RequireOrdinaryUser();
         string? stage = null, target = null;
         var release = OfflineMedia.Install(archive, selected =>
         {
@@ -97,10 +101,14 @@ internal static class Setup
 
     internal static HostRuntime CheckedRuntime(string bin, string codePath, string varsPath)
     {
+        using var vm = Storage.Input(Path.Combine(bin, "qemu-system-aarch64.exe"));
+        using var img = Storage.Input(Path.Combine(bin, "qemu-img.exe"));
         using var code = Storage.Input(codePath);
         using var variables = Storage.Input(varsPath);
+        RuntimeInputs.NativeTool(vm, RuntimeInformation.OSArchitecture);
+        RuntimeInputs.NativeTool(img, RuntimeInformation.OSArchitecture);
         RuntimeInputs.Firmware(bin, code.Name, variables.Name, code.Length, variables.Length);
-        return new HostRuntime(bin, code.Name, variables.Name);
+        return new HostRuntime(bin, code.Name, variables.Name, RuntimeReview.Read(vm, img, code, variables));
     }
 
     static string? ReadPath(string label, string? suggested = null)
@@ -118,7 +126,7 @@ internal static class Setup
     internal static Options? Interactive()
     {
         RuntimeInputs.NativeArchitecture();
-        Console.WriteLine("YNX Browser VM · Windows QA18 · Debian ARM64");
+        Console.WriteLine("YNX Browser VM · Windows QA19 · Debian ARM64");
         if (RuntimeInformation.OSArchitecture == Architecture.Arm64)
             Console.WriteLine("Windows 11 ARM64 为实验性支持，需要原生 ARM64 工具。");
         Console.WriteLine("本窗口可安装本地离线包或启动虚拟机。输入 0 退出。");

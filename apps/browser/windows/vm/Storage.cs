@@ -94,6 +94,8 @@ internal static class Storage
         catch { file.Dispose(); throw; }
     }
 
+    internal static void RequireOrdinaryUser() => _ = CurrentSid();
+
     static SecurityIdentifier CurrentSid()
     {
         using var identity = WindowsIdentity.GetCurrent();

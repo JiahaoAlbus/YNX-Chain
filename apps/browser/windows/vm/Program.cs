@@ -9,7 +9,7 @@ namespace YNXBrowser.VM;
 internal static class Program
 {
     const string Help = """
-        YNX Browser VM · Windows QA18 · Debian ARM64
+        YNX Browser VM · Windows QA19 · Debian ARM64
         Double-click or use gui for native file/folder dialogs. No automatic downloads.
         gui
         self-check
@@ -27,7 +27,7 @@ internal static class Program
             --qemu-dir DIR --firmware-code FILE --firmware-vars FILE
         run --record FILE --image QCOW2 --template QCOW2 --allow-tcg
             --qemu-dir DIR --firmware-code FILE --firmware-vars FILE
-        ORIGINAL_MEDIA is a reviewed .tar, or the original Linux desktop .deb for 81.33.1.1.
+        ORIGINAL_MEDIA is a reviewed .tar, or the original Linux desktop .deb for 81.33.1.1 or 81.34.1.1.
         Use absolute local paths and your previously verified QEMU installation.
         Requires qemu-system-aarch64.exe, qemu-img.exe, SDL, user networking and
         a matching EDK2 or approved AAVMF pair. No downloads.
@@ -159,6 +159,9 @@ internal static class Program
     [SupportedOSPlatform("windows10.0.19041")]
     static int Execute(Options options)
     {
+        // Refuse elevation before reading a large guest or invoking any tools.
+        // The same check remains in place on private directories and files.
+        if (options.Run) Storage.RequireOrdinaryUser();
         string? diagnostic = null;
         bool installed = options.Mode == Operation.Open || options.Bundle != null;
         if (options.Bundle != null)
@@ -193,17 +196,23 @@ internal static class Program
         using var image = options.Image == null ? null : Storage.Input(options.Image, installed);
         using var template = options.Template == null ? null : Storage.Input(options.Template, installed);
         var selected = installed ? GuestRelease.Named(options.GuestVersion!) : null;
-        if (selected != null)
-            Guest.Require(receipt != null && Guest.Hash(receipt) == selected.ReleaseHash, "Installed record changed.");
         GuestRelease? release = null;
         string? revision = null;
-        if (receipt != null && image != null && template != null)
+        void CheckSealed()
         {
-            release = Guest.Verify(receipt, image, template, selected);
-            revision = release.RevisionFor(Guest.Hash(receipt));
-            Console.WriteLine($"Debian ARM64 {release.Version} 系统盘和新资料盘模板的 SHA-256 校验通过。");
+            phase = "sealed input verification";
+            if (selected != null)
+                Guest.Require(receipt != null && Guest.Hash(receipt) == selected.ReleaseHash, "Installed record changed.");
+            if (receipt != null && image != null && template != null)
+            {
+                release = Guest.Verify(receipt, image, template, selected);
+                revision = release.RevisionFor(Guest.Hash(receipt));
+                Console.WriteLine($"Debian ARM64 {release.Version} 系统盘和新资料盘模板的 SHA-256 校验通过。");
+            }
+            else Guest.Require(options.Mode == Operation.Probe, "All sealed inputs are required.");
         }
-        else Guest.Require(options.Mode == Operation.Probe, "All sealed inputs are required.");
+        if (options.ConfirmedRuntime == null) CheckSealed();
+        else Guest.Require(options.Mode == Operation.Open, "Unexpected graphical operation.");
         if (options.Mode == Operation.Verify) return 0;
 
         phase = "local QEMU and EDK2 inputs";
@@ -218,9 +227,22 @@ internal static class Program
         RuntimeInputs.NativeTool(vm, RuntimeInformation.OSArchitecture);
         RuntimeInputs.NativeTool(img, RuntimeInformation.OSArchitecture);
         string firmware = RuntimeInputs.Firmware(bin, code.Name, variables.Name, code.Length, variables.Length);
-        var codeHash = Guest.Hash(code);
-        var varsHash = Guest.Hash(variables);
-        Guest.Require(codeHash != varsHash, "EDK2 code and writable variables must differ.");
+        string codeHash = "", varsHash = "";
+        void CheckRuntime()
+        {
+            phase = "local QEMU and EDK2 inputs";
+            codeHash = Guest.Hash(code);
+            varsHash = Guest.Hash(variables);
+            Guest.Require(codeHash != varsHash, "EDK2 code and writable variables must differ.");
+            // Recheck the GUI decision on the four streams held open through
+            // use, before any QEMU or profile action.
+            options.ConfirmedRuntime?.Recheck(vm, img, codeHash, varsHash);
+        }
+        if (options.ConfirmedRuntime != null)
+            NativeSetupDialogs.WaitForWork("正在复核启动文件",
+                "正在核对已导入的系统盘、空模板、QEMU 和固件。核对完成后才会按本次确认继续启动。",
+                () => { CheckSealed(); CheckRuntime(); });
+        else CheckRuntime();
 
         if (options.Mode is Operation.Probe or Operation.Desktop)
         {

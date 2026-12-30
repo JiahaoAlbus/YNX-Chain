@@ -7,7 +7,7 @@ namespace YNXBrowser.VM;
 // executable. Never read a catalog from an installation, media or an argument.
 internal sealed class GuestRelease
 {
-    const string CatalogDigest = "642715386f9a1eb8e6a2ab0cc3a8deaed2b86bcef3aeb5a30307f5738db824e1";
+    const string CatalogDigest = "2e40ea93ed7d2561e844cefccb50713250aeee270a843aff95e22df9dc3e01dc";
     internal string Version { get; }
     internal string Release { get; }
     internal string Prefix => "YNX-Browser-Linux-Offline-" + Release;
@@ -26,6 +26,24 @@ internal sealed class GuestRelease
             return (Bytes, ArchiveHash);
         var deb = Installer ?? throw new InvalidDataException("此版本仅支持对应的原始 .tar 离线包。");
         return (deb.Bytes, deb.Hash);
+    }
+
+    // This is an early usability check, not authentication. Renaming a file
+    // can never admit it: Install still checks the entire held stream.
+    internal void CheckSelection(string path, long bytes)
+    {
+        string extension = Path.GetExtension(path);
+        Guest.Require(extension.Equals(".tar", StringComparison.OrdinalIgnoreCase) ||
+                      extension.Equals(".deb", StringComparison.OrdinalIgnoreCase),
+                      "请选择原始离线包，不要解压或改动扩展名。");
+        string name = Path.GetFileName(path);
+        Guest.Require(!All.Any(other => other != this &&
+            (name.Equals(other.Name, StringComparison.OrdinalIgnoreCase) ||
+             name.Equals(other.Installer?.Name, StringComparison.OrdinalIgnoreCase))),
+             "文件名属于其他已收录版本。需要使用其他版本时，请返回版本选择。");
+        var expected = MediaForPath(path);
+        Guest.Require(expected.Bytes == bytes,
+                      $"文件大小与该版本不符。需要 {expected.Bytes:N0} 字节，当前为 {bytes:N0} 字节。");
     }
 
     internal string FolderName => "media-" + Release;
@@ -63,12 +81,13 @@ internal sealed class GuestRelease
                       ("81.30", "81.30.1.1") or
                       ("81.31", "81.31.1.1") or
                       ("81.32", "81.32.1.1") or
-                      ("81.33", "81.33.1.1") &&
+                      ("81.33", "81.33.1.1") or
+                      ("81.34", "81.34.1.1") &&
                       data.GetProperty("archive").GetString() == Name &&
                       data.GetProperty("guestArchitecture").GetString() == "aarch64" &&
                       data.GetProperty("profileSchema").GetInt32() == 1, "Incompatible reviewed guest.");
         bool hasDebian = data.TryGetProperty("debianInstaller", out var package);
-        Guest.Require(hasDebian == (Release == "81.33.1.1"), "Unexpected Debian installer binding.");
+        Guest.Require(hasDebian == (Release is "81.33.1.1" or "81.34.1.1"), "Unexpected Debian installer binding.");
         if (hasDebian)
         {
             Installer = new(package.GetProperty("name").GetString() ?? "",
@@ -126,7 +145,7 @@ internal sealed class GuestRelease
             .Select(property => new GuestRelease(property.Name, property.Value))
             .OrderBy(x => x.Release, StringComparer.Ordinal).ToList();
         Guest.Require(root.GetProperty("schema").GetString() == "ynx-windows-vm-public-inputs-v3" &&
-                      items.Count == 14 && items[0].Release == "81.19.1.1" && items[1].Release == "81.19.1.3" &&
+                      items.Count == 15 && items[0].Release == "81.19.1.1" && items[1].Release == "81.19.1.3" &&
                       items[2].Release == "81.20.1.1" && items[3].Release == "81.21.1.1" &&
                       items[4].Release == "81.23.1.1" && items[5].Release == "81.24.1.1" &&
                       items[6].Release == "81.25.1.1" && items[7].Release == "81.27.1.1" &&
@@ -136,6 +155,7 @@ internal sealed class GuestRelease
                       items[11].Release == "81.31.1.1" &&
                       items[12].Release == "81.32.1.1" &&
                       items[13].Release == "81.33.1.1" &&
+                      items[14].Release == "81.34.1.1" &&
                       items[0].ArchiveHash == "e5c675caa032d602ab5c30058dccd22a0fbc7f71954fbb1b53d46284cbf07f73" &&
                       items[^1].Version == root.GetProperty("guest").GetString() &&
                       items.Select(item => item.ArchiveHash).Distinct().Count() == items.Count &&

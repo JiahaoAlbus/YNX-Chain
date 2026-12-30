@@ -57,22 +57,27 @@ var payload = Read(raw, rid);
 foreach (string architecture in new[] { "win-arm64", "win-x64" })
 {
     var edition = Read(raw with { Rid = architecture }, architecture);
-    Check(edition.InstallName == "0.4.3-windows-qa31-" + architecture);
-    Check(edition.ShortcutName == "YNX Browser Windows QA 31 (" + architecture + ").lnk");
+    Check(edition.InstallName == "0.4.3-windows-qa32-" + architecture);
+    Check(edition.ShortcutName == "YNX Browser Windows QA 32 (" + architecture + ").lnk");
     var previous = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa29-" + architecture));
     var last = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa30-" + architecture));
+    var prior = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa31-" + architecture));
     string marker = Path.Combine(previous.FullName, "keep.txt");
     string lastMarker = Path.Combine(last.FullName, "keep.txt");
+    string priorMarker = Path.Combine(prior.FullName, "keep.txt");
     File.WriteAllText(marker, "previous edition");
     File.WriteAllText(lastMarker, "QA30");
+    File.WriteAllText(priorMarker, "QA31");
     string current = Path.Combine(parent, edition.InstallName);
     edition.InstallFiles(src, parent, current);
     edition.VerifyInstalled(current);
     Refused(() => edition.InstallFiles(src, parent, current));
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa29", Rid = architecture }, architecture));
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa30", Rid = architecture }, architecture));
+    Refused(() => Read(raw with { Version = "0.4.3-windows-qa31", Rid = architecture }, architecture));
     Check(File.ReadAllText(marker) == "previous edition" && previous.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(lastMarker) == "QA30" && last.GetFileSystemInfos().Length == 1);
+    Check(File.ReadAllText(priorMarker) == "QA31" && prior.GetFileSystemInfos().Length == 1);
 }
 string good = Path.Combine(parent, "clean");
 payload.InstallFiles(src, parent, good);
@@ -87,7 +92,8 @@ foreach (var bad in new[] { "../escape", "/absolute", "x/../test", "C:/escape", 
 Refused(() => Read(raw with { Files = list[..^1] }, rid));
 foreach (var bad in new[] { "RouteVM/nested/runtime.dll", "routevm/runtime.dll", "RouteVM/CON.dll",
                             "RouteVM/CORECLR.dll", "RouteVM/qemu.exe", "RouteVM/guest.tar",
-                            "RouteVM/ynx-browser-vm-qa_81.33.1.1-1_all.deb" })
+                            "RouteVM/ynx-browser-vm-qa_81.33.1.1-1_all.deb",
+                            "RouteVM/ynx-browser-vm-qa_81.34.1.1-1_all.deb" })
     Refused(() => Read(raw with { Files = [..list[..^1], list[^1] with { Path = bad }] }, rid));
 Refused(() => Read(raw with { Files = list.Select(f => f.Path == "RouteVM/YNXBrowser.VM.exe"
     ? f with { Path = "RouteVM/different.dll" } : f).ToArray() }, rid));

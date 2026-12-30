@@ -36,12 +36,12 @@ internal static class ScreenSignature
                       source.Length - source.Position == 3L * width * height, "Invalid guest display dimensions.");
         if (width < 640 || height < 480) return GuestScreen.Other;
 
-        // 81.27 through 81.33 open the chooser first. Never apply its signature to a legacy image.
-        bool explicitChoice = release.Version is "81.27" or "81.28" or "81.29" or "81.30" or "81.31" or "81.32" or "81.33";
+        // 81.27 through 81.34 open the chooser first. Never apply its signature to a legacy image.
+        bool explicitChoice = release.Version is "81.27" or "81.28" or "81.29" or "81.30" or "81.31" or "81.32" or "81.33" or "81.34";
         // Do not accept the other version's screen on a mismatched disk.
         bool compact = release.Version switch
         {
-            "81.19" => false, "81.20" or "81.21" or "81.23" or "81.24" or "81.25" or "81.27" or "81.28" or "81.29" or "81.30" or "81.31" or "81.32" or "81.33" => true,
+            "81.19" => false, "81.20" or "81.21" or "81.23" or "81.24" or "81.25" or "81.27" or "81.28" or "81.29" or "81.30" or "81.31" or "81.32" or "81.33" or "81.34" => true,
             _ => throw new InvalidDataException("No reviewed layout for this guest.")
         };
         int tabs = 0, tools = 0, logo = 0, search = 0, standard = 0, paper = 0, panel = 0;
@@ -190,7 +190,7 @@ internal sealed class DesktopProbe
         phase = "boot";
         await ask("cont", null);
         Guest.Require((await ask("query-status", null)).GetProperty("running").GetBoolean(), "TCG guest did not start.");
-        bool chooseFirst = guest.Version is "81.27" or "81.28" or "81.29" or "81.30" or "81.31" or "81.32" or "81.33";
+        bool chooseFirst = guest.Version is "81.27" or "81.28" or "81.29" or "81.30" or "81.31" or "81.32" or "81.33" or "81.34";
         if (chooseFirst)
         {
             await Stable(GuestScreen.Seat, "startup-picker", 600);

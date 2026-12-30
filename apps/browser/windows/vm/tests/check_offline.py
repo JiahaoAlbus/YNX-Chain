@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import re
 import tarfile
 
 spec = importlib.util.spec_from_file_location("ynx_vm_prepare", Path(__file__).resolve().parents[1] / "prepare.py")
@@ -36,7 +37,38 @@ def envelope(path, pins):
     return pins["bytes"], pins["archiveSHA256"], 0, pins["archive"].removesuffix(".tar")
 
 
-def measure(path, pins):
+def debian_offset(stream, size):
+    """Parse only the outer ar framing. Never extract or run the control archive."""
+    kit.require(stream.read(8) == b"!<arch>\n", "Missing Debian file signature.")
+    for expected in (rb"debian-binary", rb"control\.tar(?:\.gz|\.xz|\.zst)?", rb"data\.tar"):
+        header = stream.read(60)
+        kit.require(len(header) == 60 and header.endswith(b"\x60\n") and
+                    re.fullmatch(expected, header[:16].rstrip(b" ")) and
+                    re.fullmatch(rb"[1-9][0-9]* *", header[48:58]), "Invalid Debian member.")
+        length = int(header[48:58])
+        if header[:16] == b"data.tar        ":
+            kit.require(stream.bytes <= 1 << 20 and length == size - stream.bytes and length % 512 == 0,
+                        "Expected a single final uncompressed Debian data archive.")
+            return stream.bytes
+        kit.require(stream.bytes + length + length % 2 <= 1 << 20, "Oversized Debian metadata.")
+        contents = stream.read(length)
+        kit.require(len(contents) == length and (not length % 2 or stream.read(1) == b"\n") and
+                    (header[:16] != b"debian-binary   " or contents == b"2.0\n"), "Invalid Debian framing.")
+    raise ValueError("Missing Debian data archive.")
+
+
+def check_disk_header(header, system):
+    # Match Guest.ValidateHeader before adding new installation candidates.
+    def get(pos, length=4):
+        return int.from_bytes(header[pos:pos + length], "big")
+    kit.require(len(header) == 104 and get(0) == 0x514649fb and get(4) in (2, 3) and
+                get(8, 8) == get(16) == get(32) == get(60) == 0 and
+                (get(4) == 2 or not (get(72, 8) & ~8)) and
+                (get(24, 8) == 12 << 30 if system else get(24, 8) > 0),
+                "Unexpected guest disk header.")
+
+
+def measure(path, pins, *, report_installer_offset=None):
     """Read only the four Windows inputs and hash the complete original wrapper."""
     size, digest_pin, offset, root = envelope(path, pins)
     selected = {
@@ -52,15 +84,18 @@ def measure(path, pins):
     seen, digests, records = set(), {}, {}
     with path.open("rb") as source:
         raw = Measured(source)
-        if offset:
-            wrapper = raw.read(offset)
-            kit.require(len(wrapper) == offset and wrapper.startswith(b"!<arch>\n") and
-                        wrapper[-60:-44] == b"data.tar        " and wrapper[-2:] == b"\x60\n" and
-                        wrapper[-12:-2].rstrip(b" ") == str(size - offset).encode("ascii"),
-                        "Unexpected Debian wrapper.")
+        if path.suffix.lower() == ".deb":
+            actual = debian_offset(raw, size)
+            kit.require(actual == offset or (offset is None and report_installer_offset is not None),
+                        "Unexpected Debian data offset.")
+            offset = actual
         with tarfile.open(mode="r|", fileobj=raw, bufsize=1 << 20) as tar:
             for item in tar:
-                kit.require(len(seen) < 64 and item.name not in seen and (item.isfile() or item.isdir()) and
+                relative = item.name[2:] if offset and item.name.startswith("./") else item.name
+                kit.require(len(seen) < 64 and item.name not in seen and item.type in (tarfile.REGTYPE, tarfile.DIRTYPE) and
+                            not item.issparse() and "\\" not in item.name and ":" not in item.name and
+                            ((offset and item.name == "." and item.isdir()) or
+                             not any(part in ("", ".", "..") for part in relative.split("/"))) and
                             (item.name == root or item.name.startswith(root + "/") or
                              (offset and (item.name == "." or item.name.startswith("./")) and
                               ".." not in item.name.split("/"))), "Unexpected member.")
@@ -81,6 +116,9 @@ def measure(path, pins):
                         records[leaf] = stream.read()
                         digest.update(records[leaf])
                     else:
+                        header = stream.read(104)
+                        check_disk_header(header, leaf == "payload/Browser.qcow2")
+                        digest.update(header)
                         while chunk := stream.read(1 << 20):
                             digest.update(chunk)
                 digests[selected[leaf]] = digest.hexdigest()
@@ -90,6 +128,8 @@ def measure(path, pins):
                 "Original file digest mismatch.")
     kit.require(digests.keys() == set(selected.values()) and
                 all(digests[k] == pins[k] for k in digests), "Missing or changed guest inputs.")
+    if offset and report_installer_offset is not None:
+        report_installer_offset(offset)
     return records, sizes, digests, len(seen)
 
 

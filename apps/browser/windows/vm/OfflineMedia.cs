@@ -7,7 +7,7 @@ namespace YNXBrowser.VM;
 // never become host paths, ACLs or commands.
 internal static class OfflineMedia
 {
-    internal static GuestRelease Authenticate(Stream archive, GuestRelease? expected = null)
+    internal static void CheckLength(Stream archive, GuestRelease? expected)
     {
         // Reject a wrong-sized archive before a full read, then authenticate
         // the held stream before creating any import or touching user storage.
@@ -15,7 +15,12 @@ internal static class OfflineMedia
         Guest.Require(archive.CanSeek &&
                       (expected != null ? expected.AcceptsLength(size) : GuestRelease.All.Any(item => item.AcceptsLength(size))),
                       "Unexpected archive length. No disk was installed.");
-        return GuestRelease.IdentifyArchive(size, Guest.Hash(archive), expected);
+    }
+
+    internal static GuestRelease Authenticate(Stream archive, GuestRelease? expected = null)
+    {
+        CheckLength(archive, expected);
+        return GuestRelease.IdentifyArchive(archive.Length, Guest.Hash(archive), expected);
     }
 
     // Both operations hold the same read-only archive through the whole
