@@ -8,12 +8,27 @@ const directories=['/private/etc/ynx-developer/adapters','/etc/ynx-developer/ada
 const stages=['selection','system','service-directory','adapter-directory','module'];
 const statuses=['missing','invalid-selection','unprotected','unreadable','not-configured','placement-checked'];
 
+const missingCode=Object.freeze({
+ system:'IDE_CORE_SYSTEM_PATH_MISSING',
+ 'service-directory':'IDE_CORE_SERVICE_DIRECTORY_MISSING',
+ 'adapter-directory':'IDE_CORE_ADAPTER_DIRECTORY_MISSING',
+ module:'IDE_CORE_ADAPTER_MODULE_MISSING'
+});
+const placementCode=Object.freeze({
+ 'invalid-selection':'IDE_CORE_ADAPTER_INVALID_SELECTION',
+ unprotected:'IDE_CORE_ADAPTER_UNPROTECTED',
+ unreadable:'IDE_CORE_ADAPTER_UNREADABLE',
+ 'not-configured':'IDE_CORE_ADAPTER_NOT_CONFIGURED',
+ 'placement-checked':null
+});
+
 function adapterObservation(meta){
  const boundary='inspectCoreAdmissionPlacement';
  if(meta?.scope!=='metadata-only'||!directories.includes(meta.directory)||
     !stages.includes(meta.stage)||!statuses.includes(meta.status)||typeof meta.configured!=='boolean')
-  return {boundary,status:'unobserved'};
- return {boundary,directory:meta.directory,stage:meta.stage,status:meta.status,configured:meta.configured};
+  return {boundary,status:'unobserved',code:'IDE_CORE_PLACEMENT_UNOBSERVED'};
+ const code=meta.status==='missing'?(missingCode[meta.stage]??'IDE_CORE_PLACEMENT_UNOBSERVED'):placementCode[meta.status];
+ return {boundary,code,directory:meta.directory,stage:meta.stage,status:meta.status,configured:meta.configured};
 }
 
 export function diagnoseInventoryReadback(report,placement){

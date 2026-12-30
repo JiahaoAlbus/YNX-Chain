@@ -37,3 +37,20 @@ test('refuse unrelated artifacts and incomplete or reordered observations',()=>{
  const r=report();r.reads.reverse();assert.throws(()=>diagnose(r));
  r.reads.pop();assert.throws(()=>diagnose(r));
 });
+test('preserve the original operation and distinguish the first missing protected path component',()=>{
+ const r=report();
+ for(const [stage,code] of [
+  ['service-directory','IDE_CORE_SERVICE_DIRECTORY_MISSING'],
+  ['adapter-directory','IDE_CORE_ADAPTER_DIRECTORY_MISSING'],
+  ['module','IDE_CORE_ADAPTER_MODULE_MISSING']]){
+  const observation=diagnose(r,{scope:'metadata-only',stage,status:'missing',
+    directory:'/private/etc/ynx-developer/adapters',configured:stage==='module'});
+  assert.equal(observation.localIDE.code,code);
+  assert.equal(observation.requestId,r.requestId);
+  assert.equal(observation.outcome,'UNKNOWN');
+  assert.equal(observation.reads[0].dependency.code,'IDE_RUNTIME_AUTHORITY_UNAVAILABLE');
+  for(const row of observation.reads.slice(1))
+   assert.equal(row.dependency.code,'IDE_DEPLOYMENT_FINITE_GET_SOURCE_UNAVAILABLE');
+ }
+ assert.equal(diagnose(r).localIDE.code,'IDE_CORE_PLACEMENT_UNOBSERVED');
+});
