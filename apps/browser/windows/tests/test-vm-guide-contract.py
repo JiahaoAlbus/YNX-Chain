@@ -172,6 +172,16 @@ def evaluate(root):
           and 'Ctrl+Shift+M' in by_id['Mode'].get('ToolTip', '')
           and by_id['Mode'].get('AutomationProperties.AcceleratorKey') == 'Ctrl+Shift+M'
           and 'Enter' in by_id['Mode'].get('AutomationProperties.HelpText', ''))
+    # The address field receives native focus after the launcher closes and
+    # the user chooses to edit. Keep keyboard help on the existing peer;
+    # pointer users should still get the normal hover hint.
+    address = by_id['Address']
+    check('address_resume_keeps_keyboard_hint_inline',
+          address.get('ToolTipService.ShowsToolTipOnKeyboardFocus') == 'False'
+          and address.get('ToolTipService.IsEnabled', 'True') == 'True'
+          and address.get('AutomationProperties.AcceleratorKey') == 'Ctrl+L'
+          and all(key in address.get('ToolTip', '') for key in ('Ctrl+L', 'F6'))
+          and all(key in address.get('AutomationProperties.HelpText', '') for key in ('Ctrl+L', 'F6', 'Enter')))
     mode_menu = by_id.get('ModeMenu')
     commands = [] if mode_menu is None else [
         (item.get('AutomationProperties.AutomationId'), item.get('Click'))

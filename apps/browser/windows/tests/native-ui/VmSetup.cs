@@ -396,7 +396,11 @@ sealed partial class Probe
         Metric("vmOnionHomeState", homeState);
         Require(addressState == "verified", "OnionClearAddress_" + addressState);
         Require(homeState == "verified", "OnionClearHome_" + homeState);
-        Require(Unchanged() && NoOnionReturnActions(), "OnionClearTabChanged");
+        Require(LocalModeState(OrdinaryMode, original, 1, draft), "OnionClearTabChanged");
+        Require(Selected("Engine") == "Bing", "OnionClearEngineChanged");
+        Require(NoOnionActions() && NoOnionReturnActions(), "OnionClearNoticeVisible");
+        Require(VmCompanionStatus(running: false), "OnionClearStatusVisible");
+        Require(DraftSurfaceClear("vmOnionClear", "beforeSet", IntPtr.Zero), "OnionClearPopup");
         Require(A.Equals(field, Field("Address")) && A.Equals(home, Field("HomeSearch")),
             "OnionClearEditorReplaced");
         var edit = Pattern<ValuePattern>(field, ValuePattern.Pattern);

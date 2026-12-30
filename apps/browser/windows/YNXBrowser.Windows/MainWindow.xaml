@@ -379,6 +379,7 @@
                        VerticalContentAlignment="Center" KeyDown="AddressKey" TextChanged="AddressEdited" GotFocus="RememberSearchField"
                        AutomationProperties.Name="网址或搜索内容" AutomationProperties.AcceleratorKey="Ctrl+L"
                        AutomationProperties.HelpText="输入网址或搜索内容，按 Enter 打开。按 F6 或 Ctrl+L 返回地址栏。"
+                       ToolTipService.ShowsToolTipOnKeyboardFocus="False"
                        ToolTip="输入网址或搜索内容 · Ctrl+L 或 F6"/>
               <TextBlock Text="输入网址或搜索内容" IsHitTestVisible="False" Foreground="#546784" TextTrimming="CharacterEllipsis"
                          VerticalAlignment="Center" Margin="13,0,3,0">
