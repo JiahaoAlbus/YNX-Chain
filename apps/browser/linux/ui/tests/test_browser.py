@@ -1452,7 +1452,8 @@ class UsabilityTests(unittest.TestCase):
         browser.cancel_button, browser.reconnect_button = Widget(), Widget()
         browser._sync = lambda: None
         browser._poll()
-        self.assertIn('已连接', browser.route_label.text)
+        self.assertIn('已连接', browser._route_summary)
+        self.assertEqual(browser.route_label.text, '后端真实详细状态')
         self.assertIn('后端真实详细状态', browser.route_label.tooltip)
         self.assertFalse(browser.cancel_button.is_visible)
         self.assertFalse(browser.reconnect_button.is_visible)

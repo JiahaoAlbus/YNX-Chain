@@ -104,7 +104,10 @@ def main():
             browser._poll()
             assert long_status in browser.route_label.get_text()
             expected = '已就绪' if mode == 'standard' else '已连接'
-            assert expected in browser.route_label.get_text()
+            assert browser.route_label.get_text() == long_status.strip()
+            assert expected in browser.route_badge.get_tooltip_text()
+            assert long_status.strip() in browser.route_badge.get_tooltip_text()
+            assert browser.route_label.get_visible()
             assert browser.route_badge.get_label() == expected
             assert browser.route_label.get_line_wrap()
             assert int(browser.route_label.get_ellipsize()) == 0

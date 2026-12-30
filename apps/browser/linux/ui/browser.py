@@ -171,6 +171,18 @@ def connection_status(route, ready, connecting, retryable, detail=''):
     return summary + (' · ' + detail if detail else '')
 
 
+def connection_detail(summary, route, ready, connecting, retryable):
+    """Render only information not already present in the adjacent route controls.
+
+    Match the exact generated prefix, never classify or shorten a backend cause.
+    The full summary remains on the badge and in the connection details panel.
+    """
+    prefix = connection_status(route, ready, connecting, retryable)
+    if summary == prefix:
+        return ''
+    return summary[len(prefix) + 3:] if summary.startswith(prefix + ' · ') else summary
+
+
 def display_site_label(host):
     """Use only for transient loading labels, never for trust or navigation."""
     if host.endswith('.onion'):
@@ -1920,11 +1932,32 @@ class Browser:
             self.status.set_text(message)
             self.status.show()
 
+    @staticmethod
+    def _mapped_feedback(widget):
+        # Visibility alone is insufficient: a hidden tab's child can be visible
+        # but unmapped. Unknown widget state keeps the fallback status text.
+        mapped = getattr(widget, 'get_mapped', None)
+        try:
+            return callable(mapped) and mapped() is True
+        except (RuntimeError, TypeError):
+            return False
+
+    def _page_feedback_visible(self, tab):
+        opening = tab.opening
+        presentation = opening.presentation if opening is not None else None
+        if (presentation is not None and not presentation.retired
+                and presentation.message is not None and self._mapped_feedback(presentation.hint)):
+            return True
+        hint = tab.link_hint
+        return bool(hint is not None and not hint.collapsed and self._mapped_feedback(hint.row))
+
     def _page_status(self, tab):
         if tab.home:
             return ''
         if tab.failed:
             return '此网页 · ' + friendly_error(tab.message, route=self.route)
+        if self._page_feedback_visible(tab):
+            return ''
         if tab.opening and tab.opening.presentation and tab.opening.presentation.committed:
             return ('正在等待新页面显示；上一页不可操作。' if tab.opening.previous is not None else '正在等待页面内容显示。') + '可停止或手动显示新页。'
         wait = tab.private_wait
@@ -1932,7 +1965,7 @@ class Browser:
             return self._private_wait_message(wait)
         if tab.link_hint is not None and tab.link_hint.manual:
             # A title, a status code or FINISHED alone cannot confirm paint.
-            if tab.link_hint.row is not None and not tab.link_hint.collapsed:
+            if self._mapped_feedback(tab.link_hint.row) and not tab.link_hint.collapsed:
                 return ''
             return '已停止加载，未自动重试' if tab.stopped else '尚未确认网页内容显示'
         view = tab.view
@@ -4734,11 +4767,13 @@ class Browser:
                 '保留此窗口的 Nym 身份和网关，使用新的回复存储。旧请求不会自动重发。'
                 if ticket is not None else '重新建立所选线路，不会自动提交旧请求')
         self.reply_offer = ticket
-        summary = connection_status(self.route, ready, connecting and not paused and offered,
-                                    retryable and not connecting and offered, text)
+        cancellable = connecting and not paused and offered
+        can_reconnect = retryable and not connecting and offered
+        summary = connection_status(self.route, ready, cancellable, can_reconnect, text)
+        line = connection_detail(summary, self.route, ready, cancellable, can_reconnect)
         if getattr(self, '_route_summary', None) != summary:
             self._route_summary = summary
-            self.route_label.set_text(summary)
+            self.route_label.set_text(line)
             # The line already wraps fully. Avoid a second floating copy
             # under the mouse during bootstrap, especially as seconds tick.
             self.route_label.set_tooltip_text(None if connecting and not ready else summary)
@@ -4757,10 +4792,10 @@ class Browser:
                 if not live:
                     state.add_class('connecting' if waiting else 'blocked')
             badge.set_tooltip_text(summary + '\n点击查看连接详情')
-            # The active recovery view owns its cause and progress. Other
-            # tabs still need the original full line, including live warnings.
+            # The mode button and badge own the generated state. Keep the
+            # cause and any live warning unless the recovery view shows it.
             self._route_live = live
-            self._route_line_needed = not live or summary != caption
+            self._route_line_needed = bool(line)
         self.mode.set_tooltip_text(summary + '\n新模式在独立环境打开')
         self.cancel_button.set_visible(not ready and connecting and not getattr(self, 'user_disconnected', False))
         self.reconnect_button.set_visible(not ready and not connecting and retryable)
