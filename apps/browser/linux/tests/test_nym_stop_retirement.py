@@ -47,15 +47,16 @@ class StopRetirement(unittest.TestCase):
         return child
 
     def owned_process(self):
-        code = """import signal,sys
-
-def done(*_):
-    print('STOPPED', flush=True)
-    raise SystemExit(0)
-signal.signal(signal.SIGINT, done)
+        # SIGINT may arrive as soon as the parent reads READY, even before
+        # print has released the stdout lock. Collect the signal synchronously
+        # so its acknowledgement cannot reenter that buffered writer.
+        code = """import signal
+owned = {signal.SIGINT}
+signal.pthread_sigmask(signal.SIG_BLOCK, owned)
 print('READY', flush=True)
-while True:
-    signal.pause()
+if signal.sigwait(owned) != signal.SIGINT:
+    raise SystemExit(2)
+print('STOPPED', flush=True)
 """
         process = subprocess.Popen([sys.executable, '-I', '-c', code], stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
