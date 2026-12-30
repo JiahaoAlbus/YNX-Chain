@@ -324,10 +324,18 @@ def network_path(mode):
     return "/run/ynx-net-" + mode + ".sock"
 
 
+def loopback_only():
+    """Check the UI namespace, never the uplink or the helper's namespace."""
+    try:
+        return [name for _, name in socket.if_nameindex()] == ["lo"]
+    except OSError:
+        return False
+
+
 def check_isolated():
     if os.geteuid() == 0 or os.getuid() != os.geteuid():
         raise RuntimeError("unprivileged user required")
-    if [name for _, name in socket.if_nameindex()] != ["lo"]:
+    if not loopback_only():
         raise RuntimeError("unexpected external interface")
     flags = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines() if ":" in line)
     if (int(flags["NoNewPrivs"]) != 1 or int(flags["CapEff"], 16)
@@ -440,6 +448,7 @@ class Controller:
 
     @_serialized
     def _drop(self, cause):
+        self._isolation_sample = None
         self._forget_nym_flow()
         # The broker may send its final denial immediately before closing
         # the socket. Losing a channel cannot resolve an unknown operation.
@@ -452,7 +461,96 @@ class Controller:
             self.channel.close()
             self.channel = None
 
+    def _control_eof(self):
+        # Always revoke and close first. Only display a fresh, already
+        # validated denial from this channel, never the packet itself.
+        final = self.message
+        self._drop("control_lost")
+        if self.mode == "nym":
+            if self.retry_hold():
+                # Closing cannot resolve a previously accepted UNKNOWN. Keep
+                # only its denial, never an old recovery ticket or metrics.
+                held = self.message
+                self.message = {"state": "blocked", "reason": held["reason"]}
+                if held.get("phase") == "initializing":
+                    self.message["phase"] = "initializing"
+                if first_stop_summary("nym", held.get("first_stop")):
+                    self.message["first_stop"] = held["first_stop"]
+                return
+            stamp, reason = final.get("stamp"), final.get("reason")
+            if (final.get("mode") != "nym" or final.get("state") != "blocked"
+                    or type(stamp) not in (int, float) or not math.isfinite(stamp)
+                    or stamp != self.last or not -0.1 <= uptime() - stamp < STALE
+                    or type(reason) is not str or reason not in REASON or not (
+                        reason.startswith(("directory_", "gateway_", "backend_", "runtime_", "reply_"))
+                        or reason in ("directory", "gateway", "policy_expired", "policy_unavailable",
+                                      "host_link_lost", "network_changed", "cancelled", "expired",
+                                      "listener_lost", "listener_changed", "listener_conflict",
+                                      "listener_unconfirmed", "listener_bind_failed", "transport_exit",
+                                      "transport_unavailable", "transport_unresponsive", "bootstrap_timeout",
+                                      "identity", "isolation", "resumed", "watchdog_gap",
+                                      "initialization_failed", "resolution_failed", "socks_proxy_failed",
+                                      "topology_insufficient", "config_invalid", "config_load_failed",
+                                      "credential_storage_failed", "key_storage_failed"))):
+                return
+            self.message["reason"] = reason
+            phase, detail = final.get("phase"), final.get("host_detail")
+            if phase in ("directory", "checking_gateway", "initializing", "gateway"):
+                self.message["phase"] = phase
+            if reason == "host_link_lost" and type(detail) is str and detail in HOST_DETAIL:
+                self.message["host_detail"] = detail
+            boundary = final.get("next_epoch")
+            if (reason == "directory_rollover" and type(boundary) in (int, float)
+                    and math.isfinite(boundary) and boundary > 0 and stamp - 300 <= boundary <= stamp + 300):
+                self.message["next_epoch"] = boundary
+            return
+        if (self.mode != "tor" or self.retry_hold() or final.get("mode") != "tor"
+                or final.get("state") != "blocked"):
+            return
+        stamp, reason = final.get("stamp"), final.get("reason")
+        if (type(stamp) not in (int, float) or stamp != self.last
+                or not -0.1 <= uptime() - stamp < STALE or type(reason) is not str
+                or reason not in REASON or not (
+                    reason.startswith(("tor_", "control_", "bridge_"))
+                    or reason in ("proof", "host_link_lost", "network_changed", "cancelled",
+                                  "listener_lost", "listener_changed", "listener_conflict",
+                                  "listener_unconfirmed", "transport_exit", "transport_unavailable",
+                                  "bootstrap", "bootstrap_timeout", "circuit_lost", "identity",
+                                  "transport_unresponsive", "resumed", "watchdog_gap"))):
+            return
+        self.message["reason"] = reason
+        detail, phase = final.get("host_detail"), final.get("phase")
+        if reason == "host_link_lost" and type(detail) is str and detail in HOST_DETAIL:
+            self.message["host_detail"] = detail
+        elif reason == "proof":
+            steps = tor_proof_stages(final)
+            if steps:
+                self.message["tor_proof_stages"] = steps
+        elif reason in ("bootstrap_timeout", "bridge_bootstrap_timeout") and phase in (
+                "initializing", "bridge", "relay", "handshake", "directory", "consensus",
+                "certificates", "descriptors", "circuit"):
+            self.message["phase"] = phase
+
+    def _isolation_current(self, *, fresh=False):
+        # The network namespace and systemd policy remain the enforcement
+        # boundary. Revoke the control channel as well if the UI can no longer
+        # confirm its network view. This check never establishes a lease.
+        if self.mode == "standard":
+            return True
+        now = time.monotonic()
+        sample = getattr(self, "_isolation_sample", None)
+        if (not fresh and self.channel is not None and sample is not None
+                and sample[0] is self.channel and 0 <= now - sample[1] < 0.30):
+            return True
+        if not loopback_only():
+            self._drop("isolation")
+            return False
+        self._isolation_sample = (self.channel, now) if self.channel is not None else None
+        return True
+
     def _start(self):
+        if not self._isolation_current(fresh=True):
+            return
         self.connect_started = uptime()
         self._requested_stop = False
         self._had_loss = False
@@ -493,6 +591,7 @@ class Controller:
 
     @_serialized
     def _poll(self):
+        """Return True only for a clean EOF already processed here."""
         if self.channel is None:
             return
         try:
@@ -502,14 +601,15 @@ class Controller:
             # broker even starts checking HTTPS. Never admit a queued lease.
             # The independent broker watchdog and link checks stay in force.
             catching_up = False
+            was_connected = self._connected
             for index in range(41):
                 try:
                     packet = self.channel.recv(2048)
                 except BlockingIOError:
                     break
                 if not packet:
-                    self._drop("control_lost")
-                    return
+                    self._control_eof()
+                    return True
                 msg = json.loads(packet)
                 stamp = msg["stamp"]
                 now = uptime()
@@ -565,6 +665,10 @@ class Controller:
                 self.message = msg
             if uptime() - self.last >= STALE:
                 self._drop("expired")
+            elif self._connected:
+                # Drain queued denials before considering a ready packet. The
+                # lock prevents a provisional ready state escaping this poll.
+                self._isolation_current(fresh=not was_connected)
         except (OSError, ValueError, TypeError, KeyError, OverflowError):
             self._drop("control_lost")
 
@@ -599,17 +703,20 @@ class Controller:
         # Cold WebKit and GTK's save chooser can occupy the main thread for
         # longer than STALE on software emulation. Drain only if GTK is late.
         # The same validator consumes every packet, never refreshes the stamp
-        # itself, and still closes the socket on silence, gaps, HUP or bad data.
+        # itself, and still closes on silence, loss of isolation, gaps, HUP or bad data.
         # GTK widgets and user callbacks remain on the original main context.
         while not stop.wait(0.35):
             with self._control_lock:
                 if stop.is_set() or self.channel is None:
                     continue
                 try:
-                    if uptime() - getattr(self, "_checked_at", 0) < 0.7:
-                        continue
                     before = self._display_state()
-                    self._poll()
+                    if uptime() - getattr(self, "_checked_at", 0) >= 0.7:
+                        self._poll()
+                    # A busy channel does not prove isolation. Check even
+                    # when GTK is consuming every heartbeat promptly.
+                    if self.channel is not None:
+                        self._isolation_current(fresh=True)
                     if before != self._display_state() and self.state_changed and self._notify_source is None:
                         self._notify_source = self._loop.idle_add(self._notify)
                 except Exception:
@@ -641,9 +748,13 @@ class Controller:
             # SOCK_SEQPACKET can report the last packet and HUP together.
             # Drain with normal peer/time checks and always revoke before
             # returning to GTK, including if the very last packet was ready.
+            eof = False
             if condition & gl.IO_IN and not condition & gl.IO_NVAL:
-                self._poll()
-            self._drop('control_lost')
+                eof = self._poll() is True
+            if self.mode not in ("tor", "nym") or condition & (gl.IO_ERR | gl.IO_NVAL):
+                self._drop('control_lost')
+            elif not eof:
+                self._control_eof()
         else:
             self._poll()
         after = self._display_state()
@@ -756,7 +867,11 @@ class Controller:
         if (not self._connected or snapshot.get('state') != 'ready'
                 or type(count) is not int or not 0 <= count <= 2**53):
             return None
-        return count, [name for _, name in socket.if_nameindex()] == ['lo']
+        if self.mode == "standard":
+            return count, loopback_only()
+        if not self._isolation_current(fresh=True):
+            return None
+        return count, True
 
     @_serialized
     def connection_stage(self):
@@ -993,7 +1108,7 @@ class Controller:
         if self.channel is None:
             self._start()
             return
-        if self.message.get("state") != "blocked":
+        if self.message.get("state") != "blocked" or not self._isolation_current(fresh=True):
             return
         try:
             self._forget_nym_flow()

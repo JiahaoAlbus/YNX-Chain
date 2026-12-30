@@ -80,6 +80,7 @@ class GatewayFeedback(unittest.TestCase):
         self.assertIsNone(c.connection_details())
 
     def test_preflight_runtime_and_fresh_reply_remain_retryable(self):
+        self.enterContext(patch.object(route.socket, "if_nameindex", return_value=[(1, "lo")]))
         for phase, reason, ticket in [("checking_gateway", "gateway_preflight_unreachable", None),
                                       ("gateway", "gateway_tls_or_wss_timeout", None),
                                       ("gateway", "gateway_tls_or_wss_timeout", 17)]:

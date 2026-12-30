@@ -1,5 +1,6 @@
 """Real Linux controller notifications, no privileged service or network."""
 import json
+import os
 from pathlib import Path
 import socket
 import sys
@@ -7,7 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from guest import route
@@ -17,6 +18,10 @@ from guest import route
 class GuestEvents(unittest.TestCase):
     def setUp(self):
         from gi.repository import GLib
+        # Hosted unit controls have a synthetic channel and no private
+        # namespace. The dedicated Debian run observes actual loopback.
+        if os.environ.get("YNX_OFFLINE_CONTROLS") == "1":
+            self.enterContext(patch.object(route.socket, "if_nameindex", return_value=[(1, "lo")]))
         self.loop = GLib.MainContext.default()
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
@@ -108,6 +113,51 @@ class GuestEvents(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             c.reconnect()
         self.assertIsNone(c.channel)
+
+    def assert_terminal_hup(self, mode, reason):
+        c = self.ctrl
+        with c._control_lock:
+            c.mode = mode
+            # Buffer the denial and the hangup before GTK gets a chance to
+            # dispatch either. The independent monitor sees the same socket.
+            self.sender.send(json.dumps(dict(stamp=route.uptime(), state="blocked",
+                                             mode=mode, reason=reason)).encode())
+            self.sender.close()
+            self.drain()
+        self.assertIsNone(c.channel)
+        self.assertFalse(c.ready())
+        self.assertTrue(c.can_retry())
+        self.assertEqual(c.message, {"state": "blocked", "reason": reason})
+        self.assertIsNone(c.new_reply_offer())
+        self.assertIn(route.REASON[reason], c.status())
+        self.assertTrue(c.state_changed.called)
+
+    def test_nym_runtime_exit_on_final_hup_is_visible_and_offline(self):
+        self.send('ready')
+        self.assertTrue(self.ctrl.ready())
+        self.ctrl.state_changed.reset_mock()
+        self.assert_terminal_hup("nym", "backend_exited")
+
+    def test_tor_control_deadline_on_final_hup_is_visible_and_offline(self):
+        self.assert_terminal_hup("tor", "control_startup_timeout")
+
+    def test_monitor_revokes_before_gtk_runs_again(self):
+        c = self.ctrl
+        self.send("ready")
+        self.assertTrue(c.ready())
+        c.state_changed.reset_mock()
+        with patch.object(route.socket, "if_nameindex", side_effect=OSError("interface list unavailable")):
+            until = time.monotonic() + 3
+            while c.channel is not None and time.monotonic() < until:
+                time.sleep(0.05)
+            self.assertIsNone(c.channel)
+            self.assertFalse(c._connected)
+            self.assertFalse(c.ready())
+            self.assertEqual(c.message, {"state": "blocked", "reason": "isolation"})
+            c.state_changed.assert_not_called()
+        self.drain()
+        c.state_changed.assert_called_once()
+        self.assertFalse(c.ready())
 
     def test_switches_without_periodic_timer(self):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:

@@ -123,6 +123,7 @@ class ReplyReconnect(IsolatedAsyncioTestCase):
             self.assertEqual(self.packets[-1].get('new_reply'), b.reply_ticket)
 
     async def test_button_sends_one_generation_only(self):
+        self.enterContext(patch.object(route.socket, "if_nameindex", return_value=[(1, "lo")]))
         mode = socket.SOCK_SEQPACKET if sys.platform == 'linux' else socket.SOCK_DGRAM
         a, tx = socket.socketpair(socket.AF_UNIX, mode)
         with a, tx:

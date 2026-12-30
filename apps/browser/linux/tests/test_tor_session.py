@@ -1113,6 +1113,67 @@ class LifecycleTests(unittest.TestCase):
                 self.assertNotIn("site.invalid", repr(events))
                 control.command.assert_not_called()
 
+    def test_absent_local_control_and_cookie_do_not_open_sockets_or_blame_the_bridge(self):
+        session, child, _, _, _, _, _ = self.fixture()
+        session.child, session.directory = child, session.root
+        info = Mock(st_mode=stat.S_IFSOCK | 0o700, st_uid=os.geteuid())
+        for bridged in (True, False):
+            session.bridged = bridged
+            session.bootstrap = tor.Bootstrap(PID, bridged)
+            for waiting_for in ('socket', 'cookie', 'accept'):
+                clock = [0.]
+                def wait(seconds):
+                    clock[0] += seconds
+                with self.subTest(bridged=bridged, waiting_for=waiting_for), \
+                     patch.object(tor.time, 'monotonic', side_effect=lambda: clock[0]), \
+                     patch.object(session.cancelled, 'wait', side_effect=wait), \
+                     patch.object(Path, 'lstat', return_value=info) as metadata, \
+                     patch.object(tor, 'read_cookie', return_value=COOKIE) as cookie, \
+                     patch.object(tor.socket, 'socket') as new_socket:
+                    missing = FileNotFoundError(tor.errno.ENOENT, 'pending')
+                    if waiting_for == 'socket':
+                        metadata.side_effect = missing
+                    elif waiting_for == 'cookie':
+                        cookie.side_effect = missing
+                    wire = new_socket.return_value
+                    wire.connect.side_effect = ConnectionRefusedError(tor.errno.ECONNREFUSED, 'pending')
+                    with self.assertRaises(tor.Blocked) as failed:
+                        tor.Session.connect(session, .25)
+                    self.assertEqual((str(failed.exception), new_socket.call_count, round(clock[0], 3)),
+                                     ('control_startup_timeout', 3 if waiting_for == 'accept' else 0, .25))
+                    wire.sendall.assert_not_called()
+                    self.assertEqual(wire.close.call_count, new_socket.call_count)
+            with self.assertRaises(tor.Blocked) as failed:
+                session.check(time.monotonic() - 1)
+            self.assertEqual(str(failed.exception), 'bridge_bootstrap_timeout' if bridged else 'bootstrap_timeout')
+
+    def test_startup_deadline_after_launch_reaps_without_contacting_bridge(self):
+        session, child, launch, _, _, events, _ = self.fixture()
+        clock = [0.]
+        def start(*args, **kwargs):
+            clock[0] = session.timeout
+            return child
+        launch.side_effect = start
+        with patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]):
+            self.assertEqual(session.supervise(), 1)
+        self.assertEqual(events, [("blocked", {"reason": "control_startup_timeout"})])
+        session.connect.assert_not_called()
+        child.terminate.assert_called_once_with()
+
+    def test_cancel_at_local_cookie_read_prevents_even_the_control_connection(self):
+        session, child, _, _, _, _, _ = self.fixture()
+        session.child, session.directory = child, session.root
+        session.bootstrap = tor.Bootstrap(PID)
+        def stopped(_):
+            session.cancelled.set()
+            return COOKIE
+        info = Mock(st_mode=stat.S_IFSOCK | 0o700, st_uid=os.geteuid())
+        with patch.object(tor.socket, 'socket') as new_socket, \
+             patch.object(Path, 'lstat', return_value=info), patch.object(tor, 'read_cookie', side_effect=stopped):
+            with self.assertRaises(tor.Cancelled):
+                tor.Session.connect(session, time.monotonic() + 5)
+            new_socket.assert_not_called()
+
     def test_partial_startup_retries_only_before_auth_on_a_fresh_control_socket(self):
         session, child, _, _, _, _, _ = self.fixture()
         session.child = child

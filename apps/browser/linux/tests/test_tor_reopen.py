@@ -18,6 +18,7 @@ from guest import broker, host_link, proxy, route
 
 class ReopenListener(TestCase):
     def setUp(self):
+        self.enterContext(patch.object(route.socket, "if_nameindex", return_value=[(1, "lo")]))
         self.ctl = object.__new__(route.Controller)
         self.ctl.mode, self.ctl.channel, self.ctl.window = "tor", None, None
         self.ctl._connected = self.ctl._requested_stop = False
@@ -94,6 +95,88 @@ class ReopenListener(TestCase):
             self.ctl.reconnect()
         self.assertFalse(self.ctl.can_retry())
         self.new_socket.assert_not_called()
+
+
+class TerminalTorPacket(TestCase):
+    """A last denial explains a closed connection. It never keeps one open."""
+    def setUp(self):
+        self.enterContext(patch.object(route, "uptime", return_value=10.))
+
+    def close_with(self, packet, end=b"", *, mode="tor", condition=3, last=9.):
+        ctl = object.__new__(route.Controller)
+        ctl.mode, ctl.window, ctl.channel = mode, Mock(), Mock()
+        ctl._connected, ctl._requested_stop, ctl._had_loss = True, False, False
+        ctl.message, ctl.last = dict(mode=mode, state="ready", stamp=last), last
+        ctl._control_watch, ctl.state_changed = None, None
+        ctl._loop = Mock(IO_IN=1, IO_HUP=2, IO_ERR=4, IO_NVAL=8)
+        channel = ctl.channel
+        channel.recv.side_effect = [json.dumps(packet).encode(), end]
+        if condition == 2:
+            # GLib saw the final denial in a separate readability callback.
+            self.assertTrue(ctl._control_ready(None, 1, channel))
+            self.assertFalse(ctl._connected)
+        if condition:
+            self.assertFalse(ctl._control_ready(None, condition, channel))
+        else:
+            ctl._poll()
+        self.assertIsNone(ctl.channel)
+        channel.close.assert_called_once()
+        channel.send.assert_not_called()
+        self.assertFalse(ctl.ready())
+        self.assertEqual(ctl.message["state"], "blocked")
+        return ctl
+
+    def test_final_host_reason_survives_eof_or_hup_with_no_lease_or_payload(self):
+        packet = dict(mode="tor", state="blocked", reason="host_link_lost", stamp=9.5,
+                      host_detail="host_generation_changed", debug="secret", accepted=2, new_reply=4)
+        for end, condition in ((b"", 0), (b"", 3), (BlockingIOError(), 3), (BlockingIOError(), 2)):
+            with self.subTest(end=end, condition=condition):
+                ctl = self.close_with(packet, end, condition=condition)
+                self.assertEqual(ctl.message, dict(state="blocked", reason="host_link_lost",
+                                                   host_detail="host_generation_changed"))
+                self.assertEqual(ctl.status(), route.HOST_DETAIL["host_generation_changed"])
+                self.assertTrue(ctl.can_retry())
+
+    def test_verified_final_proof_and_directory_failure_keep_only_known_stages(self):
+        steps = ["headers_empty_eof", "headers_partial_eof"]
+        for reason, extra, expected in (
+                ("proof", dict(tor_proof_stages=steps), "两次 HTTPS 验证"),
+                ("bridge_bootstrap_timeout", dict(phase="descriptors"), "获取中继信息"),
+                ("control_startup_timeout", {}, "本机 Tor 启动超时")):
+            with self.subTest(reason=reason):
+                ctl = self.close_with(dict(mode="tor", state="blocked", stamp=9.5, reason=reason, **extra))
+                self.assertEqual(ctl.message, dict(state="blocked", reason=reason, **extra))
+                self.assertIn(expected, ctl.status())
+
+    def test_no_ready_unknown_cross_mode_or_invalid_terminal_data_is_recovered(self):
+        base = dict(mode="tor", state="blocked", reason="proof", stamp=9.5)
+        for changed in (dict(state="ready"), dict(mode="standard"), dict(reason="sensitive"),
+                        dict(reason="gateway_tls_or_wss_failed"), dict(reason="listener_bind_failed"),
+                        dict(stamp=8.5),
+                        dict(stamp=12.), dict(stamp=float("nan")), dict(stamp=True)):
+            with self.subTest(changed=changed):
+                ctl = self.close_with(dict(base, **changed))
+                self.assertIn(ctl.message["reason"], ("control_lost", "expired"))
+        for mode in ("standard", "nym", "chain"):
+            ctl = self.close_with(dict(base, mode=mode), mode=mode)
+            self.assertEqual(ctl.message, dict(state="blocked", reason="control_lost"))
+        ctl = self.close_with(dict(base, tor_proof_stages=["sensitive", "body"]))
+        self.assertNotIn("sensitive", repr(ctl.message))
+        ctl = self.close_with(dict(base, reason="cleanup_unknown"))
+        self.assertFalse(ctl.can_retry())
+        with self.assertRaises(RuntimeError):
+            ctl.reconnect()
+        ctl = self.close_with(dict(base, state="ready"), BlockingIOError())
+        self.assertEqual(ctl.message, dict(state="blocked", reason="control_lost"))
+
+    def test_stale_frames_read_errors_and_kernel_errors_never_restore_the_last_reason(self):
+        packet = dict(mode="tor", state="blocked", reason="proof", stamp=9.5)
+        for options in (dict(condition=7), dict(condition=11), dict(end=b"{"),
+                        dict(end=ConnectionResetError()), dict(last=5.)):
+            with self.subTest(options=options):
+                final = dict(packet, stamp=5.5) if "last" in options else packet
+                ctl = self.close_with(final, **options)
+                self.assertIn(ctl.message["reason"], ("control_lost", "expired"))
 
 
 class TorHttpsHandoff(IsolatedAsyncioTestCase):
@@ -193,6 +276,7 @@ class TorHttpsHandoff(IsolatedAsyncioTestCase):
             self.assertEqual(ctl.connection_stage(), "阶段 · HTTPS 连通性验证\n原因码 · proof")
 
     async def test_header_eofs_remain_closed_and_offer_only_explicit_reconnect(self):
+        self.enterContext(patch.object(route.socket, "if_nameindex", return_value=[(1, "lo")]))
         # Real StreamReader boundaries over local bytes. The TLS transport is
         # a double. Neither a marker nor a partial status line may admit Tor.
         streams = []
@@ -276,6 +360,7 @@ class TorHttpsHandoff(IsolatedAsyncioTestCase):
 
 class InterruptedBootstrap(IsolatedAsyncioTestCase):
     async def test_clean_reopen_requires_gesture_new_host_key_new_owner_and_new_proof(self):
+        self.enterContext(patch.object(route.socket, "if_nameindex", return_value=[(1, "lo")]))
         # Exercise the real activation commands, broker driver and controller
         # with a local message pair. The child, its /proc data and HTTPS
         # exchange are offline inputs, never product readiness evidence.

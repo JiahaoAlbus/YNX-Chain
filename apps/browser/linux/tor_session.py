@@ -1636,7 +1636,7 @@ class Session:
         emit(state, self.child.pid if self.child else None,
              self.bootstrap.progress if self.bootstrap else 0, **details)
 
-    def check(self, until: float) -> None:
+    def check(self, until: float, *, awaiting_control: bool = False) -> None:
         if self.cancelled.is_set():
             raise Cancelled
         if self.parent_pid != os.getppid() or self.watcher.poll(0):
@@ -1644,6 +1644,8 @@ class Session:
         if self.child and self.child.poll() is not None:
             raise Blocked("tor_exited")
         if not (self.bootstrap and self.bootstrap.ready) and time.monotonic() >= until:
+            if awaiting_control:
+                raise Blocked("control_startup_timeout")
             raise Blocked("bridge_bootstrap_timeout" if self.bridged else "bootstrap_timeout")
 
     def deadline(self, until: float) -> float:
@@ -1693,26 +1695,32 @@ class Session:
     def connect(self, until: float) -> Control:
         path = self.directory / "control"
         while True:
-            self.check(until)
-            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            # Networking is still disabled. Wait for both local files before
+            # creating a socket, and do not ascribe this delay to the bridge.
+            self.check(until, awaiting_control=True)
+            sock = None
             try:
                 info = path.lstat()
                 if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
                     raise Blocked("control_identity")
                 cookie = read_cookie(self.directory / "cookie")
+                self.check(until, awaiting_control=True)
+                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 sock.settimeout(max(0.001, min(0.5, self.deadline(until) - time.monotonic())))
                 sock.connect(str(path))
                 break
             except OSError as exc:
-                sock.close()
+                if sock is not None:
+                    sock.close()
                 if exc.errno not in (errno.ENOENT, errno.ECONNREFUSED):
                     raise Blocked("control_unavailable") from exc
-                self.cancelled.wait(0.1)
+                self.cancelled.wait(max(0.0, min(0.1, until - time.monotonic())))
             except BaseException:
-                sock.close()
+                if sock is not None:
+                    sock.close()
                 raise
         try:
-            self.check(until)
+            self.check(until, awaiting_control=True)
             check_peer(sock, self.child.pid)
             control = Control(sock, wait_check=lambda: self.check(until))
             def before_enable():
@@ -1790,7 +1798,7 @@ class Session:
         except PermissionError:
             raise Blocked("tor_launch_denied") from None
         self.bootstrap = Bootstrap(self.child.pid, self.bridged)
-        self.check(until)
+        self.check(until, awaiting_control=True)
         # Initialization includes the wait for this child's local control
         # socket. Do not report an elapsed hint until an actual observation.
         last_phase_hint = phase_started = time.monotonic()

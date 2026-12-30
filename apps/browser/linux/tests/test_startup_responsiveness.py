@@ -17,6 +17,10 @@ from ui.browser import Browser, Tab
 class QueuedHeartbeat(TestCase):
     """Use the real transport for controller messages without opening a network."""
 
+    def setUp(self):
+        # The message queue is real. The test runner's network is not a guest window.
+        self.enterContext(patch.object(route.socket, "if_nameindex", return_value=[(1, "lo")]))
+
     def channel(self, mode='standard'):
         ctl = object.__new__(route.Controller)
         ctl.mode, ctl.last = mode, 100.

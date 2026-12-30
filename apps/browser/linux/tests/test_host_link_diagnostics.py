@@ -474,6 +474,7 @@ class UserStatus(unittest.TestCase):
         return item
 
     def test_blocked_connection_recovers_only_after_explicit_reconnect(self):
+        self.enterContext(patch.object(route.socket, "if_nameindex", return_value=[(1, "lo")]))
         item = self.controller({"state": "blocked", "reason": "host_link_lost",
                                 "host_detail": "host_notification_timeout"})
         # Exercise the actual controller poll/reconnect, on a QA-only channel.

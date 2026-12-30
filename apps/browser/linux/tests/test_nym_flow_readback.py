@@ -26,6 +26,7 @@ def sample():
 
 class Readback(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(route.socket, "if_nameindex", return_value=[(1, "lo")]))
         self.t = 310.0
         timer = patch.object(route, 'uptime', side_effect=lambda: self.t)
         timer.start()
