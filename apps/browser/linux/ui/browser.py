@@ -238,6 +238,8 @@ def friendly_error(message, subject='网页', *, route=None):
             if text.endswith('请重新输入网址或搜索词。'):
                 return detail + '请重新输入网址或搜索词。'
             return detail + '已停止加载，未自动重试。'
+    if text.startswith('主文档传输中断'):
+        return '网页内容尚未显示，连接就中断了。已停止加载，未自动重试。'
     if text.startswith('私密导航'):
         return text
     if any(word in lower for word in ('certificate', '证书')):
@@ -480,6 +482,20 @@ class PageTransfers:
     partial: bool = False
     main_error: str = ''
     first_asset_error: str = ''
+    main_interrupted: bool = False
+
+    @staticmethod
+    def _interrupted(problem):
+        # Only a transport error is terminal here. Superseded loads, policy
+        # changes, Stop and conversion into a download have other owners.
+        if getattr(problem, 'domain', None) != 'g-io-error-quark':
+            return False
+        try:
+            from gi.repository import Gio
+        except ImportError:
+            return False
+        return problem.code in (Gio.IOErrorEnum.CONNECTION_CLOSED,
+                                Gio.IOErrorEnum.PARTIAL_INPUT, Gio.IOErrorEnum.TIMED_OUT)
 
     @staticmethod
     def _error_code(value):
@@ -517,6 +533,7 @@ class PageTransfers:
             if main:
                 self.main_failed = True
                 self.main_error = self._error_code(problem)
+                self.main_interrupted = self._interrupted(problem)
             elif not self.first_asset_error:
                 self.first_asset_error = self._error_code(problem)
 
@@ -1403,6 +1420,47 @@ class Browser:
                 or tab.stopped or tab.failed or tab.internal):
             return
         tab.transfers.observe(resource, main=view.get_main_resource() == resource)
+
+    def _end_interrupted_preview(self, tab):
+        """A pending stylesheet can postpone WebView::load-failed indefinitely.
+
+        Handle only the current, still covered main document. WebResource
+        callbacks keep counters only. Retire the UI outside their signal stack.
+        """
+        t = tab.transfers
+        if not (t and t.main_interrupted and t.main_known and t.main_failed and t.main_ended
+                and t.committed_at is not None and not t.terminal):
+            return False
+        view, opening = tab.view, tab.opening
+        if (not self.private or self.destroying or self.revoking or tab not in self.tabs
+                or view is None or tab.stopped or tab.failed or tab.internal or tab.lost_route
+                or tab.private_wait is not None or tab.navigation_ticket is not tab.started_ticket
+                or view.get_context() != self.context or not self._ready()):
+            return False
+        uri = view.get_uri() or ''
+        if not web_address(uri) or not self.search.allows(uri):
+            return False
+        if opening is not None:
+            p = opening.presentation
+            if (not p or not p.committed or not self._presentation_current(tab, view, opening, p)
+                    or not opening.handoff_complete or opening.followup_started is not None
+                    or uri != p.uri or uri != tab.pending_url):
+                return False
+            retry = p.method == tab.pending_method == 'GET' and uri == p.response_url
+        else:
+            prior = tab.prior
+            if (not prior or not prior.committed or not self._prior_current(tab, prior)
+                    or not tab.committed or tab.pending_url or uri != tab.url):
+                return False
+            retry = tab.safe_restore and uri == tab.committed_response_url
+        tab.pending_url, tab.pending_method = uri, 'GET' if retry else ''
+        self._forget_page_transfers(tab)
+        self._error(tab, '主文档传输中断 · ' + t.main_error, retry=retry)
+        # _discard_opening already cancels the provisional view. A normal
+        # in-place load retains native history for an explicit Back instead.
+        if opening is None and tab.view is view and tab.failed and view.is_loading():
+            view.stop_loading()
+        return True
 
     @staticmethod
     def _page_transfer_note(tab):
@@ -3766,6 +3824,8 @@ class Browser:
                     self.private and tab.navigation_ticket is tab.started_ticket):
                 return
         if event == W.LoadEvent.STARTED:
+            if tab.failed and tab.first_retry:
+                tab.committed = False  # The failed document is not a preview source.
             tab.started_ticket = tab.navigation_ticket
             tab.stopped = False
             tab.failed = False
@@ -3861,10 +3921,27 @@ class Browser:
         self._tabs_changed()
 
     @staticmethod
+    def _failed_history_available(tab):
+        # A failed/unconfirmed document is not itself a return destination.
+        # Only native history supplies a prior page; never synthesize a GET.
+        try:
+            if tab.view is None or not tab.view.can_go_back():
+                return False
+            item = tab.view.get_back_forward_list().get_back_item()
+            return item is not None and web_address(item.get_uri())
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return False
+
+    @staticmethod
     def _can_return(tab):
         if tab.failed and tab.first_retry:
-            return False
+            return Browser._failed_history_available(tab)
         return bool(tab.view and (tab.committed or tab.internal or tab.view.can_go_back()))
+
+    @staticmethod
+    def _unconfirmed_document(tab):
+        return bool((tab.prior is not None and tab.prior.committed)
+                    or (tab.link_hint is not None and tab.link_hint.manual))
 
     def _leave_error(self, tab):
         if self.current() is not tab or not tab.failed:
@@ -3890,11 +3967,12 @@ class Browser:
         if tab.recovery is not None:
             tab.recovery.update()
         self._drop_private_wait(tab)
-        if tab.link_hint is not None and tab.link_hint.manual:
-            # The promoted WebView itself failed. It isn't a previous page
-            # to offer as a return target on the error screen.
+        if self._unconfirmed_document(tab):
+            # The committed response failed before its content was confirmed.
+            # Neither it nor a snapshot of its predecessor is a usable page.
             tab.first_retry = True
             tab.safe_restore = False
+            self._persist()
         self._release_prior(tab)
         if tab.first is not None:
             # A response alone does not give us a previous page to return to.
@@ -3955,8 +4033,9 @@ class Browser:
         if tab.first is not None:
             first = tab.first
             tab.pending_method = 'GET' if first.can_retry and uri == first.uri == view.get_uri() else ''
-        elif tab.link_hint is not None and tab.link_hint.manual:
-            # Same-URI frames cannot upgrade an unconfirmed POST into a GET.
+        elif self._unconfirmed_document(tab):
+            # Same-URI frames cannot change the matched main response method,
+            # whether a snapshot or an explicitly revealed view was displayed.
             tab.pending_method = 'GET' if tab.safe_restore and uri == tab.url == view.get_uri() else ''
         elif wait is None or wait.opening is not None:
             tab.pending_method = tab.request_methods.get(uri, '')
@@ -4117,7 +4196,14 @@ class Browser:
             self.reload_stop()
             return
         if tab.failed and tab.first_retry:
-            self.show_home()
+            if self._failed_history_available(tab):
+                # Keep the error visible until navigation actually starts. A
+                # cancelled POST-history prompt must not expose the failed page.
+                tab.view.go_back()
+                self._tabs_changed()
+                self._sync()
+            else:
+                self.show_home()
             return
         if (tab.home or tab.failed) and (tab.committed or tab.internal):
             tab.home = tab.failed = False
@@ -5195,6 +5281,8 @@ class Browser:
             now = time.monotonic()
             self._retire_download_views(now)
             for tab in list(self.tabs):
+                if self.private and tab.transfers is not None and self._end_interrupted_preview(tab):
+                    continue
                 if tab.opening and tab.opening.timed_out(now):
                     note = ('浏览器页面启动超时。' if tab.opening.local_deadline is not None
                             else '网页请求没有启动。')

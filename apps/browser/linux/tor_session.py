@@ -790,6 +790,20 @@ class PublicDirectory:
         self.seeded = False
         self._checkpoint_inputs = None
 
+    def checkpoint_due(self, elapsed: float, *, saved: bool) -> bool:
+        """Only prompts a local check after a new healthy Tor observation."""
+        if elapsed < PUBLIC_CHECKPOINT_RETRY:
+            return False
+        if not saved or elapsed >= PUBLIC_CHECKPOINT_INTERVAL:
+            return True
+        if self._checkpoint_inputs is None:
+            return False
+        # A five-minute wait can outlive a still-valid consensus. Give the
+        # new local directory one retry interval of headroom before expiry.
+        # Validity uses UTC; only the rate limit uses elapsed monotonic time.
+        window, _, _ = self._checkpoint_inputs
+        return time.time() >= window[1] - PUBLIC_CHECKPOINT_RETRY
+
     def _already_saved(self, directory, check):
         """A same-session no-write hint only. Never used to load or publish data."""
         if self._checkpoint_inputs is None:
@@ -970,6 +984,13 @@ class PublicDirectory:
                     except FileNotFoundError:
                         raw = b""
                         generations[name] = None
+                    if name == CONSENSUS:
+                        # An expired or missing live directory cannot produce
+                        # a fresh seed. Avoid re-reading both descriptor stores
+                        # on each retry. Selection and publication recheck UTC.
+                        window = _consensus_window(raw, check)
+                        if not window[0] <= time.time() < window[1]:
+                            return False
                     inputs.append(raw)
             finally:
                 os.close(parent)
@@ -982,7 +1003,6 @@ class PublicDirectory:
             covered = set() if same_consensus else None
             docs = public_documents(*inputs, check=check, coverage=covered)
             del inputs, raw  # Drop unselected live/journal bytes before staging.
-            window = _consensus_window(docs[0], check)
             if time.monotonic() >= deadline:
                 return False
             if same_consensus:
@@ -1404,21 +1424,32 @@ class Control:
 
     def authorize(self, pid: int, cookie: bytes, deadline: float, check,
                   bridge_options: bytes | None = None, *, via_nym: bool = False) -> None:
+        # A complete buffered reply can arrive before _reply_chunks polls
+        # the owner. Observe a latched stop between startup commands too.
+        # The full pre-enable check below is still required.
+        def owner_check():
+            if self.wait_check is not None:
+                self.wait_check()
+
         stage = "auth"
         try:
             auth_until = min(deadline, time.monotonic() + COLD_AUTH_SECONDS)
+            owner_check()
             if self.command(b"AUTHENTICATE " + cookie.hex().encode("ascii"), auth_until,
                             wait_check=check):
                 raise Blocked("control_protocol")
             stage = "identity"
             deadline = min(deadline, time.monotonic() + CONTROL_SECONDS)
+            owner_check()
             if self.command(b"GETINFO process/pid", deadline) != {"process/pid": str(pid)}:
                 raise Blocked("control_identity")
+            owner_check()
             if self.command(b"TAKEOWNERSHIP", deadline):
                 raise Blocked("control_protocol")
             if via_nym:
                 if not bridge_options:
                     raise Blocked("chain_bridge_required")
+                owner_check()
                 self.check_chain_config(deadline, active=False)
         except Blocked as exc:
             if str(exc) == "control_timeout":
@@ -1434,6 +1465,7 @@ class Control:
             if self.command(command + b"DisableNetwork=0", deadline):
                 raise Blocked("control_protocol")
             if via_nym:
+                owner_check()
                 self.check_chain_config(deadline, active=True)
         except Blocked as exc:
             if str(exc) == "control_timeout":
@@ -1758,13 +1790,17 @@ class Session:
         except PermissionError:
             raise Blocked("tor_launch_denied") from None
         self.bootstrap = Bootstrap(self.child.pid, self.bridged)
+        self.check(until)
+        # Initialization includes the wait for this child's local control
+        # socket. Do not report an elapsed hint until an actual observation.
+        last_phase_hint = phase_started = time.monotonic()
+        reported_phase = self.bootstrap.phase
         self.notify("starting")
         control = self.connect(until)
         self.bridge_options = None
         next_heartbeat = None
-        next_public_checkpoint = None
-        last_bootstrap_report = phase_started = time.monotonic()
-        reported_phase = self.bootstrap.phase
+        last_public_checkpoint = None
+        saved = False
         try:
             while True:
                 self.check(until)
@@ -1789,32 +1825,35 @@ class Session:
                     raise Blocked("control_timeout")
                 if self.bootstrap.phase != reported_phase:
                     reported_phase, phase_started = self.bootstrap.phase, now
+                    last_phase_hint = now
                 if transition:
                     details = {}
                     # Progress can advance repeatedly within a long phase.
-                    # Keep its elapsed time on verified transitions as well
-                    # as on periodic reports. Only a new phase resets it.
+                    # A progress-only update must not postpone the first
+                    # elapsed hint. Only a new phase resets its clock.
                     elapsed = now - phase_started
                     if (transition == "bootstrapping"
                             and (self.bootstrap.problem or elapsed >= BOOTSTRAP_REPORT_SECONDS)):
                         details["tor_bootstrap"] = {"phase_seconds": max(0, int(elapsed))}
+                        last_phase_hint = now
                     self.notify(transition, **details)
-                    last_bootstrap_report = now
                     if transition == "ready":
                         self.bootstrap.ready = True
                         next_heartbeat = now + HEARTBEAT_SECONDS
-                elif not self.bootstrap.ready and now - last_bootstrap_report >= BOOTSTRAP_REPORT_SECONDS:
+                elif (not self.bootstrap.ready and self.bootstrap.announced
+                      and now - last_phase_hint >= BOOTSTRAP_REPORT_SECONDS):
                     # Waiting is not progress or a lease. Emit it only after
                     # this poll's full ownership/listener/circuit checks.
                     self.notify("bootstrapping", tor_bootstrap={"phase_seconds": max(0, int(now - phase_started))})
-                    last_bootstrap_report = now
+                    last_phase_hint = now
                 elif self.bootstrap.ready and next_heartbeat is not None and now >= next_heartbeat:
                     # Only a fresh, fully verified observation can renew the
                     # broker lease. Never replay missed intervals after a stall.
                     self.notify("heartbeat")
                     next_heartbeat = now + HEARTBEAT_SECONDS
                 if (self.public and self.bootstrap.ready
-                        and (next_public_checkpoint is None or now >= next_public_checkpoint)):
+                        and (last_public_checkpoint is None or self.public.checkpoint_due(
+                            now - last_public_checkpoint, saved=saved))):
                     # All ordinary ownership, control, listener and circuit checks
                     # above have passed for this observation. A seed is data, never
                     # a lease: the next attempt still needs its own complete proof.
@@ -1827,8 +1866,7 @@ class Session:
                     # Tor may not have finished writing its public cache at the
                     # first ready observation. Retry only this local snapshot,
                     # never the connection, and never in a tight polling loop.
-                    next_public_checkpoint = time.monotonic() + (
-                        PUBLIC_CHECKPOINT_INTERVAL if saved else PUBLIC_CHECKPOINT_RETRY)
+                    last_public_checkpoint = time.monotonic()
                 wait = POLL_SECONDS
                 if next_heartbeat is not None:
                     wait = min(wait, max(0.0, next_heartbeat - time.monotonic()))

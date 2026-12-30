@@ -2,6 +2,7 @@
 from contextlib import ExitStack
 import hashlib
 import importlib.util
+import os
 from pathlib import Path
 import time
 import unittest
@@ -62,7 +63,6 @@ class PublicCheckpointTests(unittest.TestCase):
         self.assertEqual(untouched.read_text(), 'retain')
         self.assertEqual(events[-1], ('blocked', {'reason': 'tor_exited', 'exitCode': 1}))
         # The session closed its root fd; use a newly owned fd as the next supervisor does.
-        import os
         fd = os.open(session.root, os.O_RDONLY | os.O_DIRECTORY)
         try:
             self.assertEqual(tor.PublicDirectory(session.root, fd).load(), docs)
@@ -152,6 +152,56 @@ class PublicCheckpointTests(unittest.TestCase):
         self.checkpoint_schedule([False, True], [(1, cases.observation()), (5, cases.observation()),
                                                 (11, cases.observation())], [2, 12])
 
+    def test_latest_directory_survives_loss_near_old_expiry_only_after_a_healthy_poll(self):
+        # Directory #1 is valid for 24 more seconds. Tor has replaced it at
+        # +4. After an ungraceful exit, the next attempt cannot use #1 at +26.
+        wall = int(time.time())
+        with patch.object(tor.time, 'time', return_value=wall - 2400 + 24):
+            old, _ = cases.public_sample_files()
+        with patch.object(tor.time, 'time', return_value=wall):
+            new, _ = cases.public_sample_files()
+        for circuit in ('0', '1'):
+            with self.subTest(circuit=circuit):
+                session, child, launch, listener, control, events, _ = self.fixture()
+                session.reuse_public_directory = True
+                child.returncode = None
+                listener.side_effect = [None, 321, 321, 321]
+                clock = [0.]
+                timeline = iter((1, 4, 14, 26))
+                def start(directory, *, seeded):
+                    self.assertFalse(seeded)
+                    (directory / 'cache').mkdir(mode=0o700)
+                    for name, data in zip(tor.PUBLIC_FILES, old):
+                        cases.write_fixture(directory / 'cache' / name, data)
+                    return child
+                def observe(*args):
+                    clock[0] = next(timeline)
+                    if clock[0] == 4:
+                        for name, data in zip(tor.PUBLIC_FILES, new):
+                            cases.write_fixture(session.directory / 'cache' / name, data)
+                    if clock[0] == 14:
+                        return cases.observation(circuit=circuit)
+                    if clock[0] == 26:
+                        raise tor.Blocked('control_closed')
+                    return cases.observation()
+                launch.side_effect = start
+                control.command.side_effect = observe
+                with patch.object(tor, 'private_tmpfs', return_value=True), \
+                     patch.object(tor.time, 'time', side_effect=lambda: wall + clock[0]), \
+                     patch.object(tor.time, 'monotonic', side_effect=lambda: clock[0]):
+                    self.assertEqual(session.supervise(), 1)
+                    launch.assert_called_once()
+                    self.assertEqual(events[-1][1]['reason'], 'circuit_lost' if circuit == '0' else 'control_closed')
+                    fd = os.open(session.root, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        if circuit == '0':
+                            self.assertEqual(tor.PublicDirectory(session.root, fd).load(), old)
+                        clock[0] = 26
+                        selected = tor.PublicDirectory(session.root, fd).load()
+                        self.assertEqual(selected, None if circuit == '0' else new)
+                    finally:
+                        os.close(fd)
+
     def checkpoint_schedule(self, results, observations, expected_deadlines):
         session, child, _, listener, control, events, _ = self.fixture()
         session.reuse_public_directory = True
@@ -182,6 +232,33 @@ class PublicCheckpointFileTests(unittest.TestCase):
     setUp = cases.PublicDirectoryTests.setUp
     fresh = cases.PublicDirectoryTests.fresh
     save = cases.PublicDirectoryTests.save
+
+    def test_near_expiry_still_honors_monotonic_retry_floor(self):
+        seed = self.fresh()
+        seed.load()
+        self.assertTrue(seed.checkpoint(self.session, time.monotonic() + 1))
+        self.assertFalse(seed.checkpoint_due(299, saved=True))
+        self.assertTrue(seed.checkpoint_due(300, saved=True))
+        # A wall-clock step cannot accelerate the retry loop or turn a cache
+        # hit into a permit. Only a verified local checkpoint can replace it.
+        _, expires = tor._consensus_window(self.docs[0], tor._unlimited)
+        with patch.object(tor.time, 'time', return_value=expires - 4):
+            self.assertFalse(seed.checkpoint_due(9.99, saved=True))
+            self.assertTrue(seed.checkpoint_due(10, saved=True))
+            before = self.file.stat()
+            with patch.object(tor, 'read_public', wraps=tor.read_public) as read:
+                self.assertTrue(seed.checkpoint(self.session, time.monotonic() + 1))
+            read.assert_not_called()
+            self.assertTrue(os.path.samestat(before, self.file.stat()))
+
+    def test_stale_consensus_retry_does_not_reread_certificate_or_descriptor_stores(self):
+        seed = self.fresh()
+        seed.load()
+        with patch.object(tor.time, 'time', return_value=time.time() + 2500), \
+             patch.object(tor, 'read_public', wraps=tor.read_public) as read:
+            self.assertFalse(seed.checkpoint(self.session, time.monotonic() + 1))
+        self.assertEqual([call.args[1] for call in read.call_args_list], [tor.PUBLIC_NAME, tor.CONSENSUS])
+        self.assertFalse(self.file.exists())
 
     def test_multiple_healthy_snapshots_refresh_public_data_without_stale_cursor(self):
         seed = self.fresh()

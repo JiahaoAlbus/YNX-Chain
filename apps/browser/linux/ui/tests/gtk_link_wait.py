@@ -9,12 +9,15 @@ visual limit. Without it the user explicitly selects "显示新页".
 preview's Stop button directly instead of revealing the page.
 The ordinary --stop-unpainted branch also checks a queued background Reveal
 click, owned keyboard activation/focus and the existing preview button bounds.
+--failed-preview and --failed-first reset a committed document while CSS is
+pending. Check the error action, native history or return to an empty tab.
 """
 import json
 import os
 from pathlib import Path
 import socket
 import socketserver
+import struct
 import sys
 import threading
 import time
@@ -41,17 +44,20 @@ DOC = b"""<!doctype html><title>Starting page</title>
 <a id="middle" href="/middle">intermediate</a>
 <a id="meta" href="/meta">refresh</a>
 <a id="styled" href="http://landing.invalid/styled">styled</a>
-<a id="hidden" href="http://landing.invalid/hidden">background</a>"""
+<a id="hidden" href="http://landing.invalid/hidden">background</a>
+<a id="broken" href="http://landing.invalid/truncated">controlled failure</a>"""
 events = []
 faults = []
 # The first-paint suite imports the same proxy without this CLI's stop flags.
-stop_unpainted = stop_covered = False
+stop_unpainted = stop_covered = failed_preview = failed_first = False
 first_snapshot = threading.Event()
 finish_jump = threading.Event()
 meta_snapshot = threading.Event()
 style_snapshot = threading.Event()
 resource_status_snapshot = threading.Event()
 finish_style = threading.Event()
+failure_headers = threading.Event()
+failure_body = threading.Event()
 tick = time.monotonic
 origin = tick()
 
@@ -112,7 +118,7 @@ class Proxy(socketserver.StreamRequestHandler):
         method, path, _ = line.decode('ascii').strip().split()
         allowed = (('/source', '/cancelled', '/late', '/jump', '/final', '/favicon.ico', '/middle', '/meta')
                    if host == HOST else ('/visible', '/meta-stop', '/favicon.ico', '/styled', '/style.css',
-                                         '/hidden', '/hidden.css', '/pending.png'))
+                                         '/hidden', '/hidden.css', '/pending.png', '/truncated', '/truncated.css'))
         assert method == 'GET' and path in allowed
         for _ in range(90):
             field = self.rfile.readline(4096)
@@ -122,7 +128,24 @@ class Proxy(socketserver.StreamRequestHandler):
         else:
             raise AssertionError('unexpected headers')
         note('request', path=path)
-        if (path in ('/late', '/cancelled', '/meta-stop', '/hidden.css', '/pending.png')
+        if path == '/truncated':
+            assert failure_headers.wait(12)
+            content = (b'<!doctype html><title>Incomplete</title>'
+                       b'<link rel="stylesheet" href="/truncated.css"><h1>Incomplete document</h1>')
+            # Make WebKit receive a full data chunk before closing the main
+            # response. Short prefixes may wait for EOF in the network process.
+            content += b'<!--' + b'x' * (128 * 1024) + b'-->'
+            self.wfile.write(b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: '
+                             + str(len(content) + 1024).encode('ascii') + b'\r\n\r\n' + content)
+            self.wfile.flush()
+            assert failure_body.wait(12)
+            # Simulate a real connection loss. Some WebKitGTK/libsoup
+            # versions accept a half-close after Content-Length as EOF.
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+            self.connection.close()
+            note('controlled_main_connection_reset')
+            return
+        if (path in ('/late', '/cancelled', '/meta-stop', '/hidden.css', '/pending.png', '/truncated.css')
                 or (path == '/style.css' and stop_unpainted)):
             self.connection.settimeout(135)
             try:
@@ -187,6 +210,35 @@ def run(mode, timeout, wait_limit=False):
     browser = Browser(mode, Session(), Gtk, Gdk, GLib, WebKit2, Search)
     tab = browser.current()
     until(lambda: browser.context is not None)
+    if failed_first:
+        try:
+            url = 'http://' + LANDING + '/truncated'
+            browser._load(tab, url)
+            until(lambda: observed('request', '/truncated') == 1 and tab.opening)
+            view = tab.view
+            assert not view.get_settings().get_property('enable-webrtc')
+            assert view.get_context().get_sandbox_enabled()
+            failure_headers.set()
+            until(lambda: tab.opening and tab.opening.presentation
+                  and tab.opening.presentation.committed and observed('request', '/truncated.css') == 1)
+            failure_body.set()
+            until(lambda: tab.failed)
+            until(lambda: observed('peer_closed', '/truncated.css') == 1)
+            assert tab.pending_method == 'GET' and tab.pending_url == url
+            assert tab.view is None and tab.opening is None and not tab.committed
+            assert tab.error_return.get_mapped() and tab.error_return.get_label() == '返回新标签页'
+            assert tab.retry_button.get_mapped() and tab.retry_button.get_sensitive()
+            assert browser.current() is tab
+            tab.error_return.clicked()
+            until(lambda: tab.home and not tab.failed)
+            assert observed('request', '/truncated') == observed('request', '/truncated.css') == 1
+            note('failed_first_returned', mode=mode, home=True, automaticRetries=0)
+        finally:
+            failure_headers.set()
+            failure_body.set()
+            browser.window.close()
+            until(lambda: browser.destroying)
+        return
     browser._load(tab, SOURCE)
     until(lambda: tab.committed and not tab.opening and tab.view.get_title() == 'Starting page')
     view = tab.view
@@ -212,6 +264,44 @@ def run(mode, timeout, wait_limit=False):
         assert original.cover.get_parent() is tab.page and original.banner.get_parent() is tab.page
         assert original.cover.get_mapped() and original.banner.get_mapped()
         assert not view.get_sensitive() and '上页预览' in original.banner.get_children()[0].get_text()
+
+    if failed_preview:
+        try:
+            other = browser.new_tab()
+            select(1)
+            click('broken')
+            until(lambda: observed('request', '/truncated') == 1 and tab.prior
+                  and tab.prior.surface is not None)
+            prior = tab.prior
+            failure_headers.set()
+            until(lambda: prior.committed and observed('request', '/truncated.css') == 1)
+            assert not view.get_sensitive() and prior.cover.get_mapped()
+            failure_body.set()
+            try:
+                until(lambda: tab.failed)
+            except TimeoutError:
+                note('failed_preview_timed_out', mode=mode, loading=view.is_loading(),
+                     mainFailed=tab.transfers.main_failed, mainEnded=tab.transfers.main_ended,
+                     mainError=tab.transfers.main_error, committed=prior.committed)
+                raise
+            until(lambda: observed('peer_closed', '/truncated.css') == 1)
+            assert tab.first_retry and not tab.safe_restore
+            assert browser.current() is tab and other.home and other.view is None
+            assert tab.error_return.get_label() == '返回上一页'
+            assert tab.error_return.get_mapped() and tab.error_return.get_sensitive()
+            tab.error_return.clicked()
+            until(lambda: not tab.failed and tab.url == SOURCE and view.get_title() == 'Starting page')
+            assert browser.current() is tab and tab.view is view and not tab.home
+            assert tab.prior is None and prior.surface is None
+            assert observed('request', '/truncated') == observed('request', '/truncated.css') == 1
+            note('failed_preview_returned', mode=mode, nativeHistory=True, sameView=True,
+                 unrelatedTabUnchanged=other.home, automaticRetries=0)
+        finally:
+            failure_headers.set()
+            failure_body.set()
+            browser.window.close()
+            until(lambda: browser.destroying)
+        return
 
     def awaiting_styles():
         click('styled')
@@ -440,10 +530,13 @@ if __name__ == '__main__':
     assert Path.home().resolve().parent.is_relative_to(Path('/tmp'))
     assert sys.argv[1] in ('tor', 'nym') and sys.argv[2] in ('cancel', 'timeout')
     assert sys.argv[3:] in ([], ['--wait-preview-limit'], ['--stop-unpainted'],
-                            ['--stop-unpainted', '--wait-preview-limit'], ['--stop-covered'])
+                            ['--stop-unpainted', '--wait-preview-limit'], ['--stop-covered'],
+                            ['--failed-preview'], ['--failed-first'])
+    failed_preview = '--failed-preview' in sys.argv[3:]
+    failed_first = '--failed-first' in sys.argv[3:]
     stop_covered = '--stop-covered' in sys.argv[3:]
     stop_unpainted = stop_covered or '--stop-unpainted' in sys.argv[3:]
-    assert not stop_unpainted or sys.argv[2] == 'cancel'
+    assert not (stop_unpainted or failed_preview or failed_first) or sys.argv[2] == 'cancel'
     old_hook = sys.excepthook
     def trap(t, v, tb):
         faults.append(v)

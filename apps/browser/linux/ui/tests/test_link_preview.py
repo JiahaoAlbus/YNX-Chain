@@ -233,6 +233,178 @@ class LinkPreviewTests(unittest.TestCase):
         self.v.stop_loading.assert_not_called()
         self.no_replay()
 
+    def interrupted(self, *, get=True):
+        self.v.get_context.return_value = self.b.context
+        self.tab.response_method = 'GET' if get else 'POST'
+        self.tab.navigation_ticket = self.tab.started_ticket = object()
+        prior, _ = self.commit()
+        self.tab.transfers = ui.PageTransfers(began=90, total=2, ended=1, errors=1, main_known=True,
+            main_headers=True, main_failed=True, main_ended=True, main_interrupted=True,
+            main_error='GIO 44', committed_at=100)
+        return prior
+
+    def test_interrupted_main_with_stalled_style_ends_wait_without_replaying(self):
+        for mode in ('nym', 'tor'):
+            for get in (False, True):
+                with self.subTest(mode=mode, get=get):
+                    self.setUp()
+                    self.b.route = mode
+                    prior = self.interrupted(get=get)
+                    self.tab.request_methods[self.target] = 'POST' if get else 'GET'
+                    self.tab.editing, self.tab.draft = True, 'preserve draft'
+                    transfers = self.tab.transfers
+                    self.assertTrue(self.b._end_interrupted_preview(self.tab))
+                    self.assertTrue(transfers.terminal and self.tab.failed and self.tab.first_retry)
+                    self.assertFalse(self.tab.safe_restore)
+                    self.assertIsNone(self.tab.transfers)
+                    self.assertIsNone(prior.surface)
+                    self.assertEqual(self.tab.draft, 'preserve draft')
+                    self.assertEqual(self.tab.pending_method, 'GET' if get else '')
+                    self.tab.retry_button.set_visible.assert_called_with(get)
+                    self.assertNotIn('GIO 44', ui.friendly_error(self.tab.message))
+                    self.assertNotIn('private=', self.tab.message)
+                    self.v.stop_loading.assert_called_once_with()
+                    self.no_replay()
+                    self.finish()
+                    self.assertTrue(self.tab.failed)
+
+    def test_interruption_does_not_close_unrelated_or_already_visible_content(self):
+        for cause in ('asset', 'cancel', 'partial', 'unobserved', 'stopped', 'failed', 'switch', 'replacement',
+                      'moved', 'shown', 'changedContext', 'standard', 'routeLost', 'superseded'):
+            with self.subTest(cause=cause):
+                self.setUp()
+                prior = self.interrupted()
+                tab = self.tab
+                if cause == 'asset':
+                    tab.transfers.main_failed = False
+                elif cause == 'cancel':
+                    tab.transfers.main_interrupted = False
+                elif cause == 'partial':
+                    tab.transfers.main_ended = False
+                elif cause == 'unobserved':
+                    tab.transfers.committed_at = None
+                elif cause == 'stopped':
+                    tab.stopped = True
+                elif cause == 'failed':
+                    tab.failed = True
+                elif cause == 'switch':
+                    tab.navigation_ticket = object()
+                elif cause == 'replacement':
+                    self.b._observe_page_load(self.v, self.b.W.LoadEvent.STARTED, tab)
+                elif cause == 'moved':
+                    self.v.get_uri.return_value = self.source
+                elif cause == 'shown':
+                    self.b._release_prior(tab)
+                elif cause == 'changedContext':
+                    self.v.get_context.return_value = object()
+                elif cause == 'standard':
+                    self.b.route, self.b.private = 'standard', False
+                elif cause == 'routeLost':
+                    self.b.controller.ready = lambda: False
+                else:
+                    prior.view = Mock()
+                self.assertFalse(self.b._end_interrupted_preview(tab))
+                self.v.stop_loading.assert_not_called()
+                self.no_replay()
+
+    def test_committed_preview_failure_back_uses_native_history_instead_of_failed_view(self):
+        for mode in ('nym', 'tor', 'standard'):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.b.route, self.b.private = mode, mode != 'standard'
+                prior, _ = self.commit()
+                self.tab.draft, self.tab.editing = 'unsubmitted draft', True
+                self.v.can_go_back.return_value = True
+                self.v.get_back_forward_list().get_back_item().get_uri.return_value = self.source
+                self.b._error(self.tab, '网页连接意外中断', retry=False)
+                self.assertTrue(self.tab.first_retry)
+                self.assertFalse(self.tab.safe_restore)
+                self.assertTrue(self.b._can_return(self.tab))
+                self.b._leave_error(self.tab)
+                self.v.go_back.assert_called_once_with()
+                self.assertTrue(self.tab.failed)  # native policy has not accepted/started Back yet
+                self.tab.spinner = Mock()
+                self.b._load_changed(self.v, self.b.W.LoadEvent.STARTED, self.tab)
+                self.assertFalse(self.tab.failed or self.tab.home or self.tab.committed)
+                self.assertEqual((self.tab.draft, self.tab.editing), ('unsubmitted draft', True))
+                self.assertIs(self.b.current(), self.tab)
+                self.b._load.assert_not_called()
+                self.v.load_uri.assert_not_called()
+                self.v.reload.assert_not_called()
+                self.assertIsNone(self.tab.prior)
+                self.assertIsNone(prior.surface)
+
+    def test_cancelled_native_post_history_keeps_the_failure_instead_of_exposing_blank(self):
+        self.commit()
+        self.v.can_go_back.return_value = True
+        self.v.get_back_forward_list().get_back_item().get_uri.return_value = self.source
+        self.b._error(self.tab, '原失败原因', retry=False)
+        self.b._leave_error(self.tab)
+        self.b.dialogs = set()
+        self.b.window = Mock()
+        self.b.Gtk.MessageDialog.return_value.run.return_value = self.b.Gtk.ResponseType.CANCEL
+        request = Mock(get_uri=lambda: self.source, get_http_method=lambda: 'POST')
+        action = Mock(get_request=lambda: request, is_redirect=lambda: False,
+                      get_navigation_type=lambda: self.b.W.NavigationType.BACK_FORWARD)
+        decision = Mock(get_navigation_action=lambda: action)
+        self.b._policy(self.v, decision, self.b.W.PolicyDecisionType.NAVIGATION_ACTION, self.tab)
+        decision.ignore.assert_called_once_with()
+        decision.use.assert_not_called()
+        self.b.Gtk.MessageDialog.return_value.run.assert_called_once_with()
+        self.assertTrue(self.tab.failed and self.tab.first_retry)
+        self.assertEqual(self.tab.message, '原失败原因')
+        self.assertIs(self.tab.view, self.v)
+        self.b._load.assert_not_called()
+        self.v.load_uri.assert_not_called()
+        self.v.reload.assert_not_called()
+
+    def test_failed_preview_without_http_history_returns_home_without_request(self):
+        for target in (None, 'about:blank', 'file:///fixture', 'javascript:fixture'):
+            with self.subTest(target=target):
+                self.setUp()
+                self.commit()
+                self.v.can_go_back.return_value = target is not None
+                self.v.get_back_forward_list().get_back_item().get_uri.return_value = target
+                self.b._error(self.tab, '网页连接意外中断', retry=False)
+                self.assertFalse(self.b._can_return(self.tab))
+                self.b._leave_error(self.tab)
+                self.assertTrue(self.tab.home)
+                self.no_replay()
+
+    def test_uncommitted_failure_can_still_reveal_the_retained_source_document(self):
+        self.tab.prior = ui.PreviousPage(self.v, 'source.example', surface=object(),
+                                         cover=Mock(), banner=Mock(), committed=False)
+        self.v.get_uri.return_value = self.source
+        self.v.can_go_back.return_value = True
+        self.b._error(self.tab, '下一页尚未提交就失败', retry=False)
+        self.assertFalse(self.tab.first_retry)
+        self.b._leave_error(self.tab)
+        self.assertFalse(self.tab.failed or self.tab.home)
+        self.assertTrue(self.tab.committed)
+        self.assertEqual(self.tab.url, self.source)
+        self.no_replay()
+
+    def test_unpainted_post_cannot_gain_get_retry_from_same_uri_frame(self):
+        self.commit()
+        self.tab.request_methods[self.target] = 'GET'  # a later frame is not main-response authority
+        self.b._load_failed(self.v, self.b.W.LoadEvent.COMMITTED, self.target,
+                            Mock(message='failure', matches=lambda *_: False), self.tab)
+        self.assertEqual(self.tab.pending_method, '')
+        self.tab.retry_button.set_visible.assert_called_with(False)
+        self.assertTrue(self.tab.first_retry)
+        self.no_replay()
+
+    def test_confirmed_main_get_keeps_manual_retry_after_unpainted_failure(self):
+        self.tab.response_method, self.tab.response_status = 'GET', 200
+        self.commit()
+        self.tab.request_methods[self.target] = 'POST'  # cannot erase the matched main GET either
+        self.b._load_failed(self.v, self.b.W.LoadEvent.COMMITTED, self.target,
+                            Mock(message='failure', matches=lambda *_: False), self.tab)
+        self.assertEqual(self.tab.pending_method, 'GET')
+        self.tab.retry_button.set_visible.assert_called_with(True)
+        self.assertTrue(self.tab.first_retry)
+        self.no_replay()
+
     def test_failure_supersedes_inline_hint_and_blocks_late_actions(self):
         self.commit(cover=False)
         self.b._update_link_hint(self.tab, 102)

@@ -323,6 +323,27 @@ class PresentationTests(unittest.TestCase):
         self.assertTrue(tab.home)
         self.assertIsNone(tab.view)
 
+    def test_committed_main_reset_before_first_paint_discards_only_candidate(self):
+        for previous in (False, True):
+            with self.subTest(previous=previous):
+                browser,tab,view,old=self.browser(previous=previous)
+                view.get_context=lambda:browser.context
+                tab.pending_method='GET'
+                self.commit(browser,tab,view)
+                callback=view.calls[0][2]
+                tab.transfers=ui.PageTransfers(began=50, main_interrupted=True, main_known=True,
+                    main_ended=True, main_failed=True, main_error='GIO 44', committed_at=51)
+                self.assertTrue(browser._end_interrupted_preview(tab))
+                self.assertTrue(tab.failed)
+                self.assertIs(tab.view,old)
+                self.assertEqual(tab.pending_url,view.uri)
+                self.assertIsNone(tab.opening)
+                callback(view,{'available':True,'painted':True})
+                self.assertIs(tab.view,old)
+                self.assertTrue(tab.failed)
+                if previous:
+                    self.assertEqual(old.destroyed,0)
+
     def test_tls_or_navigation_error_wins_before_a_late_paint_result(self):
         browser,tab,view,old=self.browser();self.commit(browser,tab,view)
         callback=view.calls[0][2]

@@ -504,6 +504,20 @@ class ControlTests(unittest.TestCase):
             tor.Control(cancel).authorize(PID, COOKIE, time.monotonic() + 5, Mock(side_effect=tor.Cancelled))
         self.assertFalse(any(req.startswith(b"SETCONF") for req in wrong.requests + cancel.requests))
 
+    def test_latched_stop_between_buffered_startup_replies_sends_no_further_command(self):
+        # A complete reply may arrive before the read loop's first slow-path
+        # owner poll. The next step must not wait on a new command after stop.
+        for sent in (0, 1, 2, 3):
+            wire = MemoryControl(b"250 OK\r\n", b"250-process/pid=1024\r\n250 OK\r\n",
+                                 b"250 OK\r\n", b"250 OK\r\n")
+            def check():
+                if len(wire.requests) >= sent:
+                    raise tor.Cancelled
+            with self.subTest(sent=sent):
+                with self.assertRaises(tor.Cancelled):
+                    tor.Control(wire, wait_check=check).authorize(PID, COOKIE, time.monotonic() + 5, check)
+                self.assertEqual(len(wire.requests), sent)
+
     def test_timeout_invalid_and_ambiguous_control_data_never_authorize(self):
         for replies, reason in (([TimeoutError()], "control_timeout"),
                                 ([b""], "control_closed"),
@@ -907,6 +921,66 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(session.supervise(), 0)
         launch.assert_not_called()
         self.assertEqual(events, [("stopped", {"reason": "cancelled"})])
+
+    def test_stop_during_launch_reaps_without_advertising_a_new_start(self):
+        session, child, launch, _, _, events, _ = self.fixture()
+        def stop(*args, **kwargs):
+            session.cancelled.set()
+            return child
+        launch.side_effect = stop
+        self.assertEqual(session.supervise(), 0)
+        launch.assert_called_once()
+        child.terminate.assert_called_once_with()
+        session.connect.assert_not_called()
+        self.assertEqual(events, [("stopped", {"reason": "cancelled"})])
+        self.assertFalse(session.directory.exists())
+
+    def test_first_verified_zero_includes_local_control_startup_time(self):
+        session, _, _, listener, control, events, _ = self.fixture()
+        clock = [0.]
+        def connect(_):
+            clock[0] = 6.844
+            self.assertEqual(events, [("starting", {})])
+            return control
+        session.connect.side_effect = connect
+        # A command while the listener is still absent isn't an authenticated
+        # listener observation and must not emit an additional waiting hint.
+        listener.side_effect = [None, None, 321]
+        control.command.side_effect = [observation(0, "starting", "0", endpoint=""),
+                                       observation(0, "starting", "0"), tor.Cancelled()]
+        with patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]):
+            self.assertEqual(session.supervise(), 0)
+        self.assertEqual(events, [("starting", {}), ("bootstrapping", {"tor_bootstrap": {"phase_seconds": 6}}),
+                                  ("stopped", {"reason": "cancelled"})])
+
+    def test_progress_in_long_phase_preserves_first_five_second_feedback(self):
+        session, _, launch, listener, control, events, _ = self.fixture()
+        session.timeout = 420
+        clock = [0.]
+        # A change from 45% to 50% after about four seconds must not postpone
+        # the first elapsed hint to the ninth second of the descriptor phase.
+        first = observation(45, "requesting_descriptors", "0")
+        next_step = observation(50, "loading_descriptors", "0")
+        timeline = iter([(73.428, first), (77.575, next_step), (78.50, next_step),
+                         (82.60, next_step), (83.60, next_step), (84., observation(75, "enough_dirinfo", "0"))])
+        listener.side_effect = [None] + [321] * 6
+        def step(*_):
+            try:
+                clock[0], value = next(timeline)
+            except StopIteration:
+                raise tor.Cancelled
+            return value
+        control.command.side_effect = step
+        session.notify = tor.Session.notify.__get__(session)
+        def record(state, pid, progress, **info):
+            events.append((state, progress, info.get("tor_bootstrap", {}).get("phase_seconds")))
+        with patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]), patch.object(tor, "emit", record):
+            self.assertEqual(session.supervise(), 0)
+        self.assertEqual([(pct, age) for state, pct, age in events if state == "bootstrapping"],
+                         [(45, None), (50, None), (50, 5), (50, 10), (75, None)])
+        self.assertFalse(any(state in ("ready", "heartbeat") for state, *_ in events))
+        self.assertEqual(control.command.call_count, 7)
+        launch.assert_called_once()
 
     def test_reconnect_uses_only_public_files_and_still_needs_new_control_and_circuit(self):
         session, child, launch, _, control, events, untouched = self.fixture()
