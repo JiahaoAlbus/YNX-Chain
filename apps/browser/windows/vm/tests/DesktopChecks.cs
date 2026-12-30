@@ -43,9 +43,9 @@ static partial class Checks
                !DesktopProbe.GuestShutdown(shutdown.Replace("SHUTDOWN", "POWERDOWN")), "no host exit as shutdown");
         foreach (var pin in GuestRelease.All)
         {
-            bool compact = pin.Version is "81.20" or "81.21" or "81.23" or "81.24" or "81.25" or "81.27" or "81.28" or "81.29" or "81.30" or "81.31" or "81.32" or "81.33" or "81.34" or "81.35" or "81.36";
-            bool explicitChoice = pin.Version is "81.27" or "81.28" or "81.29" or "81.30" or "81.31" or "81.32" or "81.33" or "81.34" or "81.35" or "81.36";
-            bool refreshed = pin.Version is "81.32" or "81.33" or "81.34" or "81.35" or "81.36";
+            bool compact = pin.Version is "81.20" or "81.21" or "81.23" or "81.24" or "81.25" or "81.27" or "81.28" or "81.29" or "81.30" or "81.31" or "81.32" or "81.33" or "81.34" or "81.35" or "81.36" or "81.37";
+            bool explicitChoice = pin.Version is "81.27" or "81.28" or "81.29" or "81.30" or "81.31" or "81.32" or "81.33" or "81.34" or "81.35" or "81.36" or "81.37";
+            bool refreshed = pin.Version is "81.32" or "81.33" or "81.34" or "81.35" or "81.36" or "81.37";
             Assert(ScreenSignature.Read(Synthetic(GuestScreen.Other), pin) == GuestScreen.Other, "white background not a browser");
             Assert(ScreenSignature.Read(Synthetic(GuestScreen.Standard, compact, refreshed: refreshed), pin) == GuestScreen.Standard,
                    "version-specific standard layout " + pin.Release);

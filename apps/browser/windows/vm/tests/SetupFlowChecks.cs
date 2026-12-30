@@ -7,7 +7,7 @@ static partial class Checks
     {
         internal static readonly RuntimeReview Files = SampleReview();
         internal RuntimeReview Review => Files;
-        internal string? Release = "81.36.1.1", Archive = @"D:\资料, 原包\81.36.1.1.tar", Qemu = @"C:\Program Files\QEMU, 本机";
+        internal string? Release = "81.37.1.1", Archive = @"D:\资料, 原包\81.37.1.1.tar", Qemu = @"C:\Program Files\QEMU, 本机";
         internal string Code = @"D:\审核的固件\AAVMF_CODE.fd", Variables = @"D:\审核的固件\AAVMF_VARS.fd";
         internal HostRuntime? ConsentedRuntime;
         internal RuntimeRequest Next = RuntimeRequest.SelectInstallation;
@@ -412,19 +412,19 @@ static partial class Checks
                Marshal.OffsetOf<NativeTaskConfig>(nameof(NativeTaskConfig.Callback)).ToInt32() == 140 &&
                Marshal.OffsetOf<NativeTaskButton>(nameof(NativeTaskButton.Text)).ToInt32() == 4,
                "official 64-bit TaskDialog packed ABI, no native call");
-        var latest = GuestRelease.Exact("81.36.1.1")!;
+        var latest = GuestRelease.Exact("81.37.1.1")!;
         var clean = GuestRelease.All.Select(pin => new SetupChoice(pin.Release, false)).ToArray();
         var quick = ReleaseRow.ForPage(clean, false);
         Assert(quick.Length == 1 && quick[0].Choice.Release == latest.Release &&
                quick[0].Id == 999 + clean.Length, "first launch shows latest, keeping the reviewed ID");
         Assert(ReleaseRow.Selected(quick, 0) == null && ReleaseRow.Selected(quick, 1000) == null,
                "neither a missing nor a hidden selection advances");
-        foreach (var (previous, id) in new[] { ("81.29.1.1", 1009), ("81.30.1.1", 1010), ("81.31.1.1", 1011), ("81.32.1.1", 1012), ("81.33.1.1", 1013), ("81.34.1.1", 1014), ("81.35.1.1", 1015) })
+        foreach (var (previous, id) in new[] { ("81.29.1.1", 1009), ("81.30.1.1", 1010), ("81.31.1.1", 1011), ("81.32.1.1", 1012), ("81.33.1.1", 1013), ("81.34.1.1", 1014), ("81.35.1.1", 1015), ("81.36.1.1", 1016) })
         {
             var installedBefore = clean.Select(c => c with { Installed = c.Release == previous }).ToArray();
             var upgrade = ReleaseRow.ForPage(installedBefore, false);
             Assert(upgrade.Length == 2 && ReleaseRow.Selected(upgrade, id) == previous &&
-                   upgrade[0].Id == id && ReleaseRow.Selected(upgrade, 1016) == latest.Release,
+                   upgrade[0].Id == id && ReleaseRow.Selected(upgrade, 1017) == latest.Release,
                    "existing guest stays first and the new medium requires explicit selection: " + previous);
             Assert(ReleaseRow.Selected(quick, id) == null, "a stale row cannot select the new import");
         }
@@ -524,30 +524,31 @@ static partial class Checks
         var paired = GuestRelease.Named("81.33.1.1");
         var previousMedia = GuestRelease.Named("81.34.1.1");
         var reviewed35 = GuestRelease.Named("81.35.1.1");
-        var media = new HashSet<string> { olderMedia.Release, alsoInstalled.Release, prior.Release, paired.Release, previousMedia.Release, reviewed35.Release };
+        var reviewed36 = GuestRelease.Named("81.36.1.1");
+        var media = new HashSet<string> { olderMedia.Release, alsoInstalled.Release, prior.Release, paired.Release, previousMedia.Release, reviewed35.Release, reviewed36.Release };
         bool Available(GuestRelease pin) => media.Contains(pin.Release);
         void ImportUpgrade(string archive, GuestRelease pin)
         {
-            Assert(pin == latest && media.Add(pin.Release), "upgrade imports only the explicitly selected 81.36 media once");
+            Assert(pin == latest && media.Add(pin.Release), "upgrade imports only the explicitly selected 81.37 media once");
         }
         var upgradeUi = new SetupDialogs { ImportAccepted = false };
         Assert(SetupFlow.Prepare(upgradeUi, Available, ImportUpgrade) == null &&
-               media.SetEquals([olderMedia.Release, alsoInstalled.Release, prior.Release, paired.Release, previousMedia.Release, reviewed35.Release]) && upgradeUi.Folders == 0 && upgradeUi.Consents == 0,
-               "cancelling import retains 81.30, 81.31, 81.32, 81.33, 81.34 and 81.35 without switching or prompting for an older system");
+               media.SetEquals([olderMedia.Release, alsoInstalled.Release, prior.Release, paired.Release, previousMedia.Release, reviewed35.Release, reviewed36.Release]) && upgradeUi.Folders == 0 && upgradeUi.Consents == 0,
+               "cancelling import retains 81.30, 81.31, 81.32, 81.33, 81.34, 81.35 and 81.36 without switching or prompting for an older system");
         upgradeUi.ImportAccepted = true;
         upgradeUi.StartAccepted = false;
         Assert(SetupFlow.Prepare(upgradeUi, Available, ImportUpgrade) == null &&
-               media.SetEquals([olderMedia.Release, alsoInstalled.Release, prior.Release, paired.Release, previousMedia.Release, reviewed35.Release, latest.Release]) && upgradeUi.Imports == 1 && upgradeUi.Consents == 1,
+               media.SetEquals([olderMedia.Release, alsoInstalled.Release, prior.Release, paired.Release, previousMedia.Release, reviewed35.Release, reviewed36.Release, latest.Release]) && upgradeUi.Imports == 1 && upgradeUi.Consents == 1,
                "cancelling emulation keeps all verified installations and launches none");
         upgradeUi.StartAccepted = true;
-        foreach (var explicitMedia in new[] { latest, reviewed35, previousMedia, paired, prior, alsoInstalled, olderMedia })
+        foreach (var explicitMedia in new[] { latest, reviewed36, reviewed35, previousMedia, paired, prior, alsoInstalled, olderMedia })
         {
             upgradeUi.Release = explicitMedia.Release;
             var reopened = SetupFlow.Prepare(upgradeUi, Available, ImportUpgrade);
             Assert(reopened?.GuestVersion == explicitMedia.Release && upgradeUi.Imports == 1 && upgradeUi.Archives == 2,
                    "each coinstalled version can be selected explicitly without reading another tar");
         }
-        Assert(upgradeUi.Consents == 8, "each reopen needs its own TCG consent after cancellation");
+        Assert(upgradeUi.Consents == 9, "each reopen needs its own TCG consent after cancellation");
 
         foreach (string stage in new[] { "version", "archive", "import", "folder", "tcg" })
         {
@@ -565,6 +566,7 @@ static partial class Checks
             Assert(writes == (stage is "folder" or "tcg" ? 1 : 0), "cancel preserves already authorized import only at " + stage);
         }
         foreach (string unknown in new[] {
+            "81.37", "81.37.1.2", "../81.37.1.1",
             "81.36", "81.36.1.2", "../81.36.1.1",
             "81.35", "81.35.1.2", "../81.35.1.1",
             "81.34", "81.34.1.2", "../81.34.1.1",

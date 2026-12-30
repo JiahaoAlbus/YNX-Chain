@@ -11,7 +11,7 @@ spec = importlib.util.spec_from_file_location("ynx_offline", folder / "check_off
 offline = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(offline)
 kit = offline.kit
-NEXT = "81.36.1.1"
+NEXT = "81.37.1.1"
 ROW_HASHES = ("applicationDebSHA256", "templateSHA256", "archiveSHA256", "sourceBuildRecordSHA256",
               "imageSHA256", "toolReleaseSHA256", "offlineManifestSHA256")
 
@@ -41,7 +41,7 @@ def release_inputs(package_path, release, archive_sha):
     kit.require((release in kit.SUPPORTED_GUESTS or release == NEXT) and digest(archive_sha),
                 "Supply an exact release and independently reviewed archive SHA-256.")
     _, source = record(package_path)
-    guest = kit.SUPPORTED_GUESTS.get(release, "81.36")
+    guest = kit.SUPPORTED_GUESTS.get(release, "81.37")
     archive_name = f"YNX-Browser-Linux-Offline-{release}.tar"
     kit.require(source["schema"] == "ynx-linux-offline-package-v1" and source["archive"] == archive_name and
                 source["archiveSHA256"] == archive_sha and source["guestVersion"] == guest and
@@ -128,7 +128,7 @@ def measured_tar(package_path, release, archive_sha, row_path, row_sha, *, alrea
 
 def debian_source(info, row, approved):
     name = f"ynx-browser-vm-qa_{row['version']}-1_all.deb"
-    kit.require((row["version"] in ("81.33.1.1", "81.34.1.1", "81.35.1.1", NEXT)) and digest(approved) and info["sha256"] == approved and
+    kit.require((row["version"] in ("81.33.1.1", "81.34.1.1", "81.35.1.1", "81.36.1.1", NEXT)) and digest(approved) and info["sha256"] == approved and
                 approved not in {row[key] for key in ROW_HASHES} and info["file"] == name and
                 info["architecture"] == "all" and info["built"] is True and info["diskBodiesVerified"] is True and
                 type(info["bytes"]) is int and 0 < info["bytes"] <= 16 << 30 and info["bytes"] != row["bytes"] and
