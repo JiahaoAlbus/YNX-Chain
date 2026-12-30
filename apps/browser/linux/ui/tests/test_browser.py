@@ -1013,6 +1013,22 @@ class StandardFirstPageTests(unittest.TestCase):
         value.to_string.return_value = reply
         view.evaluate_javascript.call_args.args[-2](view, object())
 
+    def test_first_page_second_boundary_is_anchored_to_navigation_start(self):
+        import math
+        b, tab, _ = self.opening()
+        first = tab.first
+        # On short-uptime systems the difference can be 136.99999999999997.
+        first.since = 119.001
+        boundary = first.since + 137
+        b._update_first(tab, math.nextafter(boundary, -math.inf))
+        self.assertEqual(first.seconds, 136)
+        b._update_first(tab, boundary)
+        self.assertEqual(first.seconds, 137)
+        self.assertIn('137 秒', first.label.set_text.call_args.args[0])
+        b._update_first(tab, math.nextafter(boundary, math.inf))
+        self.assertEqual(first.seconds, 137)
+        self.assertIs(tab.first, first)
+
     def test_commit_keeps_live_webview_and_progress_until_paint(self):
         b, tab, view = self.opening()
         self.assertEqual(tab.stack.visible, 'web')

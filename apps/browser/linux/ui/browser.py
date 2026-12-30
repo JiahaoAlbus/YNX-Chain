@@ -615,6 +615,18 @@ class FirstPage:
     seconds: int = -1
 
 
+def display_seconds(now, start):
+    """Elapsed UI ticks, anchored to monotonic start rather than float subtraction."""
+    seconds = max(0, int(now - start))
+    # A subtraction can round either side of the boundary. Compare the tick
+    # with its actual scheduled instant, never round up a nearly elapsed second.
+    if now >= start + (seconds + 1):
+        return seconds + 1
+    if seconds and now < start + seconds:
+        return seconds - 1
+    return seconds
+
+
 def paint_boolean_result(value):
     data = json.loads(value)
     if (not isinstance(data, dict) or set(data) != {'available', 'painted'}
@@ -2307,7 +2319,7 @@ class Browser:
             self._error(tab, message, retry=tab.pending_method == 'GET')
             return
         if expected.opening is None or now - expected.started >= PRIVATE_WAIT_NOTICE_SECONDS:
-            notice = (int(now - expected.started), expected.response_at is not None)
+            notice = (display_seconds(now, expected.started), expected.response_at is not None)
             if getattr(expected, 'last_notice', None) == notice:
                 return
             expected.last_notice = notice
@@ -2444,7 +2456,7 @@ class Browser:
             text = self._page_transfer_note(tab) or '已收到响应，正在等待网页内容显示…'
             transfers = tab.transfers
             if transfers is not None and transfers.committed_at is not None and not transfers.terminal:
-                seconds = int(time.monotonic() - transfers.began)
+                seconds = display_seconds(time.monotonic(), transfers.began)
                 if seconds > 0:
                     text += f' · {seconds} 秒'
         else:
@@ -3075,7 +3087,7 @@ class Browser:
             hint.ended = now
             hint.seconds = -1
         stamp = hint.ended if hint.ended is not None else now
-        elapsed = max(0, int(stamp - hint.since)) if hint.since is not None else int(stamp)
+        elapsed = display_seconds(stamp, hint.since) if hint.since is not None else int(stamp)
         if ((not hint.manual and elapsed < 1) or elapsed == hint.seconds
                 or self.current() is not tab or not view.get_mapped()):
             return
@@ -3267,7 +3279,7 @@ class Browser:
                 return False
             if tab is not self.current() or not prior.view.get_mapped():
                 return True
-            elapsed = int(now - prior.since)
+            elapsed = display_seconds(now, prior.since)
             if self.private and elapsed >= 3 and elapsed != last_second:
                 last_second = elapsed
                 state = self._page_transfer_note(tab) if prior.committed else ''
@@ -3406,7 +3418,7 @@ class Browser:
         first = tab.first
         if first is None or tab.stopped or not self._first_current(tab, first):
             return
-        elapsed = max(0, int(now - first.since))
+        elapsed = display_seconds(now, first.since)
         if elapsed == first.seconds:
             return
         first.seconds = elapsed
