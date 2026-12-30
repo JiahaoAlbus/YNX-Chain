@@ -694,7 +694,8 @@ def _consensus_window(consensus, check):
 
 
 def public_documents(consensus: bytes, certs: bytes, *stores: bytes,
-                     check=_unlimited, coverage: set[bytes] | None = None) -> tuple[bytes, bytes, bytes]:
+                     check=_unlimited, coverage: set[bytes] | None = None,
+                     observe_coverage=None) -> tuple[bytes, bytes, bytes]:
     """Select only public material. Tor remains the signature verifier."""
     check()
     if (not consensus.startswith(b"network-status-version 3 microdesc\nvote-status consensus\n")
@@ -736,6 +737,8 @@ def public_documents(consensus: bytes, certs: bytes, *stores: bytes,
     check()
     if not found or not approved:
         raise ValueError
+    if observe_coverage is not None:
+        observe_coverage(len(found), len(expected))
     if coverage is not None:
         # Only matched digest names. Do not retain the journal, body copies
         # or annotations for comparison with another fully validated read.
@@ -789,6 +792,12 @@ class PublicDirectory:
         self.writable = False
         self.seeded = False
         self._checkpoint_inputs = None
+        self._pending_descriptors = False
+
+    def _observe_coverage(self, found, listed):
+        # Match counts from the current validated selection only. This is a
+        # local scheduling hint, never persisted or used to grant readiness.
+        self._pending_descriptors = found < listed
 
     def checkpoint_due(self, elapsed: float, *, saved: bool) -> bool:
         """Only prompts a local check after a new healthy Tor observation."""
@@ -798,6 +807,11 @@ class PublicDirectory:
             return True
         if self._checkpoint_inputs is None:
             return False
+        # Tor can establish a circuit while the descriptor journal is still
+        # filling. Keep the short local cadence until the listed set is
+        # complete. checkpoint() checks generations before reading any bytes.
+        if self._pending_descriptors:
+            return True
         # A five-minute wait can outlive a still-valid consensus. Give the
         # new local directory one retry interval of headroom before expiry.
         # Validity uses UTC; only the rate limit uses elapsed monotonic time.
@@ -867,7 +881,8 @@ class PublicDirectory:
                 docs.append(raw[pos:pos + n])
                 pos += n
             del payload, raw
-            if tuple(docs) != public_documents(*docs, check=check, coverage=coverage):
+            if tuple(docs) != public_documents(*docs, check=check, coverage=coverage,
+                                               observe_coverage=self._observe_coverage):
                 raise ValueError
             return tuple(docs)
         except (ValueError, OverflowError, OSError):
@@ -958,6 +973,7 @@ class PublicDirectory:
             saved = current.refresh(directory, deadline, check=check, prior=prior)
             if saved:
                 self._checkpoint_inputs = current._checkpoint_inputs
+                self._pending_descriptors = current._pending_descriptors
             return saved
         except _SnapshotExpired:
             return False
@@ -1001,7 +1017,8 @@ class PublicDirectory:
                 return False
             same_consensus = prior is not None and prior.consensus == inputs[0]
             covered = set() if same_consensus else None
-            docs = public_documents(*inputs, check=check, coverage=covered)
+            docs = public_documents(*inputs, check=check, coverage=covered,
+                                    observe_coverage=self._observe_coverage)
             del inputs, raw  # Drop unselected live/journal bytes before staging.
             if time.monotonic() >= deadline:
                 return False

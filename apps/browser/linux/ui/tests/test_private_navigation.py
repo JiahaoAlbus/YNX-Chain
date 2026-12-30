@@ -92,6 +92,57 @@ class NavigationTests(TestCase):
         for call in view.evaluate_javascript.call_args_list:
             self.assertEqual(call.args[:4], (PAINT_BOOLEAN_SCRIPT, -1, PAINT_WORLD, 'ynx-local-presentation'))
 
+    def test_recovered_empty_slot_tracks_request_without_exposing_query(self):
+        for route in ('tor', 'nym', 'chain'):
+            with self.subTest(route=route):
+                b, t, prior, created = self.session(route, existing=False)
+                t.home, t.failed, t.lost_route = False, True, True
+                t.pending_method, t.pending_url = 'GET', self.url
+                b._reconnected_tab(t)
+                self.assertEqual(t.title, '连接已恢复')
+                b.retry(t)
+                candidate, = created
+                self.assert_private_get(candidate, self.url)
+                self.assertEqual(t.title, '正在打开网页…')
+                t.label.set_text.assert_called_with(t.title)
+                t.label.set_tooltip_text.assert_called_with(t.title)
+                self.assertFalse(t.url or t.committed)
+                b._load_changed(candidate, 2, t)
+                b._policy(candidate, policy(self.url), 1, t)
+                candidate.get_uri.return_value = self.url
+                b._policy(candidate, policy(self.url), 3, t)
+                b._load_changed(candidate, 2, t)
+                candidate.get_title.return_value = ''
+                self.assertEqual(t.title, '正在打开网页…')
+                b._present_private(t, candidate, t.opening, t.opening.presentation, confirmed=True)
+                self.assertEqual(t.title, 'example.org')
+                t.label.set_tooltip_text.assert_called_with('example.org')
+                candidate.get_title.return_value = 'A real title'
+                b._title(t)
+                self.assertEqual(t.title, 'A real title')
+
+    def test_empty_slot_pause_error_and_retained_page_have_distinct_captions(self):
+        b, t, _, created = self.session(existing=False)
+        b._load(t, self.url)
+        b.reload_stop()
+        self.assertTrue(t.home)
+        self.assertEqual(t.title, '新标签页')
+        t.label.set_text.assert_called_with(t.title)
+        b._load(t, self.url)
+        b._error(t, '网站没有响应')
+        self.assertEqual(t.title, '暂时无法打开')
+        t.label.set_text.assert_called_with(t.title)
+        b.retry(t)
+        self.assertEqual(t.title, '正在打开网页…')
+        self.assertEqual(len(created), 3)
+        b, t, prior, _ = self.session(existing=True)
+        t.title = 'Previous article'
+        b._load(t, self.url)
+        self.assertEqual(t.title, 'Previous article')
+        b.reload_stop()
+        self.assertIs(t.view, prior)
+        self.assertEqual(t.title, 'Previous article')
+
     def test_private_load_preserves_one_literal_destination(self):
         target = self.url + '&amp;x="<img/src=https://bad.invalid>"#tail'
         for route in ('tor', 'nym', 'chain'):
@@ -232,6 +283,38 @@ class NavigationTests(TestCase):
             t.stack.set_visible_child_name.assert_any_call('web')
             stage.destroy.assert_not_called()
             self.assertIsNone(b.store)
+
+    def test_recovery_download_returns_to_empty_slot_not_old_route_caption(self):
+        b, t, _, created = self.session('tor', existing=False)
+        t.home, t.failed, t.lost_route = False, True, True
+        t.pending_method, t.pending_url = 'GET', self.url
+        b._reconnected_tab(t)
+        b.retry(t)
+        view, = created
+        b._load_changed(view, 2, t)
+        b._policy(view, policy(self.url), 1, t)
+        response = policy(self.url, download=True)
+        b._policy(view, response, 3, t)
+        response.download.assert_called_once_with()
+        self.assertTrue(t.home)
+        self.assertFalse(t.url or t.committed or t.pending_url)
+        self.assertEqual(t.title, '新标签页')
+        t.label.set_tooltip_text.assert_called_with(t.title)
+
+    def test_committed_host_replaces_previous_title_before_saving(self):
+        b, t, view, _ = self.session('standard', existing=True)
+        t.title = 'Title from an unrelated site'
+        view.get_uri.return_value = self.url
+        view.get_title.return_value = None
+        t.response_url, t.response_method = self.url, 'GET'
+        saved = []
+        b._persist = lambda: saved.append((t.url, t.title))
+        b._commit_document(view, t)
+        self.assertEqual(saved, [(self.url, 'example.org')])
+        b._title(t)
+        self.assertTrue(t.awaiting_title)
+        self.assertEqual(t.title, 'example.org')
+        t.label.set_tooltip_text.assert_called_with('example.org')
 
     def test_back_forward_during_handoff_cancels_without_replay(self):
         for action in ('go_back', 'go_forward'):

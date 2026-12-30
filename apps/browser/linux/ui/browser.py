@@ -305,6 +305,21 @@ def shortcut_action(key, control=False, shift=False, alt=False, super_key=False)
     return None
 
 
+def _caption(tab, title):
+    tab.title = title
+    if tab.label is not None:
+        tab.label.set_text(title[:22])
+        tab.label.set_tooltip_text(title)
+
+
+def _empty_caption(tab, title):
+    # A route notice belongs to the recovery screen. Once the user starts
+    # another navigation, do not show it as the title of the new document.
+    # Keep any retained page (including a saved Standard tab) untouched.
+    if not (tab.url or tab.committed or tab.internal or tab.lost_route):
+        _caption(tab, title)
+
+
 def tab_summary(tab):
     """This window only. Never look up favicons, read drafts or reveal URL parameters."""
     if tab.home:
@@ -2022,6 +2037,7 @@ class Browser:
             self._view(tab, related)
             tab.home = False
             tab.message = '正在打开网页…'
+            _empty_caption(tab, tab.message)
             stack.set_visible_child_name('loading')
             tab.spinner.start()
         else:
@@ -3035,6 +3051,7 @@ class Browser:
         # The old document stays visible until the new main frame commits.
         # A pending navigation is never itself a history item.
         keep_document = tab.committed and not tab.first_retry
+        _empty_caption(tab, '正在打开网页…')
         tab.stack.set_visible_child_name('web' if keep_document else 'loading')
         if not keep_document and tab.spinner is not None:
             tab.loading_label.set_text('正在打开 ' + display_site_label(urlsplit(url).hostname or '网页') + '…')
@@ -3114,6 +3131,8 @@ class Browser:
                     tab.pending_url = tab.pending_method = tab.message = ''
                     tab.failed = tab.stopped = False
                     tab.home = not tab.committed and not tab.internal
+                    if tab.home:
+                        _empty_caption(tab, '新标签页')
                     if opening:
                         self._discard_opening(tab, download=True)
                     if tab.spinner is not None:
@@ -3243,6 +3262,10 @@ class Browser:
             tab.awaiting_title = uri != tab.url or tab.awaiting_title
             tab.url = uri
             tab.committed = web_address(uri)
+            if tab.committed and tab.awaiting_title:
+                # Never persist the previous site's title under the new URL.
+                # Until WebKit supplies a title, show only the committed host.
+                _caption(tab, urlsplit(uri).hostname)
             tab.safe_restore = tab.response_method == 'GET' and tab.response_url == uri
             tab.committed_response_url = tab.response_url if tab.response_url == uri else ''
             tab.committed_status = tab.response_status if tab.response_url == uri else 0
@@ -3915,9 +3938,7 @@ class Browser:
             return
         title = tab.view.get_title()
         tab.awaiting_title = not title
-        tab.title = title or tab.title
-        tab.label.set_text(tab.title[:22])
-        tab.label.set_tooltip_text(tab.title)
+        _caption(tab, title or tab.title)
         self._tabs_changed()
 
     @staticmethod
@@ -3982,6 +4003,7 @@ class Browser:
             self._persist()
         self._discard_opening(tab)
         tab.failed, tab.home = True, False
+        _empty_caption(tab, '暂时无法打开')
         tab.message = message
         if tab.spinner is not None:
             tab.spinner.stop()
@@ -4177,6 +4199,7 @@ class Browser:
             if tab.opening or tab.private_wait is not None:
                 self.reload_stop()
             tab.home = True
+            _empty_caption(tab, '新标签页')
             tab.stack.set_visible_child_name('home')
             if returning:
                 # The visible tab is now local, not the unpainted remote title.
@@ -4268,6 +4291,8 @@ class Browser:
             if tab.spinner is not None:
                 tab.spinner.stop()
             tab.home = tab.first_retry or (not tab.committed and not tab.internal)
+            if tab.home:
+                _empty_caption(tab, '新标签页')
             tab.stack.set_visible_child_name('home' if tab.home else 'web')
             tab.first_retry = False
             if tab.first is not None:

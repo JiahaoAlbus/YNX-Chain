@@ -152,6 +152,51 @@ class PublicCheckpointTests(unittest.TestCase):
         self.checkpoint_schedule([False, True], [(1, cases.observation()), (5, cases.observation()),
                                                 (11, cases.observation())], [2, 12])
 
+    def test_late_descriptors_survive_abrupt_loss_only_after_fresh_healthy_observation(self):
+        # Tor can open a circuit with a still-growing public cache. Shutdown
+        # cannot promote a journal observed only after a failed circuit check.
+        for circuit in ('0', '1'):
+            with self.subTest(circuit=circuit):
+                session, child, launch, listener, control, events, _ = self.fixture()
+                session.reuse_public_directory = True
+                child.returncode = None
+                listener.side_effect = [None, 321, 321, 321, 321]
+                clock = [0.]
+                timeline = iter((1, 6, 10, 11, 15))
+                docs, (disk, journal) = cases.public_sample_files()
+                initial = tor.public_documents(docs[0], docs[1], disk)
+                self.assertNotEqual(initial, docs)
+                def start(directory, *, seeded):
+                    self.assertFalse(seeded)
+                    cache = directory / 'cache'
+                    cache.mkdir(mode=0o700)
+                    for name, data in zip(tor.PUBLIC_FILES, (docs[0], docs[1], disk)):
+                        cases.write_fixture(cache / name, data)
+                    return child
+                def observe(*args):
+                    clock[0] = next(timeline)
+                    if clock[0] == 6:
+                        cases.write_fixture(session.directory / 'cache' / (tor.MICRODESCS + '.new'), journal)
+                    if clock[0] == 11:
+                        return cases.observation(circuit=circuit)
+                    if clock[0] == 15:
+                        raise tor.Blocked('control_closed')
+                    return cases.observation()
+                launch.side_effect = start
+                control.command.side_effect = observe
+                with patch.object(tor, 'private_tmpfs', return_value=True), \
+                     patch.object(tor.time, 'monotonic', side_effect=lambda: clock[0]):
+                    self.assertEqual(session.supervise(), 1)
+                launch.assert_called_once()
+                self.assertEqual(events[-1][1]['reason'], 'circuit_lost' if circuit == '0' else 'control_closed')
+                self.assertFalse(session.directory.exists())
+                fd = os.open(session.root, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    selected = tor.PublicDirectory(session.root, fd).load()
+                    self.assertEqual(selected, initial if circuit == '0' else docs)
+                finally:
+                    os.close(fd)
+
     def test_latest_directory_survives_loss_near_old_expiry_only_after_a_healthy_poll(self):
         # Directory #1 is valid for 24 more seconds. Tor has replaced it at
         # +4. After an ungraceful exit, the next attempt cannot use #1 at +26.
@@ -232,6 +277,55 @@ class PublicCheckpointFileTests(unittest.TestCase):
     setUp = cases.PublicDirectoryTests.setUp
     fresh = cases.PublicDirectoryTests.fresh
     save = cases.PublicDirectoryTests.save
+
+    def test_partial_warm_seed_checks_only_generations_until_the_journal_grows(self):
+        name = tor.MICRODESCS + '.new'
+        journal = self.cache / name
+        pending = journal.read_bytes()
+        journal.unlink()
+        self.save()
+        old = self.file.stat()
+        warm = self.root / 's-warm'
+        warm.mkdir(mode=0o700)
+        cursor = self.fresh()
+        cursor.install(warm)
+        self.assertTrue(cursor.seeded)
+        with patch.object(tor, 'read_public', wraps=tor.read_public) as read, \
+             patch.object(tor, 'public_documents', wraps=tor.public_documents) as select:
+            self.assertTrue(cursor.checkpoint(warm, time.monotonic() + 1))
+            self.assertFalse(cursor.checkpoint_due(9.99, saved=True))
+            self.assertTrue(cursor.checkpoint_due(10, saved=True))
+            self.assertTrue(cursor.checkpoint(warm, time.monotonic() + 1))
+            read.assert_not_called()
+            select.assert_not_called()
+        self.assertTrue(os.path.samestat(old, self.file.stat()))
+        cases.write_fixture(warm / 'cache' / name, pending)
+        self.assertTrue(cursor.checkpoint_due(10, saved=True))
+        self.assertTrue(cursor.checkpoint(warm, time.monotonic() + 1))
+        self.assertFalse(cursor.checkpoint_due(299, saved=True))
+        self.assertTrue(cursor.checkpoint_due(300, saved=True))
+        self.assertEqual(self.fresh().load(), self.docs)
+        self.assertNotIn(b'private', self.file.read_bytes())
+
+    def test_missed_or_cancelled_growth_does_not_replace_the_last_partial_seed(self):
+        journal = self.cache / (tor.MICRODESCS + '.new')
+        pending = journal.read_bytes()
+        journal.unlink()
+        cursor = self.fresh()
+        cursor.load()
+        self.assertTrue(cursor.checkpoint(self.session, time.monotonic() + 1))
+        before = self.file.read_bytes()
+        cases.write_fixture(journal, pending)
+        self.assertTrue(cursor.checkpoint_due(10, saved=True))
+        stop = tor.StopRequest()
+        stop.set()
+        with patch.object(tor, 'read_public', wraps=tor.read_public) as read:
+            self.assertFalse(cursor.checkpoint(self.session, time.monotonic() - 1))
+            with self.assertRaises(tor.Cancelled):
+                cursor.checkpoint(self.session, time.monotonic() + 1, cancelled=stop)
+            read.assert_not_called()
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertTrue(cursor.checkpoint_due(10, saved=True))
 
     def test_near_expiry_still_honors_monotonic_retry_floor(self):
         seed = self.fresh()

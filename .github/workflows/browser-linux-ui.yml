@@ -68,9 +68,9 @@ jobs:
         working-directory: apps/browser/linux
         run: |
           for test in test_live_route_feedback test_route_shutdown test_tor_checkpoint_watchdog test_tor_bootstrap_feedback \
-                      test_tor_session test_tor_reopen test_tor_boot_public_cache test_nym_exec_identity \
+                      test_tor_session test_tor_reopen test_tor_public_checkpoint test_tor_boot_public_cache test_nym_exec_identity \
                       test_host_chain test_host_link_diagnostics test_proxy_failures test_nym_relay_progress test_nym_proof_cleanup test_nym_data_failure test_nym_backend_eof test_nym_final_denial test_route_isolation \
-                      test_nym_live_flow test_nym_flow_readback test_nym_connect_retirement test_nym_active_retirement \
+                      test_nym_partial_cancel test_nym_live_flow test_nym_flow_readback test_nym_connect_retirement test_nym_active_retirement \
                       test_chain_relay test_standard_resolution \
                       test_standard_feedback test_startup_responsiveness test_seat_return test_seat_shutdown; do
             /usr/bin/python3 -IB -m unittest discover -s tests -p "$test.py" -v
