@@ -41,6 +41,12 @@ test('V2 original reads bind full manifest, Catalog mapping and actual units wit
    if(mode==='operation-artifact')value.manifestV2.artifact.objectKey='OTHER_KEY';
   }
   reads.push(req.url.split('/').at(-1));
+  if(mode==='refused'){res.writeHead(403).end();return;}
+  if(mode==='disconnect-'+reads.length){res.destroy();return;}
+  if(mode==='truncated-'+reads.length){
+   res.writeHead(200,{'Content-Type':'application/json'}).end('{"requestId":');
+   return;
+  }
   if(mode==='unavailable'){
    res.writeHead(503,{'Content-Type':'application/json'}).end(JSON.stringify({error:'IDE_DEPLOYMENT_FINITE_GET_SOURCE_UNAVAILABLE'}));
    return;
@@ -97,6 +103,24 @@ test('V2 original reads bind full manifest, Catalog mapping and actual units wit
         e.cause?.status===503&&e.cause.message==='IDE_DEPLOYMENT_FINITE_GET_SOURCE_UNAVAILABLE'&&
         e.readDependency?.kind==='finite-get-owner'&&Object.isFrozen(e.readDependency));
       assert.deepEqual(reads,['runtime']);
+      assert.equal(await readFile(receiptFile,'utf8'),saved);
+      mode='refused';reads.length=0;
+      await assert.rejects(invoke(),e=>e.status===403&&!(e instanceof YNXCloudDeploymentUnknownError));
+      assert.deepEqual(reads,['runtime']);
+      const path=['runtime',s.requestId,'logs','runtime'];
+      for(const failure of ['disconnect','truncated'])for(let step=1;step<=4;step++){
+        mode=failure+'-'+step;reads.length=0;
+        await assert.rejects(invoke(),e=>e instanceof YNXCloudDeploymentUnknownError&&
+          e.operationRequestId===s.requestId&&e.state==='unknown'&&e.cause instanceof Error&&
+          !e.readDependency,mode);
+        assert.deepEqual(reads,path.slice(0,step));
+        assert.equal(await readFile(receiptFile,'utf8'),saved);
+        assert.equal(posts,0);
+      }
+      mode='good';reads.length=0;
+      const recovered=await invoke();
+      assert.equal(recovered.requestId,s.requestId);
+      assert.deepEqual(reads,path);
       assert.equal(await readFile(receiptFile,'utf8'),saved);
       mode='receipt-drift';reads.length=0;
       await assert.rejects(invoke(),YNXCloudDeploymentUnknownError);

@@ -246,9 +246,13 @@ export async function runDeploymentCommand(client,args,{signal,originalRequestCo
   try{snapshot=await client.inspectRuntime(receipt.selection,{signal,originalRequestContext});}
   catch(cause){
    signal?.throwIfAborted();
-   if(cause?.status===503||cause?.status===404){
+   // A broken connection or incomplete response is not a deployment
+   // outcome. Carry the durable operation ID even without an HTTP status.
+   // Keep explicit refusals and the original caller's cancellation distinct.
+   if(cause instanceof YNXCloudDeploymentUnknownError&&cause.operationRequestId===requestId)throw cause;
+   if(!cause?.status||cause.status===503||cause.status===404){
     const failure=unknown(cause);
-    const dependency=deploymentReadDependency(cause.status,cause.message);
+    const dependency=deploymentReadDependency(cause?.status,cause?.message);
     if(dependency)failure.readDependency=dependency;
     throw failure;
    }
