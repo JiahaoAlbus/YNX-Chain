@@ -11,7 +11,7 @@ def verify(path,digest):
     if path.resolve()!=path or hashlib.sha256(path.read_bytes()).hexdigest()!=digest:
         raise ValueError(path)
 def check():
-    verify(go/'inputs.json','d1eabab5759bf70abc6d77abef219880359c3b48cd01693a453b69f28934cca7')
+    verify(go/'inputs.json','ae46207f9a5f52010159d0623dd23f55272807dd1b45269daa8662e9d431fc0b')
     verify(node/'BUILD.json','df819cfb9a8bac2b823d641932b55410b3ae8d1a3b1036977867f498058053d5')
     for name,h in json.loads((go/'inputs.json').read_text()).items():
         verify(src/name,h)
@@ -25,12 +25,15 @@ def check():
 check()
 overlay=out/'wire.json'
 with overlay.open('x') as f:
-    json.dump({'Replace':{str(pkg/'go_peer_test.go'):str(here/'go_peer_test.go')}},f)
+    json.dump({'Replace':{str(pkg/name):str(here/name) for name in ('go_peer_test.go','installer_host_test.go')}},f)
 tags='cloud_auth_v2,cloud_http_v5,cloud_auth_finite_get,cloud_link_finite_get,securelink_openssl,securelink_reviewed_server_tls,ide_installer_review,ide_installer_receiver'
-result=subprocess.run(['go','test','-count=1','-race','-p','2','-mod=readonly','-overlay',overlay,'-tags',tags,'-v','-run','^TestNodeOriginalRead$','./internal/developerauthority'],cwd=src,env={**os.environ,'E11_TEST_BUILD':str(node),'E11_TEST_SCRIPT':str(here/'go-peer.mjs')},stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+result=subprocess.run(['go','test','-count=1','-race','-p','2','-mod=readonly','-overlay',overlay,'-tags',tags,'-v','-run','^(TestNodeOriginalRead|TestInstallerHostLease)$','./internal/developerauthority'],cwd=src,env={**os.environ,'E11_TEST_BUILD':str(node),'E11_TEST_SCRIPT':str(here/'go-peer.mjs')},stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
 print(result.stdout,flush=True)
 check()
 result.check_returncode()
-for case in ['unknown','withdraw','wrong-id','wrong-review','operator']:
+for case in ['unknown','withdraw','wrong-id','wrong-review','operator','host-recovery']:
     if result.stdout.count('--- PASS: TestNodeOriginalRead/'+case+' (')!=1:
         raise RuntimeError('missing or repeated original read case '+case)
+
+if result.stdout.count('--- PASS: TestInstallerHostLease/') != 7:
+    raise RuntimeError('incomplete installation host lifecycle checks')

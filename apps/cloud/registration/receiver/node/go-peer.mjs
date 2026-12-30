@@ -20,6 +20,11 @@ const c=connect(path);
 await once(c,'connect');
 const signal=AbortSignal.timeout(4000);
 try{
+ if(mode==='host-recovery'){
+  const chunks=[];
+  for await(const chunk of c)chunks.push(chunk);
+  assert.deepEqual(Buffer.concat(chunks),Buffer.alloc(0));
+ }else{
  const peer=observe(c._handle.fd);
  assert.equal(peer.readUInt32BE(),process.getuid());
  if(mode==='operator'){
@@ -43,4 +48,4 @@ try{
    assert.equal(checks,mode==='withdraw'?2:1);
   }
  }
-}finally{c.destroy()}
+}}finally{c.destroy()}

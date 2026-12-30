@@ -29,7 +29,7 @@ func TestNodeOriginalRead(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Fatal("unprivileged only")
 	}
-	for _, mode := range []string{"unknown", "withdraw", "wrong-id", "wrong-review", "operator"} {
+	for _, mode := range []string{"unknown", "withdraw", "wrong-id", "wrong-review", "operator", "host-recovery"} {
 		t.Run(mode, func(t *testing.T) {
 			root, err := os.MkdirTemp("/private/tmp", "node-go-")
 			if err != nil {
@@ -64,6 +64,22 @@ func TestNodeOriginalRead(t *testing.T) {
 			pin, err := observeMacPeer(c)
 			if err != nil || pin.uid != uint32(os.Geteuid()) {
 				t.Fatal("peer", err)
+			}
+			if mode == "host-recovery" {
+				host, owner, probe := testHost(t)
+				host.selected.initial = false
+				owner.held = host.selected
+				host.custody = &retainedPeer{conn: c, expected: pin, owner: owner}
+				host.fence.spendLogin = ""
+				host.fence.spendPool = nil
+				err = host.serveRead(ctx)
+				if e := child.Wait(); e != nil {
+					t.Fatal(e, err)
+				}
+				if !errors.Is(err, ErrDenied) || probe.begins != 1 || probe.rollbacks != 1 || owner.reads != 1 || owner.releases != 1 || host.fence.attempted.Load() {
+					t.Fatal(err, probe.begins, probe.rollbacks, owner.reads, owner.releases)
+				}
+				return
 			}
 			id := "PUBLIC-IDE<&>"
 			var o installerOriginals

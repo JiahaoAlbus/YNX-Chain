@@ -24,6 +24,29 @@ The initial lease alone may carry a spend pool. Read recovery must omit both spe
 
 The native adapter checks SDK framing, retains one directory holder for the synchronous operation, calls the same Go review transaction between current-directory checks and leaves enterOnce to the original SDK. A successful installation does not produce a signed deployment. The IDE consumes only an independent subsequent read. A positive recovery observation requires the original SDK to confirm the stored registration.
 
+## Operator integration
+
+The protected operator constructs one private installerHostLease per retained
+operation. Supply the independently selected heldInstallerOriginals, the two
+review decisions with their original pins, a separate authenticated review
+pool and login, and the matching R5 fence store. The operator owns the pools.
+Distinct pool pointers alone cannot demonstrate independent services.
+
+For initial installation call install(ctx) with the original operator custody.
+For observation call serveRead(ctx) with a retainedPeer on its own accepted Unix
+connection and omit the spend pool and login. Never expose install to the IDE.
+Both paths take custody even on early failure and require a deadline. The
+host checks original selection before acquiring the read-only review
+transaction, checks it again under the decision locks and enforces the same
+selection during SDK callbacks. All exit paths relinquish the acquired
+transaction and custody. The application owner remains responsible for
+durable operation selection and independent revocation across restarts.
+
+The Go race checks use an in-memory database driver to observe rollback on
+an incomplete decision pair. They cover concurrent entry, mode and pool
+separation, cancellation and original record or generation changes without
+opening a real database. No launcher, enrollment or approval is implied.
+
 ## Verification limits
 
 The opt-in test is unprivileged. It uses ephemeral signed PUBLIC decisions, an isolated PostgreSQL database and a test-only in-memory peer. It exercises the Go/native preflight and cleanup. It cannot establish the authenticated OS peer, the anti-rollback source, a trusted installation, registration, business signing, or deployment. Do not run the test as root.
@@ -150,12 +173,15 @@ environment used by assemble.py.
 
     python3 node/check-wire.py "$RECEIVER_BUILD" "$NODE_BUILD" "$NEW_OUTPUT"
 
-This check targets Go inputs d1eabab5 and Node BUILD.json df819cfb. It checks
-their hashes before and after the run, and overlays only the Go test file.
+This check targets Go inputs ae46207f and Node BUILD.json df819cfb. It checks
+their hashes before and after the run, and overlays only the Go test files.
 The unprivileged child uses the actual Node addon for macOS peer observations.
 Four cases exercise wire framing on an isolated connection. The Go receiver
 has no review transaction, so even the matching selection must return unknown.
 The fifth case invokes the operator and requires that it refuse this non-root
-peer before any request is delivered. Test identities observed on this socket
+peer before any request is delivered. A sixth case passes an accepted Unix
+stream through installerHostLease. With no reviewer decisions the read-only
+transaction rolls back and the IDE sees EOF without a registration result.
+Test identities observed on this socket
 must never be used as installation pins. This does not establish a successful
 authorized registration.
