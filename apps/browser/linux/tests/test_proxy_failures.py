@@ -5,6 +5,7 @@ import importlib.util
 import os
 from pathlib import Path
 import socket
+import struct
 import sys
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -677,6 +678,180 @@ class TorRelayExit(unittest.IsolatedAsyncioTestCase):
             await relay.run(rd, client, 0)
         self.assertEqual((relay.total, relay.rejected), (0, 1))
         self.assertEqual([e["cause"] for e in reports], ["backend_reply"])
+
+
+class TorSlowReceiver(unittest.IsolatedAsyncioTestCase):
+    """A real loopback backend and a socket-pair sink with deterministic backpressure."""
+
+    async def asyncSetUp(self):
+        left, self.browser = socket.socketpair()
+        left.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        self.browser.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        self.browser.setblocking(False)
+        self.addCleanup(self.browser.close)
+        self.rd, self.wr = await asyncio.open_connection(sock=left)
+        self.addAsyncCleanup(self.retire, self.wr)
+        self.loop = asyncio.get_running_loop()
+        accepted = self.loop.create_future()
+        server = await asyncio.start_server(lambda _, wr: accepted.set_result(wr), "127.0.0.1", 0)
+        self.addAsyncCleanup(server.wait_closed)
+        self.addCleanup(server.close)
+        self.peer, self.upstream = await asyncio.open_connection(
+            *server.sockets[0].getsockname(), family=socket.AF_INET, flags=socket.AI_NUMERICHOST)
+        self.addAsyncCleanup(self.retire, self.upstream)
+        self.source = await asyncio.wait_for(accepted, 1)
+        self.addAsyncCleanup(self.retire, self.source)
+        server.close()
+        self.reports = []
+        self.relay = proxy.Relay("tor", lambda: True, lambda: True, connect_failure=self.reports.append)
+        self.addAsyncCleanup(self.relay.shutdown)
+        self.opened = self.enterContext(patch.object(proxy, "backend", return_value=(self.peer, self.upstream)))
+        self.direct = self.enterContext(patch.object(proxy, "standard", new_callable=AsyncMock))
+        await self.loop.sock_sendall(self.browser, request())
+        self.relay.accept(self.rd, self.wr)
+        self.job, = self.relay.tasks
+        self.payload = bytes(range(256)) * 512
+        self.source.write(self.payload)
+        await self.source.drain()
+        async with asyncio.timeout(1):
+            while self.wr.transport.get_write_buffer_size() <= 65536:
+                await asyncio.sleep(0)
+        self.assertFalse(self.job.done())
+
+    async def retire(self, writer):
+        if not writer.is_closing():
+            writer.transport.abort()
+        try:
+            await writer.wait_closed()
+        except OSError:
+            pass
+
+    async def test_backend_reset_releases_slow_receiver_and_next_target(self):
+        self.source.get_extra_info("socket").setsockopt(
+            socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        self.source.transport.abort()
+        with self.assertRaises(ConnectionResetError):
+            await asyncio.wait_for(asyncio.shield(self.upstream.wait_closed()), 1)
+        done, _ = await asyncio.wait({self.job}, timeout=.3)
+        self.assertIn(self.job, done)
+        await self.job
+        self.assertFalse(self.relay.tasks)
+        self.assertEqual(self.wr.transport.get_write_buffer_size(), 0)
+        self.assertEqual((self.relay.generation, self.relay.total, self.relay.rejected), (0, 1, 0))
+        # No route reset, synthetic failure, replay or transfer to Standard.
+        rd, client, peer = asyncio.StreamReader(), writer(), asyncio.StreamReader()
+        rd.feed_data(request(name="next.invalid"))
+        rd.feed_eof()
+        peer.feed_data(b"next")
+        peer.feed_eof()
+        self.opened.return_value = peer, writer()
+        self.relay.accept(rd, client)
+        second, = self.relay.tasks
+        await asyncio.wait_for(second, 1)
+        self.assertEqual(sent(client), b"\x05\x00" + proxy._OK + b"next")
+        self.assertEqual((self.relay.generation, self.relay.total, self.relay.rejected), (0, 2, 0))
+        self.assertEqual(self.reports, [])
+        self.direct.assert_not_called()
+
+    async def test_clean_backend_close_preserves_buffered_response(self):
+        eof = asyncio.Event()
+        feed_eof = self.peer.feed_eof
+        def observed():
+            feed_eof()
+            eof.set()
+        with patch.object(self.peer, "feed_eof", side_effect=observed):
+            self.source.close()
+            await asyncio.wait_for(self.source.wait_closed(), 1)
+            await asyncio.wait_for(eof.wait(), 1)
+        self.upstream.close()
+        await asyncio.wait_for(self.upstream.wait_closed(), 1)
+        self.assertFalse(self.job.done())
+        self.browser.shutdown(socket.SHUT_WR)
+        received = bytearray()
+        async with asyncio.timeout(1):
+            while part := await self.loop.sock_recv(self.browser, 65536):
+                received.extend(part)
+        await asyncio.wait_for(self.job, 1)
+        self.assertEqual(bytes(received), b"\x05\x00" + proxy._OK + self.payload)
+        self.assertEqual(self.reports, [])
+        self.direct.assert_not_called()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "real Linux epoll required")
+    async def test_linux_reset_while_backend_reader_paused_retires_only_this_stream(self):
+        self.source.write(bytes(384 * 1024))
+        async with asyncio.timeout(2):
+            while self.upstream.transport.is_reading():
+                await asyncio.sleep(0)
+        self.source.get_extra_info("socket").setsockopt(
+            socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        self.source.transport.abort()
+        await asyncio.wait_for(asyncio.shield(self.job), 1)
+        self.assertFalse(self.relay.tasks)
+        self.assertEqual(self.wr.transport.get_write_buffer_size(), 0)
+        self.assertEqual((self.relay.generation, self.relay.total, self.relay.rejected), (0, 1, 0))
+        self.direct.assert_not_called()
+
+
+class TorTerminalDispatch(unittest.IsolatedAsyncioTestCase):
+    async def test_hup_after_clean_download_fin_still_permits_queued_upload(self):
+        rd, peer = asyncio.StreamReader(), asyncio.StreamReader()
+        rd.feed_data(request())
+        peer.feed_eof()
+        client, upstream = writer(), writer()
+        sent_fin = asyncio.Event()
+        client.write_eof.side_effect = sent_fin.set
+        observation = Mock(done=asyncio.get_running_loop().create_future())
+        relay = proxy.Relay("tor", lambda: True, lambda: True)
+        with patch.object(proxy, "_nym_kernel_terminal", return_value=observation), \
+                patch.object(proxy, "backend", return_value=(peer, upstream)):
+            relay.accept(rd, client)
+            job, = relay.tasks
+            await asyncio.wait_for(sent_fin.wait(), 1)
+            observation.done.set_result("client")
+            for _ in range(4):
+                await asyncio.sleep(0)
+            self.assertFalse(job.done())
+            rd.feed_data(b"queued")
+            rd.feed_eof()
+            await asyncio.wait_for(job, 1)
+        self.assertEqual(sent(upstream), b"queued")
+        upstream.transport.abort.assert_not_called()
+        observation.close.assert_called_once()
+
+    async def test_hidden_kernel_terminal_is_owned_without_reclassifying_a_clean_fin(self):
+        # Exercise dispatch only. The Linux-only case above exercises epoll.
+        for role in ("client", "backend"):
+            with self.subTest(role=role):
+                rd, peer = asyncio.StreamReader(), asyncio.StreamReader()
+                rd.feed_data(request())
+                rd.feed_eof()
+                client, upstream = writer(), writer()
+                sent_fin = asyncio.Event()
+                upstream.write_eof.side_effect = sent_fin.set
+                observation = Mock(done=asyncio.get_running_loop().create_future())
+                relay = proxy.Relay("tor", lambda: True, lambda: True, observe_tor_rejections=True)
+                with patch.object(proxy, "_nym_kernel_terminal", return_value=observation), \
+                        patch.object(proxy, "backend", return_value=(peer, upstream)):
+                    try:
+                        relay.accept(rd, client)
+                        job, = relay.tasks
+                        await asyncio.wait_for(sent_fin.wait(), 1)
+                        self.assertFalse(job.done())
+                        if role == "client":
+                            observation.done.set_result(role)
+                        else:
+                            observation.done.set_exception(proxy._NymBackendTransportLost())
+                        done, _ = await asyncio.wait({job}, timeout=.3)
+                        self.assertIn(job, done)
+                        await job
+                    finally:
+                        if observation.done.done():
+                            observation.done.exception()
+                        await relay.shutdown()
+                observation.close.assert_called_once()
+                upstream.transport.abort.assert_called_once()
+                self.assertEqual(relay.tor_stop_counts()["tor_closed_stream"], int(role == "client"))
+                self.assertEqual((relay.total, relay.rejected), (1, 0))
 
 
 class TorStopCounts(unittest.IsolatedAsyncioTestCase):

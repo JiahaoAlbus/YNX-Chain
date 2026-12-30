@@ -248,6 +248,9 @@ class NymDataPhaseWaitSetTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(client.is_closing())
         download.set_result(None)
         await asyncio.wait_for(asyncio.shield(phase), 1)
+        # A clean backend notification is a one-shot ownership transition.
+        # Subsequent transfer completions must not retire its handle again.
+        kernel.retire_backend.assert_called_once()
         kernel.close.assert_called_once()
 
     async def test_transfer_failure_wins_over_client_close_in_the_same_tick(self):

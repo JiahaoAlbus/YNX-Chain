@@ -38,6 +38,72 @@ class SnapshotWatchdog(unittest.TestCase):
     fresh = cases.PublicDirectoryTests.fresh
     save = cases.PublicDirectoryTests.save
 
+    def test_reconnect_does_not_materialize_a_second_whole_seed_to_check_it(self):
+        self.save()
+        raw = self.file.read_bytes()
+        payload_start = len(tor.PUBLIC_MAGIC) + 32
+        class Seed(bytes):
+            def __getitem__(self, key):
+                if isinstance(key, slice) and key.indices(len(self)) == (payload_start, len(self), 1):
+                    raise AssertionError("duplicated complete public payload")
+                return super().__getitem__(key)
+        with patch.object(tor, "read_public", return_value=(Seed(raw), self.file.stat())):
+            self.assertEqual(self.fresh().load(), self.docs)
+
+    def test_first_directory_checkpoint_does_not_join_inputs_for_hashing(self):
+        # Model a public consensus spread over many I/O blocks. A full frame
+        # is unnecessary for either the digest or the private staging file.
+        consensus, certs, descs = self.docs
+        consensus = consensus.replace(b"\nm ", b"\n" + b"x" * 4000 + b"\nm ", 1)
+        docs = (consensus, certs, descs)
+        cases.write_fixture(self.cache / tor.CONSENSUS, consensus)
+        payload = tor.PUBLIC_SIZES.pack(*map(len, docs)) + b"".join(docs)
+        digest = hashlib.sha256(payload).digest()
+        original = hashlib.sha256
+        sources = []
+        def record(raw=b""):
+            instance = original(raw)
+            def update(data):
+                self.assertLessEqual(len(data), tor.PUBLIC_IO_BLOCK)
+                sources.append(len(data.obj if isinstance(data, memoryview) else data))
+                instance.update(data)
+            return Mock(update=update, digest=instance.digest)
+        seed = self.fresh()
+        seed.load()
+        with patch.object(tor, "PUBLIC_IO_BLOCK", 64), patch.object(tor.hashlib, "sha256", new=record):
+            self.assertTrue(seed.checkpoint(self.session, time.monotonic() + 2))
+        self.assertEqual(self.file.read_bytes(), tor.PUBLIC_MAGIC + digest + payload)
+        self.assertLessEqual(max(sources), max(map(len, docs)))
+        self.assertEqual(self.fresh().load(), docs)
+
+    def test_cancel_during_staged_payload_write_preserves_previous_seed(self):
+        self.save()
+        before = self.file.read_bytes()
+        cases.write_fixture(self.cache / tor.CERTS, self.docs[1].replace(b"public", b"renewed"))
+        seed = self.fresh()
+        self.assertEqual(seed.load(), self.docs)
+        stop = tor.StopRequest()
+        writes = []
+        original = Path.open
+        @contextmanager
+        def stage(path, mode, *args, **kwargs):
+            with original(path, mode, *args, **kwargs) as stream:
+                self.assertEqual(mode, "xb")
+                def write(block):
+                    self.assertLessEqual(len(block), tor.PUBLIC_IO_BLOCK)
+                    writes.append(len(block))
+                    count = stream.write(block)
+                    if len(writes) == 2:
+                        stop.set()
+                    return count
+                yield Mock(wraps=stream, write=write)
+        with patch.object(tor, "PUBLIC_IO_BLOCK", 96), patch.object(Path, "open", new=stage):
+            with self.assertRaises(tor.Cancelled):
+                seed.checkpoint(self.session, time.monotonic() + 2, cancelled=stop)
+        self.assertEqual(len(writes), 2)
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertEqual(set(self.root.iterdir()), {self.file, self.session})
+
     def test_warm_ready_and_retirement_do_not_rebuild_identical_public_seed(self):
         self.save()
         before = self.file.stat()

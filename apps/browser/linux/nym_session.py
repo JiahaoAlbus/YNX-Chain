@@ -1421,6 +1421,9 @@ class Child:
                 forced = True
         if self.process.poll() is None:
             return False
+        # A final poll can reap SIGKILL after its wait timed out, or observe
+        # an external kill. Dual EOF confirms retirement, not graceful cleanup.
+        forced = forced or self.process.returncode == -signal.SIGKILL
         for worker in self.threads:
             worker.join(timeout=.5)
         with self.lock:

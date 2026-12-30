@@ -352,20 +352,52 @@ async def _connect_for_client(mode, name, port, current, phase, client, *, termi
         # could otherwise orphan a socket before the caller receives it.
 
 
-async def _tor_data_phase(transfers, terminal):
+async def _tor_data_phase(transfers, terminal, client, backend):
     # A transport abort can leave a write blocked even after the opposite
     # transfer has ended. Either read EOF alone still permits a half-close.
     pending = set(transfers)
-    while pending:
-        done, _ = await asyncio.wait((*pending, terminal), return_when=asyncio.FIRST_COMPLETED)
-        for job in transfers:
-            if job in done:
-                job.result()
-                pending.remove(job)
-        if terminal in done:
-            terminal.result()
-            if pending:
-                raise _ClientClosed
+    downstream = transfers[1]
+    backend_closed = asyncio.shield(_backend_transport_closed(backend))
+    observers = {terminal, backend_closed}
+    kernel = None
+    try:
+        # Reuse Nym's loopback-only HUP/ERR observer. With reads paused
+        # under backpressure, asyncio may not see connection_lost at all.
+        # A transport already closed has a close notification to consume.
+        kernel = _nym_kernel_terminal(None if client.is_closing() else client,
+                                      None if backend.is_closing() else backend)
+        if kernel is not None:
+            observers.add(kernel.done)
+        while pending:
+            done, _ = await asyncio.wait(pending | observers, return_when=asyncio.FIRST_COMPLETED)
+            for job in transfers:
+                if job in done:
+                    job.result()
+                    pending.remove(job)
+            if backend_closed in done:
+                # A reset can arrive while drain() is waiting on the browser
+                # and the upload is idle. Neither transfer will read it again.
+                if backend_closed.result() == "error":
+                    raise OSError("owned backend transport ended with error")
+                # Clean close may still have buffered bytes in StreamReader.
+                observers.discard(backend_closed)
+                if kernel is not None and not kernel.done.done():
+                    kernel.retire_backend()
+            if kernel is not None and kernel.done in done:
+                kernel.done.result()  # Preserve backend or observation failure.
+                observers.discard(kernel.done)
+                # After writing EOF to the browser, its clean HUP may still
+                # leave an upload to finish. Tor permits both half-closes.
+                if downstream in pending:
+                    raise _ClientClosed
+            if terminal in done:
+                terminal.result()
+                if pending:
+                    raise _ClientClosed
+    finally:
+        if kernel is not None:
+            kernel.close()
+        backend_closed.cancel()  # Retire only the shield, not the protocol's future.
 
 
 async def verify_https(mode, host, uri, current, phase=lambda _stage: None):
@@ -739,7 +771,7 @@ def _nym_kernel_terminal(client, backend):
     return observer
 
 
-async def _nym_backend_close(backend):
+async def _backend_transport_closed(backend):
     try:
         await backend.wait_closed()
     except OSError:
@@ -760,14 +792,14 @@ async def _nym_data_phase(upstream, downstream, client, backend):
         kernel = _nym_kernel_terminal(client, backend)
         if kernel is not None:
             pending.add(kernel.done)
-            backend_closed = asyncio.ensure_future(asyncio.shield(_nym_backend_close(backend)))
+            backend_closed = asyncio.ensure_future(asyncio.shield(_backend_transport_closed(backend)))
             pending.add(backend_closed)
         while True:
             done, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
             for task in (upstream, downstream):
                 if task in done:
                     task.result()  # Preserve a real I/O error racing with closure.
-            if backend_closed is not None and backend_closed.done():
+            if backend_closed is not None and backend_closed in done:
                 if backend_closed.result() == "error":
                     raise _NymBackendTransportLost("owned backend transport ended with error")
                 pending.discard(backend_closed)  # Normal closure still permits buffered reads.
@@ -1011,7 +1043,7 @@ class Relay:
                 await _nym_data_phase(*tasks, wr, upstream)
                 backend_terminal = True
             elif tor_terminal is not None:
-                await _tor_data_phase(tasks, tor_terminal)
+                await _tor_data_phase(tasks, tor_terminal, wr, upstream)
             else:
                 await asyncio.gather(*tasks)
             completed = True

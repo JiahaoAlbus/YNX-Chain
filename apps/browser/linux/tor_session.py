@@ -658,17 +658,28 @@ def _bodies(blob, check):
         yield blob[start:]
 
 
+def _public_blocks(parts, check):
+    """Keep cancellation points even when the directory spans many MiB."""
+    for raw in parts:
+        view = memoryview(raw)
+        for offset in range(0, len(view), PUBLIC_IO_BLOCK):
+            check()
+            yield view[offset:offset + PUBLIC_IO_BLOCK]
+    check()
+
+
+def _frame_hash(parts, check):
+    hasher = hashlib.sha256()
+    for block in _public_blocks(parts, check):
+        hasher.update(block)
+    return hasher.digest()
+
+
 def _public_hash(raw, check):
     check()
     if len(raw) <= PUBLIC_IO_BLOCK:
         return hashlib.sha256(raw).digest()
-    hasher = hashlib.sha256()
-    view = memoryview(raw)
-    for offset in range(0, len(raw), PUBLIC_IO_BLOCK):
-        check()
-        hasher.update(view[offset:offset + PUBLIC_IO_BLOCK])
-    check()
-    return hasher.digest()
+    return _frame_hash((raw,), check)
 
 
 def _consensus_window(consensus, check):
@@ -825,19 +836,23 @@ class PublicDirectory:
         self.writable = True
         try:
             offset = len(self.magic) + 32
-            payload = raw[offset:]
+            # The frame already owns all three documents. Verify in place,
+            # then retain only the exact byte strings used for re-selection.
+            payload = memoryview(raw)[offset:]
             if (len(payload) < PUBLIC_SIZES.size
-                    or raw[len(self.magic):offset] != _public_hash(payload, check)):
+                    or raw[len(self.magic):offset] != _frame_hash((payload,), check)):
                 raise ValueError
             sizes = PUBLIC_SIZES.unpack_from(payload)
             if (len(payload) != PUBLIC_SIZES.size + sum(sizes)
                     or any(not 0 < n <= limit for n, limit in zip(sizes, PUBLIC_LIMITS))):
                 raise ValueError
-            pos = PUBLIC_SIZES.size
+            pos = offset + PUBLIC_SIZES.size
             docs = []
             for n in sizes:
-                docs.append(payload[pos:pos + n])
+                check()
+                docs.append(raw[pos:pos + n])
                 pos += n
+            del payload, raw
             if tuple(docs) != public_documents(*docs, check=check, coverage=coverage):
                 raise ValueError
             return tuple(docs)
@@ -966,6 +981,7 @@ class PublicDirectory:
             same_consensus = prior is not None and prior.consensus == inputs[0]
             covered = set() if same_consensus else None
             docs = public_documents(*inputs, check=check, coverage=covered)
+            del inputs, raw  # Drop unselected live/journal bytes before staging.
             window = _consensus_window(docs[0], check)
             if time.monotonic() >= deadline:
                 return False
@@ -981,17 +997,18 @@ class PublicDirectory:
                     # seed bytes are written or trusted to grant a connection.
                     self._checkpoint_inputs = window, _file_generation(self.previous), generations
                     return self._already_saved(directory, check)
-            payload = PUBLIC_SIZES.pack(*map(len, docs)) + b"".join(docs)
+            # Preserve the exact frame and digest without concatenating the
+            # whole selected directory twice inside the live checkpoint budget.
+            payload = (PUBLIC_SIZES.pack(*map(len, docs)), *docs)
             if time.monotonic() >= deadline:
                 return False
             with tempfile.TemporaryDirectory(dir=self.root) as stage:
                 name = Path(stage) / "seed"
                 with name.open("xb") as stream:
                     os.fchmod(stream.fileno(), 0o600)
-                    stream.write(self.magic + _public_hash(payload, check))
-                    for offset in range(0, len(payload), PUBLIC_IO_BLOCK):
-                        check()
-                        stream.write(memoryview(payload)[offset:offset + PUBLIC_IO_BLOCK])
+                    stream.write(self.magic + _frame_hash(payload, check))
+                    for block in _public_blocks(payload, check):
+                        stream.write(block)
                     stream.flush()
                     written = os.fstat(stream.fileno())
                 # A rotation or append can race even the very first snapshot.
