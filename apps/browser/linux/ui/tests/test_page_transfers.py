@@ -114,6 +114,30 @@ class PageTransferTests(unittest.TestCase):
         self.assertIn('GIO 24', detail)
         self.assertNotIn('302', self.t.transfers.summary())
 
+    def test_opening_started_tracks_admitted_document_even_before_handoff(self):
+        b, tab = self.b, self.t
+        b.private = True
+        b.context = object()
+        b._ready = lambda: True
+        self.v.is_loading.return_value = True
+        tab.navigation_ticket, previous = object(), object()
+        tab.started_ticket = previous
+        opening = Mock(admitted=False, handoff_complete=False, presentation=None)
+        tab.opening = opening
+        # The inert about:blank handoff must not consume the network ticket.
+        b._load_changed(self.v, b.W.LoadEvent.STARTED, tab)
+        self.assertIs(tab.started_ticket, previous)
+        opening.admitted = True
+        # WebKit emits STARTED before COMMITTED makes the new view active.
+        b._load_changed(self.v, b.W.LoadEvent.STARTED, tab)
+        self.assertIs(tab.started_ticket, tab.navigation_ticket)
+        first = tab.started_ticket
+        tab.navigation_ticket = object()
+        b._load_changed(self.v, b.W.LoadEvent.REDIRECTED, tab)
+        self.assertIs(tab.started_ticket, first)
+        self.assertIsNot(tab.started_ticket, tab.navigation_ticket)
+        self.v.stop_loading.assert_not_called()
+
     def test_blank_handoff_and_resource_cap(self):
         self.t.opening = Mock(admitted=False)
         self.start()

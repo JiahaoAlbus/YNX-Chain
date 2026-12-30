@@ -3646,6 +3646,11 @@ class Browser:
             return
         W = self.W
         if tab.opening:
+            # The provisional view handles its own STARTED before ownership
+            # transfers at COMMITTED. Keep this document's ticket after the
+            # handoff, but never consume one for the local blank priming page.
+            if event == W.LoadEvent.STARTED and tab.opening.admitted and not tab.stopped:
+                tab.started_ticket = tab.navigation_ticket
             self._private_load_changed(view, event, tab, tab.opening)
             return
         if tab.stopped:
