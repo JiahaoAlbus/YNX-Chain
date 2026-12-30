@@ -187,5 +187,79 @@ class NymBackendEOFTests(unittest.IsolatedAsyncioTestCase):
         backend.assert_awaited_once()
 
 
+class NymDataPhaseWaitSetTests(unittest.IsolatedAsyncioTestCase):
+    async def fixture(self):
+        loop = asyncio.get_running_loop()
+        upload, download = loop.create_future(), loop.create_future()
+        client, backend = Writer(), Writer()
+        kernel = Mock(done=loop.create_future())
+        second_wait = asyncio.Event()
+        actual_wait = asyncio.wait
+        waits = []
+        async def observed_wait(pending, **options):
+            waits.append(set(pending))
+            if len(waits) == 2:
+                second_wait.set()
+            return await actual_wait(pending, **options)
+        context = patch.object(proxy, '_nym_kernel_terminal', return_value=kernel)
+        context.start()
+        self.addCleanup(context.stop)
+        context = patch.object(proxy.asyncio, 'wait', side_effect=observed_wait)
+        context.start()
+        self.addCleanup(context.stop)
+        phase = asyncio.create_task(proxy._nym_data_phase(upload, download, client, backend))
+        async def cleanup():
+            phase.cancel()
+            await asyncio.gather(phase, return_exceptions=True)
+            for transfer in (upload, download):
+                if not transfer.done():
+                    transfer.cancel()
+                elif not transfer.cancelled():
+                    transfer.exception()
+            client.close()
+            backend.close()
+            await asyncio.sleep(0)
+        self.addAsyncCleanup(cleanup)
+        # Independent normal transport notification; buffered transfer work
+        # can still be in progress when this future is delivered.
+        backend.close()
+        await asyncio.wait_for(second_wait.wait(), 1)
+        return upload, download, client, backend, kernel, phase, waits
+
+    async def test_normal_backend_close_keeps_live_upload_failure_observable(self):
+        upload, download, _, _, kernel, phase, waits = await self.fixture()
+        upload.set_exception(ConnectionResetError('DATA local transfer failure'))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        self.assertTrue(phase.done(), 'live upload error was removed from the wait set')
+        with self.assertRaises(ConnectionResetError):
+            await phase
+        self.assertIn(upload, waits[1])
+        self.assertFalse(download.done())
+        kernel.retire_backend.assert_called_once()
+        kernel.close.assert_called_once()
+
+    async def test_normal_notification_and_upload_fin_keep_buffered_response(self):
+        upload, download, client, _, kernel, phase, _ = await self.fixture()
+        upload.set_result(None)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        self.assertFalse(phase.done())
+        self.assertFalse(client.is_closing())
+        download.set_result(None)
+        await asyncio.wait_for(asyncio.shield(phase), 1)
+        kernel.close.assert_called_once()
+
+    async def test_transfer_failure_wins_over_client_close_in_the_same_tick(self):
+        upload, _, client, _, _, phase, _ = await self.fixture()
+        upload.set_exception(ConnectionResetError('DATA local transfer failure'))
+        client.close()
+        for _ in range(20):
+            await asyncio.sleep(0)
+        self.assertTrue(phase.done())
+        with self.assertRaises(ConnectionResetError):
+            await phase
+
+
 if __name__ == '__main__':
     unittest.main()

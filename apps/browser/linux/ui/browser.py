@@ -942,6 +942,7 @@ class Tab:
     error_label: object = None
     retry_button: object = None
     discard_button: object = None
+    edit_draft_button: object = None
     discard_offer: object = None
     error_return: object = None
     error_connection: object = None
@@ -957,6 +958,9 @@ class Tab:
     slow_action: object = None
     reduced: object = None
     reduced_route: str = ''
+    home_light: object = None
+    home_light_signal: object = None
+    home_light_pending: object = None
     reduced_bar: object = None
 
 
@@ -1492,6 +1496,8 @@ class Browser:
         if len(self.tabs) >= MAX_TABS:
             self._notice('标签数量已达上限，请先关闭部分标签', origin)
             return
+        origin.home_light_pending = None
+        self._sync_home_light(origin)
         store = self._asset_store()
         requested_at = time.monotonic()
         pending = '正在准备轻量标签…'
@@ -1501,7 +1507,8 @@ class Browser:
         def prepared(rule):
             if (self.destroying or self.revoking or self.route not in ('tor', 'nym') or not self.private
                     or self.route != route or self.asset_rules is not store or self.context is not context
-                    or self.current() is not origin or origin not in self.tabs):
+                    or self.current() is not origin or origin not in self.tabs
+                    or getattr(origin, 'home_light_pending', None) is not None):
                 return
             if rule is None:
                 self._notice('未能准备轻量标签。请稍后重试。', origin)
@@ -1549,18 +1556,84 @@ class Browser:
             return None
         fresh.reduced = rule
         fresh.reduced_route = route
+        self._attach_reduced_bar(fresh)
+        return fresh
+
+    def _attach_reduced_bar(self, tab):
         G = self.Gtk
         bar = G.Box(spacing=8)
         bar.get_style_context().add_class('asset-choice')
         bar.pack_start(G.Label(label='轻量标签 · 已暂停外部样式、图像、字体和媒体', xalign=0, ellipsize=3),
                        True, True, 0)
-        fresh.reduced_bar = bar
-        bar.restore = self._button('恢复加载', lambda *_: self._restore_assets(fresh, bar),
+        tab.reduced_bar = bar
+        bar.restore = self._button('恢复加载', lambda *_: self._restore_assets(tab, bar),
                                    '恢复此标签后续资源加载。不会自动刷新当前网页。')
         bar.pack_end(bar.restore, False, False, 0)
-        fresh.first_host.pack_start(bar, False, False, 0)
+        tab.first_host.pack_start(bar, False, False, 0)
         bar.show_all()
-        return fresh
+        self._sync_home_light(tab)
+
+    @staticmethod
+    def _blank_light_tab(tab):
+        return bool(tab.home and tab.view is None and tab.opening is None and not tab.failed
+                    and not tab.lost_route and not tab.internal and not tab.pending_url)
+
+    def _sync_home_light(self, tab):
+        choice = getattr(tab, 'home_light', None)
+        if choice is None or tab not in self.tabs:
+            return
+        visible = (self.private and self.route in ('tor', 'nym') and self._blank_light_tab(tab)
+                   and tab.reduced is None)
+        choice.set_visible(visible)
+        choice.set_sensitive(visible and self.context is not None and self._ready())
+        with choice.handler_block(tab.home_light_signal):
+            choice.set_active(bool(tab.reduced or tab.home_light_pending))
+        choice.set_label('正在准备轻量加载…' if tab.home_light_pending else '轻量加载（暂缓图片与样式）')
+
+    def _choose_home_light(self, choice, tab):
+        if (self.destroying or self.revoking or tab not in self.tabs or tab is not self.current()
+                or not self.private or self.route not in ('tor', 'nym') or not self._blank_light_tab(tab)
+                or tab.reduced is not None):
+            self._sync_home_light(tab)
+            return
+        if not choice.get_active():
+            tab.home_light_pending = None
+            self._sync_home_light(tab)
+            return
+        if not self._available():
+            self._notice('连接就绪后可选择本标签的轻量加载。', tab)
+            self._sync_home_light(tab)
+            return
+        store = self._asset_store()
+        tab.home_light_pending = (self.context, self.route, store, time.monotonic())
+        # Poll this existing compiler, without replacing its single callback
+        # used by the separate New Light Tab menu action.
+        store.prepare(self.W, self.GLib)
+        self._finish_home_light(tab)
+        self._sync_home_light(tab)
+
+    def _finish_home_light(self, tab):
+        offer = getattr(tab, 'home_light_pending', None)
+        if offer is None:
+            return
+        context, route, store, began = offer
+        valid = (not self.destroying and not self.revoking and tab in self.tabs
+                 and self.current() is tab and self.private and route in ('tor', 'nym')
+                 and self.route == route and self.context is context and self.asset_rules is store and self._ready()
+                 and self._blank_light_tab(tab) and time.monotonic() - began <= 5)
+        rule = self.asset_rules.rule if self.asset_rules is not None else None
+        if not valid or rule is not None or self.asset_rules is None or not self.asset_rules.working:
+            tab.home_light_pending = None
+            if valid and rule is not None:
+                focused = (tab.home_light is not None and getattr(self, 'window', None) is not None
+                           and self.window.get_focus() is tab.home_light)
+                tab.reduced, tab.reduced_route = rule, route
+                self._attach_reduced_bar(tab)
+                if focused and tab.home_field is not None and self.current() is tab:
+                    tab.home_field.grab_focus()
+            elif tab in self.tabs and tab is self.current():
+                self._notice('未应用轻量加载，未提交内容。需要时请重新选择。', tab)
+            self._sync_home_light(tab)
 
     def _restore_assets(self, tab, bar):
         if (self.destroying or tab not in self.tabs or tab is not self.current()
@@ -1573,10 +1646,16 @@ class Browser:
                 view.get_user_content_manager().remove_filter(tab.reduced)
         tab.reduced = tab.reduced_bar = None
         tab.reduced_route = ''
+        focused = (getattr(self, 'window', None) is not None and self.window.get_focus() is bar.restore)
         bar.destroy()
+        self._sync_home_light(tab)
+        if focused and tab.home and tab.home_field is not None:
+            tab.home_field.grab_focus()
         self._notice('已恢复后续资源加载。需要重读此页时请手动刷新。', tab)
 
     def _view(self, tab, related=None):
+        if getattr(tab, 'home_light_pending', None) is not None:
+            raise RuntimeError('轻量加载尚未准备，未发出请求')
         if tab.view is not None:
             return tab.view
         if not self._available():
@@ -1679,6 +1758,15 @@ class Browser:
         submit.connect('clicked', lambda *_: self.submit(field.get_text(), tab))
         row.pack_start(submit, False, False, 0)
         content.pack_start(row, False, False, 0)
+        if self.private and self.route in ('tor', 'nym'):
+            choice = G.CheckButton(label='轻量加载（暂缓图片与样式）')
+            choice.set_halign(G.Align.CENTER)
+            choice.set_margin_bottom(8)
+            choice.set_no_show_all(True)
+            choice.set_tooltip_text('仅此标签：暂缓外部样式、图像、字体和媒体，网页可能不完整。不会自动提交；可恢复完整加载。')
+            tab.home_light = choice
+            tab.home_light_signal = choice.connect('toggled', lambda widget: self._choose_home_light(widget, tab))
+            content.pack_start(choice, False, False, 0)
 
         if self.private:
             actions = [('连接详情', 'network', 'blue', self._show_connection),
@@ -1790,6 +1878,12 @@ class Browser:
         actions.set_halign(G.Align.CENTER)
         actions.set_margin_top(8)
         errorbox.pack_start(actions, False, False, 0)
+        tab.edit_draft_button = self._button(
+            '编辑地址', lambda *_: self.focus_route_draft(tab),
+            '选中此标签的未发送地址 Ctrl+L；不会提交或重新连接')
+        tab.edit_draft_button.set_no_show_all(True)
+        tab.edit_draft_button.get_style_context().add_class('retry')
+        actions.pack_start(tab.edit_draft_button, False, False, 0)
         tab.retry_button = self._button('重试', lambda *_: self.retry(tab))
         # GTK's recursive show_all must never resurrect a disabled action.
         tab.retry_button.set_no_show_all(True)
@@ -2176,6 +2270,7 @@ class Browser:
                     style.add_class('selected')
                 else:
                     style.remove_class('selected')
+        self._sync_home_light(tab)
         self._sync_status()
         return False
 
@@ -2184,6 +2279,12 @@ class Browser:
 
     def submit(self, text, tab=None, engine_id=None):
         tab = tab or self.current()
+        if tab is not None and getattr(tab, 'home_light_pending', None) is not None:
+            self._finish_home_light(tab)
+            if tab.home_light_pending is not None or tab.reduced is None:
+                tab.draft, tab.editing = text, True
+                self._notice('轻量加载正在准备，内容尚未提交。就绪后请再按回车。', tab)
+                return
         if (tab and self.route == 'standard' and not self.private
                 and self.context is None and not self.destroying and not self.revoking
                 and self._ready()):
@@ -3796,7 +3897,21 @@ class Browser:
             tab.retry_button.set_sensitive(False)
             tab.retry_button.set_visible(False)
 
+        if tab.edit_draft_button is not None:
+            tab.edit_draft_button.set_visible(conflict and not tab.lost_route)
+
+    def focus_route_draft(self, tab):
+        # A local editor action, never a submit, reconnect or retry gesture.
+        if (self.destroying or self.revoking or tab not in self.tabs or self.current() is not tab
+                or tab.home or not tab.failed or tab.lost_route or not tab.route_message
+                or getattr(self, '_picker', None) is not None or not self._retry_has_draft(tab)):
+            return
+        self.address.grab_focus()
+        self.address.select_region(0, -1)
+
     def _clear_discard(self, tab):
+        if tab.edit_draft_button is not None:
+            tab.edit_draft_button.set_visible(False)
         tab.discard_offer = None
         if tab.discard_button is not None:
             tab.discard_button.destroy()
@@ -3811,6 +3926,11 @@ class Browser:
         tab.draft, tab.editing, tab.unsent_submission = '', False, False
         self._refresh_route_input(tab)
         self._sync()
+        # The clicked discard widget was destroyed. Give keyboard focus an
+        # owned, useful destination instead of leaving it on a retired widget.
+        if (not self.destroying and not self.revoking and tab in self.tabs and self.current() is tab):
+            self.address.grab_focus()
+            self.address.select_region(0, -1)
 
     def retry(self, tab):
         has_draft = self._retry_has_draft(tab)
@@ -4983,6 +5103,8 @@ class Browser:
                                           stage=stage, retryable=offered and retryable and not connecting)
                     self._show_reconnect(tab, bool(offered and retryable and not connecting
                                                    and tab.failed and not tab.home))
+        for tab in list(self.tabs):
+            self._finish_home_light(tab)
         self._sync()
         return True
 

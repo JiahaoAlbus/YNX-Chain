@@ -750,7 +750,11 @@ async def _nym_data_phase(upstream, downstream, client, backend):
             if downstream not in done:
                 # A browser half-close still needs the remaining response;
                 # continue observing terminal loss while that response waits.
-                pending.discard(upstream)
+                # A transport observer may wake this loop before either
+                # transfer completes. Keep a live upload in the wait set so
+                # its later I/O failure cannot be stranded behind a read.
+                if upstream in done:
+                    pending.discard(upstream)
                 continue
             # The pinned Nym SDK joins both socket halves before returning:
             # its EOF terminates this backend, not just a generic read half.

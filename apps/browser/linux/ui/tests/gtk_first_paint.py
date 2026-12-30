@@ -2,7 +2,9 @@
 
 Run only inside the isolated Debian desktop (loopback, Xvfb, fresh use).
 These checks do not start or qualify a privacy network.
-Append --tor only with --light-blank or --reduced to run the same real
+Append --home-light to check explicit resource choice on the same blank tab,
+keeping the draft and engine until Enter. The control tab still requests CSS.
+Append --tor with --home-light, --light-blank or --reduced to run the real
 GTK/WebKit loopback checks in Tor-only mode (not a real Tor connection).
 Append --manual-reveal to exercise Show, keyboard Stop and the local return
 on the second page instead of stopping it from the initial overlay.
@@ -61,9 +63,9 @@ class RecoverySession(Session):
         self.busy, self.ticket, self.text = True, None, '正在连接 Nym 网关'
 
 
-def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=False, blank=False, draft=False, mode='nym'):
+def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=False, blank=False, draft=False, home_light=False, mode='nym'):
     assert mode in ('nym', 'tor')
-    assert mode == 'nym' or (blank or reduced) and not (recovery or draft or manual or surface)
+    assert mode == 'nym' or (blank or reduced or home_light) and not (recovery or draft or manual or surface)
     assert not draft or recovery
     session = RecoverySession() if recovery else Session()
     browser = Browser(mode, session, Gtk, Gdk, GLib, WebKit2, Search)
@@ -169,7 +171,10 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
             assert browser.current() is tab and counts() == (1, 1, 1)
             assert all(item.view is None and item.opening is None for item in (first, tab))
             assert control.get_sensitive() and window.get_size() == (width, height)
-            for item in (control, browser.address, browser.reload):
+            controls = [control, browser.address, browser.reload]
+            if tab.edit_draft_button is not None and tab.edit_draft_button.get_mapped():
+                controls.append(tab.edit_draft_button)
+            for item in controls:
                 x, y = item.translate_coordinates(window, 0, 0)
                 w, h = item.get_allocated_width(), item.get_allocated_height()
                 assert 0 <= x < x + w <= width and 0 <= y < y + h <= height
@@ -231,6 +236,16 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
         if draft:
             checkpoint('connected-draft', tab.discard_button)
             expected = browser.address.get_text()
+            edit = tab.edit_draft_button
+            assert edit.get_mapped() and edit.get_sensitive()
+            edit.grab_focus()
+            until(lambda: window.get_focus() is edit)
+            edit.clicked()
+            until(lambda: window.get_focus() is browser.address)
+            bounds = browser.address.get_selection_bounds()
+            assert bounds[-2:] == (0, len(expected)) and (len(bounds) == 2 or bool(bounds[0]))
+            assert counts() == (1, 1, 1) and browser.address.get_text() == expected
+            checkpoint('edit-address-no-request', edit)
             key('l', control=True)
             until(lambda: (window.get_focus() is browser.address))
             key('r', control=True)
@@ -249,8 +264,8 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
             assert not tab.editing and not tab.unsent_submission
             assert browser.address.get_text() == original_url and counts() == (1, 1, 1)
             assert observed('request', '/hidden') == 0
-            key('l', control=True)
-            until(lambda: (window.get_focus() is browser.address))
+            until(lambda: window.get_focus() is browser.address)
+            assert not tab.edit_draft_button.get_mapped()
             bounds = browser.address.get_selection_bounds()
             assert bounds[-2:] == (0, len(original_url)) and (len(bounds) == 2 or bool(bounds[0]))
             checkpoint('discarded-no-request', tab.retry_button)
@@ -421,19 +436,48 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
         context = browser.context
         assert initial.home and not initial.view and browser.asset_rules is None
         assert observed('request', '/hidden') == observed('request', '/hidden.css') == 0
-        results = []
-        saved = browser._popup_menu
-        try:
-            browser._popup_menu = lambda _button, rows: results.extend(rows)
-            browser._menu(None)
-        finally:
-            browser._popup_menu = saved
-        open_blank, = (action for name, action in results if '轻量标签' in name)
-        open_blank()
-        until(lambda: browser.current() is not initial and browser.current().reduced is not None
-              and browser.current().reduced_bar.restore.get_allocated_width() > 1)
-        fresh = browser.current()
-        assert fresh.home and fresh.view is None and initial.view is None and initial.reduced is None
+        if home_light:
+            uri = 'http://' + LANDING + '/hidden'
+            original_default = browser.search.default()
+            initial.temporary_engine = 'google'
+            initial.home_field.set_text('controlled query not submitted')
+            browser.address.set_text(uri + '#first-draft')
+            browser._sync()
+            choice = initial.home_light
+            until(lambda: choice.get_mapped() and choice.get_sensitive())
+            x, y = choice.translate_coordinates(window, 0, 0)
+            assert 0 <= x < x + choice.get_allocated_width() <= width
+            assert 0 <= y < y + choice.get_allocated_height() <= height
+            choice.grab_focus()
+            until(lambda: window.get_focus() is choice)
+            choice.set_active(True)
+            pending_checked = initial.home_light_pending is not None
+            browser.address.set_text(uri + '#latest-draft')
+            if pending_checked:
+                browser.address.emit('activate')
+                assert observed('request', '/hidden') == 0
+            until(lambda: initial.reduced is not None and initial.reduced_bar.restore.get_allocated_width() > 1)
+            fresh = browser.current()
+            assert fresh is initial and len(browser.tabs) == 1 and fresh.view is None
+            assert initial.draft == uri + '#latest-draft' and initial.editing
+            assert initial.temporary_engine == 'google' and browser.search.default() == original_default
+            assert initial.home_field.get_text() == 'controlled query not submitted'
+            assert not choice.get_mapped() and observed('request', '/hidden') == 0
+            until(lambda: window.get_focus() is initial.home_field)
+        else:
+            results = []
+            saved = browser._popup_menu
+            try:
+                browser._popup_menu = lambda _button, rows: results.extend(rows)
+                browser._menu(None)
+            finally:
+                browser._popup_menu = saved
+            open_blank, = (action for name, action in results if '轻量标签' in name)
+            open_blank()
+            until(lambda: browser.current() is not initial and browser.current().reduced is not None
+                  and browser.current().reduced_bar.restore.get_allocated_width() > 1)
+            fresh = browser.current()
+            assert fresh.home and fresh.view is None and initial.view is None and initial.reduced is None
         assert browser.private and browser.route == mode and browser.manager.is_ephemeral()
         assert observed('request', '/hidden') == observed('request', '/hidden.css') == 0
         assert fresh.reduced_route == mode
@@ -451,14 +495,16 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
         fresh.reduced_bar.restore.clicked()
         assert not fresh.reduced and not fresh.reduced_bar and not fresh.view.is_loading()
         assert observed('request', '/hidden') == 1
-        browser._select_tab(initial)
-        assert browser.current() is initial and not initial.view and not initial.reduced
-        browser._load(initial, uri)
+        comparison = browser.new_tab() if home_light else initial
+        browser._select_tab(comparison)
+        assert browser.current() is comparison and not comparison.view and not comparison.reduced
+        browser._load(comparison, uri)
         until(lambda: observed('request', '/hidden.css') == 1, 12)
         assert observed('request', '/hidden') == 2
         browser.reload_stop(stop_only=True)
         until(lambda: observed('peer_closed', '/hidden.css') == 1)
-        note('blank_reduced_tab', mode=mode, width=width, automaticRequests=0,
+        note('home_reduced_tab' if home_light else 'blank_reduced_tab',
+             mode=mode, width=width, sameTab=home_light, automaticRequests=0,
              reducedRequests=1, blockedStyleRequests=0, originalStyleRequests=1)
 
     def manual_stop(overlay):
@@ -499,7 +545,7 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
 
     style_snapshot.set()
     try:
-        if blank:
+        if blank or home_light:
             empty_reduced()
             return
         if recovery:
@@ -552,7 +598,8 @@ if __name__ == '__main__':
     assert Path.home().resolve().parent.is_relative_to(Path('/tmp'))
     assert sys.argv[1:] in (['results'], ['results', '--manual-reveal'], ['results', '--reduced'],
                             ['results', '--recovery'], ['results', '--recovery-draft'], ['results', '--surface'], ['results', '--light-blank'],
-                            ['results', '--light-blank', '--tor'], ['results', '--reduced', '--tor'])
+                            ['results', '--light-blank', '--tor'], ['results', '--reduced', '--tor'],
+                            ['results', '--home-light'], ['results', '--home-light', '--tor'])
     out = Path('results')
     out.mkdir(mode=0o700)
     old = sys.excepthook
@@ -570,7 +617,7 @@ if __name__ == '__main__':
             exercise(out, manual='--manual-reveal' in sys.argv[2:], reduced='--reduced' in sys.argv[2:],
                      recovery=any(flag in sys.argv[2:] for flag in ('--recovery', '--recovery-draft')),
                      draft='--recovery-draft' in sys.argv[2:], surface='--surface' in sys.argv[2:],
-                     blank='--light-blank' in sys.argv[2:], mode='tor' if '--tor' in sys.argv[2:] else 'nym')
+                     blank='--light-blank' in sys.argv[2:], home_light='--home-light' in sys.argv[2:], mode='tor' if '--tor' in sys.argv[2:] else 'nym')
         finally:
             server.shutdown()
     if faults:

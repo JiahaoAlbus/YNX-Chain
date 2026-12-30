@@ -1732,8 +1732,13 @@ class Session:
                     reported_phase, phase_started = self.bootstrap.phase, now
                 if transition:
                     details = {}
-                    if transition == "bootstrapping" and self.bootstrap.problem:
-                        details["tor_bootstrap"] = {"phase_seconds": max(0, int(now - phase_started))}
+                    # Progress can advance repeatedly within a long phase.
+                    # Keep its elapsed time on verified transitions as well
+                    # as on periodic reports. Only a new phase resets it.
+                    elapsed = now - phase_started
+                    if (transition == "bootstrapping"
+                            and (self.bootstrap.problem or elapsed >= BOOTSTRAP_REPORT_SECONDS)):
+                        details["tor_bootstrap"] = {"phase_seconds": max(0, int(elapsed))}
                     self.notify(transition, **details)
                     last_bootstrap_report = now
                     if transition == "ready":

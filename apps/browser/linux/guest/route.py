@@ -654,8 +654,13 @@ class Controller:
     def _display_state(self):
         # A one-minute Nym warning changes while the route remains ready.
         # Neither the traffic counters nor the per-packet clock need a redraw.
-        return (self._connected, *(self.message.get(key) for key in (
+        state = (self._connected, *(self.message.get(key) for key in (
             "state", "phase", "reason", "expiring", "first_stop")))
+        # Only a visible change to Tor's progress, wait or warning text
+        # should wake the UI between two reports about the same phase.
+        if self.mode == "tor" and self.message.get("state") == "bootstrapping":
+            return (*state, self._stage())
+        return state
 
     def _notify(self):
         with self._control_lock:
@@ -853,7 +858,8 @@ class Controller:
                 and self.message.get("state") in ("starting", "bootstrapping", "checking")):
             seconds = int(uptime() - self.connect_started)
             if seconds >= 1:
-                text += f" · {seconds} 秒"
+                label = "总用时 " if self.mode == "tor" else ""
+                text += f" · {label}{seconds} 秒"
         return text
 
     def _stage(self):
@@ -873,7 +879,9 @@ class Controller:
                 return "正在用本机缓存的节点目录启动 Tor"
             return "正在启动 " + LABEL[self.mode]
         if state == "bootstrapping":
-            pct = int(self.message.get("progress", 0))
+            pct = self.message.get("progress")
+            if type(pct) is not int or not 0 <= pct <= 100:
+                pct = 0
             if self.mode == "chain" and self.message.get("phase", "").startswith("nym_"):
                 return {"nym_checking_gateway": "正在确认上游 Nym 网关可用性",
                         "nym_gateway": "正在连接上游 Nym 网关", "nym_directory": "正在获取 Nym 目录",
@@ -885,7 +893,12 @@ class Controller:
                           "directory": "正在获取 Tor 目录", "consensus": "正在更新 Tor 网络信息",
                           "certificates": "正在验证目录签名", "descriptors": "正在获取 Tor 中继信息",
                           "circuit": "正在建立 Tor 线路"}.get(self.message.get("phase"), "正在连接 Tor")
-                status = detail + (f" · {pct}%" if pct else "…")
+                # Tor can report done before it confirms a circuit. HTTPS
+                # is a separate, later gate. Neither is ready at this point.
+                if pct == 100:
+                    status = "正在等待 Tor 确认线路"
+                else:
+                    status = detail + (f" · {pct}%" if pct else "…")
                 hint = tor_bootstrap_status(self.message.get("tor_bootstrap"))
                 return status + (" · " + hint if hint else "")
             if self.message.get("phase") == "directory":

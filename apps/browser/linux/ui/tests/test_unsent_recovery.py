@@ -37,6 +37,8 @@ class UnsentRecoveryTests(unittest.TestCase):
         b, state, tab = case.b, case.state, case.read
         parent = SimpleNamespace(pack_start=Mock())
         tab.retry_button = Action(parent, '重试')
+        tab.edit_draft_button = Action(parent, '编辑地址', lambda *_: b.focus_route_draft(tab))
+        b.address = Mock()
         b._button = lambda text, callback, tooltip=None: Action(parent, text, callback)
         b._available = lambda: state.ready and b.context is not None
         b._persist = Mock()
@@ -116,6 +118,58 @@ class UnsentRecoveryTests(unittest.TestCase):
         b._load.assert_not_called()
         b.retry(tab)
         b._load.assert_called_once_with(tab, target)
+
+    def test_discard_returns_keyboard_focus_to_restored_address(self):
+        b, state, tab = self.browser()
+        b._poll()
+        b.submit('qa-unsent.invalid', tab)
+        state.ready, state.ticket = True, None
+        b._poll()
+        target = tab.pending_url
+        tab.discard_button.click()
+        b.address.grab_focus.assert_called_once_with()
+        b.address.select_region.assert_called_once_with(0, -1)
+        self.assertEqual(tab.pending_url, target)
+        self.assertFalse(tab.edit_draft_button.is_visible)
+        b._load.assert_not_called()
+
+    def test_recovered_draft_has_local_edit_primary_but_offline_does_not(self):
+        b, state, tab = self.browser()
+        b._poll()
+        b.submit('qa-unsent.invalid', tab)
+        self.assertFalse(tab.edit_draft_button.is_visible)
+        state.ready, state.ticket = True, None
+        b._poll()
+        self.assertTrue(tab.edit_draft_button.is_visible)
+        b._poll()
+        b.address.grab_focus.assert_not_called()  # progress never steals focus
+        tab.edit_draft_button.click()
+        b.address.grab_focus.assert_called_once_with()
+        b.address.select_region.assert_called_once_with(0, -1)
+        self.assertEqual(tab.draft, 'qa-unsent.invalid')
+        b._load.assert_not_called()
+        b._persist.assert_not_called()
+
+    def test_old_or_background_edit_action_never_moves_focus(self):
+        b, state, tab = self.browser()
+        b._poll()
+        b.submit('qa-unsent.invalid', tab)
+        b.focus_route_draft(tab)  # still offline
+        b.address.grab_focus.assert_not_called()
+        state.ready, state.ticket = True, None
+        b._poll()
+        b.current = lambda: b.tabs[0]
+        b.focus_route_draft(tab)
+        b.address.grab_focus.assert_not_called()
+        b.current = lambda: tab
+        b._picker = object()
+        b.focus_route_draft(tab)
+        b.address.grab_focus.assert_not_called()
+        b._picker = None
+        b.destroying = True
+        b.focus_route_draft(tab)
+        b.address.grab_focus.assert_not_called()
+        b._load.assert_not_called()
 
     def test_editing_after_reconnect_updates_action_without_discarding_or_sending(self):
         b, state, tab = self.browser()

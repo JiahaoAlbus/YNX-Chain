@@ -291,6 +291,25 @@ class SessionFeedback(unittest.TestCase):
         self.assertEqual(control.command.call_count, 6)
         self.assertEqual(emitted[-1][0], "stopped")
 
+    def test_descriptor_progress_keeps_phase_age_until_phase_change(self):
+        first = cases.observation(45, "requesting_descriptors", "0")
+        timeline = [(1, first), (6, first),
+                    (6.2, cases.observation(50, "loading_descriptors", "0")),
+                    (7.5, cases.observation(64, "loading_descriptors", "0")),
+                    (8, cases.observation(75, "enough_dirinfo", "0")), (8.1, tor.Cancelled())]
+        session, child, launch, listener, control, clock = self.fixture(timeline)
+        session.notify = tor.Session.notify.__get__(session)
+        emitted = []
+        def capture(state, pid, progress, **hint):
+            emitted.append((state, progress, hint.get("tor_bootstrap", {}).get("phase_seconds")))
+        with patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]), patch.object(tor, "emit", capture):
+            self.assertEqual(session.supervise(), 0)
+        self.assertEqual([(pct, age) for state, pct, age in emitted if state == "bootstrapping"],
+                         [(45, None), (45, 5), (50, 5), (64, 6), (75, None)])
+        self.assertFalse(any(state in ("ready", "heartbeat") for state, _, _ in emitted))
+        self.assertEqual(control.command.call_count, len(timeline))
+        launch.assert_called_once()
+
     def test_failed_fresh_poll_and_cancel_do_not_emit_waiting_status(self):
         for error in (tor.Blocked("control_timeout"), tor.Cancelled()):
             fields = cases.observation(50, "loading_descriptors", "0")
@@ -382,6 +401,42 @@ class FeedbackContract(unittest.TestCase):
             controller.mode = mode
             self.assertEqual('本机缓存' in controller._stage(), mode == 'tor')
             self.assertNotIn('已连接', controller._stage())
+
+    def test_same_phase_updates_wake_display_without_clock_churn(self):
+        controller = route.Controller.__new__(route.Controller)
+        controller.mode, controller.channel, controller.connect_started = "tor", None, 12.0
+        controller._connected = controller._requested_stop = False
+        controller.message = dict(state="bootstrapping", phase="descriptors", progress=45)
+        before = controller._display_state()
+        controller.message.update(progress=50)
+        updated = controller._display_state()
+        self.assertNotEqual(before, updated)
+        controller.message.update(tor_bootstrap={"phase_seconds": 15})
+        waiting = controller._display_state()
+        self.assertNotEqual(updated, waiting)
+        controller.message.update(stamp=120, accepted=7)
+        self.assertEqual(controller._display_state(), waiting)
+        with patch.object(route, "uptime", return_value=120):
+            text = controller.status()
+        self.assertIn("50%", text)
+        self.assertIn("本阶段已用时 15 秒", text)
+        self.assertIn("总用时 108 秒", text)
+        self.assertFalse(controller.ready())
+
+    def test_done_without_circuit_never_displays_completion(self):
+        controller = route.Controller.__new__(route.Controller)
+        controller.mode, controller.channel = "tor", None
+        controller._connected = controller._requested_stop = False
+        controller.message = dict(state="bootstrapping", phase="circuit", progress=100)
+        self.assertIn("确认", controller._stage())
+        self.assertNotIn("100%", controller._stage())
+        self.assertTrue(controller.is_connecting())
+        self.assertFalse(controller.ready())
+        controller.message.update(state="checking")
+        self.assertIn("HTTPS", controller._stage())
+        self.assertFalse(controller.ready())
+        controller._requested_stop = True
+        self.assertIn("停止", controller._stage())
 
     def test_bounded_hint_and_user_text_never_confer_a_route(self):
         good = {"phase_seconds": 40, "severity": "warn", "problem": "timeout", "recommendation": "warn", "count": 10}
