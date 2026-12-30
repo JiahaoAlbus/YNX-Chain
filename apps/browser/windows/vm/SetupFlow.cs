@@ -32,16 +32,24 @@ internal abstract record ArchiveChoice
     internal sealed record Back : ArchiveChoice;
     internal sealed record UseFile(string Path) : ArchiveChoice;
 }
-internal enum RuntimeRequest { Exit, CheckInstaller, SelectInstallation }
+internal enum RuntimeRequest { Exit, CheckInstaller, SelectInstallation, CheckInstalled }
 
 // Keep the original reviewed radio IDs, even in a filtered list. No row is
 // preselected and an ID from a hidden page cannot advance the setup flow.
 internal sealed record ReleaseRow(int Id, SetupChoice Choice)
 {
-    internal static ReleaseRow[] ForPage(IReadOnlyList<SetupChoice> choices, bool showAll)
+    // Limit native dialog height even when several generations are installed.
+    // A page number narrows the reviewed list; it is never used as a radio ID.
+    internal const int PageSize = 6;
+    internal static int Pages(IReadOnlyList<SetupChoice> choices) =>
+        choices.Count == 0 ? 0 : 1 + (choices.Count - 1) / PageSize;
+
+    internal static ReleaseRow[] ForPage(IReadOnlyList<SetupChoice> choices, bool showAll, int page = 0)
     {
+        if (page < 0 || (showAll ? page >= Pages(choices) : page != 0))
+            throw new ArgumentOutOfRangeException(nameof(page));
         var rows = choices.Select((item, index) => new ReleaseRow(checked(1000 + index), item));
-        if (showAll) return rows.Reverse().ToArray();
+        if (showAll) return rows.Reverse().Skip(checked(page * PageSize)).Take(PageSize).ToArray();
         var current = GuestRelease.Default.Release;
         return rows.Reverse().Where(row => row.Choice.Installed || row.Choice.Release == current)
             .OrderByDescending(row => row.Choice.Release == current).Take(3)
@@ -62,6 +70,7 @@ internal interface ISetupDialogs
     bool ConfirmImport(GuestRelease release, string archive);
     void Import(GuestRelease release, Action install);
     RuntimeRequest PrepareRuntime(GuestRelease release, bool imported, QemuSupply source);
+    void CheckInstalled(GuestRelease release);
     void CheckInstaller(QemuSupply source);
     HostRuntime? ChooseRuntime();
     bool ConfirmStart(GuestRelease release, HostRuntime runtime);
@@ -117,6 +126,11 @@ internal static class SetupFlow
         var source = QemuSupply.Reviewed(RuntimeInformation.OSArchitecture);
         switch (ui.PrepareRuntime(selected, imported, source))
         {
+            case RuntimeRequest.CheckInstalled:
+                phase?.Invoke("read-only installed guest verification");
+                Guest.Require(present(selected), "本机已找不到所选版本。未导入或启动其他系统。");
+                ui.CheckInstalled(selected);
+                return null; // Read-only checks cannot grant launch consent.
             case RuntimeRequest.CheckInstaller:
                 // An installer digest can never authorize an installation,
                 // firmware or a guest start. End this request in all cases.

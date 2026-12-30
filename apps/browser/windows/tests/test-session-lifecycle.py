@@ -256,6 +256,16 @@ vm_accessors += """public partial class MainWindow {
  public static string TestVmGuideFor(System.Runtime.InteropServices.Architecture architecture) => """ + vm_arch_call + """;
 }
 """
+vm_accessors += """public partial class MainWindow {
+ public System.Threading.Tasks.Task TestVmCheck()=>CheckInstalledVmAsync(this,new());
+ public void TestSetPickerBusy(bool busy)=>vmPickerInUse=busy;
+}
+""" if 'Task CheckInstalledVmAsync(' in source else """
+public partial class MainWindow {
+ public System.Threading.Tasks.Task TestVmCheck()=>throw new System.NotSupportedException("No inspection command");
+ public void TestSetPickerBusy(bool busy)=>throw new System.NotSupportedException();
+}
+"""
 (project / 'VmGuideAccessors.cs').write_text(vm_accessors)
 
 inline_tabs = 'async Task CloseTabById(Guid? id)' in source

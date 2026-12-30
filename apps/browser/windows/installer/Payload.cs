@@ -11,13 +11,13 @@ namespace YNXBrowser.Setup;
 internal sealed record Entry(string Path, long Bytes, string SHA256);
 internal sealed record Payload(string Version, string Rid, Entry[] Files)
 {
-    public const string ExpectedVersion = "0.4.3-windows-qa34";
+    public const string ExpectedVersion = "0.4.3-windows-qa35";
     // Keep the old QA folders and shortcuts intact. These names are derived
     // from the accepted edition and RID only, never from a path in the ZIP.
     internal string InstallName => ExpectedVersion + "-" + Rid;
-    internal string ShortcutName => "YNX Browser Windows QA 34 (" + Rid + ").lnk";
+    internal string ShortcutName => "YNX Browser Windows QA 35 (" + Rid + ").lnk";
     const string RoutePrefix = "RouteVM/";
-    // Same fixed .NET 8.0.34 set as the standalone VM QA21 kit on both RIDs.
+    // Same fixed .NET 8.0.34 set as the standalone VM QA22 kit on both RIDs.
     const int RouteFileCount = 191;
     static readonly string[] RouteRequired =
     [

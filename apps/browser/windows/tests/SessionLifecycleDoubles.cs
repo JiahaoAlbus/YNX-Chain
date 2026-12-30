@@ -514,6 +514,11 @@ namespace YNXBrowser.Windows
         }
         public FakeGuidePanel VmHelpPanel = new() { Visibility = System.Windows.Visibility.Collapsed };
         public FakeText VmHelpTitle = new(), VmHelpText = new();
+        public FakeText VmCheckResult = new() { Visibility = System.Windows.Visibility.Collapsed };
+        // Only the installed-file worker is substituted. Window state, result
+        // presentation and cancellation still run the production controller.
+        public Func<System.Threading.CancellationToken, Task<(System.Runtime.InteropServices.Architecture, int)>>
+            InspectInstalledLauncherAsync = _ => throw new InvalidOperationException("Unexpected inspection");
         public FakeGuideScroll VmHelpScroll = new();
         public System.Windows.Controls.Button VmHelpClose = new();
         public System.Windows.Controls.Button NetworkModeButton = new();

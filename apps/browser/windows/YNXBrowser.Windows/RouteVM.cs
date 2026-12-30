@@ -8,6 +8,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Interop;
@@ -16,7 +17,8 @@ namespace YNXBrowser.Windows;
 
 public partial class MainWindow
 {
-    bool vmPickerInUse;
+    static Task<(Architecture Host, int Files)> InspectInstalledLauncherAsync(CancellationToken token)
+        => Task.Run(() => InstalledRouteVM.Inspect(token), token);
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("user32.dll", ExactSpelling = true)]
@@ -64,6 +66,7 @@ public partial class MainWindow
             MessageBox.Show(this, "正在核对组件或独立窗口已打开。请先完成当前操作。", caption);
             return;
         }
+        ForgetVmCheck();
         vmPickerInUse = true;
         SetCompanionStatus("正在核对独立窗口组件…");
         long generation = lifecycleGeneration;
@@ -126,6 +129,7 @@ public partial class MainWindow
         {
             Detach();
             vmPickerInUse = false;
+            if (Current()) ForgetVmCheck(); // Discard any "in use" notice when the picker exits.
             SetCompanionStatus(Current() ? finalStatus : "");
         }
     }
@@ -136,8 +140,8 @@ public partial class MainWindow
 // command line, search text, profile, or URL is an input to this launch.
 internal sealed class InstalledRouteVM : IDisposable
 {
-    const string BrowserVersion = "0.4.3-windows-qa34";
-    const string Launcher = "0.4.3-windows-vm-qa21";
+    const string BrowserVersion = "0.4.3-windows-qa35";
+    const string Launcher = "0.4.3-windows-vm-qa22";
     const string Exe = "YNXBrowser.VM.exe";
     const string Resource = "YNXBrowser.Windows.RouteVM.Pins.json";
     const int Count = 191;
@@ -226,8 +230,21 @@ internal sealed class InstalledRouteVM : IDisposable
         Require(count == Count);
     }
 
-    internal static InstalledRouteVM Verify()
+    // The status is a point-in-time observation only. Release every file
+    // before handing the result to the UI. Start always uses a separate kit.
+    internal static (Architecture Host, int Files) Inspect(CancellationToken token)
     {
+        using var kit = VerifyCore(token);
+        token.ThrowIfCancellationRequested();
+        kit.CheckNames();
+        return (RuntimeInformation.OSArchitecture, kit.pins.Count);
+    }
+
+    internal static InstalledRouteVM Verify() => VerifyCore(CancellationToken.None);
+
+    static InstalledRouteVM VerifyCore(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         string rid = RuntimeInformation.ProcessArchitecture switch
         {
             Architecture.X64 when RuntimeInformation.OSArchitecture == Architecture.X64 => "win-x64",
@@ -241,8 +258,9 @@ internal sealed class InstalledRouteVM : IDisposable
         Require(local.Length >= 3 && char.IsAsciiLetter(local[0]) && local[1] == ':' && local[2] == '\\' &&
                 !local[2..].Contains(':') && new DriveInfo(local[..3]).DriveType == DriveType.Fixed);
         string root = Path.Combine(local, "Programs", "YNXBrowserQA", BrowserVersion + "-" + rid);
-        Require(root.Equals(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory), StringComparison.OrdinalIgnoreCase) &&
-                Path.Combine(root, "YNXBrowser.exe").Equals(Environment.ProcessPath, StringComparison.OrdinalIgnoreCase));
+        if (!root.Equals(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory), StringComparison.OrdinalIgnoreCase) ||
+            !Path.Combine(root, "YNXBrowser.exe").Equals(Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+            throw new DirectoryNotFoundException("Expected the installed browser.");
         var kit = new InstalledRouteVM(Path.Combine(root, "RouteVM"), pins);
         try
         {
@@ -261,6 +279,7 @@ internal sealed class InstalledRouteVM : IDisposable
             long total = 0;
             foreach (var file in pins)
             {
+                token.ThrowIfCancellationRequested();
                 var handle = kit.Hold(Path.Combine(kit.directory, file.Key), false);
                 var input = new FileStream(handle, FileAccess.Read);
                 kit.held.Add(input);

@@ -9,7 +9,7 @@ namespace YNXBrowser.VM;
 internal static class Program
 {
     const string Help = """
-        YNX Browser VM · Windows QA21 · Debian ARM64
+        YNX Browser VM · Windows QA22 · Debian ARM64
         Double-click or use gui for native file/folder dialogs. No automatic downloads.
         gui
         self-check
@@ -27,7 +27,7 @@ internal static class Program
             --qemu-dir DIR --firmware-code FILE --firmware-vars FILE
         run --record FILE --image QCOW2 --template QCOW2 --allow-tcg
             --qemu-dir DIR --firmware-code FILE --firmware-vars FILE
-        ORIGINAL_MEDIA is a reviewed .tar, or the original Linux desktop .deb for 81.33.1.1, 81.34.1.1 or 81.35.1.1.
+        ORIGINAL_MEDIA is a reviewed .tar, or the original Linux desktop .deb for 81.33.1.1, 81.34.1.1, 81.35.1.1 or 81.36.1.1.
         Use absolute local paths and your previously verified QEMU installation.
         Requires qemu-system-aarch64.exe, qemu-img.exe, SDL, user networking and
         a matching EDK2 or approved AAVMF pair. No downloads.

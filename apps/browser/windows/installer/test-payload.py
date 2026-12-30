@@ -57,23 +57,26 @@ var payload = Read(raw, rid);
 foreach (string architecture in new[] { "win-arm64", "win-x64" })
 {
     var edition = Read(raw with { Rid = architecture }, architecture);
-    Check(edition.InstallName == "0.4.3-windows-qa34-" + architecture);
-    Check(edition.ShortcutName == "YNX Browser Windows QA 34 (" + architecture + ").lnk");
+    Check(edition.InstallName == "0.4.3-windows-qa35-" + architecture);
+    Check(edition.ShortcutName == "YNX Browser Windows QA 35 (" + architecture + ").lnk");
     var previous = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa29-" + architecture));
     var last = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa30-" + architecture));
     var prior = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa31-" + architecture));
     var qa32 = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa32-" + architecture));
     var qa33 = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa33-" + architecture));
+    var qa34 = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa34-" + architecture));
     string marker = Path.Combine(previous.FullName, "keep.txt");
     string lastMarker = Path.Combine(last.FullName, "keep.txt");
     string priorMarker = Path.Combine(prior.FullName, "keep.txt");
     string qa32Marker = Path.Combine(qa32.FullName, "keep.txt");
     string qa33Marker = Path.Combine(qa33.FullName, "keep.txt");
+    string qa34Marker = Path.Combine(qa34.FullName, "keep.txt");
     File.WriteAllText(marker, "previous edition");
     File.WriteAllText(lastMarker, "QA30");
     File.WriteAllText(priorMarker, "QA31");
     File.WriteAllText(qa32Marker, "QA32");
     File.WriteAllText(qa33Marker, "QA33");
+    File.WriteAllText(qa34Marker, "QA34");
     string current = Path.Combine(parent, edition.InstallName);
     edition.InstallFiles(src, parent, current);
     edition.VerifyInstalled(current);
@@ -83,11 +86,13 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa31", Rid = architecture }, architecture));
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa32", Rid = architecture }, architecture));
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa33", Rid = architecture }, architecture));
+    Refused(() => Read(raw with { Version = "0.4.3-windows-qa34", Rid = architecture }, architecture));
     Check(File.ReadAllText(marker) == "previous edition" && previous.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(lastMarker) == "QA30" && last.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(priorMarker) == "QA31" && prior.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(qa32Marker) == "QA32" && qa32.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(qa33Marker) == "QA33" && qa33.GetFileSystemInfos().Length == 1);
+    Check(File.ReadAllText(qa34Marker) == "QA34" && qa34.GetFileSystemInfos().Length == 1);
 }
 string good = Path.Combine(parent, "clean");
 payload.InstallFiles(src, parent, good);
@@ -104,7 +109,8 @@ foreach (var bad in new[] { "RouteVM/nested/runtime.dll", "routevm/runtime.dll",
                             "RouteVM/CORECLR.dll", "RouteVM/qemu.exe", "RouteVM/guest.tar",
                             "RouteVM/ynx-browser-vm-qa_81.33.1.1-1_all.deb",
                             "RouteVM/ynx-browser-vm-qa_81.34.1.1-1_all.deb",
-                            "RouteVM/ynx-browser-vm-qa_81.35.1.1-1_all.deb" })
+                            "RouteVM/ynx-browser-vm-qa_81.35.1.1-1_all.deb",
+                            "RouteVM/ynx-browser-vm-qa_81.36.1.1-1_all.deb" })
     Refused(() => Read(raw with { Files = [..list[..^1], list[^1] with { Path = bad }] }, rid));
 Refused(() => Read(raw with { Files = list.Select(f => f.Path == "RouteVM/YNXBrowser.VM.exe"
     ? f with { Path = "RouteVM/different.dll" } : f).ToArray() }, rid));

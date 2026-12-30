@@ -19,7 +19,7 @@ sealed partial class Probe
     // Leave this set on an unresolved focus handoff. The outer stage
     // records the failure but must not continue interacting with the UI.
     bool vmFocusUnresolved;
-    const string ModeDraft = "QA34 本地菜单草稿";
+    const string ModeDraft = "QA35 本地菜单草稿";
     sealed record UnsentEscape(string Original, string? Ordinary, string? Private, IntPtr Foreground);
     UnsentEscape? unsentEscape;
     IntPtr blockedBeforeFirstKey;
@@ -94,11 +94,31 @@ sealed partial class Probe
         return new ModePopup(window, items);
     }
 
-    ModePopup OpenMode(string mode)
+    enum ModeIntent { KeyboardOrVm, DraftTab, ReadOnlyGuide }
+
+    ModePopup OpenMode(string mode, ModeIntent intent = ModeIntent.KeyboardOrVm)
     {
+        // Field lookup and UIA pattern discovery may outlive the foreground
+        // sample taken by FocusModeButton. Only the owned read-only guide can
+        // open from a background browser. Never try to regain a lost focus.
+        bool guarded = intent != ModeIntent.ReadOnlyGuide;
+        if (guarded) vmFocusUnresolved = true;
         Require(Label("Mode") == mode, "ModeButtonLabelMismatch");
         var existing = ModeWindows();
-        Click("Mode");
+        var button = Field("Mode");
+        var invoke = Pattern<InvokePattern>(button, InvokePattern.Pattern);
+        Require(A.Equals(button, Field("Mode")) && GuideControl(button, ControlType.Button, "Mode", mode) &&
+            !expired && watch.ElapsedMilliseconds < phaseEnd, "ModeButtonChangedBeforeOpen");
+        if (guarded)
+        {
+            Require(BrowserForeground() && (intent == ModeIntent.DraftTab ||
+                (intent == ModeIntent.KeyboardOrVm && button.Current.IsKeyboardFocusable &&
+                 button.Current.HasKeyboardFocus && ModeFocusState() == "main")) &&
+                !expired && watch.ElapsedMilliseconds < phaseEnd && GetForegroundWindow() == main,
+                "ModeFocusChangedBeforeOpen");
+        }
+        invoke.Invoke();
+        // Keep the guard set until the command's own last-moment popup check.
         return ObserveModePopup(mode, existing);
     }
 
@@ -183,7 +203,7 @@ sealed partial class Probe
         Require(GuideControl(Field("Mode"), ControlType.Button, "Mode", OrdinaryMode) &&
             Pattern<ExpandCollapsePattern>(Field("MoreMenu"), ExpandCollapsePattern.Pattern)
                 .Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "VmGuideModeButtonUnavailable");
-        var popup = OpenMode(OrdinaryMode);
+        var popup = OpenMode(OrdinaryMode, ModeIntent.ReadOnlyGuide);
         CaptureModeMenu(popup, original);
         CheckModeWindow(popup);
         var verified = InspectMode(popup.Window, OrdinaryMode) ?? throw new Rejected("VmGuidePopupChanged");
@@ -218,7 +238,8 @@ sealed partial class Probe
         CheckModeWindow(popup);
         var foreground = GetForegroundWindow();
         Require((foreground == main || foreground == popup.Window) && IsWindowEnabled(main) &&
-            !expired && watch.ElapsedMilliseconds < phaseEnd, "VmSetupForegroundChanged");
+            !expired && watch.ElapsedMilliseconds < phaseEnd && GetForegroundWindow() == foreground,
+            "VmSetupForegroundChanged");
         vmFocusUnresolved = false;
     }
 
@@ -707,8 +728,8 @@ sealed partial class Probe
     }
 
     // Only these two native commands create empty local tabs. Their element
-    // patterns address the exact popup in this application; they do not need
-    // a keyboard event. Never use this path to open the companion or a page.
+    // patterns do not send a key, but both actions precede draft entry:
+    // the main window or its verified popup must still own the foreground.
     string NewModeTab(bool privacy, string previous, string draft)
     {
         string mode = privacy ? LocalPrivateMode : OrdinaryMode;
@@ -719,7 +740,7 @@ sealed partial class Probe
         Require(GuideClosed() && GuideControl(Field("Mode"), ControlType.Button, "Mode", OrdinaryMode) &&
             Pattern<ExpandCollapsePattern>(Field("MoreMenu"), ExpandCollapsePattern.Pattern)
                 .Current.ExpandCollapseState == ExpandCollapseState.Collapsed, "ModeTabButtonUnavailable");
-        var popup = OpenMode(OrdinaryMode);
+        var popup = OpenMode(OrdinaryMode, ModeIntent.DraftTab);
         var item = popup.Items.Single(x => x.Current.AutomationId == command);
         var invoke = Pattern<InvokePattern>(item, InvokePattern.Pattern);
         CheckLocalHost(OrdinaryMode, previous, count - 1, draft, menuOpen: true, modePopup: popup.Window);
@@ -728,6 +749,7 @@ sealed partial class Probe
         Require(A.Equals(item, same.Items.Single(x => x.Current.AutomationId == command)) &&
             GuideControl(item, ControlType.MenuItem, command, label) && SelectedModeTab() == previous &&
             IsWindowEnabled(main) && !expired && watch.ElapsedMilliseconds < phaseEnd, "ModeTabCommandChanged");
+        RequireMenuForeground(popup);
         invoke.Invoke();
         Wait(() => !IsWindowVisible(popup.Window), "ModeMenuStayedOpen", 3000, 60);
         string tab = "";

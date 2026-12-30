@@ -702,27 +702,27 @@ static class Checks
         });
         await Case("qa11-vm-guide-uses-the-system-architecture-and-rejects-unsupported-hosts", file =>
         {
-            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa21-win-x64.zip";
-            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa21-win-arm64.zip";
+            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa22-win-x64.zip";
+            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa22-win-arm64.zip";
             string x64 = MainWindow.TestVmGuideFor(Architecture.X64);
             string arm64 = MainWindow.TestVmGuideFor(Architecture.Arm64);
             const string intro = "本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n"
-                + "81.35.1.1 可用原 .deb 或 .tar，二选一。已有 Linux 安装包可直接选用，无需再找另一份。\n\n"
+                + "81.36.1.1 可用原 .deb 或 .tar，二选一。已有 Linux 安装包可直接选用，无需再找另一份。\n\n"
                 + "无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n";
             Assert(x64.StartsWith(intro + "本机 Windows x64，请选择\n" + x64Zip + "\n以下仅供 ARM64 系统使用，不能混用\n" + arm64Zip + "\n", StringComparison.Ordinal)
                 && arm64.StartsWith(intro + "本机 Windows ARM64，请选择\n" + arm64Zip + "\n以下仅供 x64 系统使用，不能混用\n" + x64Zip + "\n", StringComparison.Ordinal),
                 "guide recommends an incompatible archive or omits the cross-architecture warning");
             foreach (string guide in new[] { x64, arm64 })
-                Assert(guide.Contains("ynx-browser-vm-qa_81.35.1.1-1_all.deb\n或原离线包\nYNX-Browser-Linux-Offline-81.35.1.1.tar") &&
+                Assert(guide.Contains("ynx-browser-vm-qa_81.36.1.1-1_all.deb\n或原离线包\nYNX-Browser-Linux-Offline-81.36.1.1.tar") &&
                     guide.Contains("首次导入任选一份，不要解压") && guide.Contains("不执行 Debian 安装脚本") &&
-                    guide.Contains("81.34.1.1、81.33.1.1 仍可二选一，更早版本首次导入只接受对应的原 .tar") &&
-                    guide.Contains("已有 81.34.1.1、81.33.1.1、81.32.1.1、81.31.1.1、81.30.1.1、81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1") && guide.Contains("明确选择复用，不必重导入或自动升级") &&
+                    guide.Contains("81.35.1.1、81.34.1.1、81.33.1.1 仍可二选一，更早版本首次导入只接受对应的原 .tar") &&
+                    guide.Contains("已有 81.35.1.1、81.34.1.1、81.33.1.1、81.32.1.1、81.31.1.1、81.30.1.1、81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1") && guide.Contains("明确选择复用，不必重导入或自动升级") &&
                     guide.Contains("另备并核验 QEMU 和固件") && guide.Contains("TCG 软件模拟较慢，明确同意后再启动") &&
                     guide.Contains("等待来宾实际验证") && guide.Contains("遇到系统拒绝时停止"), "guide omits a VM prerequisite");
             foreach (var architecture in new[] { Architecture.X86, Architecture.Arm, (Architecture)999 })
             {
                 string unavailable = MainWindow.TestVmGuideFor(architecture);
-                Assert(unavailable.Contains("不受 VM-QA21 支持") && unavailable.Contains("请停止操作") &&
+                Assert(unavailable.Contains("不受 VM-QA22 支持") && unavailable.Contains("请停止操作") &&
                     unavailable.Contains("不会启动虚拟机") && !unavailable.Contains(".zip") &&
                     !unavailable.Contains(".exe") && !unavailable.Contains(".tar") && !unavailable.Contains(".deb"),
                     "unsupported host offers an executable or fallback");
@@ -745,9 +745,9 @@ static class Checks
                 "the read-only guide must be part of this window, without a blocking dialog");
             string text = w.VmHelpText.Text;
             Assert(text == MainWindow.TestVmGuideFor(RuntimeInformation.OSArchitecture) &&
-                text.Contains("0.4.3-windows-vm-qa21-win-x64.zip") &&
-                text.Contains("0.4.3-windows-vm-qa21-win-arm64.zip") &&
-                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa21") &&
+                text.Contains("0.4.3-windows-vm-qa22-win-x64.zip") &&
+                text.Contains("0.4.3-windows-vm-qa22-win-arm64.zip") &&
+                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa22") &&
                 text.Contains("81.23.1.1") && text.Contains("81.21.1.1") && text.Contains("81.20.1.1") && text.Contains("不会启动虚拟机") &&
                 text.Contains("不能单独证明发布者身份") && !text.Contains(w.TestHomeText),
                 "guide misrepresents identity/launch authority or includes the active query");
@@ -849,6 +849,140 @@ static class Checks
                 w.VmHelpPanel.Visibility == System.Windows.Visibility.Collapsed, "inactive guide took focus");
             w.TestClose();
         });
+        await Case("vm-installed-check-is-explicit-read-only-and-does-not-take-focus", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank, true);
+            w.TestHomeDraft("仅本标签使用");
+            var external = new FakeText();
+            w.IsActive = false;
+            external.Focus();
+            int calls = 0, boxes = System.Windows.MessageBox.Calls;
+            w.InspectInstalledLauncherAsync = token =>
+            {
+                calls++;
+                return Task.FromResult((Architecture.Arm64, 191));
+            };
+            w.TestVmGuide();
+            Assert(calls == 0 && w.VmCheckResult.Visibility == System.Windows.Visibility.Collapsed,
+                "opening a guide performed I/O");
+            await w.TestVmCheck();
+            Assert(calls == 1 && w.VmCheckResult.Visibility == System.Windows.Visibility.Visible &&
+                w.VmCheckResult.Text == "启动器本次核验通过 · ARM64 · 191 个文件\n未启动。Linux 包、QEMU 和固件需另核验。" &&
+                ReferenceEquals(Keyboard.FocusedElement, external) && w.VmHelpScroll.FocusCalls == 0 &&
+                w.TestAddressText == "仅本标签使用" && w.TestHomeText == w.TestAddressText &&
+                w.TestPrivateCount == 1 && TestHost.NavigatedUrls.Count == 0 &&
+                System.Windows.MessageBox.Calls == boxes, "inspection changed the inactive private tab");
+            w.TestCloseInactiveGuide();
+            w.TestVmGuide();
+            Assert(w.VmCheckResult.Text == "" && w.VmCheckResult.Visibility == System.Windows.Visibility.Collapsed,
+                "reopening the guide exposed an earlier result");
+            w.TestClose();
+            await w.TestWrites();
+            Assert(!File.Exists(file), "private check persisted a profile");
+        });
+        await Case("vm-installed-check-dismiss-withdraws-and-ignores-late-success", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            w.Address.Focus();
+            w.TestDraft("仍在编辑");
+            var old = new TaskCompletionSource<(Architecture, int)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var fresh = new TaskCompletionSource<(Architecture, int)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int calls = 0;
+            CancellationToken first = default, second = default;
+            w.InspectInstalledLauncherAsync = token =>
+            {
+                if (++calls == 1) { first = token; return old.Task; }
+                second = token;
+                return fresh.Task;
+            };
+            var pending = w.TestVmCheck();
+            await w.TestVmCheck();
+            Assert(calls == 1 && w.VmCheckResult.Text.Contains("正在核验") &&
+                w.TestTabKey(Key.Escape, ModifierKeys.None) && first.IsCancellationRequested &&
+                ReferenceEquals(Keyboard.FocusedElement, w.Address) && w.VmCheckResult.Text == "",
+                "duplicate check ran or Esc did not withdraw the first check");
+            var newer = w.TestVmCheck();
+            old.SetResult((Architecture.Arm64, 191));
+            await pending;
+            Assert(calls == 2 && !second.IsCancellationRequested && w.VmCheckResult.Text.Contains("正在核验"),
+                "stale success replaced the more recent in-flight result");
+            fresh.SetResult((Architecture.X64, 191));
+            await newer;
+            Assert(w.VmCheckResult.Text.Contains("x64 · 191") && w.TestAddressText == "仍在编辑" &&
+                TestHost.NavigatedUrls.Count == 0, "read-only check disturbed the active draft");
+            w.TestClose();
+            await w.TestWrites();
+        });
+        await Case("vm-installed-check-failure-is-local-redacted-and-not-a-launch", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            int calls = 0, dialogs = System.Windows.MessageBox.Calls;
+            w.InspectInstalledLauncherAsync = token =>
+            {
+                calls++;
+                return Task.FromException<(Architecture, int)>(new InvalidDataException("not-for-display"));
+            };
+            w.TestSetPickerBusy(true);
+            await w.TestVmCheck();
+            Assert(calls == 0 && w.VmCheckResult.Text.Contains("正在使用"), "busy launcher was rechecked");
+            w.TestSetPickerBusy(false);
+            await w.TestVmCheck();
+            Assert(calls == 1 && w.VmCheckResult.Text.Contains("核验未通过") &&
+                !w.VmCheckResult.Text.Contains("not-for-display") && System.Windows.MessageBox.Calls == dialogs &&
+                TestHost.NavigatedUrls.Count == 0, "failure leaked an exception, navigated or opened a dialog");
+            w.InspectInstalledLauncherAsync = token => Task.FromException<(Architecture, int)>(
+                new DirectoryNotFoundException("untrusted-path"));
+            await w.TestVmCheck();
+            Assert(w.VmCheckResult.Text == "请先完整安装，再从开始菜单打开同版浏览器核验。",
+                "portable folder was mistaken for an installed launcher");
+            w.InspectInstalledLauncherAsync = token => Task.FromException<(Architecture, int)>(
+                new PlatformNotSupportedException());
+            await w.TestVmCheck();
+            Assert(w.VmCheckResult.Text.Contains("架构不匹配"), "unsupported process suggested a different launcher");
+            w.TestClose();
+            await w.TestWrites();
+        });
+        await Case("vm-installed-check-confirmed-clear-withdraws-without-late-result", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            var gate = new TaskCompletionSource<(Architecture, int)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            CancellationToken token = default;
+            w.InspectInstalledLauncherAsync = t => { token = t; return gate.Task; };
+            var pending = w.TestVmCheck();
+            System.Windows.MessageBox.Next = System.Windows.MessageBoxResult.No;
+            await w.TestClear();
+            Assert(!token.IsCancellationRequested && w.VmCheckResult.Text.Contains("正在核验"),
+                "cancelled clear lost the current scan");
+            System.Windows.MessageBox.Next = System.Windows.MessageBoxResult.Yes;
+            await w.TestClear();
+            Assert(token.IsCancellationRequested, "confirmed clear retained a pending scan");
+            gate.SetResult((Architecture.X64, 191));
+            await pending;
+            Assert(w.VmCheckResult.Text == "" && w.VmCheckResult.Visibility == System.Windows.Visibility.Collapsed,
+                "late result appeared in the cleared session");
+            w.TestClose();
+            await w.TestWrites();
+        });
+        await Case("vm-installed-check-window-exit-cancels-the-pending-reader", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            var gate = new TaskCompletionSource<(Architecture, int)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            CancellationToken token = default;
+            w.InspectInstalledLauncherAsync = t => { token = t; return gate.Task; };
+            var pending = w.TestVmCheck();
+            w.TestClose();
+            Assert(token.IsCancellationRequested, "reader outlived exit");
+            gate.SetException(new IOException("late failure"));
+            await pending;
+            await w.TestWrites();
+            Assert(w.VmCheckResult.Text == "" && w.VmCheckResult.Visibility == System.Windows.Visibility.Collapsed &&
+                TestHost.NavigatedUrls.Count == 0, "late failure reappeared after exit");
+        });
         await Case("network-button-key-requires-active-window-and-keeps-draft", async file =>
         {
             var w = new MainWindow(file);
@@ -878,7 +1012,7 @@ static class Checks
                 w.TestModeInformation();
                 Assert(ReferenceEquals(System.Windows.MessageBox.LastOwner, w) &&
                     System.Windows.MessageBox.LastText.Contains("Ctrl+Shift+M") &&
-                    System.Windows.MessageBox.LastText.Contains("81.35.1.1 可用原 .deb 或 .tar，二选一。") &&
+                    System.Windows.MessageBox.LastText.Contains("81.36.1.1 可用原 .deb 或 .tar，二选一。") &&
                     System.Windows.MessageBox.LastText.Contains("Ctrl+Shift+P") &&
                     !System.Windows.MessageBox.LastText.Contains("保留这个草稿"), "network explanation lost its owner or exposed a draft");
             }

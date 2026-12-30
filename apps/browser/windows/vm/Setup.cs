@@ -60,18 +60,40 @@ internal static class Setup
     internal static bool Present(GuestRelease pin) =>
         Storage.Present(Path.Combine(LocalData, "YNXBrowserVM", pin.FolderName), true);
 
+    static (string Record, string Image, string Template) MediaPaths(GuestRelease selected, string? isolated = null)
+    {
+        string media = isolated ?? Storage.Existing(Path.Combine(
+            Storage.Existing(Path.Combine(LocalData, "YNXBrowserVM")), selected.FolderName));
+        return (Path.Combine(media, "release.json"), Path.Combine(media, "Browser.qcow2"),
+                Path.Combine(media, "EmptyProfiles.qcow2"));
+    }
+
     internal static Options Installed(Options options, (GuestRelease Pin, string Folder)? isolated = null)
     {
         var selected = isolated?.Pin ?? GuestRelease.SelectInstalled(options.GuestVersion, Present);
-        string media = isolated?.Folder ?? Storage.Existing(Path.Combine(
-            Storage.Existing(Path.Combine(LocalData, "YNXBrowserVM")), selected.FolderName));
+        var media = MediaPaths(selected, isolated?.Folder);
         return options with
         {
             GuestVersion = selected.Release,
-            Record = Path.Combine(media, "release.json"),
-            Image = Path.Combine(media, "Browser.qcow2"),
-            Template = Path.Combine(media, "EmptyProfiles.qcow2")
+            Record = media.Record,
+            Image = media.Image,
+            Template = media.Template
         };
+    }
+
+    // Read the same private files as Open without creating a session, probing
+    // QEMU, or consulting the writable profile. A subsequent Open rechecks all.
+    internal static void CheckInstalled(GuestRelease pin)
+    {
+        Storage.RequireOrdinaryUser();
+        var selected = GuestRelease.SelectInstalled(pin.Release, Present);
+        var media = MediaPaths(selected);
+        using var record = Storage.Input(media.Record, true);
+        using var image = Storage.Input(media.Image, true);
+        using var template = Storage.Input(media.Template, true);
+        Guest.Require(record.Length is > 0 and <= 1_048_576 && Guest.Hash(record) == pin.ReleaseHash,
+                      "本机发行记录与所选版本不符。");
+        Guest.Verify(record, image, template, pin);
     }
 
     // No executable discovery through PATH, file associations or download
@@ -126,7 +148,7 @@ internal static class Setup
     internal static Options? Interactive()
     {
         RuntimeInputs.NativeArchitecture();
-        Console.WriteLine("YNX Browser VM · Windows QA21 · Debian ARM64");
+        Console.WriteLine("YNX Browser VM · Windows QA22 · Debian ARM64");
         if (RuntimeInformation.OSArchitecture == Architecture.Arm64)
             Console.WriteLine("Windows 11 ARM64 为实验性支持，需要原生 ARM64 工具。");
         Console.WriteLine("本窗口可安装本地离线包或启动虚拟机。输入 0 退出。");

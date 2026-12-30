@@ -7,11 +7,17 @@ import re
 import stat
 
 
-VERSION = "0.4.3-windows-qa34"
-PROBE = "qa34-vm-verify-1"
-LAUNCHER = "0.4.3-windows-vm-qa21"
-GUEST = "81.35.1.1"
+VERSION = "0.4.3-windows-qa35"
+PROBE = "qa35-installed-vm-check-1"
+LAUNCHER = "0.4.3-windows-vm-qa22"
+GUEST = "81.36.1.1"
 DEBIAN_INSTALLER = {
+  "name": "ynx-browser-vm-qa_81.36.1.1-1_all.deb",
+  "bytes": 795146432,
+  "sha256": "af919563a361386e48810291bbdfa3828f28cdc79849f22d0750f8a1e04955c8",
+  "dataTarOffset": 10432
+}
+VM21_INSTALLER = {
   "name": "ynx-browser-vm-qa_81.35.1.1-1_all.deb",
   "bytes": 795545792,
   "sha256": "6776bcd552feb9d6f4eb97e8389345d210cdf8784e8b144a2faf2e5598e9f8ab",
@@ -39,7 +45,7 @@ MEDIA_UI = {
 }
 REQUIRED = (
     "freshRunnerAndPayload installAndVerifyShortcut coldStart coldNativeEntry ownedLocalWindowCapture "
-    "ownedNewTabPreview nativeVmEntryGuide "
+    "ownedNewTabPreview nativeVmEntryGuide nativeVmInstalledCheck "
     "nativeModeMenu nativeVmSetupCancel nativeVmArchiveCancel nativeVmVerifyCancel bingRenderedResult bingResultToIana "
     "retireSearchTabs ianaDirectHttps bookmarkVisibleOnSave newStandardTab downloadCsv completedDownloadLibrary "
     "privateTabSwitchAndClose onionAddressBoundary saveOwnedSecondaryTab exit closedProfile restartFromShortcut "
@@ -115,17 +121,18 @@ def check_media(rid, vm, files, companion):
     raw = regular(catalog_path, 1024 * 1024).read_bytes()
     catalog = json.loads(raw, object_pairs_hook=unique)
     require(hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest() ==
-            "21faeb689f819a1d7c1cd8e112f891c649abf3431683720945703202c7fa37d6", "guest catalog mismatch")
+            "4b82cff4b04e427f4cbf85a3698dd30df97255b04daa94f1e6dea56ea1beff42", "guest catalog mismatch")
     need = catalog["releases"][GUEST]
-    require(catalog["guest"] == need["guestVersion"] == "81.35" and need["version"] == GUEST and
+    require(catalog["guest"] == need["guestVersion"] == "81.36" and need["version"] == GUEST and
             need["archive"] == f"YNX-Browser-Linux-Offline-{GUEST}.tar" and
-            need["archiveSHA256"] == "8085906c85c9a2696d971c5c9091c301966fcd5833f68c2163456869700fe335" and
+            need["archiveSHA256"] == "e9c28c94d7d2609bb1f10168c7d7a0c9082de5ff175600910a8287deb93c406b" and
             canonical(need.get("debianInstaller")) == canonical(DEBIAN_INSTALLER) and
+            canonical(catalog["releases"]["81.35.1.1"].get("debianInstaller")) == canonical(VM21_INSTALLER) and
             canonical(catalog["releases"]["81.34.1.1"].get("debianInstaller")) == canonical(VM20_INSTALLER) and
             canonical(catalog["releases"]["81.33.1.1"].get("debianInstaller")) == canonical(PRIOR_INSTALLER) and
             all("debianInstaller" not in row for version, row in catalog["releases"].items()
-                if version not in (GUEST, "81.34.1.1", "81.33.1.1")) and
-            companion["launcher"] == LAUNCHER and companion["rid"] == rid and companion["guest"] == "81.35" and
+                if version not in (GUEST, "81.35.1.1", "81.34.1.1", "81.33.1.1")) and
+            companion["launcher"] == LAUNCHER and companion["rid"] == rid and companion["guest"] == "81.36" and
             companion["sha256"] == vm["sha256"] and companion["filename"] == vm["archive"] and
             canonical(companion["requiredOfflineMedia"]) == canonical(vm["requiredOfflineMedia"]) == canonical(need) and
             canonical(companion["supportedGuestMedia"]) == canonical(catalog["releases"]) and
@@ -186,6 +193,7 @@ def log_focus(m):
                 "modeVmGuideReturnKeyboardObserved", "temporarySearchKeyboardFocusObserved", "ynxSearchKeyboardFocusObserved",
                 "ynxSearchOwnedModal", "ynxChineseLocalHit", "ynxEmptyLocalResult", "ynxEnglishLocalHit",
                 "ynxDefaultBingPreserved", "ynxReferenceContentObserved", "ynxSingleVisitCommitted",
+                "vmInstalledCheckReadOnlyResult", "vmInstalledCheckNoMediaDirectory", "vmInstalledCheckOriginalTab",
                 *EDITORS, *NARROW, *TAB_CONTROLS, *MEDIA_UI.values()):
         if type(m.get(key)) is bool:
             print(key, m[key])
@@ -260,12 +268,23 @@ def check_verify_picker(statuses, m):
             "unverified read-only VM picker")
 
 
+def check_installed_files(m):
+    require(m.get("vmInstalledCheckRid") in ("win-x64", "win-arm64") and
+            m["vmInstalledCheckRid"] == m.get("bundledVmRid") and
+            type(m.get("vmInstalledCheckFiles")) is int and m["vmInstalledCheckFiles"] == 191 and
+            all(m.get("vmInstalledCheck" + key) is True for key in
+                ("OwnedMenu", "ReadOnlyResult", "NoMediaDirectory", "OriginalTab")),
+            "unverified installed launcher files")
+
+
 def check(report):
     m, stages = report["metrics"], report["stages"]
     statuses = {name: value["status"] for name, value in stages.items()}
     for stage, metric in MEDIA_UI.items():
         if statuses.get(stage) == "PASSED":
             require(m.get(metric) is True, "missing VM media instructions at " + stage)
+    if statuses.get("nativeVmInstalledCheck") == "PASSED":
+        check_installed_files(m)
     if statuses.get("nativeVmVerifyCancel") == "PASSED":
         check_verify_picker(statuses, m)
     if statuses.get("ownedPrivateTabControls") == "PASSED":

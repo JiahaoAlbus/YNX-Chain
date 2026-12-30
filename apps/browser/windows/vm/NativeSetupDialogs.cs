@@ -36,7 +36,7 @@ internal struct NativeTaskConfig
 [SupportedOSPlatform("windows10.0.19041")]
 internal sealed class NativeSetupDialogs : ISetupDialogs
 {
-    const string Caption = "YNX Browser VM · Windows QA21";
+    const string Caption = "YNX Browser VM · Windows QA22";
     const int Continue = 200, Cancel = 2;
     const uint AllowCancel = 0x0008, Timer = 0x0800, Marquee = 0x0400, NoDefaultRadio = 0x4000;
     const uint ClickButton = 0x0400 + 102, ProgressMarquee = 0x0400 + 107, EnableButton = 0x0400 + 111;
@@ -102,23 +102,29 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
 
     public ReleaseRequest? ChooseRelease(IReadOnlyList<SetupChoice> choices)
     {
-        const int More = 201, CheckOnly = 203;
+        const int More = 201, CheckOnly = 203, Previous = 204, Next = 205;
+        int page = 0, pages = ReleaseRow.Pages(choices);
         bool showAll = false;
         while (true)
         {
-            var rows = ReleaseRow.ForPage(choices, showAll);
+            var rows = ReleaseRow.ForPage(choices, showAll, page);
             List<(int, string)> commands = [(Continue, "继续"), (CheckOnly, "仅核验原包…")];
+            if (showAll && page > 0) commands.Add((Previous, "上一页"));
+            if (showAll && page + 1 < pages) commands.Add((Next, "下一页"));
             if (showAll || rows.Length < choices.Count)
                 commands.Add((More, showAll ? "返回常用版本" : "所有版本…"));
             commands.Add((Cancel, "退出"));
-            var selected = Dialog(showAll ? "所有版本" : "打开 YNX 浏览器",
-                "选中版本后点「继续」导入或打开。仅核验原包不会导入或启动。\n81.35.1.1 可用原 .deb 或 .tar，二选一。81.34.1.1、81.33.1.1 也支持两种原包。",
+            var selected = Dialog(showAll ? $"所有版本 · 第 {page + 1} / {pages} 页" : "打开 YNX 浏览器",
+                "选中版本后点「继续」导入或打开。仅核验原包不会导入或启动。\n81.36.1.1 可用原 .deb 或 .tar，二选一。81.35.1.1、81.34.1.1、81.33.1.1 也支持两种原包。",
                 commands, rows.Select(row => (row.Id, row.Choice.Release +
-                    (row.Choice.Installed ? "  ·  已导入" : "  ·  需要导入"))),
+                    (row.Choice.Installed ? "  ·  发现目录，待核验" : "  ·  需要导入"))),
                 details: "各版本共用当前用户的资料盘。切换版本前，请先在虚拟机内正常关机。\n" +
                     "每次启动都会重新核验文件，选择版本不会自动更新或连接隐私网络。",
-                caption: showAll ? Caption + " · 所有版本" : Caption);
-            if (selected.Button == More) { showAll = !showAll; continue; }
+                caption: showAll ? Caption + $" · 所有版本 ({page + 1}/{pages})" : Caption);
+            if (!commands.Any(entry => entry.Item1 == selected.Button)) return null;
+            if (selected.Button == More) { showAll = !showAll; page = 0; continue; }
+            if (selected.Button == Previous) { page--; continue; }
+            if (selected.Button == Next) { page++; continue; }
             if (selected.Button is not (Continue or CheckOnly)) return null;
             if (ReleaseRow.Selected(rows, selected.Radio) is string version)
                 return new ReleaseRequest(version, selected.Button == CheckOnly ? ReleaseAction.VerifyOnly : ReleaseAction.Open);
@@ -248,24 +254,45 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
 
     public RuntimeRequest PrepareRuntime(GuestRelease pin, bool imported, QemuSupply source)
     {
-        const int check = 202;
+        const int check = 202, local = 203;
         static string Lines(string hex) => string.Join("\n", hex.Chunk(32).Select(part => new string(part)));
         string title = imported ? "已导入 " + pin.Release : "准备打开 " + pin.Release;
         string host = source.Rid == "win-arm64" ? "Windows 11 ARM64（实验性）" : "Windows x64";
-        var choice = Dialog(title, "本机需要 " + host + " 版 QEMU 和 ARM64 固件。\n\n" +
+        var choice = Dialog(title, "可先核验本机系统文件，无需原包或 QEMU。\n\n" +
+            "启动需要 " + host + " 版 QEMU 和 ARM64 固件。\n" +
             "已按正常流程安装并核实来源？选择含 qemu-system-aarch64.exe 和 qemu-img.exe 的安装目录或 bin 目录。\n\n" +
             "只有安装包？可先核对 QEMU " + source.Version + " 的 " + source.Name +
             "。核对仅读取文件，不下载、不安装。退出后会保留已导入的版本和原资料。",
-            [(Continue, "选择安装目录…"), (check, "仅核对安装包…"), (Cancel, "退出")],
+            [(Continue, "选择安装目录…"), (local, "核验已导入版本"),
+             (check, "仅核对安装包…"), (Cancel, "退出")],
             details: "本机审核清单中的来源\n" + source.Url +
                 "\n\nSHA-256\n" + Lines(source.Hash256) + "\n\nSHA-512\n" + Lines(source.Hash512) +
                 "\n\n请按 SUPPLY.md 独立核实发布方和签名。MSYS2 包请使用其中的专用核验步骤。");
         return choice.Button switch
         {
             Continue => RuntimeRequest.SelectInstallation,
+            local => RuntimeRequest.CheckInstalled,
             check => RuntimeRequest.CheckInstaller,
             _ => RuntimeRequest.Exit
         };
+    }
+
+    public void CheckInstalled(GuestRelease pin)
+    {
+        WaitForWork("正在核验本机 " + pin.Release,
+            "正在读取已导入的发行记录、系统盘和空白资料盘模板。\n不会读取浏览资料、执行 QEMU 或启动虚拟机。",
+            () =>
+            {
+                try { Setup.CheckInstalled(pin); }
+                catch (InvalidDataException error)
+                {
+                    throw new InvalidDataException("本机系统文件核验未通过。请保留原件，核对版本和文件。未启动虚拟机。\n" +
+                                                   error.Message, error);
+                }
+            });
+        Notice("本机系统文件核验通过 · " + pin.Release,
+            "发行记录、系统盘和空白资料盘模板与所选版本一致。\n\n" +
+            "未检查 QEMU、固件或网络，未启动虚拟机。下次选择打开时会重新核验。");
     }
 
     public void CheckInstaller(QemuSupply source)
