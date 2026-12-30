@@ -71,6 +71,7 @@ internal interface ISetupDialogs
     void Import(GuestRelease release, Action install);
     RuntimeRequest PrepareRuntime(GuestRelease release, bool imported, QemuSupply source);
     void CheckInstalled(GuestRelease release);
+    void InspectInputs(GuestRelease release);
     void CheckInstaller(QemuSupply source);
     HostRuntime? ChooseRuntime();
     bool ConfirmStart(GuestRelease release, HostRuntime runtime);
@@ -138,6 +139,12 @@ internal static class SetupFlow
                 ui.CheckInstaller(source);
                 return null;
             case RuntimeRequest.SelectInstallation:
+                // A release directory is a hint in the picker, never proof that
+                // the three immutable files are present or even the right size.
+                phase?.Invoke("installed media availability");
+                Guest.Require(present(selected),
+                    "找不到已选版本的导入目录。请核对 Windows 账户和原目录，现有资料不会被覆盖。");
+                ui.InspectInputs(selected);
                 break;
             case RuntimeRequest.Exit:
                 return null;
@@ -153,5 +160,120 @@ internal static class SetupFlow
         return Options.Parse(["open", "--guest", selected.Release, "--qemu-dir", runtime.Bin,
                               "--firmware-code", runtime.Code, "--firmware-vars", runtime.Variables, "--allow-tcg"])
             with { ConfirmedRuntime = runtime.Review };
+    }
+}
+
+// Low-cost early diagnostic for a partially restored installation. Do not
+// inspect the writable profile, import, or cache any decision. Open still
+// rechecks each full stream under its normal held file handles after consent.
+internal static class InstalledInputs
+{
+    internal static void Check(GuestRelease pin, (string Record, string Image, string Template) files,
+                               Func<string, Stream> open, bool verifyDisks)
+    {
+        Stream CheckFile(string path, string label, long size, string? digest = null)
+        {
+            InvalidDataException Unavailable(string reason, Exception? error = null) => new(
+                $"{pin.Release} 的{label}（{Path.GetFileName(path)}）{reason}。\n" +
+                $"请核对本机 {pin.FolderName} 目录和原件，保留资料。恢复后选择同一版本，再点「核验已导入版本」。" +
+                "\n此检查不会覆盖文件或启动系统。", error);
+
+            Stream opened;
+            try { opened = open(path); }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+            {
+                throw Unavailable("缺失", error);
+            }
+            catch (Exception error) when (error is InvalidDataException or UnauthorizedAccessException)
+            {
+                throw Unavailable("未通过本机路径或权限检查", error);
+            }
+            catch (IOException error) { throw Unavailable("无法打开", error); }
+            try
+            {
+                if (opened.Length != size) throw Unavailable("大小与所选版本不符");
+                if (digest != null && Guest.Hash(opened) != digest) throw Unavailable("摘要与所选版本不符");
+                return opened;
+            }
+            catch
+            {
+                opened.Dispose();
+                throw;
+            }
+        }
+
+        using var image = CheckFile(files.Image, "系统盘", pin.ImageBytes);
+        using var template = CheckFile(files.Template, "空白资料盘模板", pin.TemplateBytes);
+        using var record = CheckFile(files.Record, "发行记录", pin.RecordBytes, pin.ReleaseHash);
+        if (verifyDisks) Guest.Verify(record, image, template, pin);
+    }
+}
+
+// Only the native dialog's current page can supply an explicit pair. These
+// are paths under the selected installation, not prevalidated firmware.
+internal sealed record FirmwareRow(int Id, string Code, string Variables)
+{
+    internal const int PageSize = 4;
+
+    internal static FirmwareRow[] Page(IReadOnlyList<(string Code, string Variables)> pairs, int page)
+    {
+        if (pairs.Count == 0 || page < 0 || page > (pairs.Count - 1) / PageSize)
+            throw new ArgumentOutOfRangeException(nameof(page));
+        return pairs.Select((pair, i) => new FirmwareRow(checked(2100 + i), pair.Code, pair.Variables))
+                    .Skip(page * PageSize).Take(PageSize).ToArray();
+    }
+
+    internal string Label(string bin)
+    {
+        var directory = Path.GetRelativePath(bin, Path.GetDirectoryName(Code)!);
+        if (directory == ".") directory = "程序目录";
+        if (directory == Path.Combine("..", "share", "qemu")) directory = "上级的 " + Path.Combine("share", "qemu");
+        return directory + "  ·  " + Path.GetFileName(Variables);
+    }
+
+    internal static FirmwareRow? Selected(IEnumerable<FirmwareRow> page, int id) =>
+        page.SingleOrDefault(row => row.Id == id);
+}
+
+internal enum RuntimeRecovery { Cancel, ChooseFolder, ChooseFirmware }
+
+internal static class RuntimePicker
+{
+    // Explicit retries are confined to this picker. Preserve at most the
+    // resolved installation directory, never a file digest or launch consent.
+    internal static HostRuntime? Select(Func<string?> chooseFolder, Func<string, string> checkFolder,
+        Func<string, (string Code, string Variables)?> chooseFirmware,
+        Func<string, string, string, HostRuntime> review,
+        Func<Exception, string?, RuntimeRecovery> recover)
+    {
+        string? keep = null;
+        while (true)
+        {
+            string? selected = keep ?? chooseFolder();
+            if (selected == null) return null;
+            string? bin = null;
+            try
+            {
+                string checkedBin = checkFolder(selected);
+                // If the original tools vanished, do not fall through to a
+                // different bin child on a firmware-only retry.
+                Guest.Require(keep == null || string.Equals(keep, checkedBin, StringComparison.OrdinalIgnoreCase),
+                              "原程序目录已变化。请重新选择已核实的 QEMU 安装。");
+                bin = checkedBin;
+                var pair = chooseFirmware(bin);
+                if (pair == null) return null;
+                return review(bin, pair.Value.Code, pair.Value.Variables);
+            }
+            catch (Exception error) when (error is InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+            {
+                switch (recover(error, bin))
+                {
+                    case RuntimeRecovery.ChooseFirmware when bin != null: keep = bin; break;
+                    case RuntimeRecovery.ChooseFolder: keep = null; break;
+                    case RuntimeRecovery.Cancel: return null;
+                    default: throw new InvalidDataException("无效的重选请求。未启动。", error);
+                }
+            }
+        }
     }
 }

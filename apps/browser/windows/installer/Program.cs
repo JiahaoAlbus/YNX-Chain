@@ -9,7 +9,7 @@ namespace YNXBrowser.Setup;
 
 static class Program
 {
-    const string Caption = "YNX Browser · Windows QA 36";
+    const string Caption = "YNX Browser · Windows QA 37";
     [STAThread]
     static int Main()
     {
@@ -35,7 +35,7 @@ static class Program
             string shortcut = Path.Combine(menu, payload.ShortcutName);
             Payload.CheckNewInstallation(target, shortcut);
             if (MessageBox.Show($"Install this unsigned Windows QA build for the current user?\n\n{target}\n\nA Start menu shortcut will be created. "
-                + "Includes VM-QA22. Bring one original Linux 81.36.1.1 file (.deb or .tar), QEMU and firmware for VM use. "
+                + "Includes VM-QA23. Bring one original Linux 81.36.1.1 file (.deb or .tar), QEMU and firmware for VM use. "
                 + "No protocol registration, WebView2 download or browser data changes are included.\n\n仅为当前用户安装此测试版并创建开始菜单快捷方式。"
                 + "\n独立虚拟机需另备并核验 QEMU 和固件。安装时不会自动下载或启动。"
                 + "\n81.36.1.1 可用原 .deb 或 .tar，二选一。已有 Linux 安装包可直接使用。"
@@ -52,7 +52,7 @@ static class Program
             payload.VerifyInstalled(target);
             verified = true;
             SaveShortcut(target, shortcut);
-            MessageBox.Show("Installed for the current user. Start YNX Browser Windows QA 36 from the Start menu.\n\n"
+            MessageBox.Show("Installed for the current user. Start YNX Browser Windows QA 37 from the Start menu.\n\n"
                 + target + "\n\n已安装。请从开始菜单启动。", Caption);
             return 0;
         }

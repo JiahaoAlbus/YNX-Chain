@@ -13,7 +13,8 @@ static partial class Checks
         internal RuntimeRequest Next = RuntimeRequest.SelectInstallation;
         internal QemuSupply? ShownSource;
         internal bool? Fresh;
-        internal int InstallerChecks, InstalledChecks;
+        internal int InstallerChecks, InstalledChecks, InputChecks;
+        internal Action<GuestRelease>? OnInspect;
         internal Action<GuestRelease>? OnInstalled;
         internal bool BadInstaller;
         internal bool ImportAccepted = true, StartAccepted = true;
@@ -61,6 +62,12 @@ static partial class Checks
             Fresh = imported;
             ShownSource = source;
             return Next;
+        }
+        public void InspectInputs(GuestRelease pin)
+        {
+            Assert(pin.Release == Release, "inspect only the selected guest before collecting runtime paths");
+            InputChecks++;
+            OnInspect?.Invoke(pin);
         }
         public void CheckInstalled(GuestRelease pin)
         {
@@ -162,7 +169,7 @@ static partial class Checks
     {
         static void NoImport(string _, GuestRelease pin) => throw new InvalidOperationException("unexpected import");
         static bool NoSetup(SetupDialogs ui) => ui.ImportPrompts == 0 && ui.Imports == 0 &&
-            ui.Folders == 0 && ui.InstallerChecks == 0 && ui.Consents == 0 && ui.ShownSource == null;
+            ui.InputChecks == 0 && ui.Folders == 0 && ui.InstallerChecks == 0 && ui.Consents == 0 && ui.ShownSource == null;
         foreach (var pin in GuestRelease.All)
         foreach (bool present in new[] { false, true })
         foreach (string archive in pin.Installer == null ? new[] { pin.Name } : new[] { pin.Name, pin.Installer.Name })
@@ -212,7 +219,7 @@ static partial class Checks
     static void InstalledCheckFlow()
     {
         static void NoImport(string _, GuestRelease __) => throw new InvalidOperationException("unexpected import");
-        static bool NoRuntime(SetupDialogs ui) => ui.Folders == 0 && ui.Consents == 0 &&
+        static bool NoRuntime(SetupDialogs ui) => ui.InputChecks == 0 && ui.Folders == 0 && ui.Consents == 0 &&
             ui.InstallerChecks == 0 && ui.VerificationRequests == 0 && ui.ConsentedRuntime == null;
         foreach (var pin in GuestRelease.All)
         {
@@ -229,6 +236,15 @@ static partial class Checks
                    (_, pin) => present = pin == GuestRelease.Default) == null &&
                fresh.Imports == 1 && fresh.Fresh == true && fresh.InstalledChecks == 1 && NoRuntime(fresh),
                "verify a newly published installation and stop");
+        // The directory can disappear while an ordinary user is reading the
+        // QEMU prerequisites. Never select tools or collect consent in that case.
+        var removed = new SetupDialogs();
+        bool stillPresent = true;
+        Refuse<InvalidDataException>(() => SetupFlow.Prepare(removed, _ => stillPresent, NoImport,
+            phase => { if (phase == "local QEMU preparation") stillPresent = false; }),
+            "vanished installed guest must stop before QEMU selection");
+        Assert(NoRuntime(removed) && removed.Archives == 0 && removed.Imports == 0,
+               "no reimport or TCG consent on a vanished guest");
         var missing = new SetupDialogs { Next = RuntimeRequest.CheckInstalled };
         Refuse<InvalidDataException>(() => SetupFlow.Prepare(missing, pin => present && pin == GuestRelease.Default,
             NoImport, stage => { if (stage == "read-only installed guest verification") present = false; }),
@@ -246,12 +262,152 @@ static partial class Checks
                "check does not cache consent or request another import on the following open");
     }
 
+    // No actual qcow2 image or mock release digest is needed for the negative
+    // paths. A length-only disk must not be read as part of the early check.
+    sealed class UnreadDisk(long size) : MemoryStream
+    {
+        public override long Length => size;
+        public override int Read(byte[] buffer, int offset, int count) => throw new InvalidOperationException("disk read");
+        public override int Read(Span<byte> buffer) => throw new InvalidOperationException("disk read");
+    }
+
+    static void InstalledInputsChecks()
+    {
+        var pin = GuestRelease.Default;
+        var files = (Record: "release.json", Image: "Browser.qcow2", Template: "EmptyProfiles.qcow2");
+        void Reject(string suspect, Func<Stream> invalid, string reason, bool verifyDisks)
+        {
+            var streams = new List<Stream>();
+            Stream Open(string file)
+            {
+                Stream stream = file == suspect ? invalid() :
+                    file == files.Image ? new UnreadDisk(pin.ImageBytes) :
+                    file == files.Template ? new UnreadDisk(pin.TemplateBytes) :
+                    throw new InvalidOperationException("unrequested file");
+                streams.Add(stream);
+                return stream;
+            }
+            try { InstalledInputs.Check(pin, files, Open, verifyDisks); }
+            catch (InvalidDataException error)
+            {
+                Assert(error.Message.Contains(suspect) && error.Message.Contains(reason) &&
+                       error.Message.Contains(pin.FolderName) && !error.Message.Contains("hidden path"),
+                       "exact installed file and failure class, no host exception content");
+                Assert(streams.All(stream => !stream.CanRead), "close every inspected stream on refusal");
+                return;
+            }
+            throw new InvalidOperationException("accepted unusable " + suspect);
+        }
+        foreach (bool full in new[] { false, true })
+        {
+            foreach (var name in new[] { files.Image, files.Template, files.Record })
+            {
+                Reject(name, () => throw new FileNotFoundException("hidden path"), "缺失", full);
+                Reject(name, () => throw new UnauthorizedAccessException("hidden path"), "权限", full);
+                Reject(name, () => throw new IOException("hidden path"), "无法打开", full);
+                Reject(name, () => new MemoryStream(), "大小", full);
+            }
+            Reject(files.Record, () => new MemoryStream(new byte[checked((int)pin.RecordBytes)]), "摘要", full);
+        }
+        var ui = new SetupDialogs { OnInspect = _ => throw new InvalidDataException("partial import") };
+        void NeverImport(string _, GuestRelease __) => throw new InvalidOperationException("unexpected import");
+        Refuse<InvalidDataException>(() => SetupFlow.Prepare(ui, _ => true, NeverImport), "preflight blocks unusable guest");
+        Assert(ui.InputChecks == 1 && ui.Folders == 0 && ui.Archives == 0 && ui.Consents == 0,
+               "partial installation cannot prompt for a runtime or consent");
+        ui.OnInspect = null;
+        Assert(SetupFlow.Prepare(ui, _ => true, NeverImport)?.GuestVersion == pin.Release &&
+               ui.InputChecks == 2 && ui.Archives == 0 && ui.Folders == 1 && ui.Consents == 1,
+               "explicit open after restoration checks inputs again without asking for original media");
+    }
+
+    static void RuntimePickerChecks()
+    {
+        string bin = Path.GetFullPath("程序, QEMU/bin");
+        foreach (string missing in new[] { "qemu-system-aarch64.exe", "qemu-img.exe" })
+        {
+            try
+            {
+                RuntimeInputs.ToolDirectory(bin, path => Path.GetFileName(path) != missing);
+                throw new InvalidOperationException("accepted missing tool");
+            }
+            catch (InvalidDataException error) { Assert(error.Message.Contains(missing), "identify missing tool"); }
+        }
+        Assert(RuntimeInputs.VariablesMask(Path.Combine(bin, "EDK2-aarch64-code.fd")) ==
+               "edk2-arm-vars.fd;edk2-aarch64-vars.fd" &&
+               RuntimeInputs.VariablesMask("AAVMF_CODE.fd") == "AAVMF_VARS.fd", "match the manual VARS filter");
+        Refuse<InvalidDataException>(() => RuntimeInputs.VariablesMask("unknown.fd"), "unsupported CODE file");
+        var pairs = RuntimeInputs.FirmwarePairs(bin, _ => true);
+        var first = FirmwareRow.Page(pairs, 0);
+        var second = FirmwareRow.Page(pairs, 1);
+        Assert(first.Length == 4 && second.Length == 4 && first.Concat(second)
+               .Select(row => row.Label(bin)).Distinct().Count() == pairs.Count,
+               "every EDK2 directory and VARS alternative gets an unambiguous row");
+        Assert(FirmwareRow.Selected(first, 0) == null && FirmwareRow.Selected(second, first[0].Id) == null &&
+               FirmwareRow.Selected(first, second[0].Id) == null, "no default or stale page selection");
+        foreach (var row in first.Concat(second))
+        {
+            var page = first.Contains(row) ? first : second;
+            var chosen = FirmwareRow.Selected(page, row.Id);
+            Assert(chosen == row && pairs.Contains((row.Code, row.Variables)) &&
+                   RuntimeInputs.Firmware(bin, row.Code, row.Variables, 64L << 20, 64L << 20).StartsWith("edk2-"),
+                   "a selected pair is passed intact and remains subject to existing firmware rules");
+        }
+        Refuse<ArgumentOutOfRangeException>(() => FirmwareRow.Page(pairs, 2), "no third page");
+        Refuse<ArgumentOutOfRangeException>(() => FirmwareRow.Page([], 0), "no empty selection");
+        Refuse<InvalidDataException>(() => RuntimeInputs.FindPair(bin, _ => true), "ambiguous CLI still fails");
+
+        int folders = 0, checks = 0, choices = 0, reviews = 0, recoveries = 0;
+        string Pick() { folders++; return Path.GetDirectoryName(bin)!; }
+        string Check(string directory)
+        {
+            Assert(directory == (checks++ == 0 ? Path.GetDirectoryName(bin) : bin),
+                   "the retry must recheck precisely the previously resolved bin");
+            return bin;
+        }
+        HostRuntime Review(string root, string code, string vars)
+        {
+            if (++reviews == 1) throw new FileNotFoundException();
+            return new(root, code, vars, SetupDialogs.Files);
+        }
+        var accepted = RuntimePicker.Select(Pick, Check, root => pairs[choices++], Review, (error, root) =>
+        {
+            Assert(error is FileNotFoundException && root == bin && ++recoveries == 1, "only explicit firmware recovery");
+            return RuntimeRecovery.ChooseFirmware;
+        });
+        Assert(accepted == new HostRuntime(bin, pairs[1].Code, pairs[1].Variables, SetupDialogs.Files) &&
+               folders == 1 && checks == 2 && choices == 2 && reviews == 2 && recoveries == 1,
+               "a lost file needs a fresh explicit pair and review, without repicking the folder");
+        static RuntimeRecovery Unexpected(Exception _, string? __) => throw new InvalidOperationException("unexpected recovery");
+        Assert(RuntimePicker.Select(() => null, Check, _ => pairs[0], Review, Unexpected) == null &&
+               RuntimePicker.Select(() => bin, value => value, _ => null, Review, Unexpected) == null && reviews == 2,
+               "cancelling either picker ends the request");
+        Refuse<UnauthorizedAccessException>(() => RuntimePicker.Select(Pick, _ => throw new UnauthorizedAccessException(),
+               _ => pairs[0], Review, Unexpected), "no automatic retry after access denial");
+        Refuse<InvalidDataException>(() => RuntimePicker.Select(Pick, _ => throw new InvalidDataException(), _ => pairs[0],
+               Review, (_, _) => RuntimeRecovery.ChooseFirmware), "cannot skip unresolved installation");
+        checks = choices = recoveries = 0;
+        Assert(RuntimePicker.Select(() => bin, path => checks++ == 0 ? path : Path.Combine(path, "bin"),
+            _ => { choices++; throw new InvalidDataException(); }, Review, (_, root) =>
+            {
+                Assert(root == (recoveries == 0 ? bin : null), "a changed installation loses the old selection");
+                return recoveries++ == 0 ? RuntimeRecovery.ChooseFirmware : RuntimeRecovery.Cancel;
+            }) == null && checks == 2 && choices == 1 && recoveries == 2 && reviews == 2,
+            "no switch to a nested replacement and no review after cancellation");
+        folders = 0;
+        var replaced = RuntimePicker.Select(() => ++folders == 1 ? "incomplete" : bin,
+            root => root == bin ? root : throw new DirectoryNotFoundException(),
+            _ => pairs[0], Review, (_, root) => root == null ? RuntimeRecovery.ChooseFolder : RuntimeRecovery.Cancel);
+        Assert(replaced?.Bin == bin && folders == 2 && reviews == 3, "explicitly select a different tool directory");
+    }
+
     static void SetupFlowChecks()
     {
         int before = assertions;
         ArchiveBackChecks();
         VerifyOnlyChecks();
         InstalledCheckFlow();
+        InstalledInputsChecks();
+        RuntimePickerChecks();
         Assert(Marshal.SizeOf<NativeTaskConfig>() == 160 && Marshal.SizeOf<NativeTaskButton>() == 12 &&
                Marshal.OffsetOf<NativeTaskConfig>(nameof(NativeTaskConfig.Callback)).ToInt32() == 140 &&
                Marshal.OffsetOf<NativeTaskButton>(nameof(NativeTaskButton.Text)).ToInt32() == 4,
@@ -311,7 +467,8 @@ static partial class Checks
         var first = SetupFlow.Prepare(ui, Present, Install, phases.Add)!;
         Assert(phases.SequenceEqual(new[] { "graphical version selection", "original archive selection",
             "original archive import consent", "offline archive verification and import",
-            "local QEMU preparation", "local QEMU and firmware selection", "explicit TCG consent" }),
+            "local QEMU preparation", "installed media availability", "local QEMU and firmware selection",
+            "explicit TCG consent" }),
             "GUI reports the actual failing stage without recording paths");
         Assert(ui.Fresh == true && ui.ShownSource == QemuSupply.Reviewed(RuntimeInformation.OSArchitecture) &&
                ui.InstallerChecks == 0, "fresh import offers the reviewed local host supply without automatic access");
@@ -342,7 +499,7 @@ static partial class Checks
             availableForReview = true;
         }
         Assert(SetupFlow.Prepare(review, Local, Publish) == null && review.Fresh == true &&
-               review.InstallerChecks == 1 && review.Folders == 0 && review.Consents == 0 && availableForReview,
+               review.InstallerChecks == 1 && review.InputChecks == 0 && review.Folders == 0 && review.Consents == 0 && availableForReview,
                "cancelling the local installer picker leaves only the original authorized import");
         review.BadInstaller = true;
         Refuse<InvalidDataException>(() => SetupFlow.Prepare(review, Local, Publish),
@@ -351,7 +508,7 @@ static partial class Checks
                review.Folders == 0 && review.Consents == 0, "failed digest grants no launch path or automatic retry");
         review.Next = RuntimeRequest.Exit;
         Assert(SetupFlow.Prepare(review, Local, Publish) == null && review.InstallerChecks == 2 &&
-               review.Folders == 0 && review.Consents == 0, "preparation exit never opens a file or directory");
+               review.InputChecks == 0 && review.Folders == 0 && review.Consents == 0, "preparation exit never opens a file or directory");
         review.Next = (RuntimeRequest)999;
         Refuse<InvalidDataException>(() => SetupFlow.Prepare(review, Local, Publish),
             "an unsupported preparation action is not directory selection");

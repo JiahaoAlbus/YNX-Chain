@@ -81,19 +81,17 @@ internal static class Setup
         };
     }
 
-    // Read the same private files as Open without creating a session, probing
-    // QEMU, or consulting the writable profile. A subsequent Open rechecks all.
-    internal static void CheckInstalled(GuestRelease pin)
+    // Both checks use the private files of the exact installed version. The
+    // picker needs only the record and disk lengths. The explicit read-only
+    // command verifies the two disks on the same handles, independently of Open.
+    internal static void InspectInputs(GuestRelease pin) => ReadInstalled(pin, verifyDisks: false);
+    internal static void CheckInstalled(GuestRelease pin) => ReadInstalled(pin, verifyDisks: true);
+
+    static void ReadInstalled(GuestRelease pin, bool verifyDisks)
     {
         Storage.RequireOrdinaryUser();
         var selected = GuestRelease.SelectInstalled(pin.Release, Present);
-        var media = MediaPaths(selected);
-        using var record = Storage.Input(media.Record, true);
-        using var image = Storage.Input(media.Image, true);
-        using var template = Storage.Input(media.Template, true);
-        Guest.Require(record.Length is > 0 and <= 1_048_576 && Guest.Hash(record) == pin.ReleaseHash,
-                      "本机发行记录与所选版本不符。");
-        Guest.Verify(record, image, template, pin);
+        InstalledInputs.Check(pin, MediaPaths(selected), path => Storage.Input(path, true), verifyDisks);
     }
 
     // No executable discovery through PATH, file associations or download
@@ -148,7 +146,7 @@ internal static class Setup
     internal static Options? Interactive()
     {
         RuntimeInputs.NativeArchitecture();
-        Console.WriteLine("YNX Browser VM · Windows QA22 · Debian ARM64");
+        Console.WriteLine("YNX Browser VM · Windows QA23 · Debian ARM64");
         if (RuntimeInformation.OSArchitecture == Architecture.Arm64)
             Console.WriteLine("Windows 11 ARM64 为实验性支持，需要原生 ARM64 工具。");
         Console.WriteLine("本窗口可安装本地离线包或启动虚拟机。输入 0 退出。");

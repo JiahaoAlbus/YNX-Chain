@@ -1259,6 +1259,7 @@ sealed partial class Probe
                 Preflight();
                 CheckProfileObserver();
                 CheckLibrarySelection();
+                CheckBlockedButtonState();
             })) return exit = 2;
             if (!Step("installAndVerifyShortcut", 52, Install)) return 1;
             if (!Step("coldStart", 35, () => Launch(false))) return 1;

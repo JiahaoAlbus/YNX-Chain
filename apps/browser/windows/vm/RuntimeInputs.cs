@@ -30,14 +30,27 @@ internal static class RuntimeInputs
     // Only examine the folder the user picked and its conventional bin child.
     internal static string ToolDirectory(string selected, Func<string, bool> exists)
     {
+        bool foundSystem = false;
         foreach (var folder in new[] { selected, Path.Combine(selected, "bin") })
         {
-            if (exists(Path.Combine(folder, "qemu-system-aarch64.exe")) &&
-                exists(Path.Combine(folder, "qemu-img.exe"))) return folder;
+            if (!exists(Path.Combine(folder, "qemu-system-aarch64.exe"))) continue;
+            foundSystem = true;
+            if (exists(Path.Combine(folder, "qemu-img.exe"))) return folder;
         }
-        throw new InvalidDataException("所选目录及其 bin 子目录均未找到完整的 QEMU 程序。" +
-            "请选择同时包含 qemu-system-aarch64.exe 和 qemu-img.exe 的本机安装目录。");
+        throw new InvalidDataException((foundSystem
+            ? "找到 qemu-system-aarch64.exe，但同目录缺少 qemu-img.exe。"
+            : "所选目录及其 bin 子目录均未找到 qemu-system-aarch64.exe。") +
+            "请选择同时包含两份程序的已核实安装目录。");
     }
+
+    // Native file picker guidance only. Firmware() validates the actual pair
+    // and its installation on held streams before and after consent.
+    internal static string VariablesMask(string code) => Path.GetFileName(code).ToLowerInvariant() switch
+    {
+        "edk2-aarch64-code.fd" => "edk2-arm-vars.fd;edk2-aarch64-vars.fd",
+        "aavmf_code.fd" => "AAVMF_VARS.fd",
+        _ => throw new InvalidDataException("CODE 仅支持 edk2-aarch64-code.fd 或 AAVMF_CODE.fd。")
+    };
 
     internal static IReadOnlyList<(string Code, string Variables)> FirmwarePairs(string bin, Func<string, bool> exists)
     {
@@ -72,7 +85,7 @@ internal static class RuntimeInputs
         string folder = Path.GetDirectoryName(code)!;
         Guest.Require(codeLength == flash && varsLength == flash &&
                       Same(folder, Path.GetDirectoryName(variables)),
-                      "Select two matching 64 MiB Arm pflash files in the same directory.");
+                      "请选择同一目录内各 64 MiB 的 ARM64 CODE 与 VARS 文件。");
         var bootName = Path.GetFileName(code);
         var varsName = Path.GetFileName(variables);
         bool inInstall = Same(folder, bin) ||
@@ -90,7 +103,7 @@ internal static class RuntimeInputs
         // supported. Never select enrolled or vendor-specific variables.
         if (Same(bootName, "AAVMF_CODE.fd") && Same(varsName, "AAVMF_VARS.fd"))
             return "AAVMF";
-        throw new InvalidDataException("Unsupported firmware names or QEMU installation layout.");
+        throw new InvalidDataException("请使用所选 QEMU 安装下的 edk2-aarch64-code.fd 和配套的 edk2-arm-vars.fd 或 edk2-aarch64-vars.fd，或单独核准的 AAVMF_CODE.fd 和 AAVMF_VARS.fd。");
     }
 
     internal static void NativeArchitecture()

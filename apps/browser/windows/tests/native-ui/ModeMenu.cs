@@ -19,10 +19,10 @@ sealed partial class Probe
     // Leave this set on an unresolved focus handoff. The outer stage
     // records the failure but must not continue interacting with the UI.
     bool vmFocusUnresolved;
-    const string ModeDraft = "QA36 本地菜单草稿";
-    sealed record UnsentEscape(string Original, string? Ordinary, string? Private, IntPtr Foreground);
+    const string ModeDraft = "QA37 本地菜单草稿";
+    sealed record UnsentEscape(string Original, string? Ordinary, string? Private, ForegroundSample Foreground);
     UnsentEscape? unsentEscape;
-    IntPtr blockedBeforeFirstKey;
+    ForegroundSample? blockedBeforeFirstKey;
 
     [StructLayout(LayoutKind.Sequential)]
     struct ModeThreadInfo
@@ -32,6 +32,12 @@ sealed partial class Probe
         public Rectangle CaretRect;
     }
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("user32.dll", ExactSpelling = true)]
+    static extern IntPtr WindowFromPhysicalPoint(LinkPoint point);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("dwmapi.dll", ExactSpelling = true)]
+    static extern int DwmGetWindowAttribute(IntPtr window, uint attribute, out uint value, uint bytes);
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref ModeThreadInfo info);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref LinkPoint point);
     [DllImport("user32.dll")] static extern IntPtr GetDesktopWindow();
@@ -377,11 +383,62 @@ sealed partial class Probe
         return info.Focus == main ? "main" : "noKeyboardFocus";
     }
 
+    // A WPF provider can retain a focus flag in a background window.
+    // Inspect only the already verified browser dispatcher. This state
+    // cannot authorize activation, keyboard input or any UIA action.
+    string BlockedQueue(int process)
+    {
+        uint thread = GetWindowThreadProcessId(main, out uint pid);
+        var info = new ModeThreadInfo { Size = (uint)Marshal.SizeOf<ModeThreadInfo>() };
+        if (thread == 0 || pid != process || !GetGUIThreadInfo(thread, ref info)) return "unknown";
+        if (!QuietThread(info)) return "captureOrMenu";
+        if (info.Active != main) return "inactive";
+        if (info.Focus == IntPtr.Zero) return "noFocus";
+        if (info.Focus == main) return "main";
+        return IsChild(main, info.Focus) ? "browserChild" : "otherTarget";
+    }
+
+    static bool ModePoint(double x, double y, double width, double height, out LinkPoint point)
+    {
+        point = default;
+        double cx = Math.Floor(x + width / 2), cy = Math.Floor(y + height / 2);
+        if (width < 1 || height < 1 || !double.IsFinite(cx) || !double.IsFinite(cy) ||
+            cx < int.MinValue || cx > int.MaxValue || cy < int.MinValue || cy > int.MaxValue) return false;
+        point = new LinkPoint { X = (int)cx, Y = (int)cy };
+        return true;
+    }
+
+    // The point is in UIA physical screen coordinates, including negative
+    // monitor origins. A hit is an observation, never evidence of focus.
+    string BlockedButtonCenter(LinkPoint point)
+    {
+        var hit = WindowFromPhysicalPoint(point);
+        if (hit == IntPtr.Zero) return "noTarget";
+        if (hit == main) return "browserMain";
+        return IsChild(main, hit) ? "browserChild" : "otherWindow";
+    }
+
+    static string BlockedButtonState(bool focused, bool sameButton, bool clearSurface) =>
+        !sameButton || !clearSurface ? "surfaceChanged" : focused ? "focusConflict" : "readyWithoutFocus";
+
+    static void CheckBlockedButtonState()
+    {
+        foreach (bool focused in new[] { true, false })
+            Require(BlockedButtonState(focused, false, true) == "surfaceChanged" &&
+                BlockedButtonState(focused, true, false) == "surfaceChanged" &&
+                BlockedButtonState(focused, true, true) == (focused ? "focusConflict" : "readyWithoutFocus"),
+                "ModeSurfaceClassification");
+        Require(ModePoint(-1200, 300, 100, 30, out var point) && point.X == -1150 && point.Y == 315 &&
+            !ModePoint(0, double.NaN, 100, 30, out _) && !ModePoint(int.MaxValue, 0, 100, 30, out _) &&
+            !ModePoint(0, 0, 0, 30, out _), "ModePointClassification");
+    }
+
     // One read-only sample AFTER an unsent keyboard request failed. Check
     // the owned surface separately from foreground ownership. Never focus,
     // invoke, poll or expose the draft, button text or an external identity.
     string BlockedModeTarget(ForegroundSample external, string mode, string tab, int count, string draft)
     {
+        (string Queue, string Presentation, string Center, bool UiaFocus)? snapshot = null;
         string Observe()
         {
             if (app is not { } browser || !Owns(main, browser.Id, MainTitle) ||
@@ -400,10 +457,25 @@ sealed partial class Probe
             var bounds = current.BoundingRectangle;
             if (current.IsOffscreen || bounds.IsEmpty || bounds.Width <= 0 || bounds.Height <= 0)
                 return "notVisible";
-            if (current.HasKeyboardFocus) return "focusConflict";
-            if (!A.Equals(button, Control("Mode")) || ModeWindows().Count != 0 ||
-                GetLastActivePopup(main) != main) return "surfaceChanged";
-            return "readyWithoutFocus";
+            bool focused = current.HasKeyboardFocus;
+            if (!Current()) return "sampleChanged";
+            string queue = BlockedQueue(browser.Id);
+            const uint cloaked = 14; // DWMWA_CLOAKED on our own top-level window only.
+            string presentation = DwmGetWindowAttribute(main, cloaked, out uint value, sizeof(uint)) != 0 ?
+                "unknown" : value == 0 ? "notCloaked" : "cloaked";
+            string center = "notMeasured";
+            if (presentation == "notCloaked" && Root().Current.BoundingRectangle.Contains(bounds) &&
+                ModePoint(bounds.X, bounds.Y, bounds.Width, bounds.Height, out var point) && Current())
+                center = BlockedButtonCenter(point);
+            // Validate the same target even if UIA reported focus. A replaced
+            // control or a new popup must not be called a focus conflict.
+            bool same = A.Equals(button, Control("Mode")) && GuideControl(button, ControlType.Button, "Mode", mode) &&
+                button.Current.IsKeyboardFocusable && button.Current.BoundingRectangle == bounds &&
+                button.Current.HasKeyboardFocus == focused;
+            bool clear = ModeWindows().Count == 0 && GetLastActivePopup(main) == main && GuideClosed() &&
+                Owns(main, browser.Id, MainTitle) && IsWindowEnabled(main) && !IsIconic(main);
+            if (same && clear) snapshot = (queue, presentation, center, focused);
+            return BlockedButtonState(focused, same, clear);
         }
 
         bool Current() => !expired && watch.ElapsedMilliseconds < phaseEnd && external.StillForeground();
@@ -411,11 +483,20 @@ sealed partial class Probe
         {
             if (!Current()) return "sampleChanged";
             string sample = Observe();
-            return Current() ? sample : "sampleChanged";
+            if (!Current()) return "sampleChanged";
+            if (snapshot is { } detail)
+            {
+                Metric("modeBlockedBrowserQueue", detail.Queue);
+                Metric("modeBlockedPresentation", detail.Presentation);
+                Metric("modeBlockedButtonCenter", detail.Center);
+                Metric("modeBlockedButtonUiaFocus", detail.UiaFocus);
+            }
+            return sample;
         }
         catch (Exception error) when (error is Rejected or ElementNotAvailableException or
             ElementNotEnabledException or InvalidOperationException or COMException or IOException or
-            System.ComponentModel.Win32Exception or UnauthorizedAccessException)
+            System.ComponentModel.Win32Exception or UnauthorizedAccessException or DllNotFoundException or
+            EntryPointNotFoundException or BadImageFormatException)
         {
             return "unavailable";
         }
@@ -444,7 +525,7 @@ sealed partial class Probe
         // the original tab eligible for independent readback, or the two
         // known draft tabs eligible for independent retirement.
         bool sameExternal = initial == "external" && waitingWindow != IntPtr.Zero &&
-            GetForegroundWindow() == waitingWindow && ForegroundKind(waitingWindow) == "external";
+            waitingOwner.StillForeground() && ForegroundKind(waitingWindow) == "external";
         int observations = 0;
         bool LocalTargetReady()
         {
@@ -475,7 +556,7 @@ sealed partial class Probe
         {
             string state = ModeFocusState();
             Metric(key + "Last", state);
-            sameExternal &= state == "external" && GetForegroundWindow() == waitingWindow;
+            sameExternal = sameExternal && state == "external" && waitingOwner.StillForeground();
             observations++;
             if (Unowned(state))
             {
@@ -532,9 +613,9 @@ sealed partial class Probe
             ((key == "modeDraftEntry" && mode == OrdinaryMode && tab == initialModeTab && count == 1 && draft == "") ||
              (key == "modePrivateBeforeEscape" && mode == LocalPrivateMode && count == 3 && draft == Draft)) &&
             sameExternal && observations >= 2 && !expired && watch.ElapsedMilliseconds < phaseEnd &&
-            GetForegroundWindow() == waitingWindow && ForegroundKind(waitingWindow) == "external")
+            waitingOwner.StillForeground() && ForegroundKind(waitingWindow) == "external")
         {
-            blockedBeforeFirstKey = waitingWindow;
+            blockedBeforeFirstKey = waitingOwner;
             Metric("modeFirstKeyboardRequest", "notSentExternalForeground");
             Metric("modeFirstKeyboardObservations", observations);
             RecordLaunchForeground("modeBlocked");
@@ -864,15 +945,18 @@ sealed partial class Probe
     {
         var plan = unsentEscape ?? throw new Rejected("ModeRecoveryNotProven");
         unsentEscape = null; // Consume before any interaction. No retry after an uncertain close.
-        Require(vmFocusUnresolved && plan.Foreground == blockedBeforeFirstKey && plan.Foreground != IntPtr.Zero &&
+        Require(vmFocusUnresolved && blockedBeforeFirstKey is { } sampled && plan.Foreground.Equals(sampled) &&
             plan.Original == initialModeTab, "ModeRecoveryIdentityChanged");
-        blockedBeforeFirstKey = IntPtr.Zero;
+        blockedBeforeFirstKey = null;
+        // Same HWND alone is insufficient: another GUI thread may have
+        // acquired a reused handle while the failure was being reported.
+        bool SameForeground() => BrowserForeground() || (plan.Foreground.StillForeground() &&
+            ForegroundKind(GetForegroundWindow()) == "external" && plan.Foreground.StillForeground());
         void CheckBoundary()
         {
             RequireEmptyVmProfile();
             Require(GuideClosed() && !expired && watch.ElapsedMilliseconds < phaseEnd &&
-                (BrowserForeground() || (GetForegroundWindow() == plan.Foreground &&
-                    ForegroundKind(plan.Foreground) == "external")), "ModeRecoveryWindowChanged");
+                SameForeground(), "ModeRecoveryWindowChanged");
             Require(ReadProfileRows("state.json", 512 * 1024) is null or { Length: 0 },
                 "ModeRecoveryUnexpectedSession");
             foreach (string name in new[] { "history.jsonl", "downloads.jsonl", BookmarkLog })
@@ -889,9 +973,9 @@ sealed partial class Probe
             var action = Pattern<InvokePattern>(close, InvokePattern.Pattern);
             Require(A.Equals(close, Field("CloseTab")) && A.Equals(tabs[^1], Field(ids[^1])) &&
                 LocalModeState(mode, ids[^1], ids.Length, draft) && ModeWindows().Count == 0 &&
-                (BrowserForeground() || GetForegroundWindow() == plan.Foreground) &&
                 IsWindowEnabled(main) && close.Current.IsEnabled && !close.Current.IsOffscreen &&
-                close.Current.AutomationId == "CloseTab" && !expired && watch.ElapsedMilliseconds < phaseEnd,
+                close.Current.AutomationId == "CloseTab" && !expired && watch.ElapsedMilliseconds < phaseEnd &&
+                SameForeground(),
                 "ModeRecoveryCloseChanged");
             action.Invoke();
             Wait(() => LocalModeState(OrdinaryMode, ids[^2], ids.Length - 1, expectedDraft) &&
@@ -946,9 +1030,9 @@ sealed partial class Probe
         if (!BrowserForeground())
         {
             try { FocusModeButton("modeDraftEntry", OrdinaryMode, original, 1, "", prerequisite: false); }
-            catch (Rejected) when (vmFocusUnresolved && blockedBeforeFirstKey != IntPtr.Zero)
+            catch (Rejected) when (vmFocusUnresolved && blockedBeforeFirstKey is { } blocked)
             {
-                unsentEscape = new UnsentEscape(original, null, null, blockedBeforeFirstKey);
+                unsentEscape = new UnsentEscape(original, null, null, blocked);
                 throw;
             }
         }
@@ -964,9 +1048,9 @@ sealed partial class Probe
                 // private tab first, then on the restored ordinary tab.
                 CheckModeEscape(LocalPrivateMode, privacy, 3, Draft);
             }
-            catch (Rejected) when (vmFocusUnresolved && blockedBeforeFirstKey != IntPtr.Zero)
+            catch (Rejected) when (vmFocusUnresolved && blockedBeforeFirstKey is { } blocked)
             {
-                unsentEscape = new UnsentEscape(original, standard, privacy, blockedBeforeFirstKey);
+                unsentEscape = new UnsentEscape(original, standard, privacy, blocked);
                 throw;
             }
             finally

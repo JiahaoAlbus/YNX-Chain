@@ -233,7 +233,7 @@ def picker_steps(releases, selected):
         # Return once via Previous, without selecting any version, before
         # verifying the oldest dialog still opens the exact expected archive.
         steps.extend(((204, page - 1), (205, page)))
-    return [(button, f"YNX Browser VM · Windows QA22 · 所有版本 ({number}/{total})")
+    return [(button, f"YNX Browser VM · Windows QA23 · 所有版本 ({number}/{total})")
             for button, number in steps]
 
 
@@ -299,7 +299,7 @@ def installed_picker(exe, work):
         child = subprocess.Popen([str(exe), *args], cwd=work, stdin=subprocess.DEVNULL,
                                  env=env, creationflags=subprocess.CREATE_NO_WINDOW)
         try:
-            picker = visible("YNX Browser VM · Windows QA22", "version")
+            picker = visible("YNX Browser VM · Windows QA23", "version")
             if selected is not None:
                 for button, expected_title in picker_steps(releases, selected):
                     post(picker, 0x400 + 102, button)
@@ -317,7 +317,7 @@ def installed_picker(exe, work):
                 child.terminate()
                 child.wait(timeout=5)
     kit.require(not (local / "YNXBrowserVM").exists(), "Cancellation wrote user data.")
-    print("PASS installed Windows QA22 version selection, import and read-only picker cancellations. No guest started.")
+    print("PASS installed Windows QA23 version selection, import and read-only picker cancellations. No guest started.")
 
 
 def valid_inputs(args):

@@ -7,9 +7,9 @@ import re
 import stat
 
 
-VERSION = "0.4.3-windows-qa36"
-PROBE = "qa36-live-source-1"
-LAUNCHER = "0.4.3-windows-vm-qa22"
+VERSION = "0.4.3-windows-qa37"
+PROBE = "qa37-live-source-1"
+LAUNCHER = "0.4.3-windows-vm-qa23"
 GUEST = "81.36.1.1"
 DEBIAN_INSTALLER = {
   "name": "ynx-browser-vm-qa_81.36.1.1-1_all.deb",

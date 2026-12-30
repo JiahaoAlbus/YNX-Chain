@@ -36,7 +36,7 @@ internal struct NativeTaskConfig
 [SupportedOSPlatform("windows10.0.19041")]
 internal sealed class NativeSetupDialogs : ISetupDialogs
 {
-    const string Caption = "YNX Browser VM · Windows QA22";
+    const string Caption = "YNX Browser VM · Windows QA23";
     const int Continue = 200, Cancel = 2;
     const uint AllowCancel = 0x0008, Timer = 0x0800, Marquee = 0x0400, NoDefaultRadio = 0x4000;
     const uint ClickButton = 0x0400 + 102, ProgressMarquee = 0x0400 + 107, EnableButton = 0x0400 + 111;
@@ -265,7 +265,9 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
             "。核对仅读取文件，不下载、不安装。退出后会保留已导入的版本和原资料。",
             [(Continue, "选择安装目录…"), (local, "核验已导入版本"),
              (check, "仅核对安装包…"), (Cancel, "退出")],
-            details: "本机审核清单中的来源\n" + source.Url +
+            details: "本机导入目录\n" + Path.Combine(Setup.LocalData, "YNXBrowserVM", pin.FolderName) +
+                "\n选择安装目录前先检查来宾文件是否可用。启动前会核对完整内容。" +
+                "\n\n本机审核清单中的来源\n" + source.Url +
                 "\n\nSHA-256\n" + Lines(source.Hash256) + "\n\nSHA-512\n" + Lines(source.Hash512) +
                 "\n\n请按 SUPPLY.md 独立核实发布方和签名。MSYS2 包请使用其中的专用核验步骤。");
         return choice.Button switch
@@ -276,6 +278,8 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
             _ => RuntimeRequest.Exit
         };
     }
+
+    public void InspectInputs(GuestRelease pin) => Setup.InspectInputs(pin);
 
     public void CheckInstalled(GuestRelease pin)
     {
@@ -319,18 +323,28 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
     public HostRuntime? ChooseRuntime()
     {
         Storage.RequireOrdinaryUser();
-        while (true)
+        return RuntimePicker.Select(
+            () => Pick("选择已核实的 QEMU 安装目录或 bin 目录", true, "", "", null, "使用此 QEMU 目录"),
+            Setup.CheckedToolDirectory, SelectFirmware, ReviewTools, RecoverRuntime);
+    }
+
+    static RuntimeRecovery RecoverRuntime(Exception error, string? bin)
+    {
+        const int firmware = 201;
+        string reason = error is InvalidDataException ? error.Message :
+            "请确认本机安装和固件文件可读，未被移动或重定向。";
+        List<(int, string)> actions = [];
+        if (bin != null) actions.Add((firmware, "重选固件…"));
+        actions.Add((Continue, "重选程序目录…"));
+        actions.Add((Cancel, "取消"));
+        string message = reason + (bin == null ? "" : "\n\n本次程序目录\n" + bin) +
+            "\n\n未启动虚拟机。已导入的系统会保留，无需重选离线包。";
+        return Dialog("请核对 QEMU 与固件", message, actions).Button switch
         {
-            try { return SelectTools(); }
-            catch (Exception error) when (error is InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
-            {
-                string reason = error is InvalidDataException ? error.Message :
-                    "请确认本机安装和固件文件可读，未被移动、重定向或占用。";
-                if (Dialog("请核对 QEMU 与固件", reason +
-                    "\n\n尚未启动。可重新选择已核实的本机安装，或取消并保留已导入的系统。",
-                    [(Continue, "重新选择目录…"), (Cancel, "取消")]).Button != Continue) return null;
-            }
-        }
+            firmware when bin != null => RuntimeRecovery.ChooseFirmware,
+            Continue => RuntimeRecovery.ChooseFolder,
+            _ => RuntimeRecovery.Cancel
+        };
     }
 
     static HostRuntime ReviewTools(string bin, string code, string variables)
@@ -342,34 +356,67 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
         return review ?? throw new InvalidDataException("未能核对所选文件。");
     }
 
-    static HostRuntime? SelectTools()
+    static (string Code, string Variables)? SelectFirmware(string bin)
     {
-        string? selected = Pick("选择已核实的 QEMU 安装目录或 bin 目录", true, "", "", null, "使用此 QEMU 目录");
-        if (selected == null) return null;
-        string bin = Setup.CheckedToolDirectory(selected);
         var matches = RuntimeInputs.FirmwarePairs(bin, path => Storage.Present(path));
         const int manual = 201;
+        const string title = "选择 ARM64 启动固件";
         if (matches.Count == 1)
         {
             var pair = matches[0];
-            int choice = Dialog("选择 ARM64 启动固件", "在所选 QEMU 安装中找到一对 EDK2 文件：\n\n" +
+            int choice = Dialog(title, "在所选 QEMU 安装中找到一对 EDK2 文件：\n\n" +
                 pair.Code + "\n" + pair.Variables,
                 [(Continue, "使用这对固件"), (manual, "手动选择其他两份固件…"), (Cancel, "取消")]).Button;
-            if (choice == Continue) return ReviewTools(bin, pair.Code, pair.Variables);
+            if (choice == Continue) return pair;
             if (choice != manual) return null;
         }
-        else
+        else if (matches.Count > 1)
         {
-            string reason = matches.Count == 0 ? "该安装中未找到标准 EDK2 配对。" :
-                $"该安装中有 {matches.Count} 对标准 EDK2，需明确选择一对。";
-            if (Dialog("选择 ARM64 启动固件", reason +
-                "\n\n可选择同一安装的 EDK2，或按 SUPPLY.md 准备的 AAVMF。请依次选择同目录中各 64 MiB 的 CODE 与 VARS 文件。",
-                [(manual, "选择 CODE 和 VARS…"), (Cancel, "取消")]).Button != manual) return null;
+            const int prev = 202, next = 203;
+            int page = 0, last = (matches.Count - 1) / FirmwareRow.PageSize;
+            while (true)
+            {
+                var rows = FirmwareRow.Page(matches, page);
+                List<(int, string)> actions = [(Continue, "使用所选配对"), (manual, "手动选择…")];
+                if (page > 0) actions.Add((prev, "上一页"));
+                if (page < last) actions.Add((next, "下一页"));
+                actions.Add((Cancel, "取消"));
+                var selected = Dialog(last == 0 ? title : $"{title} · {page + 1}/{last + 1}",
+                    "请选择与已核实的安装配套的文件。每项列出相对目录与 VARS，配对使用同目录的 edk2-aarch64-code.fd。",
+                    actions, rows.Select(row => (row.Id, row.Label(bin))),
+                    details: "程序目录\n" + bin + "\n\n" +
+                        string.Join("\n\n", rows.Select(row => row.Code + "\n" + row.Variables)));
+                if (selected.Button == prev && page > 0) { page--; continue; }
+                if (selected.Button == next && page < last) { page++; continue; }
+                if (selected.Button == manual) break;
+                if (selected.Button != Continue) return null;
+                if (FirmwareRow.Selected(rows, selected.Radio) is { } pair) return (pair.Code, pair.Variables);
+                Notice("请先选择一对固件", "未选择任何默认固件。也可手动选择两份已核实的文件。");
+            }
         }
-        string? code = Pick("选择 ARM64 固件 CODE 文件", false, "固件文件", "*.fd", null, "选择 CODE");
-        if (code == null) return null;
-        string? variables = Pick("选择与 CODE 同目录配对的 VARS 文件", false, "固件文件", "*.fd", null, "选择 VARS");
-        return variables == null ? null : ReviewTools(bin, code, variables);
+        else if (Dialog(title, "所选程序目录中未找到标准 EDK2 配对。\n\n" +
+                "可选择同一安装的 EDK2，或按 SUPPLY.md 准备的 AAVMF。请依次选择同目录中各 64 MiB 的 CODE 与 VARS 文件。",
+                [(manual, "选择 CODE 和 VARS…"), (Cancel, "取消")]).Button != manual) return null;
+
+        IShellItem? directory = null;
+        try
+        {
+            var code = Pick("选择 ARM64 固件 CODE 文件", false, "固件 CODE",
+                "edk2-aarch64-code.fd;AAVMF_CODE.fd", null, "选择 CODE", onSelected: (path, item) =>
+                {
+                    // Use only the local directory the user just chose. A
+                    // shell search, link or library cannot redirect VARS.
+                    string local = Storage.Local(path);
+                    item.GetParent(out directory);
+                    Guest.Require(string.Equals(Path.GetDirectoryName(local), FilePath(directory),
+                                  StringComparison.OrdinalIgnoreCase), "请在本机安装目录内直接选择 CODE 文件。");
+                });
+            if (code == null) return null;
+            var variables = Pick("选择与 CODE 同目录配对的 VARS 文件", false, "配对的 VARS",
+                RuntimeInputs.VariablesMask(code), null, "选择 VARS", initial: directory);
+            return variables == null ? null : (code, variables);
+        }
+        finally { if (directory != null) Marshal.FinalReleaseComObject(directory); }
     }
 
     public bool ConfirmStart(GuestRelease pin, HostRuntime runtime) => Dialog("打开 " + pin.Release + "？",
@@ -428,7 +475,15 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
         void GetDisplayName(uint kind, out nint text);
     }
 
-    static string? Pick(string title, bool folder, string filterName, string pattern, string? suggested, string confirmLabel)
+    static string FilePath(IShellItem item)
+    {
+        item.GetDisplayName(0x80058000, out nint path); // SIGDN_FILESYSPATH
+        try { return Marshal.PtrToStringUni(path) ?? throw new InvalidDataException("No local selection."); }
+        finally { Marshal.FreeCoTaskMem(path); }
+    }
+
+    static string? Pick(string title, bool folder, string filterName, string pattern, string? suggested, string confirmLabel,
+                        IShellItem? initial = null, Action<string, IShellItem>? onSelected = null)
     {
         object? created = null;
         IShellItem? item = null;
@@ -439,6 +494,7 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
             // Filesystem-only, existing paths, no cwd change, no link resolution or recent-file entry.
             uint flags = 0x40 | 0x800 | 0x8 | 0x100000 | 0x02000000 | (folder ? 0x20u : 0x1000u);
             dialog.SetOptions(flags);
+            if (initial != null) dialog.SetFolder(initial);
             dialog.SetTitle(title);
             dialog.SetOkButtonLabel(confirmLabel);
             if (!folder)
@@ -450,9 +506,9 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
             if (result == unchecked((int)0x800704c7)) return null;
             Marshal.ThrowExceptionForHR(result);
             dialog.GetResult(out item);
-            item.GetDisplayName(0x80058000, out nint path); // SIGDN_FILESYSPATH
-            try { return Marshal.PtrToStringUni(path) ?? throw new InvalidDataException("No local selection."); }
-            finally { Marshal.FreeCoTaskMem(path); }
+            string path = FilePath(item);
+            onSelected?.Invoke(path, item);
+            return path;
         }
         finally
         {

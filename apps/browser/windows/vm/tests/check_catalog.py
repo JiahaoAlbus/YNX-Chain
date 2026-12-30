@@ -1,4 +1,4 @@
-"""Offline QA22 source/selector checks; default requires the real pinned catalog.
+"""Offline QA23 source/selector checks; default requires the real pinned catalog.
 
 No substitute payload hashes, guest execution or native dialogs are used here.
 """
@@ -45,10 +45,10 @@ def load(name, path):
     return module
 
 
-kit = load('qa22_prepare_checks', HERE / 'prepare.py')
-installed = load('qa22_installed_checks', HERE / 'tests/installed.py')
-offline = load('qa22_offline_checks', HERE / 'tests/check_offline.py')
-measure = load('qa22_measure', HERE / 'tests/measure_release.py')
+kit = load('qa23_prepare_checks', HERE / 'prepare.py')
+installed = load('qa23_installed_checks', HERE / 'tests/installed.py')
+offline = load('qa23_offline_checks', HERE / 'tests/check_offline.py')
+measure = load('qa23_measure', HERE / 'tests/measure_release.py')
 
 
 class CatalogSourceChecks(unittest.TestCase):
@@ -562,13 +562,13 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertIn('Always hold Session.lock.', storage)
         self.assertIn('Path.Combine(root, "Active.json")', storage)
 
-    def test_qa22_versions_architectures_and_python_syntax(self):
+    def test_qa23_versions_architectures_and_python_syntax(self):
         project = ElementTree.parse(HERE / 'YNXBrowser.VM.csproj')
-        self.assertEqual(kit.VERSION, '0.4.3-windows-vm-qa22')
+        self.assertEqual(kit.VERSION, '0.4.3-windows-vm-qa23')
         self.assertEqual(project.findtext('./PropertyGroup/Version'), kit.VERSION)
         for leaf in ['Program.cs', 'Setup.cs', 'NativeSetupDialogs.cs', 'tests/installed.py']:
             code = (HERE / leaf).read_text(encoding='utf-8')
-            self.assertIn('Windows QA22', code)
+            self.assertIn('Windows QA23', code)
             self.assertNotIn('Windows QA21', code)
             self.assertNotIn('Windows QA20', code)
             self.assertNotIn('Windows QA19', code)
@@ -583,7 +583,7 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertEqual(kit.MACHINE, {'win-x64': 0x8664, 'win-arm64': 0xAA64})
         ns = {'a': 'urn:schemas-microsoft-com:asm.v1'}
         manifest = ElementTree.parse(HERE / 'vm.manifest')
-        self.assertEqual(manifest.find('a:assemblyIdentity', ns).get('version'), '0.4.3.22')
+        self.assertEqual(manifest.find('a:assemblyIdentity', ns).get('version'), '0.4.3.23')
         for path in [*HERE.glob('*.py'), *(HERE / 'tests').glob('*.py')]:
             ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
 
