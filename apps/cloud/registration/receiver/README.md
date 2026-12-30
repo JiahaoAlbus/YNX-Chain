@@ -132,3 +132,21 @@ The development tests use isolated unprivileged child processes. They check
 framing separately from the refusal of an unprivileged peer. An authenticated
 root connection, commissioning, installed approval policy, and a positive
 original Go receiver observation remain unverified.
+
+### Offline cross-language observation
+
+Run the pinned development builds without Docker, databases or a privileged
+installer. Use a fresh absolute output directory with the same offline Go
+environment used by assemble.py.
+
+    python3 node/check-wire.py "$RECEIVER_BUILD" "$NODE_BUILD" "$NEW_OUTPUT"
+
+This check targets Go inputs d1eabab5 and Node BUILD.json 0bf73026. It checks
+their hashes before and after the run, and overlays only the Go test file.
+The unprivileged child uses the actual Node addon for macOS peer observations.
+Four cases exercise wire framing on an isolated connection. The Go receiver
+has no review transaction, so even the matching selection must return unknown.
+The fifth case invokes the operator and requires that it refuse this non-root
+peer before any request is delivered. Test identities observed on this socket
+must never be used as installation pins. This does not establish a successful
+authorized registration.
