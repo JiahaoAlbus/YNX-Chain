@@ -228,21 +228,29 @@ func TestFirstDecisionPG(t *testing.T) {
 		o.authorityPin = string(stored)
 	}
 	o.minimumHeight = 7
-	h := publisherCustody{recoveryOnly: o.recovery, databaseTarget: o.database, db: o.ledger, source: "PUBLIC-source", instance: "PUBLIC-instance", role: o.role, operation: "PUBLIC-op", epoch: "1", current: "PUBLIC-current", ref: DeploymentV2Ref{Realm: "public", Tenant: "test", Kind: "publisher", ID: "PUBLIC-only", Rev: "1"}, originalPin: pin("public-role", role), decisionPin: pin("public-decision", raw)}
-	selectedRole, err := os.ReadFile(h.originalPin.Path)
+	rolePin, decisionPin := pin("public-role", role), pin("public-decision", raw)
+	selectedRole, err := os.ReadFile(rolePin.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	o.publisherOriginal = string(selectedRole)
+	selection, err := os.ReadFile(filepath.Join(dir, "public-independent-selection"))
+	var expected firstStatement
+	if err != nil || !deploymentV2Canonical(selection, &expected) {
+		t.Fatal("selection", err)
+	}
+	retained := publisherSelection{expected: expected, rolePin: rolePin, decisionPin: decisionPin, roleBytes: string(selectedRole),
+		anchor: o.authorityPin, height: o.minimumHeight, ledger: o.ledger, review: o.review, reviewDB: o.reviewDB, reader: o.reader, recovery: o.recovery}
+	lease := &publicPublisherLease{value: retained}
+	host := publisherHost{selected: retained, admission: lease}
+	defer func() {
+		if !t.Failed() && lease.released != 1 {
+			t.Error("release count", lease.released)
+		}
+	}()
 	if phase != "insert" {
-		original, err := os.ReadFile(h.decisionPin.Path)
+		original, err := os.ReadFile(decisionPin.Path)
 		if err != nil {
 			t.Fatal(err)
-		}
-		selection, err := os.ReadFile(filepath.Join(dir, "public-independent-selection"))
-		var expected firstStatement
-		if err != nil || !deploymentV2Canonical(selection, &expected) {
-			t.Fatal("selection", err)
 		}
 		watch := reviewDesk{pool: open(o.reviewDB, "public_observer"), database: o.reviewDB, login: "public_observer", observeOnly: true}
 		err = watch.publisher(ctx, expected, authorityChoice{o.authorityPin, 7}, string(original))
@@ -250,9 +258,6 @@ func TestFirstDecisionPG(t *testing.T) {
 			t.Fatal("review observation", phase, err)
 		}
 		t.Log("independent decision after restart", phase, err)
-	}
-	if err := bindFirstOwner(ctx, *o, &h); err != nil {
-		t.Fatal("ledger access", err)
 	}
 	switch phase {
 	case "insert":
@@ -276,7 +281,7 @@ func TestFirstDecisionPG(t *testing.T) {
 			t.Fatal(err)
 		}
 		done := make(chan error, 1)
-		go func() { done <- installReviewed(ctx, &h) }()
+		go func() { done <- host.register(ctx) }()
 		for {
 			var waiting bool
 			err = ledgerAdmin.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM pg_locks WHERE locktype='advisory' AND objid=9067321 AND NOT granted)`).Scan(&waiting)
@@ -338,15 +343,15 @@ func TestFirstDecisionPG(t *testing.T) {
 			t.Fatal("install", err)
 		}
 		t.Log("decision, authority and policy writes serialized through ledger COMMIT")
-		if err := installReviewed(ctx, &h); !errors.Is(err, ErrConflict) {
+		if err := host.register(ctx); !errors.Is(err, ErrUnknown) {
 			t.Fatal("reentry", err)
 		}
 	case "observe":
-		if err := h.observe(ctx); err != nil {
+		if err := host.observe(ctx); err != nil {
 			t.Fatal("observe", err)
 		}
 	case "revoked", "changed":
-		if err := h.observe(ctx); !errors.Is(err, ErrDenied) {
+		if err := host.observe(ctx); !errors.Is(err, ErrDenied) {
 			t.Fatal("expected denial", phase, err)
 		}
 	}

@@ -7,8 +7,9 @@ import subprocess
 import sys
 import time
 
+offline = sys.argv[-1]=='--offline'
 receiver = sys.argv[-1]=='--receiver'
-src, auth, schema, out, sdk = map(Path, sys.argv[1:-1] if receiver else sys.argv[1:])
+src, auth, schema, out, sdk = map(Path, sys.argv[1:-1] if receiver or offline else sys.argv[1:])
 here = Path(__file__).resolve().parent
 def pin(path, expected):
     if sha256(path.read_bytes()).hexdigest() != expected:
@@ -22,7 +23,7 @@ for name, digest in [
     path = auth/package/name
     pin(path,digest)
     files[str(src/package/name)] = str(path)
-for name in ['review_intake.go','review_common.go','publisher_review.go','publisher_review_test.go','installer_review.go','installer_review_test.go']:
+for name in ['review_intake.go','review_common.go','publisher_host.go','publisher_host_test.go','publisher_review.go','publisher_review_test.go','installer_review.go','installer_review_test.go']:
     files[str(src/package/name)] = str(here/name)
 if receiver:
     files[str(src/package/'receiver_test.go')]=str(here/'receiver/receiver_test.go')
@@ -47,8 +48,9 @@ run('/usr/bin/clang++','-std=c++17','-Wall','-Wextra','-Werror','-I',sdk,
     here/'qa/frame.cpp',sdk/'registration.cpp','-o',out/'frame')
 os.environ['YNX_REVIEW_SDK_FRAME']=output(out/'frame')
 run('go','test','-c','-mod=readonly','-p','2','-race','-overlay',overlay,'-tags',tags,'-o',exe,'./'+package)
-if not receiver: run(exe,'-test.v','-test.run','^(TestFirstDecisionSignatures|TestSDKFrame)$')
+if not receiver: run(exe,'-test.v','-test.run','^(TestFirstDecisionSignatures|TestSDKFrame|TestPublisherHost)$')
 
+if offline: sys.exit(0)
 if not output('docker','context','inspect','--format','{{.Endpoints.docker.Host}}').startswith('unix://') or any(os.getenv(k) for k in ['DOCKER_HOST','DOCKER_CONTEXT']):
     raise RuntimeError('local Docker context required')
 cid = output('docker','run','--pull=never','--network','none','--label','ynx.cloud.review=isolated-public-r3',

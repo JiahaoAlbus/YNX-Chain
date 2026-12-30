@@ -17,6 +17,8 @@ import (
 // Private state retained by the trusted custodian. Authority and ledger are
 // independently pinned pools, with no caller-selected DSNs or trust material.
 type firstOwner struct {
+	selection         publisherSelection
+	admission         publisherAdmission
 	publisherOriginal string
 	// Independent release commitment, never derived from the submitted envelope.
 	authorityPin                                string
@@ -53,6 +55,9 @@ func (o *firstOwner) checkAccess(ctx context.Context, db *sql.DB, recovery bool)
 	if o == nil || ctx == nil || ctx.Err() != nil || db == nil || db != o.ledger || db == o.review || o.review == nil || recovery != o.recovery ||
 		!text(o.database) || !text(o.role) || !text(o.reviewDB) || !text(o.reader) || !text(o.submitter) || o.role == o.reader || o.database == o.reviewDB {
 		return ErrDenied
+	}
+	if err := o.selection.current(ctx, o.admission); err != nil {
+		return err
 	}
 	var name, user string
 	var ro, read, ins, res, commit, excess, anyInsert bool
@@ -153,6 +158,10 @@ func (o *firstOwner) verifyFirstRegistration(ctx context.Context, db *sql.DB, ra
 	if err != nil {
 		return zero, err
 	}
+	var envelope firstEnvelope
+	if !deploymentV2Canonical([]byte(raw), &envelope) || envelope.Statement != o.selection.expected {
+		return zero, ErrDenied
+	}
 	facts, err := o.authenticate(raw, live)
 	if err != nil {
 		return zero, err
@@ -168,6 +177,9 @@ func (o *firstOwner) verifyFirstRegistration(ctx context.Context, db *sql.DB, ra
 		last.revocation != live.revocation || last.submitter != live.submitter || last.until != live.until ||
 		time.Now().UnixMilli() >= last.until || time.Now().UnixMilli() >= facts.expires {
 		return zero, ErrDenied
+	}
+	if err := o.selection.current(ctx, o.admission); err != nil {
+		return zero, err
 	}
 	return facts, nil
 }
