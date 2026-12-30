@@ -60,7 +60,7 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'ynx-win'
           dotnet "$root/test/NativeUi.dll" --bundle "$root/extracted" --output "$root/observations" --timeout-seconds 360
           exit $LASTEXITCODE
-      - name: Verify QA37 installed launcher, media notices, foreground menu and private search settings
+      - name: Verify QA38 installed launcher, media notices, foreground menu and private search settings
         if: "!cancelled() && steps.windows_qa_build.outcome == 'success' && runner.environment == 'github-hosted'"
         timeout-minutes: 1
         env:
@@ -95,7 +95,7 @@ jobs:
             throw 'Window controller checks failed'
           }
           $report = Get-Content -Raw "$checks/RESULT.json" | ConvertFrom-Json
-          $qa37Cases = @(
+          $qa38Cases = @(
             'visible-host-while-awaiting-standard-completion',
             'failure-does-not-adopt-previous-site-title',
             'in-flight-tab-finder-labels-follow-only-live-public-sources',
@@ -105,10 +105,10 @@ jobs:
             'redirect-refusal-keeps-last-good-session',
             'redirect-success-restores-only-final-page'
           )
-          foreach ($expected in $qa37Cases) {
+          foreach ($expected in $qa38Cases) {
             $observed = @($report.observations.checks | Where-Object { $_.name -ceq $expected })
             if ($observed.Count -ne 1 -or $observed[0].status -cne 'PASS') {
-              throw "Missing, repeated or unsuccessful QA37 controller case $expected"
+              throw "Missing, repeated or unsuccessful QA38 controller case $expected"
             }
             Write-Host ("{0} {1}" -f $expected, $observed[0].status)
           }

@@ -597,10 +597,184 @@ static class Checks
         await observed;
     }
 
+    static async Task CheckOnionOffer()
+    {
+        // Synthetic grammar only. The browser never validates or resolves the address.
+        string label = new string('a', 53) + "2B7";
+        string host = label + ".onion";
+        string address = "https://sub-domain." + label + ".OnIoN.:443/qa";
+        static bool Visible(MainWindow w) => w.OnionNotice.Visibility == System.Windows.Visibility.Visible;
+        foreach (var privacy in new[] { false, true })
+        await Case("onion-explicit-selector-" + (privacy ? "private" : "ordinary"), async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            if (privacy) await w.TestOpen(AddressPolicy.Blank, true);
+            w.TestChromeWidth(534);
+            w.TestOnceOpen();
+            w.OnceOptions.Children.Single(b => Equals(b.Tag, "Yandex")).Press();
+            var mode = w.TestMode;
+            var provider = w.TestEngine;
+            var owner = w.TestSelected;
+            var focus = Keyboard.FocusedElement;
+            if (privacy) { w.TestHomeDraft(address); await w.TestHomeEnter(); }
+            else { w.TestDraft(address); await w.TestSubmit(); }
+            Assert(w.TestStatus == AddressPolicy.OnionWarning && Visible(w) && w.OnionLauncher.IsEnabled &&
+                w.TestVerifications == 0 && ReferenceEquals(focus, Keyboard.FocusedElement),
+                "missing explicit onion offer or automatic launch/focus");
+            w.TestForeground = false;
+            await w.TestOnionClick();
+            Assert(w.TestVerifications == 0, "background selector request accepted");
+            w.TestForeground = true;
+            await w.TestOnionClick();
+            await w.TestOnionClick();
+            Assert(w.TestLaunches == 1 && w.TestVerifications == 1 && !Visible(w) &&
+                w.TestSelected == owner && w.TestMode == mode && w.TestEngine == provider &&
+                w.TestOnceEngine == "Yandex" && w.TestAddressText == address && w.TestHomeText == address &&
+                TestHost.NavigatedUrls.Count == 0, "selector changed the originating tab or replayed a request");
+            w.TestClose();
+            await w.TestWrites();
+            Assert(!Directory.EnumerateFiles(TestHost.Root, "*", SearchOption.AllDirectories)
+                .Any(path => File.ReadAllText(path).Contains(".onion", StringComparison.OrdinalIgnoreCase)),
+                "blocked input persisted");
+        });
+        await Case("onion-web-content-cannot-offer-or-launch", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            var core = w.TestCore(0);
+            core.NavigateFromPage(address, true);
+            core.Popup(address);
+            Assert(!Visible(w) && w.TestVerifications == 0, "web content promoted to a selector");
+            foreach (var text in new[] { "qa-check.onion", "https://box.invalid/?q=" + host, "box.invalid/" + host,
+                    host + ".invalid", "qa " + host, "https://" + host + "@box.invalid/", "https://user@" + host + "/",
+                    "ftp://" + host, "x.." + host, "-bad." + host, host[1..], "a" + host, "0" + host[1..],
+                    "8" + host[1..], "1" + host[1..], host + ":65536", host + ":0", "target=" + host,
+                    label + "%2Eonion", label + "。onion", label + ".o\u200bnion", "%61" + host[1..] })
+            {
+                w.TestDraft(text);
+                await w.TestSubmit();
+                Assert(!Visible(w) && w.TestStatus == AddressPolicy.OnionWarning, "ambiguous input promoted");
+            }
+            await w.TestOnionClick();
+            Assert(w.TestVerifications == 0 && TestHost.NavigatedUrls.Count == 0, "external or hidden action accepted");
+            await w.TestMenuClick();
+            Assert(w.TestLaunches == 1, "normal menu launch regressed");
+            w.TestClose();
+        });
+        await Case("onion-late-verification-cannot-consume-a-new-offer", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            w.TestDraft(host);
+            await w.TestSubmit();
+            var gate = Gate();
+            w.TestVerification = gate.Task;
+            var first = w.TestOnionClick();
+            w.TestHomeDraft(address);
+            await w.TestHomeSubmit();
+            gate.SetResult();
+            await first;
+            Assert(Visible(w) && w.OnionLauncher.IsEnabled && w.TestLaunches == 0,
+                "stale verification used or hid the new offer");
+            await w.TestOnionClick();
+            Assert(w.TestLaunches == 1 && w.TestVerifications == 2 && !Visible(w),
+                "new offer did not require its own verified click");
+            w.TestClose();
+        });
+        await Case("onion-escape-retains-one-shot-choice", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            w.TestOnceOpen();
+            w.OnceOptions.Children.Single(b => Equals(b.Tag, "Google")).Press();
+            w.TestDraft(host);
+            await w.TestSubmit();
+            Assert(Visible(w) && w.TestTabKey(Key.Escape, ModifierKeys.None) && !Visible(w) &&
+                w.TestTabKey(Key.Escape, ModifierKeys.None, repeat: true) && w.TestOnceEngine == "Google" && w.TestAddressText == host, "Escape changed the draft or engine");
+            w.TestHomeDraft(address);
+            w.TestHomeDraft(host);
+            await w.TestOnionClick();
+            Assert(!Visible(w) && w.TestVerifications == 0, "retyping reopened the dismissed action");
+            w.TestClose();
+        });
+        await Case("onion-owned-dialog-late-dismissal", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            w.TestDraft(host);
+            await w.TestSubmit();
+            w.TestOwnedModal = true;
+            var waiting = w.TestOnionClick();
+            Assert(!waiting.IsCompleted && w.TestVerifications == 1, "ignored local dialog");
+            w.TestStop();
+            w.TestSetActive(true);
+            await waiting;
+            Assert(!Visible(w) && w.TestLaunches == 0, "returned from dialog with a retired request");
+            w.TestClose();
+        });
+        await Case("onion-verification-failure-remains-local", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            w.TestDraft(host);
+            await w.TestSubmit();
+            w.TestVerification = Task.FromException(new IOException("invalid component"));
+            await w.TestOnionClick();
+            Assert(!Visible(w) && w.TestLaunches == 0 && w.TestAddressText == host &&
+                TestHost.NavigatedUrls.Count == 0 && ReferenceEquals(System.Windows.MessageBox.LastOwner, w) &&
+                !System.Windows.MessageBox.LastText.Contains(host), "failed verification disclosed or resent the address");
+            w.TestClose();
+        });
+        foreach (string action in new[] { "dismiss", "escape", "edit", "switch", "stop", "source", "navigation",
+                                           "close", "exit", "deactivate", "final-check", "app-lost", "clear" })
+        await Case("onion-validation-cancel-" + action, async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            await w.TestOpen(AddressPolicy.Blank, true);
+            w.TestDraft(host);
+            await w.TestSubmit();
+            var gate = Gate();
+            w.TestVerification = gate.Task;
+            var check = w.TestOnionClick();
+            Assert(Visible(w) && !w.OnionLauncher.IsEnabled && !check.IsCompleted,
+                "offer did not enter cancellable verification");
+            await w.TestOnionClick();
+            switch (action)
+            {
+                case "dismiss": w.TestOnionDismiss(); break;
+                case "escape": Assert(w.TestTabKey(Key.Escape, ModifierKeys.None), "Escape not handled"); break;
+                case "edit": w.TestHomeDraft("other"); w.TestDraft(host); break;
+                case "switch": w.TestShow(0); w.TestShow(1); break;
+                case "stop": w.TestStop(); break;
+                case "source":
+                    w.TestCore(1).CurrentUri = new Uri("https://changed.invalid/");
+                    w.TestCore(1).SignalSource();
+                    break;
+                case "navigation": w.TestCore(1).ReplayStart(17, false, "https://changed.invalid/"); break;
+                case "close": await w.TestCloseTab(); break;
+                case "exit": w.TestClose(); break;
+                case "clear": await w.TestClear(); break;
+                case "app-lost": w.TestBeforeStart = () => w.TestForeground = false; break;
+                case "deactivate": System.Windows.Application.Current.TestLeave(); break;
+                case "final-check": w.TestBeforeStart = () => w.TestDraft("updated"); break;
+            }
+            gate.SetResult();
+            await check;
+            Assert(!Visible(w) && w.TestVerifications == 1 && w.TestLaunches == 0 &&
+                TestHost.NavigatedUrls.Count == 0, "stale or duplicate selector request survived");
+            if (action is "dismiss" or "escape" or "switch")
+                Assert(w.TestAddressText == host && w.TestPrivateCount == 1, "cancel lost private draft");
+            if (action != "exit") w.TestClose();
+        });
+    }
+
     static async Task Run()
     {
         root = Path.GetFullPath(Environment.GetCommandLineArgs()[1]);
         Directory.CreateDirectory(root);
+        await CheckOnionOffer();
         await CheckLibrary();
         await CheckReopening();
         await CheckNavigationOutcomes();

@@ -14,7 +14,7 @@
 
 在只读原件上使用 Checks 的 `--verify-media-pair 81.36.1.1 <deb路径> <tar路径>` 可核对两种封装。该项不启动虚拟机，也不代表联网验收通过。
 
-Windows QA26 配套 VM-QA16。Windows QA27 至 QA30 附带 VM-QA17。Windows QA31 配套 VM-QA18。Windows QA32 配套 VM-QA19。Windows QA33 配套 VM-QA20。Windows QA34 配套 VM-QA21。Windows QA35 与 QA36 配套 VM-QA22。Windows QA37 可通过“打开 Tor / Nym 独立窗口…”启动随附的 VM-QA23。Ctrl+Shift+P 仅打开说明。普通用户可直接参照[首次使用](README.md)，不必构建或再次下载启动器。单独核验发行包时可使用下方命令。
+Windows QA26 配套 VM-QA16。Windows QA27 至 QA30 附带 VM-QA17。Windows QA31 配套 VM-QA18。Windows QA32 配套 VM-QA19。Windows QA33 配套 VM-QA20。Windows QA34 配套 VM-QA21。Windows QA35 与 QA36 配套 VM-QA22。Windows QA37 与 QA38 可通过“打开 Tor / Nym 独立窗口…”启动随附的 VM-QA23。Ctrl+Shift+P 仅打开说明。普通用户可直接参照[首次使用](README.md)，不必构建或再次下载启动器。单独核验发行包时可使用下方命令。
 
 ## 来源和适用范围
 

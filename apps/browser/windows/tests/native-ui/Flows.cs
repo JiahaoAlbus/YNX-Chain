@@ -1074,6 +1074,7 @@ sealed partial class Probe
         NewBlank();
         Click("NewPrivate");
         Wait(() => Label("Identity") == "本机无痕（普通网络） · 新标签页" && Address() == "", "InPrivateUnavailable", 12000);
+        CheckOnionChoice(true);
         var editor = Field("Address");
         var value = Pattern<ValuePattern>(editor, ValuePattern.Pattern);
         Require(GuideControl(editor, ControlType.Edit, "Address", "网址或搜索内容") &&
@@ -1090,13 +1091,71 @@ sealed partial class Probe
         Wait(() => Label("Identity") == "普通网络 · 新标签页" && Address() == "", "PrivateTabNotClosed", 5000);
     }
 
+    bool NoOnionActions() => Control("OnionLauncher") is not { Current.IsOffscreen: false } &&
+        Control("OnionDismiss") is not { Current.IsOffscreen: false } &&
+        Control("OnionNoticeText") is not { Current.IsOffscreen: false };
+
+    void CheckOnionChoice(bool localPrivate)
+    {
+        // A synthetic shape only. Never click Launch, contact a site or transfer the draft.
+        string text = new string('a', 55) + "d.onion";
+        string origin = SelectedModeTab();
+        string mode = localPrivate ? LocalPrivateMode : OrdinaryMode;
+        string field = localPrivate ? "HomeSearch" : "Address";
+        string go = localPrivate ? "HomeSearchGo" : "Go";
+        string engine = Selected("Engine");
+        bool Here(string draft) => SelectedModeTab() == origin && Label("Mode") == mode &&
+            Selected("Engine") == engine && Address() == draft &&
+            Pattern<ValuePattern>(Field("HomeSearch"), ValuePattern.Pattern).Current.Value == draft &&
+            Control("CompanionStatus") is not { Current.IsOffscreen: false };
+        void Enter(string draft)
+        {
+            var targetField = Field(field);
+            var edit = Pattern<ValuePattern>(targetField, ValuePattern.Pattern);
+            Require(targetField.Current.ControlType == ControlType.Edit && !targetField.Current.IsOffscreen &&
+                !edit.Current.IsReadOnly && A.Equals(targetField, Field(field)) && BrowserForeground() &&
+                SelectedModeTab() == origin && Label("Mode") == mode && !expired && watch.ElapsedMilliseconds < phaseEnd,
+                "OnionEditorNotOwned");
+            edit.SetValue(draft);
+            Wait(() => Here(draft), "OnionLocalDraftMissing", 2400, 45);
+        }
+        void Offer()
+        {
+            Require(NoOnionActions() && Here(text) && BrowserForeground(), "OnionLocalEntryChanged");
+            Click(go);
+            Wait(() => Control("OnionLauncher") is { } launch && Control("OnionDismiss") is { } cancel &&
+                GuideControl(launch, ControlType.Button, "OnionLauncher", "打开 Tor 和 Nym 独立启动器") &&
+                GuideControl(cancel, ControlType.Button, "OnionDismiss", "取消并保留输入") &&
+                Control("OnionNoticeText") is { Current.IsOffscreen: false } note &&
+                Name(note).Contains("手动输入地址", StringComparison.Ordinal) &&
+                !Name(note).Contains(text, StringComparison.Ordinal) && Here(text),
+                "OnionExplicitChoiceMissing", 3000, 55);
+        }
+        Require(Here("") && NoOnionActions(), "OnionExpectedEmptyEditor");
+        Enter(text);
+        Offer();
+        Require(BrowserForeground() && Here(text), "OnionChoiceOwnershipLost");
+        Click("OnionDismiss");
+        Wait(() => NoOnionActions() && Here(text), "OnionDismissChangedDraft", 2400);
+        Offer();
+        Enter("edited locally");
+        Wait(NoOnionActions, "OnionEditedButOfferRemained", 2000);
+        Enter(text);
+        Require(NoOnionActions(), "OnionOfferRevivedWithoutSubmit");
+        Enter("");
+        Metric(localPrivate ? "onionPrivateHomeGuard" : "onionOrdinaryAddressGuard", "cancelledAndRetired");
+    }
+
     void OnionBlock()
     {
         Require(Label("Identity") == "普通网络 · 新标签页" && Address() == "", "NoLocalStandardTab");
+        CheckOnionChoice(false);
         Submit("qa-check.onion");
         Wait(() => Label("Security").Contains("未发送至搜索引擎", StringComparison.Ordinal),
                 "OnionRejectionMissing", 3000);
         Require(Label("Identity") == "普通网络 · 新标签页" && Address() == "qa-check.onion", "UnexpectedOnionNavigation");
+        Require(NoOnionActions(), "ShortOnionReceivedLaunchAction");
+        Metric("onionMalformedHostRejected", true);
     }
 
     bool SnapshotHasIana(bool soleTab = false, TimingOrigin? secondary = null)
@@ -1333,8 +1392,8 @@ sealed partial class Probe
                 NotTested("onionAddressBoundary", "PrivateTabSwitchNotVerified");
                 controlsOnly = blockedBeforeDraft && independentAfterModeFailure;
             }
-            else if (Step("privateTabSwitchAndClose", 31, PrivateTabs))
-                Step("onionAddressBoundary", 5, OnionBlock);
+            else if (Step("privateTabSwitchAndClose", 43, PrivateTabs))
+                Step("onionAddressBoundary", 17, OnionBlock);
             if (direct && retired && Env("YNX_WINDOWS_QA_DEFERRED_RESTORE") == "1")
                 Step("saveOwnedSecondaryTab", 20, () =>
                 {

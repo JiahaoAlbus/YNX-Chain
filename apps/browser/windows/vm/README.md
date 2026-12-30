@@ -1,6 +1,6 @@
 # YNX Browser VM · Windows QA23 · Debian ARM64
 
-Windows QA26 配套 VM-QA16。Windows QA27 至 QA30 沿用 VM-QA17，仍需原始 tar。Windows QA31 配套 VM-QA18。Windows QA32 配套 VM-QA19。Windows QA33 配套 VM-QA20。Windows QA34 配套 VM-QA21。Windows QA35 与 QA36 配套 VM-QA22。Windows QA37 包含同架构的 VM-QA23 启动器。它在独立的 QEMU 窗口中打开 Debian 浏览器。Tor 和 Nym 连接、搜索和下载均由来宾系统处理。打开或关闭这个窗口不会切换 Windows 普通或无痕标签的网络，也不会转交当前网址或搜索词。
+Windows QA26 配套 VM-QA16。Windows QA27 至 QA30 沿用 VM-QA17，仍需原始 tar。Windows QA31 配套 VM-QA18。Windows QA32 配套 VM-QA19。Windows QA33 配套 VM-QA20。Windows QA34 配套 VM-QA21。Windows QA35 与 QA36 配套 VM-QA22。Windows QA37 与 QA38 包含同架构的 VM-QA23 启动器。它在独立的 QEMU 窗口中打开 Debian 浏览器。Tor 和 Nym 连接、搜索和下载均由来宾系统处理。打开或关闭这个窗口不会切换 Windows 普通或无痕标签的网络，也不会转交当前网址或搜索词。
 
 **还需另备** 已审核的本机 QEMU、配套固件和原始 Linux 离线包。核对来源与硬件要求请看[供件说明](SUPPLY.md)。请勿把启动器自检、主机有可用路由或进程退出码 0 当作隐私线路连通证明。
 

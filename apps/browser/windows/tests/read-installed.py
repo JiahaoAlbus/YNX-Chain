@@ -7,8 +7,8 @@ import re
 import stat
 
 
-VERSION = "0.4.3-windows-qa37"
-PROBE = "qa37-live-source-1"
+VERSION = "0.4.3-windows-qa38"
+PROBE = "qa38-live-source-1"
 LAUNCHER = "0.4.3-windows-vm-qa23"
 GUEST = "81.36.1.1"
 DEBIAN_INSTALLER = {
@@ -280,6 +280,13 @@ def check_installed_files(m):
 def check(report):
     m, stages = report["metrics"], report["stages"]
     statuses = {name: value["status"] for name, value in stages.items()}
+    if statuses.get("privateTabSwitchAndClose") == "PASSED":
+        require(m.get("onionPrivateHomeGuard") == "cancelledAndRetired",
+                "missing private Home .onion cancellation and edit check")
+    if statuses.get("onionAddressBoundary") == "PASSED":
+        require(m.get("onionOrdinaryAddressGuard") == "cancelledAndRetired" and
+                m.get("onionMalformedHostRejected") is True,
+                "missing .onion address-bar prompt or invalid host check")
     for stage, metric in MEDIA_UI.items():
         if statuses.get(stage) == "PASSED":
             require(m.get(metric) is True, "missing VM media instructions at " + stage)

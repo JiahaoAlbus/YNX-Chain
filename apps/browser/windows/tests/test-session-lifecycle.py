@@ -69,6 +69,32 @@ has_reopen = 'async void OpenReviewedAddress(' in source
 if has_reopen:
     adapted = adapted.replace('async void OpenReviewedAddress(', 'async Task OpenReviewedAddress(', 1)
 (project / 'MainWindow.cs').write_text(adapted)
+# Compile the real selector event and its last pre-launch check. Substitute
+# only the installed kit and the Win32/WPF boundary. No process can be started.
+route = args.source.with_name('RouteVM.cs')
+if route.is_file():
+    route_raw = route.read_bytes()
+    original = route_raw.decode('utf-8').replace('\r\n', '\n')
+    ui = original[original.index('    void SetCompanionStatus('):].split('\n}\n', 1)[0]
+    assert 'Process.Start' not in ui
+    assert ui.count('async void OpenVmSetup(') == ui.count('Task.Run(InstalledRouteVM.Verify)') == 1
+    ui = ui.replace('async void OpenVmSetup(', 'async Task OpenVmSetup(').replace(
+        'Task.Run(InstalledRouteVM.Verify)', 'TestVerifyCompanion()')
+    (out / 'RouteVM.original.cs').write_bytes(route_raw)
+else:
+    route_raw = None
+    ui = 'Task OpenVmSetup(object sender, RoutedEventArgs e) => throw new NotSupportedException();'
+dismiss = 'CloseOnionNotice(this, new());' if 'void CloseOnionNotice(' in source else 'throw new NotSupportedException();'
+(project / 'CompanionAccessors.cs').write_text("""using System;
+using System.Threading.Tasks;
+using System.ComponentModel;
+using System.Windows;
+using System.Windows.Interop;
+namespace YNXBrowser.Windows;
+public partial class MainWindow {
+ public Task TestOnionClick() => TestHost.Track(OpenVmSetup(OnionLauncher, new()));
+ public Task TestMenuClick() => TestHost.Track(OpenVmSetup(new System.Windows.Controls.MenuItem(), new()));
+ public void TestOnionDismiss() => """ + dismiss + '\n' + ui + '\n}\n')
 chrome = args.source.with_name('BrowserChrome.cs')
 if chrome.is_file():
     shutil.copy2(chrome, project / chrome.name)
@@ -381,6 +407,18 @@ if xaml_path.is_file():
             float(root.get('MinWidth', '9999')) <= 560 and
             all(ids.get(k) in list(surface.iter()) for k in ('Engine', 'Address', 'SearchOnce', 'Go')) and
             all(ids.get(k) in list(chrome_bar.iter()) for k in ('Back', 'Forward', 'Reload', 'Stop', 'Downloads')),
+        'explicit_wrapping_onion_offer': all(k in ids for k in
+            ('OnionNotice', 'OnionNoticeText', 'OnionLauncher', 'OnionDismiss')) and
+            ids['OnionNotice'].get('DockPanel.Dock') == 'Top' and
+            ids['OnionNotice'].get('Visibility') == 'Collapsed' and
+            ids['OnionNoticeText'].get('TextWrapping') == 'Wrap' and
+            ids['OnionNoticeText'].get('AutomationProperties.LiveSetting') == 'Polite' and
+            all(ids[k] in list(ids['OnionNotice'].iter()) and ids[k].tag.endswith('}Button') and
+                ids[k].get('AutomationProperties.Name') and ids[k].get('Focusable') != 'False' and
+                ids[k].get('IsDefault') != 'True' for k in ('OnionLauncher', 'OnionDismiss')) and
+            ids['OnionLauncher'].get('Click') == ids['ModeVmSetup'].get('Click') == 'OpenVmSetup' and
+            ids['OnionDismiss'].get('Click') == 'CloseOnionNotice' and
+            ids['OnionDismiss'].get('AutomationProperties.AcceleratorKey') == 'Esc',
         'keyboard_and_tab_lookup': ids['Address'].get('AutomationProperties.AcceleratorKey') == 'Ctrl+L' and
             ids['TabSearch'].get('Click') == 'FindTabs' and
             ids['TabSearch'].get('AutomationProperties.AcceleratorKey') == 'Ctrl+Shift+A' and
@@ -439,8 +477,10 @@ result = {'status': 'PASS' if code == 0 and observed and observed['status'] == '
           'uiFlowSource': str(args.ui_flow_source), 'uiFlowSHA256': hashlib.sha256(ui_flow_raw).hexdigest(),
           'uiFlowUnchanged': args.ui_flow_source.read_bytes() == ui_flow_raw,
           'sourceUnchanged': args.source.read_bytes() == raw, 'observations': observed, 'processes': processes,
+          'routeSourceSHA256': hashlib.sha256(route_raw).hexdigest() if route_raw is not None else None,
           'engine': 'EXPLICIT_WEBVIEW2_AND_WPF_DOUBLES', 'fileIO': 'REAL_ISOLATED_BCL_FILES',
           'windowsRuntime': 'NOT_TESTED', 'eventSignatureAdaptations': ['ClearData async void to Task'] +
+          (['OpenVmSetup async void to Task, no Win32 or executable, isolated kit double'] if route_raw is not None else []) +
           (['AddressKey async void to Task'] if address_is_async else []) +
           (['HomeKey and Home async void to Task'] if has_home else []) +
           (['OpenReviewedAddress async void to Task'] if has_reopen else []), 'userProfileAccessed': False,
@@ -448,7 +488,7 @@ result = {'status': 'PASS' if code == 0 and observed and observed['status'] == '
                              'DOTNET_ADD_GLOBAL_TOOLS_TO_PATH', 'DOTNET_CLI_TELEMETRY_OPTOUT',
                              'DOTNET_MULTILEVEL_LOOKUP', 'NUGET_PACKAGES']},
           'harnessSHA256': {name: hashlib.sha256((project / name).read_bytes()).hexdigest()
-                           for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs', 'TestAccessors.cs', 'UiAccessors.cs', 'AddressPolicy.cs', 'InlineTabAccessors.cs', 'VmGuideAccessors.cs', 'FinderAccessors.cs', 'ChromeAccessors.cs'] + (['BrowserChrome.cs'] if (project / 'BrowserChrome.cs').is_file() else []) + (['LocalDocSearch.cs', 'python-docs.json'] if (project / 'LocalDocSearch.cs').is_file() else [])}}
+                           for name in ['SessionLifecycleDoubles.cs', 'SessionLifecycleChecks.cs', 'CompanionAccessors.cs', 'TestAccessors.cs', 'UiAccessors.cs', 'AddressPolicy.cs', 'InlineTabAccessors.cs', 'VmGuideAccessors.cs', 'FinderAccessors.cs', 'ChromeAccessors.cs'] + (['BrowserChrome.cs'] if (project / 'BrowserChrome.cs').is_file() else []) + (['LocalDocSearch.cs', 'python-docs.json'] if (project / 'LocalDocSearch.cs').is_file() else [])}}
 (out / 'RESULT.json').write_text(json.dumps(result, indent=2) + '\n')
 print(json.dumps(result, indent=2))
 raise SystemExit(0 if result['status'] == 'PASS' else 1)

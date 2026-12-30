@@ -460,6 +460,25 @@
         </StackPanel>
       </Grid>
     </Border>
+    <!-- Native chrome reserves its own space above both WebView2 and the home editor. -->
+    <Border x:Name="OnionNotice" DockPanel.Dock="Top" Visibility="Collapsed" Padding="12,6"
+            Background="{StaticResource SoftBlue}" BorderBrush="{StaticResource Hairline}" BorderThickness="0,0,0,1"
+            AutomationProperties.AutomationId="OnionNotice">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+          <Button x:Name="OnionLauncher" AutomationProperties.AutomationId="OnionLauncher" Click="OpenVmSetup"
+                  Foreground="{StaticResource KleinBlue}" Background="White" FontWeight="SemiBold"
+                  AutomationProperties.Name="打开 Tor 和 Nym 独立启动器"
+                  AutomationProperties.HelpText="只打开虚拟机选择器，不传送地址，不切换当前网络。请选择 Tor 并等待验证。">打开独立启动器…</Button>
+          <Button AutomationProperties.AutomationId="OnionDismiss" Click="CloseOnionNotice" Margin="4,0,0,0"
+                  AutomationProperties.Name="取消并保留输入" AutomationProperties.AcceleratorKey="Esc"
+                  ToolTip="关闭提示，保留输入 · Esc">取消</Button>
+        </StackPanel>
+        <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                   AutomationProperties.AutomationId="OnionNoticeText" Foreground="#233247"
+                   Text=".onion 地址未发送。请在独立窗口选择 Tor，验证通过后手动输入地址。"/>
+      </DockPanel>
+    </Border>
     <Border DockPanel.Dock="Top" x:Name="OnceBar" Visibility="Collapsed" Background="#EFF3F9" Padding="12,4">
       <DockPanel>
         <Button DockPanel.Dock="Right" AutomationProperties.AutomationId="CancelSearchOnce" Click="CancelOnceSearch"

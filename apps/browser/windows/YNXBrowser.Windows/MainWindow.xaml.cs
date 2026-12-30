@@ -117,7 +117,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 37 · WebView2";
+        Title = "YNX Browser · Windows QA 38 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -663,6 +663,7 @@ public partial class MainWindow : Window
     void CancelWaiting(RuntimeTab? tab, bool cancelRestore = true, bool keepOnce = false)
     {
         if (tab == null) return;
+        if (tab.State.Id == onionOrigin) WithdrawOnionNotice();
         if (!keepOnce) DropOnceSearch(tab);
         if (cancelRestore && tab.ResumeOnSelection)
         {
@@ -733,7 +734,7 @@ public partial class MainWindow : Window
         else ResumeIfSelected(tab);
     }
 
-    static bool ObserveSource(RuntimeTab tab, string source)
+    bool ObserveSource(RuntimeTab tab, string source)
     {
         // Reuse only the exact live source of this controller. A submitted
         // address, a stored tab or an earlier redirect cannot supply identity.
@@ -745,6 +746,7 @@ public partial class MainWindow : Window
             tab.Saved = null;
             tab.ReviewAddress = null;
         }
+        if (tab.State.Id == onionOrigin) WithdrawOnionNotice();
         tab.LivePage = page;
         // A changed live source retires the previous title, even if a later
         // redirect returns to the old URL. Recovery still points to the last
@@ -882,6 +884,7 @@ public partial class MainWindow : Window
                 e.Cancel = true;
                 return;
             }
+            if (runtime.State.Id == onionOrigin) WithdrawOnionNotice();
             runtime.PendingNavigationGenerations[navigation] = lifecycleGeneration;
             if (!e.IsRedirected || runtime.NavigationId != navigation)
             {
@@ -2447,6 +2450,69 @@ public partial class MainWindow : Window
 
     async void Go(object s, RoutedEventArgs e) => await SubmitAddress();
 
+    // The policy also rejects embedded, malformed and encoded onion strings.
+    // Only a direct host submitted through a native editor warrants a launcher.
+    // Keep just the owner ID, never a copy of the draft or a launch argument.
+    Guid? onionOrigin;
+    PendingCompanion? onionRequest;
+
+    // Inspect only the literal authority. URI normalization or unescaping must
+    // not promote disguised text. This is a shape check, not Tor verification.
+    static bool LooksLikeOnionHost(string input)
+    {
+        var value = input.Trim();
+        if (value.Contains('\\') || value.Any(char.IsWhiteSpace)) return false;
+        if (value.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) value = value[8..];
+        else if (value.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) value = value[7..];
+        int end = value.AsSpan().IndexOfAny('/', '?', '#');
+        var host = end < 0 ? value : value[..end];
+        int colon = host.IndexOf(':');
+        if (colon >= 0)
+        {
+            var port = host.AsSpan(colon + 1);
+            if (port.Length is < 1 or > 5 || !ushort.TryParse(port, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out ushort number) || number == 0)
+                return false;
+            host = host[..colon];
+        }
+        if (host.EndsWith('.')) host = host[..^1];
+        if (host.Length > 253 || !host.EndsWith(".onion", StringComparison.OrdinalIgnoreCase)) return false;
+        var labels = host.Split('.');
+        var service = labels[^2];
+        if (service.Length != 56 || !service.All(c => char.IsAsciiLetter(c) || c is >= '2' and <= '7'))
+            return false;
+        for (int i = 0; i < labels.Length - 2; i++)
+        {
+            var part = labels[i];
+            if (part.Length is < 1 or > 63 || part[0] == '-' || part[^1] == '-' ||
+                part.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-')) return false;
+        }
+        return true;
+    }
+
+    void OfferOnionLauncher()
+    {
+        if (active is not { } tab || tab.Draft != Address.Text || tab.ReviewAddress != null ||
+            !all.Contains(tab) || openingPrivate != 0 || !LooksLikeOnionHost(tab.Draft)) return;
+        onionOrigin = tab.State.Id;
+        OnionLauncher.IsEnabled = !vmPickerInUse;
+        OnionNotice.Visibility = Visibility.Visible;
+    }
+
+    void WithdrawOnionNotice()
+    {
+        if (onionOrigin == null) return;
+        onionOrigin = null;
+        onionRequest?.Withdraw(this, EventArgs.Empty);
+        onionRequest = null;
+        OnionNotice.Visibility = Visibility.Collapsed;
+        if (!closedWindow && !clearing && active != null && Security.Text == AddressPolicy.OnionWarning)
+            Security.Text = HoldOrdinaryEntry ? PrivateEntryPending :
+                Selection == null && active.OnceSearch == null ? UnknownSearch : active.Status;
+    }
+
+    void CloseOnionNotice(object sender, RoutedEventArgs e) => WithdrawOnionNotice();
+
     Task SubmitAddress()
     {
         if (closedWindow || clearing) return Task.CompletedTask;
@@ -2471,6 +2537,7 @@ public partial class MainWindow : Window
         if (!AddressPolicy.TryInput(Address.Text, provider, out var target, out var local, out var problem))
         {
             Security.Text = problem;
+            if (problem == AddressPolicy.OnionWarning) OfferOnionLauncher();
             return Task.CompletedTask;
         }
         if (active == null)
@@ -2891,12 +2958,20 @@ public partial class MainWindow : Window
             CloseVmGuide(s, new());
             return;
         }
+        if (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.Escape && onionOrigin != null &&
+            !Engine.IsDropDownOpen && !Tabs.IsDropDownOpen && !BrowserMenu.IsSubmenuOpen && !FinderIsOpen)
+        {
+            e.Handled = true;
+            if (!e.IsRepeat) WithdrawOnionNotice();
+            return;
+        }
         if (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.Escape &&
             (onceMenu != null || active?.OnceSearch != null) && !Engine.IsDropDownOpen &&
             !Tabs.IsDropDownOpen && !BrowserMenu.IsSubmenuOpen)
         {
             e.Handled = true;
-            CancelOnceSearch(s, new());
+            // Holding Escape to dismiss the notice must not also consume the provider.
+            if (!e.IsRepeat) CancelOnceSearch(s, new());
             return;
         }
         if (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.Escape &&
@@ -2927,6 +3002,7 @@ public partial class MainWindow : Window
         if (e.Cancel) return;
         DismissTabFinder();
         closedWindow = true;
+        WithdrawOnionNotice();
         CloseVmGuide(this, new());
         closedPages.Clear();
         UpdateReopenItem();

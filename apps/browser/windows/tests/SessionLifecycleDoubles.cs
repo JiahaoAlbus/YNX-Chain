@@ -30,8 +30,15 @@ namespace System.Windows
         public virtual bool Focus() { Input.Keyboard.FocusedElement = this; return true; }
     }
     public enum WindowState { Normal, Minimized, Maximized }
+    public sealed class Application
+    {
+        public static Application Current { get; } = new();
+        public event EventHandler? Deactivated;
+        public void TestLeave() => Deactivated?.Invoke(this, EventArgs.Empty);
+    }
     public class Window
     {
+        public event EventHandler? Closed;
         public WindowState WindowState { get; set; }
         public double MinWidth { get; set; } = 560;
         public double MinHeight { get; set; } = 480;
@@ -47,6 +54,7 @@ namespace System.Windows
         }
         public bool IsActive = true;
     }
+    public enum MessageBoxImage { Warning }
     public enum MessageBoxButton
     {
         OK, YesNo, OKCancel
@@ -61,7 +69,8 @@ namespace System.Windows
         public static string LastText = "", LastTitle = "";
         public static int Calls;
         public static Window? LastOwner;
-        public static MessageBoxResult Show(Window owner, string text, string title) =>
+        public static MessageBoxResult Show(Window owner, string text, string title,
+            MessageBoxButton buttons = MessageBoxButton.OK, MessageBoxImage icon = MessageBoxImage.Warning) =>
             Record(owner, text, title);
         public static MessageBoxResult Show(string text, string title, MessageBoxButton buttons = MessageBoxButton.OK) =>
             Record(null, text, title);
@@ -408,6 +417,7 @@ namespace YNXBrowser.Windows
             set { if (undoEnabled && !value) UndoResets++; undoEnabled = value; }
         }
         string text = "";
+        public string? ToolTip;
         public int Reads, Writes, FocusCalls;
         public string Text { get { Reads++; return text; } set { text = value; Writes++; } }
         public override bool Focus() { FocusCalls++; return base.Focus(); }
@@ -541,6 +551,34 @@ namespace YNXBrowser.Windows
         public FakeGuideScroll VmHelpScroll = new();
         public System.Windows.Controls.Button VmHelpClose = new();
         public System.Windows.Controls.Button NetworkModeButton = new();
+        public System.Windows.Controls.Button OnionLauncher = new();
+        public FakeText OnionNotice = new() { Visibility = System.Windows.Visibility.Collapsed };
+        public FakeText CompanionStatus = new() { Visibility = System.Windows.Visibility.Collapsed };
+        // No executable, real process or GUI. Keep the launcher's actual click,
+        // cancellation and foreground checks on the serial controller context.
+        public Task TestVerification = Task.CompletedTask;
+        public int TestVerifications, TestLaunches;
+        public Action? TestBeforeStart;
+        public bool TestOwnedModal;
+        bool HasOwnedModal(IntPtr owner) => TestOwnedModal;
+        async Task<CompanionDouble> TestVerifyCompanion()
+        {
+            TestVerifications++;
+            await TestVerification;
+            return new CompanionDouble(this);
+        }
+        sealed class CompanionDouble(MainWindow owner) : IDisposable
+        {
+            internal CompanionDouble? Start(Func<bool> take)
+            {
+                owner.TestBeforeStart?.Invoke();
+                if (!take()) return null;
+                owner.TestLaunches++;
+                return this;
+            }
+            internal Task WaitForExitAsync() => Task.CompletedTask;
+            public void Dispose() { }
+        }
         public System.Windows.Controls.MenuItem ModeGuideEntry = new();
         public FakePopup TabFinder = new();
         public FakeFinderContent FinderContentHost = new();

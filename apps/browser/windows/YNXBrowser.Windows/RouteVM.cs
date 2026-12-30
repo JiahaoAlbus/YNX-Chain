@@ -61,18 +61,35 @@ public partial class MainWindow
         if (closedWindow || clearing || !IsActive || application == null) return;
         var window = new WindowInteropHelper(this).Handle;
         if (window == IntPtr.Zero) return;
+        bool fromNotice = ReferenceEquals(sender, OnionLauncher);
+        if (fromNotice)
+        {
+            if (vmPickerInUse || onionRequest != null || active == null || active.State.Id != onionOrigin ||
+                !all.Contains(active) || openingPrivate != 0 || HoldOrdinaryEntry || FinderIsOpen ||
+                OnionNotice.Visibility != Visibility.Visible || !OnionLauncher.IsVisible ||
+                !OnionLauncher.IsEnabled || !OwnsInput()) return;
+        }
+        else if (sender is not System.Windows.Controls.MenuItem) return;
         if (vmPickerInUse)
         {
             MessageBox.Show(this, "正在核对组件或独立窗口已打开。请先完成当前操作。", caption);
             return;
         }
+        var intent = new PendingCompanion();
+        if (fromNotice)
+        {
+            onionRequest = intent;
+            OnionLauncher.IsEnabled = false;
+        }
+        else WithdrawOnionNotice();
         ForgetVmCheck();
         vmPickerInUse = true;
         SetCompanionStatus("正在核对独立窗口组件…");
         long generation = lifecycleGeneration;
         string finalStatus = "";
-        var intent = new PendingCompanion();
-        bool Current() => !closedWindow && !clearing && generation == lifecycleGeneration;
+        bool launched = false;
+        bool Current() => !closedWindow && !clearing && generation == lifecycleGeneration &&
+            (!fromNotice || launched || (onionRequest == intent && active?.State.Id == onionOrigin));
         bool Foreground() => IsActive && IsWindowEnabled(window) && GetForegroundWindow() == window;
         // Application deactivation withdraws the pending click. Window
         // deactivation alone also occurs for our own Save/Download dialogs.
@@ -102,7 +119,9 @@ public partial class MainWindow
             if (intent.Withdrawn || !Foreground()) { finalStatus = retry; return; }
             using var child = kit.Start(() => intent.Take(Current() && Foreground()));
             if (child == null) { finalStatus = retry; return; }
+            launched = true;
             Detach();
+            if (fromNotice) WithdrawOnionNotice();
             SetCompanionStatus("独立启动器运行中");
             // No kill on native browser exit. The guest owns its profile and
             // shutdown sequence. The launcher presents all guest errors itself.
@@ -129,8 +148,13 @@ public partial class MainWindow
         {
             Detach();
             vmPickerInUse = false;
-            if (Current()) ForgetVmCheck(); // Discard any "in use" notice when the picker exits.
-            SetCompanionStatus(Current() ? finalStatus : "");
+            bool current = Current();
+            if (onionRequest == intent) WithdrawOnionNotice();
+            // A later submission can show its own notice while this check
+            // drains. Enable its button without acting on the new request.
+            if (onionOrigin != null) OnionLauncher.IsEnabled = true;
+            if (current) ForgetVmCheck(); // Discard any "in use" notice when the picker exits.
+            SetCompanionStatus(current ? finalStatus : "");
         }
     }
 }
@@ -140,7 +164,7 @@ public partial class MainWindow
 // command line, search text, profile, or URL is an input to this launch.
 internal sealed class InstalledRouteVM : IDisposable
 {
-    const string BrowserVersion = "0.4.3-windows-qa37";
+    const string BrowserVersion = "0.4.3-windows-qa38";
     const string Launcher = "0.4.3-windows-vm-qa23";
     const string Exe = "YNXBrowser.VM.exe";
     const string Resource = "YNXBrowser.Windows.RouteVM.Pins.json";

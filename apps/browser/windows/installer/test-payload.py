@@ -57,8 +57,8 @@ var payload = Read(raw, rid);
 foreach (string architecture in new[] { "win-arm64", "win-x64" })
 {
     var edition = Read(raw with { Rid = architecture }, architecture);
-    Check(edition.InstallName == "0.4.3-windows-qa37-" + architecture);
-    Check(edition.ShortcutName == "YNX Browser Windows QA 37 (" + architecture + ").lnk");
+    Check(edition.InstallName == "0.4.3-windows-qa38-" + architecture);
+    Check(edition.ShortcutName == "YNX Browser Windows QA 38 (" + architecture + ").lnk");
     // An entry with the wrong filesystem kind still occupies its name.
     // Reject it before the full payload is copied or a shortcut is saved.
     string menu = Directory.CreateDirectory(Path.Combine(parent, architecture, "menu")).FullName;
@@ -81,6 +81,10 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     File.WriteAllText(latestLink, "unchanged");
     Refused(() => Payload.CheckNewInstallation(Path.Combine(menu, "new-install"), latestLink));
     Check(File.ReadAllText(latestLink) == "unchanged");
+    string qa37Link = Path.Combine(menu, "YNX Browser Windows QA 37 (" + architecture + ").lnk");
+    File.WriteAllText(qa37Link, "unchanged");
+    Refused(() => Payload.CheckNewInstallation(Path.Combine(menu, "new-install"), qa37Link));
+    Check(File.ReadAllText(qa37Link) == "unchanged");
     var previous = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa29-" + architecture));
     var last = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa30-" + architecture));
     var prior = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa31-" + architecture));
@@ -89,6 +93,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     var qa34 = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa34-" + architecture));
     var qa35 = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa35-" + architecture));
     var qa36 = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa36-" + architecture));
+    var qa37 = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa37-" + architecture));
     string marker = Path.Combine(previous.FullName, "keep.txt");
     string lastMarker = Path.Combine(last.FullName, "keep.txt");
     string priorMarker = Path.Combine(prior.FullName, "keep.txt");
@@ -97,6 +102,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     string qa34Marker = Path.Combine(qa34.FullName, "keep.txt");
     string qa35Marker = Path.Combine(qa35.FullName, "keep.txt");
     string qa36Marker = Path.Combine(qa36.FullName, "keep.txt");
+    string qa37Marker = Path.Combine(qa37.FullName, "keep.txt");
     File.WriteAllText(marker, "previous edition");
     File.WriteAllText(lastMarker, "QA30");
     File.WriteAllText(priorMarker, "QA31");
@@ -105,6 +111,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     File.WriteAllText(qa34Marker, "QA34");
     File.WriteAllText(qa35Marker, "QA35");
     File.WriteAllText(qa36Marker, "QA36");
+    File.WriteAllText(qa37Marker, "QA37");
     string current = Path.Combine(parent, edition.InstallName);
     string cleanMenu = Directory.CreateDirectory(Path.Combine(parent, architecture, "upgrade")).FullName;
     string retained = Path.Combine(cleanMenu, Path.GetFileName(priorLink));
@@ -124,6 +131,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa34", Rid = architecture }, architecture));
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa35", Rid = architecture }, architecture));
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa36", Rid = architecture }, architecture));
+    Refused(() => Read(raw with { Version = "0.4.3-windows-qa37", Rid = architecture }, architecture));
     Check(File.ReadAllText(marker) == "previous edition" && previous.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(lastMarker) == "QA30" && last.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(priorMarker) == "QA31" && prior.GetFileSystemInfos().Length == 1);
@@ -132,6 +140,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     Check(File.ReadAllText(qa34Marker) == "QA34" && qa34.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(qa35Marker) == "QA35" && qa35.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(qa36Marker) == "QA36" && qa36.GetFileSystemInfos().Length == 1);
+    Check(File.ReadAllText(qa37Marker) == "QA37" && qa37.GetFileSystemInfos().Length == 1);
 }
 string good = Path.Combine(parent, "clean");
 payload.InstallFiles(src, parent, good);
