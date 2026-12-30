@@ -48,11 +48,11 @@ func (d *reviewDesk) publisher(ctx context.Context, expected firstStatement, key
 			return ErrDenied
 		}
 	}
-	slot, err := originalIDEJSON([3]string{s.Source, s.Instance, s.Operation})
+	slot, err := s.receiptSlot()
 	if err != nil {
 		return ErrDenied
 	}
-	return d.accept(ctx, hash(slot), []deskItem{{s.Purpose, s.Authority, s.Policy, s.Decision, s.Revocation, s.Submitter, e.Certificate, raw, s.Issued, s.Expires, s, key}})
+	return d.accept(ctx, slot, []deskItem{{s.Purpose, s.Authority, s.Policy, s.Decision, s.Revocation, s.Submitter, e.Certificate, raw, s.Issued, s.Expires, s, key}})
 }
 func (d *reviewDesk) installation(ctx context.Context, o installerOriginals, expected [2]installStatement, keys [2]authorityChoice, raw [2]string) error {
 	subject, err := o.binding()

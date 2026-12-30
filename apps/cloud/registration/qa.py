@@ -7,9 +7,10 @@ import subprocess
 import sys
 import time
 
+fresh = sys.argv[-1]=='--fresh-processes'
 offline = sys.argv[-1]=='--offline'
 receiver = sys.argv[-1]=='--receiver'
-src, auth, schema, out, sdk = map(Path, sys.argv[1:-1] if receiver or offline else sys.argv[1:])
+src, auth, schema, out, sdk = map(Path, sys.argv[1:-1] if receiver or offline or fresh else sys.argv[1:])
 here = Path(__file__).resolve().parent
 def pin(path, expected):
     if sha256(path.read_bytes()).hexdigest() != expected:
@@ -84,7 +85,7 @@ try:
         GRANT SELECT ON ynx_review.first_publisher_current,ynx_review.received,ynx_review.authority,
           ynx_review.withdrawn_decision,ynx_review.withdrawn_authority TO public_intake,public_observer;
         GRANT INSERT ON ynx_review.decision,ynx_review.received TO public_intake;
-        GRANT SELECT ON ynx_review.first_publisher_current,ynx_review.first_publisher_lease TO public_reader;""")
+        GRANT SELECT ON ynx_review.first_publisher_current,ynx_review.first_publisher_lease,ynx_review.received TO public_reader;""")
     if receiver:
         run(exe,'-test.v','-test.run','^TestHeldInstallerPG$','-test.timeout','60s',env={**os.environ,'YNX_REVIEW_QA_CONTAINER':cid})
         if sql('public_ledger','SELECT count(*) FROM public.auth_ide_publisher_attempts')!='0':
@@ -98,8 +99,11 @@ try:
     sql('public_ledger',"""REVOKE INSERT ON public.auth_ide_deployment_v2_registered_currents FROM public_writer;
       REVOKE INSERT,UPDATE(phase) ON public.auth_ide_publisher_attempts FROM public_writer;
       ALTER ROLE public_writer SET default_transaction_read_only=on;""")
-    run('docker','restart',cid)
-    ready()
+    if not fresh:
+        run('docker','restart',cid)
+        ready()
+    else:
+        print('Fresh clients only, database process retained',flush=True)
     exercise('observe')
     sql('public_review',"UPDATE ynx_review.authority SET current_height=current_height+1")
     exercise('observe')

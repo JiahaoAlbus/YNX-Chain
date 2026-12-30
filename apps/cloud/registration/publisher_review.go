@@ -116,7 +116,11 @@ func installReviewed(ctx context.Context, h *publisherCustody) (result error) {
 		}
 	}()
 	lease := &firstLease{owner: owner, tx: tx, reviewSelection: reviewSelection{digest: h.decisionPin.SHA256}}
-	if err = lease.lock(ctx, tx, owner.reviewDB, owner.reader, firstPurpose); err != nil {
+	slot, err := owner.selection.expected.receiptSlot()
+	if err != nil {
+		return err
+	}
+	if err = lease.lock(ctx, tx, owner.reviewDB, owner.reader, firstPurpose, slot); err != nil {
 		return err
 	}
 	return h.installOnce(context.WithValue(ctx, firstLeaseKey{}, lease))
@@ -125,15 +129,18 @@ func installReviewed(ctx context.Context, h *publisherCustody) (result error) {
 func (o *firstOwner) current(ctx context.Context, pin string) (firstCurrent, error) {
 	var c firstCurrent
 	var rows *sql.Rows
-	var err error
+	slot, err := o.selection.expected.receiptSlot()
+	if err != nil {
+		return c, err
+	}
 	lease, _ := ctx.Value(firstLeaseKey{}).(*firstLease)
 	if !o.recovery {
 		if lease == nil || lease.owner != o || lease.tx == nil || lease.digest != pin {
 			return c, ErrDenied
 		}
-		rows, err = lease.tx.QueryContext(ctx, currentReview, pin, o.reviewDB, o.reader, firstPurpose)
+		rows, err = lease.tx.QueryContext(ctx, currentReview, pin, o.reviewDB, o.reader, firstPurpose, slot)
 	} else {
-		rows, err = o.review.QueryContext(ctx, currentReview, pin, o.reviewDB, o.reader, firstPurpose)
+		rows, err = o.review.QueryContext(ctx, currentReview, pin, o.reviewDB, o.reader, firstPurpose, slot)
 	}
 	c, err = scanReview(rows, err)
 	if err != nil {

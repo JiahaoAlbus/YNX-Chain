@@ -173,7 +173,7 @@ environment used by assemble.py.
 
     python3 node/check-wire.py "$RECEIVER_BUILD" "$NODE_BUILD" "$NEW_OUTPUT"
 
-This check targets Go inputs ae46207f and Node BUILD.json df819cfb. It checks
+This check targets Go inputs 59389a45 and Node BUILD.json df819cfb. It checks
 their hashes before and after the run, and overlays only the Go test files.
 The unprivileged child uses the actual Node addon for macOS peer observations.
 Four cases exercise wire framing on an isolated connection. The Go receiver

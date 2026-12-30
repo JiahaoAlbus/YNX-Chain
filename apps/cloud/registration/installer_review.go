@@ -114,7 +114,7 @@ func acquireInstallReview(ctx context.Context, tx *sql.Tx, database, reader stri
 			return nil, ErrDenied
 		}
 		h.selection[i].digest = hash([]byte(d[i].raw))
-		if err := h.selection[i].lock(ctx, tx, database, reader, purpose); err != nil {
+		if err := h.selection[i].lock(ctx, tx, database, reader, purpose, hex.EncodeToString(o.OperationID[:])); err != nil {
 			return nil, err
 		}
 	}
@@ -129,7 +129,7 @@ func acquireInstallReview(ctx context.Context, tx *sql.Tx, database, reader stri
 
 func (h *installReview) read(ctx context.Context, i int, purpose string) (firstCurrent, error) {
 	s := h.selection[i]
-	c, err := scanReview(h.tx.QueryContext(ctx, currentReview, s.digest, h.database, h.reader, purpose))
+	c, err := scanReview(h.tx.QueryContext(ctx, currentReview, s.digest, h.database, h.reader, purpose, hex.EncodeToString(h.originals.OperationID[:])))
 	if err != nil {
 		return c, err
 	}

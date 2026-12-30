@@ -146,6 +146,30 @@ func (d reviewPipe) Dial(_, _ string) (net.Conn, error) {
 	return local, nil
 }
 
+// Exercise both production queries against a real isolated decision. Only
+// the independently selected operation changes between the two reads.
+func checkOriginalReceipt(t *testing.T, ctx context.Context, reader *sql.DB, purpose, digest, slot string) {
+	t.Helper()
+	tx, err := reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, key := range []string{slot, hash([]byte("PUBLIC-unrelated-operation"))} {
+		sel := reviewSelection{digest: digest}
+		e := sel.lock(ctx, tx, "public_review", "public_reader", purpose, key)
+		v, readErr := scanReview(tx.QueryContext(ctx, currentReview, digest, "public_review", "public_reader", purpose, key))
+		if key == slot {
+			if e != nil || readErr != nil || !sel.matches(v) {
+				t.Fatal("original receipt", purpose, e, readErr)
+			}
+		} else if !errors.Is(e, ErrDenied) || !errors.Is(readErr, ErrDenied) {
+			t.Fatal("unrelated receipt", purpose, e, readErr)
+		}
+	}
+	t.Log("exact receipt matched, unrelated operation rejected by both reads", purpose)
+}
+
 func TestFirstDecisionPG(t *testing.T) {
 	id := os.Getenv("YNX_REVIEW_QA_CONTAINER")
 	if id == "" {
@@ -261,6 +285,11 @@ func TestFirstDecisionPG(t *testing.T) {
 	}
 	switch phase {
 	case "insert":
+		slot, e := expected.receiptSlot()
+		if e != nil {
+			t.Fatal(e)
+		}
+		checkOriginalReceipt(t, ctx, o.review, firstPurpose, decisionPin.SHA256, slot)
 		// Delay the real COMMIT after R4's last pre-commit validation.
 		ledgerAdmin := open(o.database, "postgres")
 		reviewer := open(o.reviewDB, "postgres")

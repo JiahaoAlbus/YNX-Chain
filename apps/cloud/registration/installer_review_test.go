@@ -167,6 +167,9 @@ func exerciseInstallDecisions(t *testing.T, exercise func(context.Context, insta
 	if err = watch.installation(ctx, o, selected, keys, originals); err != nil {
 		t.Fatal("observe pair", err)
 	}
+	for i, purpose := range []string{signerInstall, nativeRelease} {
+		checkOriginalReceipt(t, ctx, reader, purpose, hash([]byte(originals[i])), hex.EncodeToString(o.OperationID[:]))
+	}
 	t.Log("two decisions verified, second receipt failure rolled back, observed both read-only")
 	acquire := func(d [2]installDecision, originals installerOriginals, valid bool) *installReview {
 		t.Helper()

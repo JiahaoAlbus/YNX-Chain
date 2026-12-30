@@ -11,13 +11,22 @@ import (
 	"strconv"
 )
 
-// The independent authority owns this view. Only the digest of the exact
-// decision crosses the lookup boundary. No expected facts or public keys
-// from the applicant are supplied to the authority.
+// Only the independently selected operation and decision digests cross
+// the lookup boundary. A current decision alone cannot establish intake.
+// Check the immutable receipt both at lease acquisition and on every read.
+const receiptMatch = " JOIN ynx_review.received USING(decision_sha256,purpose) WHERE operation_sha256=$5 AND "
+
+func (s firstStatement) receiptSlot() (string, error) {
+	raw, e := originalIDEJSON([3]string{s.Source, s.Instance, s.Operation})
+	if e != nil {
+		return "", ErrDenied
+	}
+	return hash(raw), nil
+}
+
 const currentReview = `SELECT authority_ref,decision_ref,revocation_ref,policy_revision,
  chain_id,pk_a,pk_b,active_from,current_height,submitter,valid_until_ms
- FROM ynx_review.first_publisher_current
- WHERE decision_sha256=$1 AND current_database()=$2 AND current_user::text=$3
+ FROM ynx_review.first_publisher_current` + receiptMatch + `decision_sha256=$1 AND current_database()=$2 AND current_user::text=$3
  AND current_user=session_user AND current_setting('transaction_read_only')='on'
  AND NOT pg_is_in_recovery()
  AND NOT has_table_privilege('ynx_review.first_publisher_current','INSERT,UPDATE,DELETE,TRUNCATE')
@@ -47,13 +56,13 @@ func (c firstCurrent) commitment(purpose string) string {
 
 type reviewSelection struct{ digest, authority, policy, revocation string }
 
-func (lease *reviewSelection) lock(ctx context.Context, tx *sql.Tx, db, reader, purpose string) error {
+func (lease *reviewSelection) lock(ctx context.Context, tx *sql.Tx, db, reader, purpose, slot string) error {
 	var authority, decision bool
 	err := tx.QueryRowContext(ctx, `SELECT authority_ref,policy_revision,revocation_ref,holds_authority,holds_decision
-        FROM ynx_review.first_publisher_lease WHERE decision_sha256=$1
+        FROM ynx_review.first_publisher_lease`+receiptMatch+`decision_sha256=$1
         AND purpose=$4 AND current_database()=$2 AND current_user::text=$3 AND current_user=session_user
         AND current_setting('transaction_read_only')='on' AND NOT pg_is_in_recovery()`,
-		lease.digest, db, reader, purpose).Scan(&lease.authority, &lease.policy, &lease.revocation, &authority, &decision)
+		lease.digest, db, reader, purpose, slot).Scan(&lease.authority, &lease.policy, &lease.revocation, &authority, &decision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrDenied
 	}
