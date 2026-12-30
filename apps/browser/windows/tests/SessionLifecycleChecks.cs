@@ -545,6 +545,58 @@ static class Checks
         });
     }
 
+    static async Task CancelClearAndClose(string file, bool holdWriter)
+    {
+        // A must publish its new title. A count-only read could pass by reading the two seed records.
+        var saved = new[] { "https://qa.invalid/A", "https://qa.invalid/B" }
+            .Select(url => new { Id = Guid.NewGuid(), Url = url, Title = "saved", Private = false }).ToArray();
+        File.WriteAllText(file, JsonSerializer.Serialize(saved));
+        var gate = Gate();
+        TestHost.ControllerSteps.Enqueue(() => Task.CompletedTask);
+        TestHost.ControllerSteps.Enqueue(() => gate.Task);
+        var w = new MainWindow(file);
+        var blocked = holdWriter ? Gate() : null;
+        if (blocked != null) w.TestHoldWriter(blocked.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        await w.TestRestore();
+        Assert(TestHost.ControllerCalls == 1, "unselected controller started eagerly");
+        var restoring = w.TestSelect(1);
+        await Wait(() => TestHost.ControllerCalls == 2);
+        System.Windows.MessageBox.Next = System.Windows.MessageBoxResult.No;
+        await w.TestClear();
+        w.TestClose(true);
+        gate.SetResult();
+        await restoring;
+        Assert(w.TestCount == 2 && w.TestSelected == 1 && TestHost.ProfileClearCalls == 0 &&
+            w.TestCore(1).Source == AddressPolicy.Blank && TestHost.NavigatedUrls.SequenceEqual(new[] { saved[0].Url }),
+            "cancelled clear/close retired the tabs, cleared the profile or replayed a pending navigation");
+
+        // Restoring B waits for its controller, NOT for A's queued atomic replace.
+        // Neither cancelled action should force a Save or drain on the UI thread.
+        async Task CheckPublication()
+        {
+            var writer = w.TestWrites() as Task<string?> ?? throw new Exception("missing queued recovery write");
+            var error = await writer.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(error == null && ReferenceEquals(writer, w.TestWrites()), "recovery writer failed or changed");
+            using var snapshot = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var state = JsonDocument.Parse(snapshot);
+            var rows = state.RootElement.EnumerateArray().ToArray();
+            Assert(rows.Length == saved.Length &&
+                rows.Select(x => x.GetProperty("Id").GetGuid()).SequenceEqual(saved.Select(x => x.Id)) &&
+                rows.Select(x => x.GetProperty("Url").GetString()).SequenceEqual(saved.Select(x => x.Url)) &&
+                rows.All(x => !x.GetProperty("Private").GetBoolean()) &&
+                rows[0].GetProperty("Title").GetString() == saved[0].Url &&
+                rows[1].GetProperty("Title").GetString() == saved[1].Title,
+                "cancelled clear/close discarded, reordered or failed to update recovery");
+        }
+        var observed = CheckPublication();
+        if (blocked != null)
+        {
+            Assert(!observed.IsCompleted, "state read did not wait for the pending recovery write");
+            blocked.SetResult();
+        }
+        await observed;
+    }
+
     static async Task Run()
     {
         root = Path.GetFullPath(Environment.GetCommandLineArgs()[1]);
@@ -2333,24 +2385,8 @@ static class Checks
             w.TestClose();
             Assert(Urls(file).SequenceEqual(new[] { "https://qa.invalid/fresh" }), "late restore reversed explicit clear");
         });
-        await Case("cancel-clear-and-cancel-close", async file =>
-        {
-            Seed(file, "https://qa.invalid/A", "https://qa.invalid/B");
-            var gate = Gate();
-            TestHost.ControllerSteps.Enqueue(() => Task.CompletedTask);
-            TestHost.ControllerSteps.Enqueue(() => gate.Task);
-            var w = new MainWindow(file);
-            await w.TestRestore();
-            Assert(TestHost.ControllerCalls == 1, "unselected controller started eagerly");
-            var restoring = w.TestSelect(1);
-            await Wait(() => TestHost.ControllerCalls == 2);
-            System.Windows.MessageBox.Next = System.Windows.MessageBoxResult.No;
-            await w.TestClear();
-            w.TestClose(true);
-            gate.SetResult();
-            await restoring;
-            Assert(w.TestCount == 2 && Urls(file).Length == 2, "cancelled clear/close discarded recovery");
-        });
+        await Case("cancel-clear-and-cancel-close", file => CancelClearAndClose(file, holdWriter: false));
+        await Case("cancel-clear-and-cancel-close-pending-write", file => CancelClearAndClose(file, holdWriter: true));
         await Case("clear-close-while-profile-awaits", async file =>
         {
             var w = new MainWindow(file);
