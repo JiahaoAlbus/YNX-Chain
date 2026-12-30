@@ -953,6 +953,97 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(events, [("starting", {}), ("bootstrapping", {"tor_bootstrap": {"phase_seconds": 6}}),
                                   ("stopped", {"reason": "cancelled"})])
 
+    def test_first_listener_appears_between_status_and_kernel_read(self):
+        session, child, launch, listener, control, events, _ = self.fixture()
+        # The first authenticated status still has no SOCKS endpoint when
+        # captured. The child binds it before the local kernel sample.
+        empty = observation(0, "starting", "0", "")
+        listening = observation(0, "starting", "0")
+        listener.side_effect = [None, 321, 321, 321]
+        control.command.side_effect = [empty, listening, observation(), tor.Cancelled()]
+        with patch.object(tor.time, "monotonic", return_value=1.):
+            self.assertEqual(session.supervise(), 0)
+        self.assertEqual(events, [("starting", {}), ("bootstrapping", {}), ("ready", {}),
+                                  ("stopped", {"reason": "cancelled"})])
+        self.assertEqual(control.command.call_count, 4)
+        self.assertTrue(all(c.args[0] == tor.QUERY for c in control.command.call_args_list))
+        self.assertEqual(listener.call_count, 4)
+        session.connect.assert_called_once()
+        launch.assert_called_once()
+        child.terminate.assert_called_once()
+
+    def test_listener_recheck_never_reopens_a_loss_or_accepts_an_ambiguous_initial_record(self):
+        empty = observation(0, "starting", "0", "")
+        for initial, reason in (([observation(0, "starting", "0"), empty], "listener_lost"),
+                                ([dict(empty, **{"process/pid": "1025"})], "control_identity"),
+                                ([dict(empty, extra="unexpected")], "control_identity"),
+                                ([observation(0, "starting", "1", "")], "listener_lost"),
+                                ([observation(0, "starting", "0", "127.0.0.1:19050")], "listener_lost"),
+                                ([observation(1, "conn_pt", "0", "")], "listener_lost"),
+                                ([observation(100, "done", "1", "")], "listener_lost"),
+                                ([dict(empty, **{"status/bootstrap-phase":
+                                  "WARN BOOTSTRAP PROGRESS=0 TAG=starting"})], "listener_lost")):
+            with self.subTest(initial=initial):
+                session, _, launch, listener, control, events, _ = self.fixture()
+                listener.side_effect = [None] + [321] * 3
+                control.command.side_effect = [*initial, observation()]
+                self.assertEqual(session.supervise(), 1)
+                self.assertEqual(events[-1], ("blocked", {"reason": reason}))
+                self.assertFalse(session.bootstrap.ready)
+                self.assertEqual(control.command.call_count, len(initial))
+                launch.assert_called_once()
+
+    def test_first_listener_recheck_is_single_bounded_and_cancellable(self):
+        empty = observation(0, "starting", "0", "")
+        for second, index, outcome in ((empty, 321, "listener_lost"),
+                                       (observation(), 322, "listener_changed"),
+                                       (observation(), None, "listener_changed"),
+                                       (dict(observation(), **{"process/pid": "1025"}), 321, "control_identity"),
+                                       (observation(), 321, "cancelled"),
+                                       (observation(), 321, "control_timeout")):
+            with self.subTest(outcome=outcome, index=index):
+                session, _, launch, listener, control, events, _ = self.fixture()
+                listener.side_effect = [None, 321, index]
+                clock = [0.]
+                def reply(*_):
+                    if control.command.call_count == 1:
+                        clock[0] = 1.5
+                        return empty
+                    if outcome == "cancelled":
+                        session.cancelled.set()
+                    if outcome == "control_timeout":
+                        clock[0] = tor.CONTROL_SECONDS
+                    return second
+                control.command.side_effect = reply
+                with patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]):
+                    self.assertEqual(session.supervise(), int(outcome != "cancelled"))
+                self.assertEqual([c.args for c in control.command.call_args_list],
+                                 [(tor.QUERY, tor.CONTROL_SECONDS)] * 2)
+                final = "stopped" if outcome == "cancelled" else "blocked"
+                self.assertEqual(events, [("starting", {}), (final, {"reason": outcome})])
+                self.assertFalse(session.bootstrap.ready)
+                session.connect.assert_called_once()
+                launch.assert_called_once()
+
+    def test_bootstrap_poll_sleep_stops_at_absolute_cutoff(self):
+        session, _, launch, listener, control, events, _ = self.fixture()
+        session.timeout = 1
+        listener.side_effect = [None, 321]
+        clock = [0.]
+        def status(*args):
+            clock[0] = .9375
+            return observation(50, "loading_descriptors", "0")
+        control.command.side_effect = status
+        with patch.object(tor, "POLL_SECONDS", .5), \
+             patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(tor.time, "sleep", side_effect=lambda dt: clock.__setitem__(0, clock[0] + dt)) as sleep:
+            self.assertEqual(session.supervise(), 1)
+        self.assertEqual(events[-1], ("blocked", {"reason": "bootstrap_timeout"}))
+        sleep.assert_called_once_with(.0625)
+        self.assertEqual(clock[0], 1.)
+        control.command.assert_called_once()
+        launch.assert_called_once()
+
     def test_progress_in_long_phase_preserves_first_five_second_feedback(self):
         session, _, launch, listener, control, events, _ = self.fixture()
         session.timeout = 420
@@ -1173,6 +1264,50 @@ class LifecycleTests(unittest.TestCase):
             with self.assertRaises(tor.Cancelled):
                 tor.Session.connect(session, time.monotonic() + 5)
             new_socket.assert_not_called()
+
+    def test_local_reply_timeout_at_absolute_cutoff_reports_the_actual_command(self):
+        replies = (PROTOCOL_INFO, b"250 OK\r\n", b"250-process/pid=1024\r\n250 OK\r\n",
+                   b"250 OK\r\n", b"250 OK\r\n")
+        expected = ("control_startup_timeout", "control_auth_timeout", "control_identity_timeout",
+                    "control_identity_timeout", "control_enable_timeout", "bridge_bootstrap_timeout")
+        commands = [b"PROTOCOLINFO", b"AUTHENTICATE", b"GETINFO", b"TAKEOWNERSHIP", b"SETCONF", b"GETINFO"]
+        for step, reason in (*enumerate(expected), (1, "owner_closed"), (4, "cancelled")):
+            with self.subTest(step=step, reason=reason):
+                session, child, _, _, _, _, _ = self.fixture()
+                session.child, session.directory = child, session.root
+                session.bridged, session.bootstrap = True, tor.Bootstrap(PID, True)
+                info = Mock(st_mode=stat.S_IFSOCK | 0o700, st_uid=os.geteuid())
+                wire = Mock()
+                wire.getsockopt.return_value = struct.pack("3i", PID, os.geteuid(), 1)
+                clock = [0.]
+                def read(_):
+                    index = wire.sendall.call_count - 1
+                    if index == step:
+                        clock[0] = .2
+                        if reason == "owner_closed":
+                            session.watcher.poll.return_value = [(1, tor.select.POLLHUP)]
+                        if reason == "cancelled":
+                            session.cancelled.set()
+                        raise TimeoutError
+                    return replies[index]
+                wire.recv.side_effect = read
+                with patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]), \
+                     patch.object(tor.socket, "SO_PEERCRED", 17, create=True), \
+                     patch.object(tor.socket, "socket", return_value=wire), \
+                     patch.object(Path, "lstat", return_value=info), \
+                     patch.object(tor, "read_cookie", return_value=COOKIE):
+                    with self.assertRaises(tor.Cancelled if reason == "cancelled" else tor.Blocked) as error:
+                        control = tor.Session.connect(session, .2)
+                        try:
+                            control.command(tor.QUERY, .2)
+                        finally:
+                            control.sock.close()
+                if reason != "cancelled":
+                    self.assertEqual(str(error.exception), reason)
+                self.assertEqual([call.args[0].split()[0] for call in wire.sendall.call_args_list],
+                                 commands[:step + 1])
+                self.assertFalse(session.bootstrap.ready)
+                wire.close.assert_called_once()
 
     def test_partial_startup_retries_only_before_auth_on_a_fresh_control_socket(self):
         session, child, _, _, _, _, _ = self.fixture()

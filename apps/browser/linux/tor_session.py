@@ -1469,7 +1469,7 @@ class Control:
                 owner_check()
                 self.check_chain_config(deadline, active=False)
         except Blocked as exc:
-            if str(exc) == "control_timeout":
+            if str(exc) in ("control_timeout", "control_startup_timeout"):
                 raise Blocked(f"control_{stage}_timeout") from None
             raise
         # All-or-nothing SETCONF. Neither argv nor torrc contains bridge data.
@@ -1485,7 +1485,7 @@ class Control:
                 owner_check()
                 self.check_chain_config(deadline, active=True)
         except Blocked as exc:
-            if str(exc) == "control_timeout":
+            if str(exc) in ("control_timeout", "control_startup_timeout"):
                 raise Blocked("control_enable_timeout") from None
             if bridge_options is not None and str(exc) == "control_rejected":
                 raise Blocked("bridge_rejected") from None
@@ -1567,6 +1567,14 @@ class Bootstrap:
         self.progress = 0
         self.announced = False
         self.problem = None
+
+    def starting_without_listener(self, fields: dict[str, str]) -> bool:
+        """Only the exact initial, non-authorizing Tor status is ambiguous."""
+        return (self.inode is None and not self.announced and not self.ready
+                and set(fields) == set(STATUS) and fields["process/pid"] == str(self.pid)
+                and fields["net/listeners/socks"] == "" and fields["status/circuit-established"] == "0"
+                and re.fullmatch(r'NOTICE BOOTSTRAP PROGRESS=0 TAG=starting(?: SUMMARY="[^"\r\n]*")?',
+                                 fields["status/bootstrap-phase"]) is not None)
 
     def observe(self, fields: dict[str, str], inode: int | None, *, defer_ready=False) -> str | None:
         if set(fields) != set(STATUS) or fields["process/pid"] != str(self.pid):
@@ -1739,11 +1747,17 @@ class Session:
         try:
             self.check(until, awaiting_control=True)
             check_peer(sock, self.child.pid)
-            control = Control(sock, wait_check=lambda: self.check(until))
+            # A sliced read can hit the outer deadline in its owner check
+            # before the command's own timeout fires. Attribute those waits
+            # to local startup until Tor acknowledges network enablement.
+            starting = True
+            def owner_check():
+                self.check(until, awaiting_control=starting)
+            control = Control(sock, wait_check=owner_check)
             def before_enable():
                 if self.chain:
                     self.chain.check()
-                self.check(until)
+                owner_check()
             # The same Unix peer must be present on both sides of readiness.
             # There is no second connection or automatic replay on failure.
             seeded = self.public is not None and self.public.seeded is True
@@ -1751,6 +1765,7 @@ class Session:
             check_peer(sock, self.child.pid)
             control.authorize(self.child.pid, cookie, until, before_enable,
                               self.bridge_options, via_nym=self.via_nym)
+            starting = False
             return control
         except BaseException:
             sock.close()
@@ -1826,6 +1841,7 @@ class Session:
         next_heartbeat = None
         last_public_checkpoint = None
         saved = False
+        first_status = True
         try:
             while True:
                 self.check(until)
@@ -1837,6 +1853,24 @@ class Session:
                 self.check(until)
                 inode = kernel_listener()
                 self.check(until)
+                if (first_status and not self.via_nym and inode is not None
+                        and self.bootstrap.starting_without_listener(fields)):
+                    # SETCONF can take effect between the initial GETINFO and
+                    # /proc sample. Re-read only that status on the same peer
+                    # within the original deadline. Never retry a lost listener.
+                    opening = inode
+                    if time.monotonic() >= deadline:
+                        raise Blocked("control_timeout")
+                    fields = control.command(QUERY, deadline)
+                    received = time.monotonic()
+                    self.check(until)
+                    inode = kernel_listener()
+                    self.check(until)
+                    if inode != opening:
+                        raise Blocked("listener_changed")
+                    if time.monotonic() >= deadline:
+                        raise Blocked("control_timeout")
+                first_status = False
                 transition = self.bootstrap.observe(fields, inode, defer_ready=True)
                 ready_candidate = self.bootstrap.ready or transition == "ready"
                 if self.chain:
@@ -1892,10 +1926,8 @@ class Session:
                     # first ready observation. Retry only this local snapshot,
                     # never the connection, and never in a tight polling loop.
                     last_public_checkpoint = time.monotonic()
-                wait = POLL_SECONDS
-                if next_heartbeat is not None:
-                    wait = min(wait, max(0.0, next_heartbeat - time.monotonic()))
-                self.cancelled.wait(wait)
+                wake_at = next_heartbeat if next_heartbeat is not None else until
+                self.cancelled.wait(min(POLL_SECONDS, max(0.0, wake_at - time.monotonic())))
         finally:
             control.sock.close()
 
