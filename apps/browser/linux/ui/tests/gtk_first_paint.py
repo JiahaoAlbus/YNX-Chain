@@ -1,7 +1,8 @@
 """Exercise a real WebKit initial private navigation before first paint.
 
 Run only inside the isolated Debian desktop (loopback, Xvfb, fresh use).
-These checks do not start or qualify a privacy network.
+These checks do not start or qualify a privacy network. The pending first-page
+controls must reserve their own row above the WebView, not cover its pixels.
 Append --home-light to check explicit resource choice on the same blank tab,
 keeping the draft and engine until Enter. The control tab still requests CSS.
 Append --tor with --home-light, --light-blank or --reduced to run the real
@@ -99,8 +100,15 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
         overlay = tab.opening.presentation
         until(lambda: overlay.reveal.get_mapped() and overlay.message.get_mapped()
               and '等待 1 项资源' in overlay.message.get_text())
-        start = time.monotonic()
-        until(lambda: time.monotonic() - start > .3)
+        # Measure the actual laid-out frame, not a fixed sampling delay.
+        frames = []
+        clock = window.get_frame_clock()
+        frame = clock.connect_after('after-paint', lambda *_: frames.append(True))
+        try:
+            window.queue_draw()
+            until(lambda: frames)
+        finally:
+            clock.disconnect(frame)
         assert window.get_size() == (width, height)
         assert tab.opening.presentation is overlay and not overlay.retired
         assert not tab.committed and not tab.view.get_sensitive()
@@ -108,9 +116,18 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
         for item in (overlay.hint, overlay.reveal, overlay.message, overlay.first_site):
             x, y = item.translate_coordinates(window, 0, 0)
             w, h = item.get_allocated_width(), item.get_allocated_height()
-            assert 0 < x < x + w < width and 0 < y < y + h < height
-            if item is overlay.hint:
-                assert abs(x + w / 2 - width / 2) < 8 and height * .34 < y + h / 2 < height * .73
+            assert 0 <= x < x + w <= width and 0 <= y < y + h < height
+        assert overlay.hint.get_parent() is tab.first_host
+        assert overlay.hint not in overlay.stage.get_children()
+        assert tab.view.get_parent() is overlay.stage and tab.view.get_mapped()
+        hx, hy = overlay.hint.translate_coordinates(window, 0, 0)
+        vx, vy = tab.view.translate_coordinates(window, 0, 0)
+        hint_height = overlay.hint.get_allocated_height()
+        assert hy + hint_height <= vy, 'first-page controls overlap the document'
+        assert overlay.message.get_single_line_mode()
+        assert overlay.message.get_tooltip_text() == overlay.message.get_text()
+        note('first_hint_above_document', mode=mode, width=width, rowY=hy, rowHeight=hint_height,
+             documentY=vy, candidateInteractive=tab.view.get_sensitive(), paintedConfirmed=False)
         assert observed('request', '/' + path) == observed('request', css) == count
         capture(path + ('-retry-pending' if via_retry else '-pending'))
         return overlay

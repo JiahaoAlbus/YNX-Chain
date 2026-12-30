@@ -277,7 +277,7 @@ class Search:
                 url = checked_url(hit["url"], self.route)
                 if not url.startswith("https://docs.python.org/3/library/"):
                     raise ValueError("索引链接异常")
-                links.append('<article><a referrerpolicy="no-referrer" href="' +
+                links.append('<article><a target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="' +
                              html.escape(url, quote=True) + '">' + html.escape(hit["title"]) +
                              '</a><small>' + html.escape(url) + '</small></article>')
             last = str(data["updatedAt"] or "")[:10]
@@ -297,7 +297,7 @@ class Search:
         p{color:#52627c;line-height:1.6}b{letter-spacing:1px}
         @media(prefers-color-scheme:dark){body{background:#121824;color:#e0e7ff}b,a{color:#8eb8ff}p,small{color:#a9b6ca}}</style>
         <b>YNX Search</b><h1>""" + html.escape(query) + "</h1><p>" + status + " · " + summary + \
-            "</p><p>仅在本机搜索标题。点击结果将通过当前网络模式打开网页。</p>" + \
+            "</p><p>仅在本机搜索标题。点击结果将在当前网络模式的新标签中打开。关闭新标签可返回结果。</p>" + \
             ("".join(links) if links else "<p>试试“数据库”“时区”或“压缩文件”，或从地址栏选择互联网搜索引擎。</p>") + "</html>"
 
     def resolve(self, text, engine_id=None):

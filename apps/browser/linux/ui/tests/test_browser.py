@@ -609,6 +609,7 @@ class InteractionCompletionTests(unittest.TestCase):
 
     def test_engine_choice_stays_with_its_tab_and_unaccepted_text(self):
         b = ui.Browser.__new__(ui.Browser)
+        b.context = object()
         first, second = [ui.Tab(None, None, None) for _ in range(2)]
         b.current = lambda: first
         b.private, b.route = True, 'nym'

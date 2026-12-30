@@ -262,6 +262,8 @@ class Broker:
         self.last_standard_issue = None
         observation = ({"observe_streams": True} if mode == "nym"
                        and os.environ.get("YNX_RUNTIME_DIAGNOSTICS") == "1" else {})
+        if mode == "tor" and os.environ.get("YNX_RUNTIME_DIAGNOSTICS") == "1":
+            observation = {"observe_tor_rejections": True}
         self.relay = Relay(mode, self.ready, self.identity, bridge_target,
                            connect_failure=self.connect_failure if mode != "standard" else None,
                            standard_failure=self.standard_failure if mode == "standard" else None,
@@ -444,6 +446,11 @@ class Broker:
             if self.coupling:
                 self.coupling.revoke()
             detail = {}
+            if self.mode == "tor":
+                # Only append fixed counters to this existing stop event, after
+                # revocation. No additional logs or control-channel messages.
+                with suppress(Exception):
+                    detail.update(self.relay.tor_stop_counts())
             if reason == "host_link_lost":
                 # Already revoked above. Diagnostics cannot hold a route open.
                 observed = self.host_observation

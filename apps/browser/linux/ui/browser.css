@@ -156,14 +156,15 @@
 .error-back:hover, .render-hint button:hover { background: #edf3ff; border-color: #6280b0; }
 .error-back:active, .render-hint button:active { background: #d9e6ff; }
 .render-hint spinner { color: #002fa7; }
-/* A compact GTK overlay for a private tab with no previous page. */
+/* Inline private first-page controls reserve space above the document. */
 .render-hint.first-page-hint {
-  min-width: 254px; padding: 16px 20px; border-radius: 12px;
+  padding: 5px 10px; border-width: 0 0 1px; border-radius: 0;
   background: #f7faff; border-color: #c8d7ef; color: #374d68;
+  font-size: 13px;
 }
-.first-page-hint .first-page-site { color: #132c54; font-size: 16px; font-weight: 600; }
-.first-page-hint spinner { min-width: 18px; min-height: 18px; }
-.first-page-hint button { padding: 5px 16px; min-height: 24px; }
+.first-page-hint .first-page-site { color: #132c54; font-size: 13px; font-weight: 600; }
+.first-page-hint spinner { min-width: 14px; min-height: 14px; }
+.first-page-hint button { padding: 3px 10px; min-height: 22px; }
 .first-page-hint button.first-page-show { background: #002fa7; border-color: #002fa7; color: #fff; }
 .first-page-hint button.first-page-show:hover { background: #0a3db8; }
 .first-page-hint button.first-page-show:active { background: #062472; }

@@ -1,11 +1,13 @@
 """Linux address policy and real local Search regression. Network is never needed."""
 import base64
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit, parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -90,6 +92,46 @@ class EnginesTest(unittest.TestCase):
         engine, catalog = _assets()
         self.assertIn("YNXSearchDocs", engine)
         self.assertEqual(len(json.loads(catalog)["documents"]), 11)
+
+    def test_local_result_links_open_separately_without_referrer_or_query_fallback(self):
+        class Links(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.anchors = []
+            def handle_starttag(self, tag, attrs):
+                if tag == 'a':
+                    self.anchors.append(dict(attrs))
+        hit = {'url': 'https://docs.python.org/3/library/sqlite3.html', 'title': 'sqlite3 documentation'}
+        answer = {'state': 'ok', 'results': [hit], 'updatedAt': '2026-12-12', 'count': 11}
+        query = 'sqlite3 <a href="https://unwanted.invalid/"> & 中文'
+        for search in (self.s, self.t, self.n):
+            with self.subTest(mode=search.route):
+                selected = search.default()
+                module = sys.modules[type(search).__module__]
+                with patch.object(module, '_evaluate', return_value=answer) as evaluate:
+                    kind, contents = search.resolve(query, 'local')
+                self.assertEqual(kind, 'local')
+                parser = Links()
+                parser.feed(contents)
+                self.assertEqual(parser.anchors, [{'target': '_blank', 'rel': 'noopener noreferrer',
+                    'referrerpolicy': 'no-referrer', 'href': hit['url']}])
+                self.assertIn("default-src 'none'", contents)
+                self.assertNotIn('<script', contents)
+                self.assertEqual(search.default(), selected)
+                evaluate.assert_called_once_with(query, None)
+
+    def test_unavailable_local_results_do_not_make_external_links_or_choose_another_engine(self):
+        for search in (self.s, self.t, self.n):
+            with self.subTest(mode=search.route):
+                selected = search.default()
+                module = sys.modules[type(search).__module__]
+                with patch.object(module, '_evaluate', return_value={'state': 'unavailable'}) as evaluate:
+                    kind, text = search.resolve('sqlite3', 'local')
+                self.assertEqual(kind, 'error')
+                self.assertIn('查询尚未发送', text)
+                self.assertNotIn('https://', text)
+                self.assertEqual(search.default(), selected)
+                evaluate.assert_called_once_with('sqlite3', None)
 
     @unittest.skipUnless(sys.platform == "linux", "requires the actual Linux JavaScriptCore runtime")
     def test_real_local_search(self):

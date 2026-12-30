@@ -5,7 +5,7 @@ launches a system URI handler, changes a route's proxy, or grants admission.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import base64
 import fcntl
 from html import escape
@@ -937,6 +937,7 @@ class Tab:
     failed: bool = False
     stopped: bool = False
     internal: bool = False
+    local_result_parent: object = field(default=None, repr=False, compare=False)
     restore_target: str = ''
     request_methods: object = None
     error_label: object = None
@@ -2306,6 +2307,24 @@ class Browser:
                 tab.draft, tab.editing = text, True
                 self._notice('轻量加载正在准备，内容尚未提交。就绪后请再按回车。', tab)
                 return
+        # An explicit Enter can beat the first post-paint idle. A private
+        # controller may already have completed its authenticated handshake
+        # even though this window has no WebKit context yet. Only consume
+        # that Enter, never an earlier draft or a suspended navigation.
+        first_private = (tab and self.route in ('nym', 'tor') and self.private
+                         and self.context is None and tab.home and tab.view is None
+                         and not self.destroying and not self.revoking
+                         and tab is self.current() and not any(t.lost_route for t in self.tabs))
+        if first_private and self._ready() and self.context is None:
+            try:
+                self._make_context()
+            except Exception:
+                tab.draft, tab.editing, tab.unsent_submission = text, True, True
+                self._refresh_route_input(tab)
+                self._notice('未发送请求。未能准备私密浏览环境，请稍后再按回车。', tab)
+                return
+            if tab is not self.current() or tab.lost_route:
+                return
         if (tab and self.route == 'standard' and not self.private
                 and self.context is None and not self.destroying and not self.revoking
                 and self._ready()):
@@ -2544,10 +2563,9 @@ class Browser:
             presentation.stage.add_overlay(covered)
             presentation.stage.set_overlay_pass_through(covered, False)
         if previous is None:
-            hint = G.Box(orientation=G.Orientation.VERTICAL, spacing=10)
+            hint = G.Box(spacing=8)
             hint.get_style_context().add_class('first-page-hint')
-            heading = G.Box(spacing=8)
-            heading.set_halign(G.Align.CENTER)
+            heading = G.Box(spacing=6)
             hint.pack_start(heading, False, False, 0)
         else:
             heading = hint = G.Box(spacing=8)
@@ -2559,17 +2577,19 @@ class Browser:
             # Use only the provisional host. Even a long onion name must not
             # push Stop or Show outside the window (middle ellipsis).
             presentation.spinner.set_no_show_all(True)
-            site = presentation.first_site = G.Label(xalign=0.5, ellipsize=2, single_line_mode=True)
-            site.set_max_width_chars(32)
+            site = presentation.first_site = G.Label(xalign=0, ellipsize=2, single_line_mode=True)
+            site.set_width_chars(1)
+            site.set_max_width_chars(18)
             site.get_style_context().add_class('first-page-site')
             heading.pack_start(site, False, False, 0)
-            presentation.message = G.Label(xalign=0.5, justify=2, wrap_mode=2)
+            presentation.message = G.Label(xalign=0, ellipsize=3, single_line_mode=True)
         else:
             presentation.spinner.start()
             presentation.message = G.Label(xalign=0.5)
-        presentation.message.set_line_wrap(True)
-        presentation.message.set_max_width_chars(36)
-        hint.pack_start(presentation.message, False, False, 0)
+        if previous is not None:
+            presentation.message.set_line_wrap(True)
+            presentation.message.set_max_width_chars(36)
+        hint.pack_start(presentation.message, previous is None, previous is None, 0)
         buttons = G.Box(spacing=8)
         buttons.set_halign(G.Align.CENTER)
         stop = self._button('停止', lambda *_: self.reload_stop(stop_only=True)
@@ -2583,8 +2603,14 @@ class Browser:
         presentation.reveal.set_no_show_all(True)
         buttons.pack_start(presentation.reveal, False, False, 0)
         hint.pack_start(buttons, False, False, 0)
-        presentation.stage.add_overlay(hint)
-        presentation.stage.set_overlay_pass_through(hint, False)
+        if previous is None:
+            # Keep the mapped candidate intact for the real paint signal, but
+            # never put waiting controls over content that may already draw.
+            tab.first_host.pack_start(hint, False, False, 0)
+            hint.show_all()
+        else:
+            presentation.stage.add_overlay(hint)
+            presentation.stage.set_overlay_pass_through(hint, False)
         tab.stack.add_named(presentation.stage, 'presentation')
         presentation.stage.show_all()
         tab.stack.set_visible_child_name('presentation')
@@ -2593,13 +2619,13 @@ class Browser:
     def _presentation_hint(self, tab, opening, presentation):
         if presentation.retired:
             return
-        # COMMITTED only confirms a response. Keep an empty first surface
-        # actionable until paint or an explicit Show retires this overlay.
+        # COMMITTED only confirms a response. The inline first-page row
+        # remains actionable until real paint or an explicit Show retires it.
         if presentation.hint is not None:
             align = self.Gtk.Align
             first = opening.previous is None
-            presentation.hint.set_halign(align.CENTER if first else align.START)
-            presentation.hint.set_valign(align.CENTER if first else align.END)
+            presentation.hint.set_halign(align.FILL if first else align.START)
+            presentation.hint.set_valign(align.START if first else align.END)
         provisional = tab.pending_url or (opening.target if opening.followup_started is None else '')
         host = display_site_label(urlsplit(provisional).hostname or '目标网站')
         wait = tab.private_wait
@@ -2649,8 +2675,10 @@ class Browser:
             if last != status:
                 if last is None or host != last[0]:
                     presentation.first_site.set_text(host)
+                    presentation.first_site.set_tooltip_text(host)
                 if last is None or text != last[1]:
                     presentation.message.set_text(text)
+                    presentation.message.set_tooltip_text(text)
                 if last is None or busy != last[2]:
                     if busy:
                         presentation.spinner.start()
@@ -2801,6 +2829,9 @@ class Browser:
             presentation.generation += 1
             if presentation.spinner is not None:
                 presentation.spinner.stop()
+            if presentation.hint is not None:
+                # A first-page hint lives above the stack, not inside the stage.
+                presentation.hint.destroy()
             if presentation.stage is not None:
                 self._unparent(candidate)
                 self._unparent(presentation.covered)
@@ -3046,6 +3077,9 @@ class Browser:
             return None
         tab = self.new_tab(related=view)
         if tab:
+            # UI return ownership only; never grants URL or network authority.
+            if opener.internal and view.get_uri() == 'about:blank':
+                tab.local_result_parent = opener
             tab.pending_url = uri
             tab.pending_method = action.get_request().get_http_method() or ''
             tab.request_methods[uri] = tab.pending_method
@@ -5216,11 +5250,15 @@ class Browser:
         self._discard_opening(tab)
         index = self.tabs.index(tab)
         active = self.current()
+        parent, tab.local_result_parent = tab.local_result_parent, None
         record = retained_record(tab) if not self.private else None
         if record is not None:
             self.closed_tabs.append((record, index))
             del self.closed_tabs[:-MAX_CLOSED_TABS]
         self.tabs.remove(tab)
+        for child in self.tabs:
+            if child.local_result_parent is tab:
+                child.local_result_parent = None
         self.notebook.remove_page(index)
         if tab.header is not None:
             tab.header.destroy()
@@ -5231,6 +5269,11 @@ class Browser:
             self.new_tab()
         elif active in self.tabs:
             self.notebook.set_current_page(self.tabs.index(active))
+        elif active is tab:
+            for index, candidate in enumerate(self.tabs):
+                if candidate is parent:
+                    self.notebook.set_current_page(index)
+                    break
         self._tabs_changed()
         self._persist()
         self._sync()

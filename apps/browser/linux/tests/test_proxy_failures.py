@@ -502,6 +502,290 @@ class LoopbackFailures(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.peer_closed.is_set())
 
 
+class TorRelayExit(unittest.IsolatedAsyncioTestCase):
+    async def test_terminal_browser_loss_retires_pending_tor_connect_without_peer_failure(self):
+        rd, peer = asyncio.StreamReader(), asyncio.StreamReader()
+        rd.feed_data(request())
+        peer.feed_data(b"\x05\x00")
+        client, upstream = writer(), writer()
+        pending = asyncio.Event()
+        reports = []
+        relay = proxy.Relay("tor", lambda: True, lambda: True, connect_failure=reports.append)
+        async def written():
+            if upstream.write.call_count == 2:
+                pending.set()
+        upstream.drain.side_effect = written
+        with patch.object(asyncio, "open_connection", return_value=(peer, upstream)), \
+                patch.object(proxy, "standard", new_callable=AsyncMock) as direct:
+            relay.accept(rd, client)
+            task, = relay.tasks
+            await asyncio.wait_for(pending.wait(), 1)
+            rd.feed_eof()  # Read EOF alone does not end a TCP response.
+            await asyncio.sleep(0)
+            self.assertFalse(task.done())
+            client.close()  # The transport has now terminated.
+            try:
+                done, _ = await asyncio.wait({task}, timeout=.2)
+            finally:
+                peer.feed_eof()  # Release a broken implementation too.
+                await asyncio.wait_for(task, 1)
+            direct.assert_not_called()
+        self.assertIn(task, done)
+        self.assertFalse(relay.tasks)
+        self.assertEqual((relay.total, relay.rejected, reports), (0, 0, []))
+        self.assertEqual(sent(client), b"\x05\x00")
+        upstream.transport.abort.assert_called_once()
+        upstream.close.assert_called_once()
+
+    async def test_terminal_browser_loss_before_tor_method_reply_drops_destination(self):
+        rd, peer = asyncio.StreamReader(), asyncio.StreamReader()
+        rd.feed_data(request())
+        rd.feed_eof()
+        peer.feed_data(b"\x05\x00" + proxy._OK)
+        peer.feed_eof()
+        client, upstream = writer(), writer()
+        read = peer.readexactly
+        async def reply(size):
+            result = await read(size)
+            client.close()
+            return result
+        relay = proxy.Relay("tor", lambda: True, lambda: True)
+        with patch.object(peer, "readexactly", side_effect=reply), \
+                patch.object(asyncio, "open_connection", return_value=(peer, upstream)):
+            await relay.run(rd, client, 0)
+        self.assertEqual(sent(upstream), b"\x05\x01\x00")
+        self.assertEqual(sent(client), b"\x05\x00")
+        self.assertEqual((relay.total, relay.rejected), (0, 0))
+        upstream.transport.abort.assert_called_once()
+
+    async def test_tor_late_success_never_belongs_to_closed_browser(self):
+        rd, peer = asyncio.StreamReader(), asyncio.StreamReader()
+        rd.feed_data(request())
+        rd.feed_eof()
+        peer.feed_eof()
+        client, upstream = writer(), writer()
+        async def complete(*args):
+            client.close()
+            return peer, upstream
+        relay = proxy.Relay("tor", lambda: True, lambda: True)
+        with patch.object(proxy, "backend", side_effect=complete):
+            await relay.run(rd, client, 0)
+        self.assertEqual(sent(client), b"\x05\x00")
+        self.assertEqual((relay.total, relay.rejected), (0, 0))
+        upstream.transport.abort.assert_called_once()
+        upstream.close.assert_called_once()
+
+    async def test_tor_half_closed_browser_still_gets_the_reverse_response(self):
+        rd, peer = asyncio.StreamReader(), asyncio.StreamReader()
+        rd.feed_data(request())
+        rd.feed_eof()
+        peer.feed_data(b"return")
+        peer.feed_eof()
+        client, upstream = writer(), writer()
+        relay = proxy.Relay("tor", lambda: True, lambda: True)
+        with patch.object(proxy, "backend", return_value=(peer, upstream)):
+            await relay.run(rd, client, 0)
+        self.assertEqual(sent(client), b"\x05\x00" + proxy._OK + b"return")
+        self.assertEqual((relay.total, relay.rejected), (1, 0))
+        upstream.transport.abort.assert_not_called()
+        client.transport.abort.assert_not_called()
+
+    async def test_tor_revoke_drops_pending_writes_instead_of_flushing_them(self):
+        rd, peer = asyncio.StreamReader(), asyncio.StreamReader()
+        rd.feed_data(request() + b"upload")
+        client, upstream = writer(), writer()
+        waiting = asyncio.Event()
+        async def pause():
+            waiting.set()
+            await asyncio.Future()
+        upstream.drain.side_effect = pause
+        relay = proxy.Relay("tor", lambda: True, lambda: True)
+        with patch.object(proxy, "backend", return_value=(peer, upstream)):
+            relay.accept(rd, client)
+            task, = relay.tasks
+            await asyncio.wait_for(waiting.wait(), 1)
+            relay.stop()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertEqual((relay.total, relay.rejected), (1, 0))
+        upstream.transport.abort.assert_called_once()
+        client.transport.abort.assert_called_once()
+        self.assertFalse(relay.tasks)
+
+
+    async def test_tor_browser_transport_abort_releases_both_sides_during_upload(self):
+        # A socket pair exercises asyncio's real connection_lost/close waiter.
+        # There is no resolver, IP listener or contacting a network here.
+        left, right = socket.socketpair()
+        rd, client = await asyncio.open_connection(sock=left)
+        peer, upstream = asyncio.StreamReader(), writer()
+        waiting = asyncio.Event()
+        async def pause():
+            waiting.set()
+            await asyncio.Future()
+        upstream.drain.side_effect = pause
+        relay = proxy.Relay("tor", lambda: True, lambda: True)
+        try:
+            right.sendall(request() + b"upload")
+            with patch.object(proxy, "backend", return_value=(peer, upstream)):
+                relay.accept(rd, client)
+                task, = relay.tasks
+                await asyncio.wait_for(waiting.wait(), 1)
+                client.transport.abort()
+                await asyncio.wait_for(client.wait_closed(), 1)
+                done, _ = await asyncio.wait({task}, timeout=.2)
+                self.assertIn(task, done)
+                await task
+            self.assertEqual((relay.total, relay.rejected), (1, 0))
+            self.assertFalse(relay.tasks)
+            upstream.transport.abort.assert_called_once()
+            upstream.close.assert_called_once()
+        finally:
+            await relay.shutdown()
+            client.close()
+            right.close()
+
+    async def test_tor_backend_read_eof_does_not_cancel_the_other_half(self):
+        rd, peer = asyncio.StreamReader(), asyncio.StreamReader()
+        rd.feed_data(request())
+        peer.feed_eof()
+        client, upstream = writer(), writer()
+        half_closed = asyncio.Event()
+        client.write_eof.side_effect = half_closed.set
+        relay = proxy.Relay("tor", lambda: True, lambda: True)
+        with patch.object(proxy, "backend", return_value=(peer, upstream)):
+            relay.accept(rd, client)
+            task, = relay.tasks
+            await asyncio.wait_for(half_closed.wait(), 1)
+            rd.feed_data(b"tail")
+            rd.feed_eof()
+            await asyncio.wait_for(task, 1)
+        self.assertEqual(sent(upstream), b"tail")
+        self.assertEqual((relay.total, relay.rejected), (1, 0))
+        upstream.transport.abort.assert_not_called()
+        client.transport.abort.assert_not_called()
+
+    async def test_browser_close_does_not_hide_a_concurrent_tor_failure(self):
+        rd, client = asyncio.StreamReader(), writer()
+        rd.feed_data(request())
+        async def fail(*args):
+            client.close()
+            raise proxy.SocksFailure(5, "backend_reply")
+        reports = []
+        relay = proxy.Relay("tor", lambda: True, lambda: True, connect_failure=reports.append)
+        with patch.object(proxy, "backend", side_effect=fail):
+            await relay.run(rd, client, 0)
+        self.assertEqual((relay.total, relay.rejected), (0, 1))
+        self.assertEqual([e["cause"] for e in reports], ["backend_reply"])
+
+
+class TorStopCounts(unittest.IsolatedAsyncioTestCase):
+    async def test_stop_counts_are_explicit_tor_only_and_attachment_wide(self):
+        from guest import broker
+        for setting in ("", "true", "1"):
+            with self.subTest(setting=setting), \
+                    patch.dict(os.environ, YNX_RUNTIME_DIAGNOSTICS=setting), \
+                    patch.object(broker, "uptime", return_value=10), \
+                    patch.object(broker.host_link, "required", return_value=False), \
+                    patch.object(broker, "log") as log:
+                service = broker.Broker("tor", Mock())
+                relay = service.relay
+                service.stop("cancelled")
+                snapshot = log.call_args.kwargs
+                for _ in range(25):
+                    relay.accept(asyncio.StreamReader(), writer())
+                self.assertFalse(relay.tasks)
+                self.assertEqual((relay.total, relay.rejected), (0, 25))
+                # A fresh attempt shares the attachment and the same relay.
+                service.end = asyncio.Event()
+                service.stop("control_lost")
+                last = log.call_args.kwargs
+                self.assertEqual([c.args[0] for c in log.call_args_list], ["stop", "stop"])
+                self.assertEqual((snapshot["rejected"], last["rejected"]), (0, 25))
+                if setting == "1":
+                    self.assertEqual(snapshot["tor_rejected_by"]["not_ready"], 0)
+                    self.assertEqual(last["tor_rejected_by"]["not_ready"], 25)
+                    self.assertEqual(sum(last["tor_rejected_by"].values()), 25)
+                else:
+                    self.assertEqual(set(last), {"mode", "reason", "connections", "rejected"})
+
+    async def test_same_rejection_count_different_local_reasons_no_backend_log(self):
+        reports = []
+        relay = proxy.Relay("tor", lambda: True, lambda: True, observe_tor_rejections=True,
+                            connect_failure=reports.append)
+        with patch.object(proxy, "backend") as backend:
+            for i in range(25):
+                rd = asyncio.StreamReader()
+                if i < 12:
+                    rd.feed_data(b"\x05")
+                else:
+                    rd.feed_data(request(atyp=1))
+                rd.feed_eof()
+                await relay.run(rd, writer(), 0)
+            backend.assert_not_called()
+        self.assertEqual((relay.total, relay.rejected, reports), (0, 25, []))
+        counts = relay.tor_stop_counts()["tor_rejected_by"]
+        self.assertEqual((counts["client_eof"], counts["local_policy"]), (12, 13))
+        self.assertEqual(sum(counts.values()), 25)
+
+    async def test_distinct_rejections_and_terminal_close_do_not_include_peer_data(self):
+        relay = proxy.Relay("tor", lambda: True, lambda: True, observe_tor_rejections=True)
+        relay.tasks = {object() for _ in range(192)}
+        relay.accept(asyncio.StreamReader(), writer())
+        relay.tasks.clear()
+        for fault in (TimeoutError("private"), OSError("private"), ValueError("private")):
+            with patch.object(proxy, "target", side_effect=fault):
+                await relay.run(asyncio.StreamReader(), writer(), 0)
+        with patch.object(proxy, "backend", side_effect=proxy.SocksFailure(3, "private")) as backend:
+            for ended in (False, True):
+                rd, client = asyncio.StreamReader(), writer()
+                rd.feed_data(request())
+                if ended:
+                    client.close()
+                await relay.run(rd, client, 0)
+            self.assertEqual(backend.await_count, 1)
+        self.assertEqual((relay.total, relay.rejected), (0, 5))
+        self.assertEqual(relay.tor_stop_counts(), {
+            "tor_rejected_by": {"not_ready": 0, "capacity": 1, "client_eof": 0,
+                                "client_timeout": 1, "client_io": 1, "client_protocol": 1,
+                                "local_policy": 0, "connect": 1},
+            "tor_closed_connect": 1, "tor_closed_stream": 0})
+        with self.assertRaises(ValueError):
+            proxy.Relay("nym", lambda: True, lambda: True, observe_tor_rejections=True)
+
+
+    async def test_rejection_bins_saturate_without_changing_real_total(self):
+        class Closing:
+            def close(self):
+                pass
+        relay = proxy.Relay("tor", lambda: False, lambda: True, observe_tor_rejections=True)
+        closed = Closing()
+        for _ in range(65537):
+            relay.accept(None, closed)
+        self.assertEqual(relay.rejected, 65537)
+        self.assertEqual(relay.tor_stop_counts()["tor_rejected_by"]["not_ready"], 65535)
+
+    async def test_stream_close_is_not_a_rejection_or_connect_error(self):
+        rd, peer = asyncio.StreamReader(), asyncio.StreamReader()
+        rd.feed_data(request())
+        client, upstream = writer(), writer()
+        accepted = asyncio.Event()
+        async def ack():
+            if client.write.call_count == 2:
+                accepted.set()
+        client.drain.side_effect = ack
+        relay = proxy.Relay("tor", lambda: True, lambda: True, observe_tor_rejections=True)
+        with patch.object(proxy, "backend", return_value=(peer, upstream)):
+            relay.accept(rd, client)
+            task, = relay.tasks
+            await asyncio.wait_for(accepted.wait(), 1)
+            client.close()
+            await asyncio.wait_for(task, 1)
+        self.assertEqual((relay.total, relay.rejected), (1, 0))
+        self.assertEqual(relay.tor_stop_counts()["tor_closed_stream"], 1)
+        self.assertEqual(sum(relay.tor_stop_counts()["tor_rejected_by"].values()), 0)
+
+
 class StandardDeadlineControls(unittest.IsolatedAsyncioTestCase):
     async def exchange(self, elapsed, *, delay_in_identity=False):
         rd, peer = asyncio.StreamReader(), asyncio.StreamReader()

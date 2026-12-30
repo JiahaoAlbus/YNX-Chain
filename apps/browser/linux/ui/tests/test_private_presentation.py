@@ -24,7 +24,9 @@ class Widget(fixture.Widget):
     def get_style_context(self): return types.SimpleNamespace(add_class=lambda name:self.styles.append(name))
     def set_halign(self, value): self.halign = value
     def set_valign(self, value): self.valign = value
-    def set_line_wrap(self, value): pass
+    def set_line_wrap(self, value): self.wrap = value
+    def set_width_chars(self, value): self.width_chars = value
+    def set_ellipsize(self, value): self.ellipsize = value
     def set_max_width_chars(self, value): pass
     def set_no_show_all(self, value): self.no_show_all=value
     def add(self, child): self.children.append(child);child.parent=self
@@ -52,6 +54,7 @@ class View(fixture.View):
         super().__init__(uri);self.parent=None;self.sensitive=True;self.calls=[];self.title='Owned document'
     def get_parent(self): return self.parent
     def get_sensitive(self): return self.sensitive
+    def get_mapped(self): return True
     def set_sensitive(self, value): self.sensitive=value
     def set_halign(self, value): pass
     def set_valign(self, value): pass
@@ -75,7 +78,7 @@ class PresentationTests(unittest.TestCase):
         browser,tab,_,_=fixture.TimeoutUITests().browser()
         old=View('https://old.example/form') if previous else None
         view=View('https://next.example/page')
-        tab.stack=Widget();tab.view=view;tab.loading_label=Widget()
+        tab.stack=Widget();tab.first_host=Widget();tab.view=view;tab.loading_label=Widget()
         tab.url=old.uri if old else '';tab.committed=bool(old)
         tab.pending_url=view.uri;tab.response_method='GET';tab.response_url=view.uri;tab.response_status=200
         tab.opening=ui.PrivateNavigation(view.uri,old,15,admitted=True)
@@ -211,13 +214,63 @@ class PresentationTests(unittest.TestCase):
         self.assertIsNone(old);self.assertIsNotNone(tab.opening.presentation.message)
         hint=tab.opening.presentation.hint
         align=browser.Gtk.Align
-        self.assertEqual((hint.halign,hint.valign),(align.CENTER,align.CENTER))
+        self.assertEqual((hint.halign,hint.valign),(align.FILL,align.START))
         self.commit(browser,tab,view)
-        self.assertEqual((hint.halign,hint.valign),(align.CENTER,align.CENTER))
+        self.assertEqual((hint.halign,hint.valign),(align.FILL,align.START))
         self.assertTrue(tab.opening.presentation.reveal.visible)
         self.assertNotIn('上一页不可操作',browser._page_status(tab))
         browser.reload_stop()
         self.assertIsNone(tab.view);self.assertTrue(tab.home);self.assertEqual(view.destroyed,1)
+
+    def test_first_hint_is_outside_the_document_until_paint_and_cleans_up_on_explicit_show(self):
+        browser,tab,view,_=self.browser(previous=False)
+        presentation=tab.opening.presentation
+        hint=presentation.hint
+        self.assertIs(hint.parent,tab.first_host)
+        self.assertNotIn(hint,presentation.stage.children)
+        self.commit(browser,tab,view)
+        view.respond(False)
+        view.loading=False
+        browser._load_changed(view,3,tab)
+        self.assertIs(hint.parent,tab.first_host)
+        self.assertFalse(presentation.retired)
+        self.assertFalse(view.sensitive)
+        self.assertTrue(presentation.reveal.visible)
+        # FINISHED does not confirm paint or silently promote this candidate.
+        self.assertIs(tab.opening.presentation,presentation)
+        presentation.reveal.callback(None)
+        self.assertIsNone(tab.opening)
+        self.assertEqual(hint.destroyed,1)
+        self.assertNotIn(hint,tab.first_host.children)
+        self.assertIs(view.parent,presentation.stage)
+        self.assertTrue(view.sensitive)
+
+    def test_first_real_paint_retires_the_row_without_reparenting_the_surface(self):
+        browser,tab,view,_=self.browser(previous=False)
+        presentation=tab.opening.presentation
+        stage=presentation.stage
+        self.commit(browser,tab,view)
+        view.respond(True)
+        self.assertIsNone(tab.opening)
+        self.assertTrue(view.sensitive)
+        self.assertIs(view.parent,stage)
+        self.assertIs(stage.parent,tab.stack)
+        self.assertEqual(presentation.hint.destroyed,1)
+        self.assertEqual(tab.first_host.children,[])
+        self.assertEqual(view.destroyed,0)
+
+    def test_first_hint_is_removed_with_a_cancelled_candidate_and_late_paint_stays_retired(self):
+        browser,tab,view,_=self.browser(previous=False)
+        self.commit(browser,tab,view)
+        presentation=tab.opening.presentation
+        hint=presentation.hint
+        browser.reload_stop(stop_only=True)
+        view.respond(True)
+        self.assertIsNone(tab.opening)
+        self.assertEqual(hint.destroyed,1)
+        self.assertEqual(tab.first_host.children,[])
+        self.assertEqual(view.destroyed,1)
+        self.assertTrue(tab.home)
 
     def test_stop_and_back_restore_interaction_form_and_address_without_reloading(self):
         for action in ['reload_stop','go_back']:

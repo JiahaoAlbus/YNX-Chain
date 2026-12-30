@@ -276,6 +276,103 @@ class SelectedRestore(TestCase):
         b._load.assert_called_once_with(t, 'https://example.org/results')
 
 
+class FirstPrivateSubmit(TestCase):
+    """An explicit Enter can arrive before the frame callback creates WebKit."""
+
+    def make(self, route_name):
+        b = object.__new__(Browser)
+        b.destroying = b.revoking = b.user_disconnected = b.restoring = False
+        b.private, b.route, b.context = True, route_name, None
+        b.controller = Mock()
+        b.controller.ready.return_value = True
+        t = Tab(None, Mock(), Mock(), request_methods={}, temporary_engine='local', editing=True, draft='sqlite3')
+        b.tabs = [t]
+        b.notebook = Mock()
+        b.notebook.get_current_page.return_value = 0
+        b._load, b._notice, b._sync, b._refresh_route_input = Mock(), Mock(), Mock(), Mock()
+        b._tabs_changed, b._release_first, b._discard_opening = Mock(), Mock(), Mock()
+        b._make_context = Mock(side_effect=lambda: setattr(b, 'context', object()))
+        b._revoke = Mock(side_effect=lambda: setattr(b, 'context', None))
+        b.search = Mock()
+        b.search.resolve.return_value = ('local', '<p>Documents</p>')
+        b._view = Mock()
+        return b, t
+
+    def test_ready_enter_before_the_web_idle_is_consumed_once(self):
+        for mode in ('tor', 'nym'):
+            with self.subTest(mode=mode):
+                b, t = self.make(mode)
+                b.submit(t.draft, t)
+                b._make_context.assert_called_once_with()
+                b.search.resolve.assert_called_once_with('sqlite3', 'local')
+                b._view.return_value.load_html.assert_called_once_with('<p>Documents</p>', 'about:blank')
+                self.assertFalse(t.unsent_submission or t.editing)
+                self.assertIsNone(t.temporary_engine)
+                b._load.assert_not_called()
+
+    def test_explicit_navigation_after_ready_does_not_submit_an_old_draft(self):
+        b, t = self.make('nym')
+        b.controller.ready.return_value = False
+        b.submit('offline', t)
+        self.assertTrue(t.unsent_submission)
+        b.search.resolve.assert_not_called()
+        b.controller.ready.return_value = True
+        t.temporary_engine = 'ddg'
+        b.search.resolve.return_value = ('url', 'https://example.org/fixture')
+        b.submit('new choice', t)
+        b.search.resolve.assert_called_once_with('new choice', 'ddg')
+        b._load.assert_called_once_with(t, 'https://example.org/fixture')
+        b._make_context.assert_called_once_with()
+
+    def test_route_lost_during_web_context_creation_keeps_the_draft(self):
+        b, t = self.make('tor')
+        def lost():
+            b.context = object()
+            b.controller.ready.return_value = False
+        b._make_context.side_effect = lost
+        b.submit(t.draft, t)
+        b._make_context.assert_called_once_with()
+        b._revoke.assert_called_once_with()
+        self.assertIsNone(b.context)
+        self.assertTrue(t.unsent_submission)
+        self.assertEqual(t.temporary_engine, 'local')
+        b._view.assert_not_called()
+        b.search.resolve.assert_not_called()
+
+    def test_initialization_failure_keeps_an_explicit_new_attempt_possible(self):
+        b, t = self.make('nym')
+        b._make_context.side_effect = RuntimeError('unavailable')
+        b.submit(t.draft, t)
+        b._make_context.assert_called_once_with()
+        self.assertTrue(t.unsent_submission and t.editing)
+        self.assertEqual(t.temporary_engine, 'local')
+        self.assertIn('未发送', b._notice.call_args[0][0])
+        b.search.resolve.assert_not_called()
+
+    def test_never_shortcut_route_loss_pause_or_background_controls(self):
+        for kind in ('lost', 'another-lost', 'paused', 'inactive', 'stopped', 'chain', 'blocked'):
+            with self.subTest(kind=kind):
+                b, t = self.make('nym')
+                if kind == 'lost':
+                    t.lost_route = True
+                elif kind == 'another-lost':
+                    b.tabs.append(Tab(None, Mock(), Mock(), lost_route=True))
+                elif kind == 'paused':
+                    b.user_disconnected = True
+                elif kind == 'inactive':
+                    b.tabs.insert(0, Tab(None, Mock(), Mock()))
+                elif kind == 'stopped':
+                    b.revoking = True
+                elif kind == 'chain':
+                    b.route = 'chain'
+                else:
+                    b.controller.ready.return_value = False
+                b.submit(t.draft, t)
+                b._make_context.assert_not_called()
+                b.search.resolve.assert_not_called()
+                b._load.assert_not_called()
+
+
 class Progress(TestCase):
     @patch.object(broker, 'log')
     def test_nym_rollover_wait_is_a_single_hint_never_a_route(self, _log):

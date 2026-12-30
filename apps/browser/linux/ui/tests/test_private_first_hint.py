@@ -26,9 +26,9 @@ class FirstPageHintTests(unittest.TestCase):
         self.addCleanup(clock.stop)
         self.browser._load_changed(self.view, 2, self.tab)
 
-    def test_wait_is_centered_until_real_paint_and_only_shows_host_and_observed_progress(self):
-        center = self.browser.Gtk.Align.CENTER
-        self.assertEqual((self.panel.hint.halign, self.panel.hint.valign), (center, center))
+    def test_wait_is_inline_until_real_paint_and_only_shows_host_and_observed_progress(self):
+        align = self.browser.Gtk.Align
+        self.assertEqual((self.panel.hint.halign, self.panel.hint.valign), (align.FILL, align.START))
         self.assertIn('first-page-hint', self.panel.hint.styles)
         self.assertIn('next.example', self.panel.first_site.text)
         self.assertIn('等待主文档', self.panel.message.text)
@@ -41,7 +41,7 @@ class FirstPageHintTests(unittest.TestCase):
         self.assertIn('等待 2 项资源', self.panel.message.text)
         self.assertIn('240 秒', self.panel.message.text)
         self.assertNotIn('private', self.panel.first_site.text + self.panel.message.text)
-        self.assertEqual((self.panel.hint.halign, self.panel.hint.valign), (center, center))
+        self.assertEqual((self.panel.hint.halign, self.panel.hint.valign), (align.FILL, align.START))
         self.assertFalse(self.panel.retired)
         self.browser._request_private_paint(self.tab, self.view, self.tab.opening, now=340)
         self.view.respond(True, index=1)

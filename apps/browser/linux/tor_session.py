@@ -683,7 +683,7 @@ def _consensus_window(consensus, check):
 
 
 def public_documents(consensus: bytes, certs: bytes, *stores: bytes,
-                     check=_unlimited) -> tuple[bytes, bytes, bytes]:
+                     check=_unlimited, coverage: set[bytes] | None = None) -> tuple[bytes, bytes, bytes]:
     """Select only public material. Tor remains the signature verifier."""
     check()
     if (not consensus.startswith(b"network-status-version 3 microdesc\nvote-status consensus\n")
@@ -725,6 +725,10 @@ def public_documents(consensus: bytes, certs: bytes, *stores: bytes,
     check()
     if not found or not approved:
         raise ValueError
+    if coverage is not None:
+        # Only matched digest names. Do not retain the journal, body copies
+        # or annotations for comparison with another fully validated read.
+        coverage.update(found)
     return consensus, b"".join(sorted(approved)), b"".join(found[key] for key in sorted(found))
 
 
@@ -732,6 +736,32 @@ def _file_generation(meta):
     # Exclude atime, which our own Tor instance changes simply by reading.
     return (meta.st_dev, meta.st_ino, meta.st_mode, meta.st_uid, meta.st_gid,
             meta.st_nlink, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns)
+
+
+class _PriorSelection(NamedTuple):
+    consensus: bytes
+    certificates: bytes
+    coverage: set[bytes]
+
+
+def _same_inputs(directory, inputs, check):
+    """Confirm all public file generations, including any absent journal."""
+    parent = os.open(directory / "cache", os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        meta = os.fstat(parent)
+        if meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o700:
+            return False
+        for name, generation in inputs.items():
+            check()
+            try:
+                current = _file_generation(os.stat(name, dir_fd=parent, follow_symlinks=False))
+            except FileNotFoundError:
+                current = None
+            if current != generation:
+                return False
+    finally:
+        os.close(parent)
+    return True
 
 
 class PublicDirectory:
@@ -758,21 +788,8 @@ class PublicDirectory:
             check()
             if _file_generation(os.stat(PUBLIC_NAME, dir_fd=self.lock, follow_symlinks=False)) != published:
                 return False
-            parent = os.open(directory / "cache", os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-            try:
-                meta = os.fstat(parent)
-                if meta.st_uid != os.geteuid() or stat.S_IMODE(meta.st_mode) != 0o700:
-                    return False
-                for name, generation in inputs.items():
-                    check()
-                    try:
-                        current = _file_generation(os.stat(name, dir_fd=parent, follow_symlinks=False))
-                    except FileNotFoundError:
-                        current = None
-                    if current != generation:
-                        return False
-            finally:
-                os.close(parent)
+            if not _same_inputs(directory, inputs, check):
+                return False
             if self.binding is not None and boot_public_binding() != self.binding:
                 return False
             check()
@@ -788,7 +805,8 @@ class PublicDirectory:
         return (self.previous is not None and os.path.samestat(meta, self.previous)
                 and meta.st_ctime_ns == self.previous.st_ctime_ns)
 
-    def load(self, *, check=_unlimited) -> tuple[bytes, bytes, bytes] | None:
+    def load(self, *, check=_unlimited,
+             coverage: set[bytes] | None = None) -> tuple[bytes, bytes, bytes] | None:
         check()
         if self.binding is not None and boot_public_binding() != self.binding:
             return None
@@ -820,7 +838,7 @@ class PublicDirectory:
             for n in sizes:
                 docs.append(payload[pos:pos + n])
                 pos += n
-            if tuple(docs) != public_documents(*docs, check=check):
+            if tuple(docs) != public_documents(*docs, check=check, coverage=coverage):
                 raise ValueError
             return tuple(docs)
         except (ValueError, OverflowError, OSError):
@@ -903,16 +921,20 @@ class PublicDirectory:
             if self._already_saved(directory, check):
                 return True
             current = PublicDirectory(self.root, self.lock, binding=self.binding)
-            current.load(check=check)
+            covered = set()
+            docs = current.load(check=check, coverage=covered)
+            prior = _PriorSelection(docs[0], docs[1], covered) if docs is not None else None
+            del docs  # release the old descriptor bodies before reading the live inputs
             check()
-            saved = current.refresh(directory, deadline, check=check)
+            saved = current.refresh(directory, deadline, check=check, prior=prior)
             if saved:
                 self._checkpoint_inputs = current._checkpoint_inputs
             return saved
         except _SnapshotExpired:
             return False
 
-    def refresh(self, directory: Path, deadline: float, *, check=_unlimited) -> bool:
+    def refresh(self, directory: Path, deadline: float, *, check=_unlimited,
+                prior: _PriorSelection | None = None) -> bool:
         if (not self.writable or time.monotonic() >= deadline
                 or (self.binding is not None and boot_public_binding() != self.binding)):
             return False
@@ -936,12 +958,29 @@ class PublicDirectory:
                     inputs.append(raw)
             finally:
                 os.close(parent)
-            if len(inputs[2]) + len(inputs[3]) > PUBLIC_LIMITS[2] or time.monotonic() >= deadline:
+            # Do not spend the descriptor budget on an already mixed view.
+            if (len(inputs[2]) + len(inputs[3]) > PUBLIC_LIMITS[2]
+                    or time.monotonic() >= deadline
+                    or not _same_inputs(directory, generations, check)):
                 return False
-            docs = public_documents(*inputs, check=check)
+            same_consensus = prior is not None and prior.consensus == inputs[0]
+            covered = set() if same_consensus else None
+            docs = public_documents(*inputs, check=check, coverage=covered)
             window = _consensus_window(docs[0], check)
             if time.monotonic() >= deadline:
                 return False
+            if same_consensus:
+                # Tor can compact .new between our two individually stable
+                # reads. Never trade already listed bodies for a partial view
+                # of that *same* consensus. A new consensus stands on its own.
+                if not prior.coverage.issubset(covered):
+                    return False
+                if prior.coverage == covered and prior.certificates == docs[1]:
+                    # Same ordered public payload despite file rotation. Recheck
+                    # both generations, binding, cancellation and validity. No
+                    # seed bytes are written or trusted to grant a connection.
+                    self._checkpoint_inputs = window, _file_generation(self.previous), generations
+                    return self._already_saved(directory, check)
             payload = PUBLIC_SIZES.pack(*map(len, docs)) + b"".join(docs)
             if time.monotonic() >= deadline:
                 return False
@@ -955,7 +994,10 @@ class PublicDirectory:
                         stream.write(memoryview(payload)[offset:offset + PUBLIC_IO_BLOCK])
                     stream.flush()
                     written = os.fstat(stream.fileno())
-                if (time.monotonic() < deadline
+                # A rotation or append can race even the very first snapshot.
+                # Report a miss so the controller's short retry cadence applies.
+                if (_same_inputs(directory, generations, check)
+                        and time.monotonic() < deadline
                         and window[0] <= time.time() < window[1]
                         and (self.binding is None or boot_public_binding() == self.binding)):
                     check()
@@ -1849,7 +1891,7 @@ def main() -> int:
     parser.add_argument("--via-nym", action="store_true",
                         help="Require the dedicated isolated chain service and pinned public meek_lite")
     parser.add_argument("--reuse-public-directory", action="store_true",
-                        help="Reuse verified public Tor directory material only inside this service's tmpfs")
+                        help="Reuse selected public Tor directory material on private tmpfs in this guest boot")
     args = parser.parse_args()
     if not sys.platform.startswith("linux") or not 1 <= args.bootstrap_timeout <= 600:
         emit("blocked", None, 0, reason="unsupported_runtime", **({"viaNym": True} if args.via_nym else {}))

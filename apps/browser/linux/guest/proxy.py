@@ -50,7 +50,7 @@ class SocksFailure(OSError):
 
 
 class _ClientClosed(Exception):
-    """The local stream ended before ownership of a Nym CONNECT transferred."""
+    """The local transport terminated before a private stream could finish."""
 
 
 def direct_failure(error):
@@ -285,7 +285,8 @@ async def backend(mode, name, port, current, phase=lambda _step: None):
     except BaseException as error:
         # Cancellation discards an unsent handshake on this owned stream.
         # Never replay it or attempt an ordinary/direct fallback.
-        _close_owned_stream(wr, discard=mode == "nym" and isinstance(error, asyncio.CancelledError))
+        _close_owned_stream(wr, discard=mode in ("nym", "tor")
+                            and isinstance(error, (asyncio.CancelledError, _ClientClosed)))
         raise
 
 
@@ -299,17 +300,32 @@ async def _client_transport_closed(client):
 
 
 async def _nym_connect_for_client(name, port, current, phase, client):
+    return await _connect_for_client("nym", name, port, current, phase, client)
+
+
+async def _connect_for_client(mode, name, port, current, phase, client, *, terminal=None):
     # A real connection_lost is terminal. Read EOF alone may be a valid
     # half-close and must not cancel a CONNECT or its reverse response.
     # Shield the shared writer-close waiter: retiring this observation must
     # not cancel the protocol's future used by other cleanup observers.
     if client.is_closing():
         raise _ClientClosed
-    closed = asyncio.ensure_future(asyncio.shield(_client_transport_closed(client)))
-    operation = asyncio.create_task(backend("nym", name, port, current, phase))
+    closed = terminal if terminal is not None else asyncio.shield(_client_transport_closed(client))
+
+    def still_wanted():
+        # A buffered method reply may finish before the close waiter runs.
+        # Recheck at the existing backend gates, including before the target.
+        if client.is_closing():
+            raise _ClientClosed
+        return current()
+    operation = asyncio.create_task(backend(mode, name, port, still_wanted, phase))
     handed_off = False
     try:
         await asyncio.wait((operation, closed), return_when=asyncio.FIRST_COMPLETED)
+        if mode == "tor" and operation.done():
+            # Do not erase a real failure racing with local closure. An
+            # unclaimed success is still discarded in the finally block.
+            operation.result()
         if closed.done() or client.is_closing():
             if closed.done():
                 closed.result()  # Preserve cancellation or an unexpected fault.
@@ -318,7 +334,8 @@ async def _nym_connect_for_client(name, port, current, phase, client):
         handed_off = True
         return result
     finally:
-        closed.cancel()  # Only the shield, never the protocol's shared future.
+        if terminal is None:
+            closed.cancel()  # Only the shield, never the protocol's shared future.
         if operation.done():
             result = None
             if not operation.cancelled():
@@ -333,6 +350,22 @@ async def _nym_connect_for_client(name, port, current, phase, client):
             _close_owned_stream(result[1], discard=True)
         # No await follows successful handoff: cancellation at such an await
         # could otherwise orphan a socket before the caller receives it.
+
+
+async def _tor_data_phase(transfers, terminal):
+    # A transport abort can leave a write blocked even after the opposite
+    # transfer has ended. Either read EOF alone still permits a half-close.
+    pending = set(transfers)
+    while pending:
+        done, _ = await asyncio.wait((*pending, terminal), return_when=asyncio.FIRST_COMPLETED)
+        for job in transfers:
+            if job in done:
+                job.result()
+                pending.remove(job)
+        if terminal in done:
+            terminal.result()
+            if pending:
+                raise _ClientClosed
 
 
 async def verify_https(mode, host, uri, current, phase=lambda _stage: None):
@@ -815,7 +848,7 @@ class _PrivateConnect:
 class Relay:
     """Only the fixed Standard mode has a call site for ordinary connections."""
     def __init__(self, mode, ready, identity, bridge_target=None, *, qa_failure=None, connect_failure=None,
-                 standard_failure=None, observe_streams=False):
+                 standard_failure=None, observe_streams=False, observe_tor_rejections=False):
         if mode not in ("standard", *PORTS):
             raise ValueError("mode")
         if mode == "uplink":
@@ -832,6 +865,14 @@ class Relay:
             raise ValueError("standard observer")
         if type(observe_streams) is not bool or observe_streams and mode != "nym":
             raise ValueError("Nym stream observer")
+        if type(observe_tor_rejections) is not bool or observe_tor_rejections and mode != "tor":
+            raise ValueError("Tor rejection observer")
+        # Development-only cumulative bins, same lifetime as total/rejected.
+        # No target, identifier, timing, raw input or exception string is kept.
+        self._tor_counts = dict.fromkeys((
+            "not_ready", "capacity", "client_eof", "client_timeout", "client_io",
+            "client_protocol", "local_policy", "connect", "closed_connect", "closed_stream",
+        ), 0) if observe_tor_rejections else None
         self._progress = _RelayStreams() if mode == "nym" else None
         self.streams = self._progress if observe_streams else None
         self._standard_failure = standard_failure if mode == "standard" else None
@@ -845,6 +886,19 @@ class Relay:
         self.generation = 0
         self.server = None
         self.total = self.rejected = 0
+
+    def _tor_count(self, key):
+        if self._tor_counts is not None:
+            self._tor_counts[key] = min(65535, self._tor_counts[key] + 1)
+
+    def tor_stop_counts(self):
+        if self._tor_counts is None:
+            return {}
+        counts = self._tor_counts.copy()
+        # These two are terminal client notifications, never rejections.
+        return {"tor_closed_connect": counts.pop("closed_connect"),
+                "tor_closed_stream": counts.pop("closed_stream"),
+                "tor_rejected_by": counts}
 
     def nym_flow_snapshot(self):
         if self._progress is None:
@@ -867,8 +921,10 @@ class Relay:
         await asyncio.gather(*self.tasks, return_exceptions=True)
 
     def accept(self, rd, wr):
-        if not self._ready() or len(self.tasks) >= 192:
+        ready = self._ready()
+        if not ready or len(self.tasks) >= 192:
             self.rejected += 1
+            self._tor_count("capacity" if ready else "not_ready")
             wr.close()
             return
         t = asyncio.create_task(self.run(rd, wr, self.generation))
@@ -882,7 +938,7 @@ class Relay:
         active = cancelled = False
         completed = backend_terminal = False
         attempt = report = flow = connection = None
-        standard_deadline = None
+        standard_deadline = tor_terminal = None
         stage = "client"
         def allowed():
             return generation == self.generation and self._ready()
@@ -913,6 +969,10 @@ class Relay:
                 async with attempt.timer:
                     if self.mode == "nym":
                         r, upstream = await _nym_connect_for_client(host, port, current, phase, wr)
+                    elif self.mode == "tor":
+                        tor_terminal = asyncio.shield(_client_transport_closed(wr))
+                        r, upstream = await _connect_for_client(
+                            "tor", host, port, current, phase, wr, terminal=tor_terminal)
                     else:
                         r, upstream = await backend(self.mode, host, port, current, phase)
             else:
@@ -950,18 +1010,35 @@ class Relay:
             if self.mode == "nym":
                 await _nym_data_phase(*tasks, wr, upstream)
                 backend_terminal = True
+            elif tor_terminal is not None:
+                await _tor_data_phase(tasks, tor_terminal)
             else:
                 await asyncio.gather(*tasks)
             completed = True
         except _ClientClosed:
             # A local cancellation is not a backend failure or a SOCKS reply.
             cancelled = True
+            self._tor_count("closed_stream" if active else "closed_connect")
         except asyncio.CancelledError:
             cancelled = True
             raise
         except (OSError, ValueError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as error:
             if not active:
                 self.rejected += 1
+                if self._tor_counts is not None:
+                    if stage == "connect":
+                        # Includes stale epochs with no reportable peer result.
+                        self._tor_count("connect")
+                    elif isinstance(error, asyncio.IncompleteReadError):
+                        self._tor_count("client_eof")
+                    elif isinstance(error, TimeoutError):
+                        self._tor_count("client_timeout")
+                    elif isinstance(error, SocksFailure) and error.category == "local_policy":
+                        self._tor_count("local_policy")
+                    elif isinstance(error, OSError) and not isinstance(error, SocksFailure):
+                        self._tor_count("client_io")
+                    else:
+                        self._tor_count("client_protocol")
                 if isinstance(error, SocksFailure):
                     rep, category = error.rep, error.category
                 elif isinstance(error, TimeoutError):
@@ -990,12 +1067,14 @@ class Relay:
                         with suppress(OSError):
                             wr.write(b"\x05" + bytes([rep]) + b"\x00\x01" + bytes(6))
         finally:
+            if tor_terminal is not None:
+                tor_terminal.cancel()  # Only this observation, never wait_closed() itself.
             if connection is not None:
                 with suppress(Exception):
                     connection.finish()
             # A failed data stream must not leave its other direction flushing.
             # Preserve normal EOF and pre-CONNECT SOCKS rejection replies.
-            discard = self.mode == "nym" and (
+            discard = self.mode in ("nym", "tor") and (
                 cancelled or generation != self.generation or active and not completed)
             if upstream is not None:
                 # The ended SDK cannot consume more queued client bytes.

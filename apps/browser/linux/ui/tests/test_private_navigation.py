@@ -50,7 +50,7 @@ class NavigationTests(TestCase):
             prior.get_back_forward_list().get_current_item().get_uri.return_value = 'https://prior.example/'
         tab = Tab(None, Mock(), Mock(), view=prior, url='https://prior.example/' if prior else '',
                   committed=existing, home=not existing, safe_restore=existing, spinner=Mock(),
-                  loading_label=Mock(), retry_button=Mock(), error_label=Mock(), request_methods={})
+                  loading_label=Mock(), retry_button=Mock(), error_label=Mock(), first_host=Mock(), request_methods={})
         b.tabs = [tab]
         b.current = lambda: tab
         created = []

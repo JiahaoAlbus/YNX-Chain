@@ -168,6 +168,28 @@ class NymConnectHandoff(unittest.IsolatedAsyncioTestCase):
                                                     lambda _: None, self.writer)
             backend.assert_not_called()
 
+    async def test_transport_lost_with_buffered_method_reply_does_not_send_host(self):
+        # No scheduling point is guaranteed between the reply and CONNECT.
+        # Close the actual local transport while the method reply is returned.
+        self.up_reader.feed_data(b"\x05\x00" + SUCCESS)
+        read = self.up_reader.readexactly
+        async def receive(size):
+            chunk = await read(size)
+            self.writer.transport.abort()
+            return chunk
+        phases = []
+        with patch.object(self.up_reader, "readexactly", side_effect=receive), \
+                patch.object(proxy.asyncio, "open_connection", return_value=(self.up_reader, self.up_writer)), \
+                patch.object(proxy, "standard", new_callable=AsyncMock) as direct:
+            with self.assertRaises(proxy._ClientClosed):
+                await asyncio.wait_for(proxy._nym_connect_for_client(
+                    NAME.decode("ascii"), 443, lambda: True, phases.append, self.writer), 2)
+            direct.assert_not_called()
+        await self.up_writer.wait_closed()
+        self.up_peer.setblocking(False)
+        self.assertEqual(self.up_peer.recv(512), b"\x05\x01\x00")
+        self.assertEqual(phases, ["backend_open", "method_write", "method_reply"])
+
     async def test_simultaneous_local_close_reclaims_completed_connect(self):
         async def connect(*_):
             self.writer.transport.abort()

@@ -165,6 +165,133 @@ class SnapshotWatchdog(unittest.TestCase):
         self.assertEqual(before, self.file.read_bytes())
         self.assertFalse(self.session.exists())
 
+    def test_first_checkpoint_rejects_rotation_between_otherwise_stable_reads(self):
+        seed = self.fresh()
+        self.assertIsNone(seed.load())
+        original = tor.read_public
+        def compact(parent, name, limit, **options):
+            result = original(parent, name, limit, **options)
+            if name == tor.MICRODESCS:
+                merged = self.cache / 'merged'
+                cases.write_fixture(merged, cases.installed_docs(self.docs)[2])
+                merged.replace(self.cache / tor.MICRODESCS)
+                (self.cache / (tor.MICRODESCS + '.new')).unlink()
+            return result
+        with patch.object(tor, 'read_public', side_effect=compact), \
+             patch.object(tor, 'public_documents', wraps=tor.public_documents) as scan:
+            self.assertFalse(seed.checkpoint(self.session, time.monotonic() + 3))
+        scan.assert_not_called()
+        self.assertFalse(self.file.exists())
+        self.assertTrue(seed.checkpoint(self.session, time.monotonic() + 3))
+        self.assertEqual(self.fresh().load(), self.docs)
+
+    def test_journal_created_during_selection_needs_another_snapshot(self):
+        journal = self.cache / (tor.MICRODESCS + '.new')
+        pending = journal.read_bytes()
+        journal.unlink()
+        seed = self.fresh()
+        seed.load()
+        original = tor.public_documents
+        def append(*args, **kwargs):
+            result = original(*args, **kwargs)
+            cases.write_fixture(journal, pending)
+            return result
+        with patch.object(tor, 'public_documents', side_effect=append):
+            self.assertFalse(seed.checkpoint(self.session, time.monotonic() + 3))
+        self.assertFalse(self.file.exists())
+        self.assertTrue(seed.checkpoint(self.session, time.monotonic() + 3))
+        self.assertEqual(self.fresh().load(), self.docs)
+
+    def test_rotating_journal_cannot_replace_same_consensus_with_partial_coverage(self):
+        seed = self.fresh()
+        self.assertIsNone(seed.load())
+        self.assertTrue(seed.checkpoint(self.session, time.monotonic() + 3))
+        before = self.file.stat()
+        # The first listed body is already on disk. The second exists only
+        # in .new at this instant. A disappearing journal is not a complete
+        # snapshot just because the first body matched the consensus.
+        journal = self.cache / (tor.MICRODESCS + '.new')
+        journal.unlink()
+        self.assertFalse(seed.checkpoint(self.session, time.monotonic() + 3))
+        self.assertEqual(self.file.stat().st_ino, before.st_ino)
+        self.assertEqual(self.fresh().load(), self.docs)
+        # The next explicit reconnect still gets both public bodies.
+        warm = self.root / 's-retry'
+        warm.mkdir(mode=0o700)
+        cursor = self.fresh()
+        cursor.install(warm)
+        self.assertTrue(cursor.seeded)
+        self.assertEqual((warm / 'cache' / tor.MICRODESCS).read_bytes(),
+                         cases.installed_docs(self.docs)[2])
+
+    def test_identical_selected_documents_do_not_rewrite_seed_after_live_rotation(self):
+        seed = self.fresh()
+        seed.load()
+        self.assertTrue(seed.checkpoint(self.session, time.monotonic() + 3))
+        before = self.file.stat()
+        # Compaction changes both input generations, not the public bytes.
+        cases.write_fixture(self.cache / tor.MICRODESCS, cases.installed_docs(self.docs)[2])
+        cases.write_fixture(self.cache / (tor.MICRODESCS + '.new'), b'@private\nonion-key\npartial')
+        with patch.object(tor.os, 'replace', wraps=tor.os.replace) as publish:
+            self.assertTrue(seed.checkpoint(self.session, time.monotonic() + 3))
+        publish.assert_not_called()
+        self.assertEqual(self.file.stat().st_ino, before.st_ino)
+        with patch.object(tor, 'read_public', wraps=tor.read_public) as read:
+            self.assertTrue(seed.checkpoint(self.session, time.monotonic() + 3))
+        read.assert_not_called()
+        self.assertEqual(self.fresh().load(), self.docs)
+
+    def test_complete_publication_can_replace_a_smaller_one(self):
+        journal = self.cache / (tor.MICRODESCS + '.new')
+        pending = journal.read_bytes()
+        journal.unlink()
+        seed = self.fresh()
+        seed.load()
+        self.assertTrue(seed.checkpoint(self.session, time.monotonic() + 3))
+        self.assertNotEqual(self.fresh().load()[2], self.docs[2])
+        cases.write_fixture(journal, pending)
+        self.assertTrue(seed.checkpoint(self.session, time.monotonic() + 3))
+        self.assertEqual(self.fresh().load(), self.docs)
+
+    def test_new_consensus_is_not_bound_to_old_coverage(self):
+        self.save()
+        seed = self.fresh()
+        self.assertEqual(seed.load(), self.docs)
+        with patch.object(tor.time, 'time', return_value=time.time() + 60):
+            (consensus, _, _), _ = cases.public_sample_files()
+        cases.write_fixture(self.cache / tor.CONSENSUS, consensus)
+        (self.cache / (tor.MICRODESCS + '.new')).unlink()
+        self.assertTrue(seed.checkpoint(self.session, time.monotonic() + 3))
+        got = self.fresh().load()
+        self.assertEqual(got[0], consensus)
+        self.assertNotEqual(got[2], self.docs[2])
+
+    def test_changed_public_certificate_is_not_a_noop(self):
+        self.save()
+        seed = self.fresh()
+        self.assertEqual(seed.load(), self.docs)
+        renewed = self.docs[1].replace(b'public', b'renewed')
+        self.assertNotEqual(self.docs[1], renewed)
+        cases.write_fixture(self.cache / tor.CERTS, renewed)
+        self.assertTrue(seed.checkpoint(self.session, time.monotonic() + 3))
+        self.assertEqual(self.fresh().load(), (self.docs[0], renewed, self.docs[2]))
+
+    def test_noop_after_compaction_still_rejects_replaced_publication(self):
+        self.save()
+        seed = self.fresh()
+        self.assertEqual(seed.load(), self.docs)
+        original = tor.public_documents
+        def replace(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if len(args) == 4:  # Live input includes the journal.
+                foreign = self.root / 'foreign'
+                cases.write_fixture(foreign, b'unknown')
+                foreign.replace(self.file)
+            return result
+        with patch.object(tor, 'public_documents', side_effect=replace):
+            self.assertFalse(seed.checkpoint(self.session, time.monotonic() + 3))
+        self.assertEqual(self.file.read_bytes(), b'unknown')
+
     def test_boundary_markers_keep_exact_start_end_and_annotation_rules(self):
         consensus, certs, bodies = self.docs
         # Place complete and adjacent markers across several scan boundaries.
