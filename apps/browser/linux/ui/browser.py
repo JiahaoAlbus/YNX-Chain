@@ -2246,6 +2246,18 @@ class Browser:
         self._load(tab, url)
         return False
 
+    def _resume_private_paint(self, tab, view, opening, presentation, generation):
+        # switch-page precedes the change of current child. Only the same
+        # committed document, now selected on a live route, may resume.
+        if (not self._presentation_current(tab, view, opening, presentation, generation)
+                or not presentation.committed or self.current() is not tab or not self._available()):
+            return False
+        now = time.monotonic()
+        presentation.next_check = 0
+        presentation.fast_poll_until = max(presentation.fast_poll_until, now + .35)
+        self._request_private_paint(tab, view, opening, now)
+        return False
+
     def _switch(self, notebook, page, index):
         if getattr(self, 'restoring', False) or self.destroying:
             return
@@ -2265,6 +2277,11 @@ class Browser:
         self.status.set_text('')
         if 0 <= index < len(self.tabs):
             self.GLib.idle_add(self._reveal_tab, self.tabs[index])
+            selected = self.tabs[index]
+            opening = selected.opening
+            if opening is not None and opening.presentation is not None and opening.presentation.committed:
+                self.GLib.idle_add(self._resume_private_paint, selected, selected.view, opening,
+                                   opening.presentation, opening.presentation.generation)
             if self.tabs[index].restore_target:
                 self.GLib.idle_add(self._resume_selected, self.tabs[index])
         self.GLib.idle_add(self._sync)
@@ -2836,6 +2853,10 @@ class Browser:
         if (presentation is None or not presentation.committed or presentation.checking or presentation.available is False
                 or now < presentation.next_check or not self._presentation_current(tab, view, opening, presentation)):
             return
+        # A hidden tab has no visible surface. Keep transport timeouts and
+        # failures active but leave its isolated script world alone.
+        if self.current() is not tab:
+            return
         if not hasattr(view, 'evaluate_javascript'):
             presentation.available = False
             self._presentation_hint(tab, opening, presentation)
@@ -2850,9 +2871,8 @@ class Browser:
         presentation.checking = True
         # One outstanding read, with a short high-frequency window on first
         # commit. No "success by timeout" and no background JavaScript loop.
-        active = self.current() is tab
-        fast = active and now < presentation.fast_poll_until
-        slow_paint = active and now < presentation.fast_poll_until + 12
+        fast = now < presentation.fast_poll_until
+        slow_paint = now < presentation.fast_poll_until + 12
         interval_ms = 50 if fast else 120 if slow_paint else 500
         presentation.next_check = now + interval_ms * .0009
         def completed(sender, result, *_):
@@ -2861,6 +2881,8 @@ class Browser:
                 if not self._presentation_current(tab, sender, opening, presentation, generation):
                     return
                 presentation.checking = False
+                if self.current() is not tab:
+                    return
                 if not value.is_string():
                     raise ValueError('Unexpected readiness value')
                 data = paint_boolean_result(value.to_string())
@@ -3350,6 +3372,10 @@ class Browser:
             tab.pending_url = uri
             self._request_private_paint(tab, view, opening, time.monotonic())
         elif event == W.LoadEvent.FINISHED and presentation.committed and not view.is_loading():
+            # A stylesheet may have just unblocked rendering after a long
+            # wait. Check now, without treating FINISHED as proof of paint.
+            if not presentation.finished:
+                presentation.next_check = 0
             presentation.finished = True
             self._request_private_paint(tab, view, opening, time.monotonic())
         self._presentation_hint(tab, opening, presentation)

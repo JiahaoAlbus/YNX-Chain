@@ -158,6 +158,77 @@ class PresentationTests(unittest.TestCase):
                 self.assertEqual(tab.stack.children,[view.parent])
                 self.assertEqual(view.parent.children,[view])
 
+    def test_no_presentation_reads_in_background_select_checks_immediately(self):
+        for route in ('nym','tor'):
+            with self.subTest(route=route):
+                browser,tab,view,old=self.browser()
+                browser.route=route
+                selected=[None]
+                browser.current=lambda:selected[0]
+                pending=[]
+                browser.GLib=types.SimpleNamespace(idle_add=lambda fn,*args:pending.append((fn,args)))
+                browser._tabs_changed=browser._persist=browser._sync=lambda:False
+                browser._reveal_tab=lambda t:False
+                self.commit(browser,tab,view)
+                for i in range(20):
+                    browser._request_private_paint(tab,view,tab.opening,ui.time.monotonic()+i)
+                    if view.calls and tab.opening.presentation.checking:
+                        view.respond(False,index=-1)
+                view.loading=False
+                browser._load_changed(view,3,tab)
+                self.assertEqual(len(view.calls),0,'hidden tab continued polling its isolated script world')
+                self.assertIsNotNone(tab.opening)
+                self.assertFalse(view.sensitive)
+                self.assertEqual(old.destroyed,0)
+                # GTK delivers switch-page before notebook.current_page catches up.
+                browser._switch(None,tab.page,0)
+                selected[0]=tab
+                for fn,args in pending:fn(*args)
+                self.assertEqual(len(view.calls),1)
+                self.assertEqual(old.destroyed,0)
+                view.respond(True)
+                self.assertIsNone(tab.opening)
+                self.assertEqual(old.destroyed,1)
+                self.assertTrue(view.sensitive)
+
+    def test_finished_after_slow_resource_does_not_wait_for_next_coarse_poll(self):
+        browser,tab,view,old=self.browser()
+        self.commit(browser,tab,view)
+        view.respond(False)
+        tab.opening.presentation.next_check=ui.time.monotonic()+0.4
+        view.loading=False
+        browser._load_changed(view,3,tab)
+        self.assertEqual(len(view.calls),2)
+        self.assertEqual(old.destroyed,0)
+        view.respond(True,index=-1)
+        self.assertIsNone(tab.opening)
+        self.assertEqual(old.destroyed,1)
+
+    def test_hidden_late_paint_and_stale_selection_do_not_discard_old_page(self):
+        browser,tab,view,old=self.browser()
+        self.commit(browser,tab,view)
+        selected=[None]
+        browser.current=lambda:selected[0]
+        view.respond(True)
+        self.assertEqual(old.destroyed,0)
+        p=tab.opening.presentation
+        self.assertFalse(p.checking)
+        pending=[]
+        browser.GLib=types.SimpleNamespace(idle_add=lambda fn,*args:pending.append((fn,args)))
+        browser._tabs_changed=browser._persist=browser._sync=lambda:False
+        browser._reveal_tab=lambda t:False
+        browser._switch(None,tab.page,0)
+        for fn,args in pending:fn(*args)
+        self.assertEqual(len(view.calls),1)
+        self.assertIs(tab.opening.presentation,p)
+        selected[0]=tab
+        browser._switch(None,tab.page,0)
+        browser.revoking=True
+        for fn,args in pending:fn(*args)
+        self.assertEqual(len(view.calls),1)
+        self.assertFalse(view.sensitive)
+        self.assertEqual(old.destroyed,0)
+
     def test_false_paint_and_finished_do_not_promote_or_destroy_old(self):
         browser,tab,view,old=self.browser();self.commit(browser,tab,view)
         view.respond(False);view.loading=False

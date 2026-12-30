@@ -68,9 +68,10 @@ class RecoverySession(Session):
         self.busy, self.ticket, self.text = True, None, '正在连接 Nym 网关'
 
 
-def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=False, blank=False, draft=False, home_light=False, resources=False, mode='nym'):
+def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=False, blank=False, draft=False,
+             home_light=False, resources=False, background=False, mode='nym'):
     assert mode in ('nym', 'tor')
-    assert mode == 'nym' or (blank or reduced or home_light or resources) and not (recovery or draft or manual or surface)
+    assert mode == 'nym' or (blank or reduced or home_light or resources or background) and not (recovery or draft or manual or surface)
     assert not draft or recovery
     session = RecoverySession() if recovery else Session()
     browser = Browser(mode, session, Gtk, Gdk, GLib, WebKit2, Search)
@@ -621,6 +622,33 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
             tab = browser.new_tab()
             assert browser.current() is tab and tab is not first
         overlay = waiting('styled')
+        if background:
+            # Keep the first tab behind a real stylesheet request. Let the
+            # response finish while a second tab owns the window and draft.
+            candidate = tab.view
+            key('t', control=True)
+            until(lambda: browser.current() is not tab and not candidate.get_mapped())
+            other = browser.current()
+            key('l', control=True)
+            until(lambda: window.get_focus() is browser.address)
+            browser.address.set_text('还没提交的搜索')
+            until(lambda: other.editing)
+            finish_style.set()
+            until(lambda: overlay.finished and not candidate.is_loading())
+            assert tab.view is candidate and not candidate.get_sensitive() and not overlay.retired
+            assert browser.current() is other and other.view is None
+            assert browser.address.get_text() == '还没提交的搜索'
+            key('1', control=True)
+            until(lambda: browser.current() is tab and candidate.get_mapped() and
+                  tab.view is candidate and not tab.opening and tab.committed and candidate.get_sensitive())
+            assert overlay.retired and not candidate.is_loading()
+            capture('resumed-document')
+            key('2', control=True)
+            until(lambda: browser.current() is other and browser.address.get_text() == '还没提交的搜索')
+            assert other.view is None and browser._ready()
+            assert observed('request', '/styled') == observed('request', '/style.css') == 1
+            note('hidden_response_revealed_once', mode=mode, width=width, mainGets=1, cssGets=1)
+            return
         check = watch_exposure() if surface else None
         finish_style.set()
         until(lambda: overlay.retired and not tab.opening and tab.committed
@@ -664,7 +692,8 @@ if __name__ == '__main__':
                             ['results', '--recovery'], ['results', '--recovery-draft'], ['results', '--surface'], ['results', '--light-blank'],
                             ['results', '--light-blank', '--tor'], ['results', '--reduced', '--tor'],
                             ['results', '--home-light'], ['results', '--home-light', '--tor'],
-                            ['results', '--resource-status'], ['results', '--resource-status', '--tor'])
+                            ['results', '--resource-status'], ['results', '--resource-status', '--tor'],
+                            ['results', '--background'], ['results', '--background', '--tor'])
     out = Path('results')
     out.mkdir(mode=0o700)
     old = sys.excepthook
@@ -683,7 +712,8 @@ if __name__ == '__main__':
                      recovery=any(flag in sys.argv[2:] for flag in ('--recovery', '--recovery-draft')),
                      draft='--recovery-draft' in sys.argv[2:], surface='--surface' in sys.argv[2:],
                      blank='--light-blank' in sys.argv[2:], home_light='--home-light' in sys.argv[2:],
-                     resources='--resource-status' in sys.argv[2:], mode='tor' if '--tor' in sys.argv[2:] else 'nym')
+                     resources='--resource-status' in sys.argv[2:], background='--background' in sys.argv[2:],
+                     mode='tor' if '--tor' in sys.argv[2:] else 'nym')
         finally:
             server.shutdown()
     if faults:
