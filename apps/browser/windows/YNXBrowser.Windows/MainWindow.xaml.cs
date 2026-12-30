@@ -122,6 +122,7 @@ public partial class MainWindow : Window
 #endif
         Loaded += async (_, _) =>
         {
+            FitFirstWindow();
             LoadSearch();
             await Restore();
 #if !YNX_WINDOWS_QA
@@ -182,7 +183,7 @@ public partial class MainWindow : Window
         }
         var owner = active;
         bool home = homeEditor;
-        if (!Engine.Focus() || !IsActive || active != owner || closedWindow || clearing) return;
+        if (!Engine.Focus() || active != owner || !OwnsInput()) return;
         focusGeneration++;
         engineReturnTab = owner.State.Id;
         engineReturnHome = home;
@@ -2830,7 +2831,9 @@ public partial class MainWindow : Window
         if (closedWindow || clearing) return;
         if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.E)
         {
-            if (!IsActive || FinderIsOpen || BrowserMenu.IsSubmenuOpen || Tabs.IsDropDownOpen) return;
+            // WPF activation can lag a modal dialog or a desktop switch.
+            // Check the foreground owner, not the focused WebView child.
+            if (!OwnsInput() || FinderIsOpen || BrowserMenu.IsSubmenuOpen || Tabs.IsDropDownOpen) return;
             e.Handled = true;
             if (!e.IsRepeat) OpenEngineList();
             return;
@@ -2847,7 +2850,7 @@ public partial class MainWindow : Window
         // selection remain separate user actions. Never activate this window.
         if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.M)
         {
-            if (!IsActive || FinderIsOpen || Tabs.IsDropDownOpen || Engine.IsDropDownOpen ||
+            if (!OwnsInput() || FinderIsOpen || Tabs.IsDropDownOpen || Engine.IsDropDownOpen ||
                 BrowserMenu.IsSubmenuOpen || !NetworkModeButton.IsVisible || !NetworkModeButton.IsEnabled) return;
             e.Handled = true;
             if (!e.IsRepeat && NetworkModeButton.Focus())

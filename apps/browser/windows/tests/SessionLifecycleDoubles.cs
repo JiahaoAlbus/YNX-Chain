@@ -29,8 +29,12 @@ namespace System.Windows
         public virtual bool IsVisible => true;
         public virtual bool Focus() { Input.Keyboard.FocusedElement = this; return true; }
     }
+    public enum WindowState { Normal, Minimized, Maximized }
     public class Window
     {
+        public WindowState WindowState { get; set; }
+        public double MinWidth { get; set; } = 560;
+        public double MinHeight { get; set; } = 480;
         public event EventHandler<RoutedEventArgs>? Loaded;
         public event EventHandler? Activated;
         public event EventHandler? Deactivated;
@@ -429,6 +433,13 @@ namespace YNXBrowser.Windows
     }
     public class FakeTabs : System.Windows.UIElement
     {
+        public Action? Focused;
+        public override bool Focus()
+        {
+            bool result = base.Focus();
+            if (result) Focused?.Invoke();
+            return result;
+        }
         public bool IsKeyboardFocusWithin => ReferenceEquals(System.Windows.Input.Keyboard.FocusedElement, this);
         public bool IsDropDownOpen;
         public object? SelectedItem;

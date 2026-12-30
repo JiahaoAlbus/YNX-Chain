@@ -983,6 +983,108 @@ static class Checks
             Assert(w.VmCheckResult.Text == "" && w.VmCheckResult.Visibility == System.Windows.Visibility.Collapsed &&
                 TestHost.NavigatedUrls.Count == 0, "late failure reappeared after exit");
         });
+        await Case("network-shortcut-requires-live-foreground", async file =>
+        {
+            const ModifierKeys combo = ModifierKeys.Control | ModifierKeys.Shift;
+            var w = new MainWindow(file);
+            try
+            {
+                await w.TestOpen(AddressPolicy.Blank);
+                w.TestDraft("保留草稿");
+                var other = new FakeText();
+                foreach (bool disabled in new[] { false, true })
+                {
+                    other.Focus();
+                    w.TestForeground = disabled;
+                    w.TestEnabled = !disabled;
+                    Assert(w.IsActive && !w.TestTabKey(Key.M, combo) && ReferenceEquals(Keyboard.FocusedElement, other),
+                        "a stale WPF active flag claimed keyboard focus for the mode button");
+                }
+                w.TestForeground = w.TestEnabled = true;
+                w.Address.Focus();
+                Assert(w.TestTabKey(Key.M, combo) && w.NetworkModeButton.IsKeyboardFocused &&
+                       w.TestAddressText == "保留草稿" && TestHost.NavigatedUrls.Count == 0,
+                       "ordinary foreground shortcut did not preserve the draft");
+            }
+            finally { w.TestClose(); }
+        });
+        await Case("engine-list-requires-live-foreground", async file =>
+        {
+            const ModifierKeys combo = ModifierKeys.Control | ModifierKeys.Shift;
+            var w = new MainWindow(file);
+            try
+            {
+                await w.TestOpen(AddressPolicy.Blank);
+                w.TestDraft("选择前的草稿");
+                var other = new FakeText();
+                foreach (bool disabled in new[] { false, true })
+                {
+                    other.Focus();
+                    w.TestForeground = disabled;
+                    w.TestEnabled = !disabled;
+                    Assert(w.IsActive && !w.TestTabKey(Key.E, combo) && !w.Engine.IsDropDownOpen &&
+                        ReferenceEquals(Keyboard.FocusedElement, other), "a stale WPF active flag opened the engine list");
+                }
+                w.TestForeground = w.TestEnabled = true;
+                w.Address.Focus();
+                Assert(w.TestTabKey(Key.E, combo) && w.Engine.IsDropDownOpen && w.Engine.IsKeyboardFocusWithin,
+                    "the normal foreground engine shortcut was blocked");
+                w.TestEngineClosed();
+                Assert(w.TestAddressText == "选择前的草稿" && TestHost.NavigatedUrls.Count == 0, "switching focus sent the draft");
+            }
+            finally { w.TestClose(); }
+        });
+        await Case("engine-list-rechecks-owner-after-focus", async file =>
+        {
+            var w = new MainWindow(file);
+            try
+            {
+                await w.TestOpen(AddressPolicy.Blank);
+                w.TestDraft("输入法草稿");
+                var switched = new FakeText();
+                w.Engine.Focused = () => { w.TestForeground = false; switched.Focus(); };
+                Assert(w.TestTabKey(Key.E, ModifierKeys.Control | ModifierKeys.Shift) &&
+                    !w.Engine.IsDropDownOpen && ReferenceEquals(Keyboard.FocusedElement, switched) &&
+                    w.TestAddressText == "输入法草稿" && TestHost.NavigatedUrls.Count == 0,
+                    "focus transfer reopened the dropdown from another foreground");
+            }
+            finally { w.TestClose(); }
+        });
+        await Case("network-window-first-frame-preserves-monitor-and-dpi", async file =>
+        {
+            var w = new MainWindow(file);
+            try
+            {
+                await w.TestOpen(AddressPolicy.Blank);
+                w.TestDraft("保留输入法草稿");
+                w.Address.Focus();
+                var monitor = (X: -1366, Y: 32, Width: 1366, Height: 720);
+                var initial = (X: -1320, Y: 70, Width: 1920, Height: 1260);
+                var fit = MainWindow.InitialFrame(initial, monitor, 144, 560, 480);
+                Assert(fit == monitor && MainWindow.InitialFrame(fit, monitor, 144, 560, 480) == fit,
+                    "150% DPI secondary startup frame crossed the work area or changed repeatedly");
+                var intact = (X: 48, Y: 62, Width: 1280, Height: 840);
+                Assert(MainWindow.InitialFrame(intact, (0, 36, 1920, 1044), 96, 560, 480) == intact,
+                    "a fully visible window was moved or expanded");
+                Assert(MainWindow.InitialFrame(initial, monitor, 0, 560, 480) == initial &&
+                       MainWindow.InitialFrame(initial, (0, 0, 0, 900), 144, 560, 480) == initial,
+                    "invalid DPI or monitor dimensions changed placement");
+                Assert(MainWindow.InitialFrame((2000, -800, 1600, 1050), (1952, -950, 1536, 824), 120, 560, 480)
+                       == (1952, -950, 1536, 824), "left-taskbar offset or negative Y was lost");
+                Assert(MainWindow.InitialFrame((0, 0, 2560, 1680), (0, 40, 1000, 700), 192, 560, 480)
+                       == (0, 40, 1120, 960), "a tiny work area overrode the existing WPF minimum");
+                var small = MainWindow.InitialFrame((44, 55, 2560, 1680), (16, 0, 1280, 1000), 192, 560, 480);
+                Assert(small == (16, 0, 1280, 1000), "200% work area did not include its rightmost action");
+                w.TestChromeWidth(small.Width / 2.0 - 20);
+                Assert(ReferenceEquals(Keyboard.FocusedElement, w.Address) && w.TestAddressText == "保留输入法草稿" &&
+                       w.TestTabKey(Key.M, ModifierKeys.Control | ModifierKeys.Shift) && w.NetworkModeButton.IsKeyboardFocused,
+                    "stacked layout interrupted typing or mode focus");
+                w.TestChromeWidth(1180);
+                Assert(w.NetworkModeButton.IsKeyboardFocused && w.TestAddressText == "保留输入法草稿" &&
+                       TestHost.NavigatedUrls.Count == 0, "resizing moved focus or submitted a draft");
+            }
+            finally { w.TestClose(); }
+        });
         await Case("network-button-key-requires-active-window-and-keeps-draft", async file =>
         {
             var w = new MainWindow(file);
