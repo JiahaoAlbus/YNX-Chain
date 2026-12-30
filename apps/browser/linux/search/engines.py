@@ -114,6 +114,26 @@ def checked_url(url, route):
                        quote(p.fragment, safe="/:?@!$&'()*+,;=-._~%")))
 
 
+def is_onion_address(text):
+    """Local eligibility for offering a blank Tor window, never a destination."""
+    if not isinstance(text, str) or len(text) > 16384 or unsafe_chars(text):
+        return False
+    value = text.strip()
+    if not mentions_onion(value):
+        return False
+    if value.startswith("//"):
+        value = "https:" + value
+    elif not value.lower().startswith(("http://", "https://")):
+        if any(c.isspace() for c in value):
+            return False
+        value = "https://" + value
+    try:
+        host = urlsplit(checked_url(value, "tor")).hostname
+        return bool(host and onion_domain(host))
+    except (UnicodeError, ValueError):
+        return False
+
+
 def validated_engine(name, template, route):
     if not isinstance(name, str) or not isinstance(template, str):
         raise ValueError("请填写名称和搜索地址")
@@ -309,6 +329,8 @@ class Search:
         try:
             looks_onion = mentions_onion(value)
             if looks_onion and self.route not in ("tor", "chain"):
+                if not is_onion_address(value):
+                    return "error", "请核对完整的 v3 onion 地址。未向网站或搜索引擎发送内容。"
                 return "onion", "请先打开 Tor 窗口，再手动输入 onion 地址。当前未发送请求。"
             url = None
             if value.lower().startswith(("https://", "http://")):

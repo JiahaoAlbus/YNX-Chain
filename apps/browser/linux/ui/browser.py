@@ -1738,7 +1738,7 @@ class Browser:
         field.set_placeholder_text('搜索或输入网址')
         field.get_accessible().set_name('在新标签页搜索或输入网址')
         field.get_style_context().add_class('home-search')
-        field.connect('activate', lambda entry: self.submit(entry.get_text(), tab))
+        field.connect('activate', self._submit, tab)
         self._focus_ring(field, row)
         tab.home_field = field
         row.pack_start(field, True, True, 0)
@@ -1756,7 +1756,7 @@ class Browser:
         submit.get_accessible().set_name('打开网址或搜索')
         submit.add(self._chrome_image('arrow-right', 20, 'white'))
         submit.get_style_context().add_class('home-submit')
-        submit.connect('clicked', lambda *_: self.submit(field.get_text(), tab))
+        submit.connect('clicked', lambda *_: self._submit(field, tab))
         row.pack_start(submit, False, False, 0)
         content.pack_start(row, False, False, 0)
         if self.private and self.route in ('tor', 'nym'):
@@ -2175,6 +2175,8 @@ class Browser:
     def _switch(self, notebook, page, index):
         if getattr(self, 'restoring', False) or self.destroying:
             return
+        if getattr(getattr(self, '_picker', None), 'onion_offer', False):
+            self._close_picker()
         # A notebook switch unmaps this page; it does not end its navigation.
         # Discard an outstanding frame probe, not the tab's own static cover.
         for old in self.tabs:
@@ -2296,8 +2298,66 @@ class Browser:
         self._sync_status()
         return False
 
-    def _submit(self, entry):
-        self.submit(entry.get_text(), self.current())
+    def _submit(self, entry, tab=None):
+        # Only an explicit action on one of the two native editors can show
+        # the choice. Page links, redirects and restored records cannot.
+        tab = tab or self.current()
+        if self.destroying or tab is None or tab is not self.current():
+            return
+        if entry is not self.address and (entry is not tab.home_field or not tab.home):
+            return
+        text = entry.get_text()
+        if self.route in ('standard', 'nym'):
+            from search.engines import is_onion_address
+            if is_onion_address(text):
+                self._offer_tor_window(tab, entry)
+                return
+        self.submit(text, tab)
+
+    def _offer_tor_window(self, tab, entry):
+        # Do not capture the input in the prompt or give it to the launcher.
+        # This operation asks only for the existing, independent Tor seat.
+        picker, root = self._open_picker(self.mode, '此地址需要 Tor', 300)
+        picker.onion_offer = True
+        root.get_style_context().add_class('route-panel')
+        title = self.Gtk.Label(label='此地址需要 Tor', xalign=0)
+        title.get_style_context().add_class('route-heading')
+        root.pack_start(title, False, False, 0)
+        body = self.Gtk.Label(label='地址未发送。当前窗口的网络不会改变。请在 Tor 连接后重新输入地址。', xalign=0)
+        body.set_line_wrap(True)
+        body.set_width_chars(1)
+        body.set_line_wrap_mode(2)
+        body.get_style_context().add_class('route-note')
+        root.pack_start(body, False, False, 0)
+        buttons = self.Gtk.Box(spacing=8)
+        root.pack_start(buttons, False, False, 0)
+        ticket = tab.navigation_ticket
+        def dismiss(*_):
+            if self._picker is picker:
+                self._close_picker()
+        def choose(*_):
+            if self._picker is not picker:
+                return
+            dismiss()
+            if (self.destroying or self.revoking or self.current() is not tab or tab not in self.tabs
+                    or self.route not in ('standard', 'nym') or tab.navigation_ticket is not ticket
+                    or (entry is not self.address and (not tab.home or entry is not tab.home_field))):
+                return
+            try:
+                self.controller.launch('tor')
+            except Exception:
+                self._notice('暂时无法打开 Tor 窗口。请在网络菜单中重试。')
+        stay = self._button('取消', dismiss)
+        launch = self._button('打开 Tor 窗口', choose)
+        stay.get_style_context().add_class('route-done')
+        launch.get_style_context().add_class('route-retry')
+        buttons.pack_start(stay, False, False, 0)
+        buttons.pack_end(launch, False, False, 0)
+        changed = entry.connect('changed', dismiss)
+        picker.connect('destroy', lambda *_: entry.disconnect(changed) if entry.handler_is_connected(changed) else None)
+        picker.show_all()
+        if self._picker is picker:
+            stay.grab_focus()
 
     def submit(self, text, tab=None, engine_id=None):
         tab = tab or self.current()

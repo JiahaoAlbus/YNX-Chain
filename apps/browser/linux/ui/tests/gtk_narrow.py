@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 def check(folder):
     from ui.tests.gtk_smoke import ControllerFixture, Gtk, Gdk, GLib, WebKit2
     from ui.browser import Browser
-    from search.engines import Search
+    from search.engines import Search, ONION
     failures = []
     old_hook = sys.excepthook
     sys.excepthook = lambda kind, value, trace: failures.append(value)
@@ -73,6 +73,54 @@ def check(folder):
         assert window.get_size() == (640, 505), (route, window.get_preferred_size())
         frame = Gdk.pixbuf_get_from_window(window.get_window(), 0, 0, width, height)
         frame.savev(str(folder / ('small-' + name + '.png')), 'png', [], [])
+
+    def tor_prompt():
+        # Test both real GTK entries even when the source route is offline.
+        # The fixture may receive a seat name only, never a URL or query.
+        launches = []
+        original = controller.launch
+        controller.launch = launches.append
+
+        def open_offer(entry):
+            entry.set_text(ONION)
+            entry.emit('activate')
+            draw()
+            picker = ui._picker
+            assert picker.onion_offer and picker.get_mapped()
+            children = picker.get_child().get_children()
+            assert ONION not in ''.join(l.get_text() for l in children[:-1])
+            cancel, launch = children[-1].get_children()
+            assert cancel.get_label() == '取消' and launch.get_label() == '打开 Tor 窗口'
+            assert cancel.is_focus()
+            for child in (cancel, launch):
+                assert child.get_mapped() and child.get_allocated_width() >= 40
+                assert child.get_allocated_height() >= 24
+            return cancel, launch
+
+        try:
+            cancel, _ = open_offer(tab.home_field)
+            cancel.clicked()
+            assert ui._picker is None and tab.home_field.get_text() == ONION and not launches
+            open_offer(ui.address)
+            ui.address.set_text('')
+            assert ui._picker is None and not launches
+            open_offer(tab.home_field)
+            ui._select_tab(ui.tabs[0])
+            draw()
+            assert ui._picker is None and not launches
+            ui._select_tab(tab)
+            draw()
+            _, launch = open_offer(ui.address)
+            launch.clicked()
+            assert launches == ['tor'] and ui._picker is None
+            assert ui.current() is tab and ui.mode.get_active_id() == route
+            assert tab.temporary_engine == 'local' and ui.search.default() == default
+            assert ui.context is None and not any(t.view for t in ui.tabs)
+        finally:
+            controller.launch = original
+            ui.address.set_text('')
+            tab.home_field.set_text('')
+            ui._close_picker()
 
     def recovery_states():
         controls = tab.recovery
@@ -213,6 +261,9 @@ def check(folder):
                 selected(tab)
                 two_tabs()
                 assert ui.engine.get_style_context().has_class('temporary') and ui.search.default() == default
+                if route in ('standard', 'nym'):
+                    tor_prompt()
+                    draw()
                 tab.home_field.grab_focus()
                 assert window.get_focus() is tab.home_field
                 ui._focus_address()

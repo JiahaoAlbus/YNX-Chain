@@ -11,7 +11,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit, parse_qs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from search.engines import Search, ONION, onion_domain, _assets
+from search.engines import Search, ONION, onion_domain, is_onion_address, _assets
 
 
 class EnginesTest(unittest.TestCase):
@@ -41,6 +41,26 @@ class EnginesTest(unittest.TestCase):
                     "http://[::1]/", "http://2130706433/", "http://127.1", "https://169.254.169.254"):
             self.assertFalse(self.n.allows(url))
             self.assertFalse(self.s.allows(url))
+
+    def test_offer_tor_only_for_complete_hosts_never_for_mentions_or_searches(self):
+        valid = (ONION, "//www." + ONION + "/docs", "https://" + ONION + ":8443/中文?q=a+b",
+                 "http://" + ONION.upper() + "./", ONION + "/?q=hello")
+        invalid = ("visit " + ONION, "https://example.org/?next=" + ONION,
+                   "https://user@" + ONION, "https://" + ONION + "@example.org/",
+                   "ftp://" + ONION, "https://" + ONION + ":65536/", "invalid.onion",
+                   ONION[:-7] + "%2eonion", "hello world", "https://example.org", ONION + "\n")
+        for text in valid:
+            with self.subTest(text=text):
+                self.assertTrue(is_onion_address(text))
+                self.assertEqual(self.t.resolve(text)[0], 'url')
+                for search in self.s, self.n:
+                    self.assertEqual(search.resolve(text, 'local')[0], 'onion')
+        for text in invalid:
+            with self.subTest(text=text):
+                self.assertFalse(is_onion_address(text))
+                if 'onion' in text:
+                    for search in self.s, self.n:
+                        self.assertEqual(search.resolve(text)[0], 'error')
 
     def test_pref_and_query(self):
         self.assertEqual((self.s.default(), self.t.default(), self.n.default()), ("bing", "onion-lite", "ddg-lite"))
