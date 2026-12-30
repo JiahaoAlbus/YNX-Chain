@@ -123,6 +123,9 @@ class LinuxMenu(unittest.TestCase):
     def test_upgrade_8135_offers_explicit_switch_preserving_old_system_and_profile(self):
         self.check_preserved_upgrade("81.35.1.1")
 
+    def test_upgrade_8136_offers_explicit_switch_preserving_old_system_and_profile(self):
+        self.check_preserved_upgrade("81.36.1.1")
+
     def check_preserved_upgrade(self, version):
         self.older(version)
         plan = menu.plan(launcher, self.root)
