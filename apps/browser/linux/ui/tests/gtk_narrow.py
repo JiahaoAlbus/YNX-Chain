@@ -87,10 +87,20 @@ def check(folder):
             assert bounds(tab.error_label)[3] <= bounds(tab.error_return)[1]
 
         controller.status = lambda: '宿主报告网络暂不可用。恢复网络后请重新连接'
+        # The host event is the previous disconnect cause. The current
+        # controller state independently determines whether retry is possible.
+        controller.can_retry = lambda: False
         controller.new_reply_offer = lambda: 17
         render()
-        assert '主机网络' in tab.error_headline.get_text()
-        assert tab.reconnect.get_label() == '新会话重连'
+        assert tab.error_headline.get_text() == '等待主机网络恢复'
+        assert '主机报告网络暂不可用' in controls.phase.get_text()
+        assert not tab.reconnect.get_visible() and ui.reply_offer is None
+        capture('nym-host-down')
+        controller.can_retry = lambda: True
+        render()
+        assert tab.error_headline.get_text() == '连接已中断'
+        assert '上次中断' in controls.phase.get_text() and '现在可尝试' in controls.phase.get_text()
+        assert tab.reconnect.get_label() == '新会话重连' and ui.reply_offer == 17
         assert bounds(tab.reconnect)[2] < bounds(tab.error_return)[0]
         capture('nym-offline')
         controller.can_retry = lambda: False
