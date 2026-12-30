@@ -1,8 +1,9 @@
 """Controlled Windows host proof of one disconnected desktop from a reviewed VM kit.
 
 Use python -I -B tests/host_proof.py --help. Pass local absolute paths, the
-independently approved launcher ZIP hash and the full offline release. Select
-the directory actually containing both native console programs and an explicit
+independently approved launcher ZIP hash and the full offline release.
+--bundle accepts the original tar or that version's reviewed desktop .deb.
+Select the directory containing both native console programs and an explicit
 pristine 64 MiB firmware pair. This never installs QEMU, enables networking,
 opens a real profile or exports the local working directory. Keep it private.
 Only host-proof.json is the concise result. Its absence means UNKNOWN.
@@ -22,6 +23,9 @@ spec = importlib.util.spec_from_file_location("ynx_installed", Path(__file__).wi
 installed = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(installed)
 kit = installed.kit
+spec = importlib.util.spec_from_file_location("ynx_offline", Path(__file__).with_name("check_offline.py"))
+offline = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(offline)
 
 ARCH = {"win-x64": "X64", "win-arm64": "Arm64"}
 COMMON_PHASES = ("sealed-prelaunch", "boot", "guest-poweroff", "process-exit")
@@ -201,7 +205,7 @@ def execute(args, result):
     with contextlib.redirect_stdout(io.StringIO()):
         installed.self_check(exe, work, args.rid, args.sha256, files)
     result.update(selfCheckPassed=True, sourceArchivesChecked=False, runtimePinsChecked=False)
-    print("Checking local tools, firmware and the original TAR.", file=sys.stderr, flush=True)
+    print("Checking local tools, firmware and original offline media.", file=sys.stderr, flush=True)
     if args.archives is not None:
         result["stage"] = "source-archives"
         kit.archives(args.archive_provider, args.rid, local(args.archives, True))
@@ -217,11 +221,15 @@ def execute(args, result):
             result["runtimePinsChecked"] = True
         result["stage"] = "offline-archive"
         media = stack.enter_context(held(args.bundle))
-        kit.require(media.stat().st_size == pin["bytes"] and kit.sha(media) == pin["archiveSHA256"],
+        # Match the same reviewed wrapper selected by the offline verifier.
+        # Do not fall back to a different wrapper or release on a mismatch.
+        size, digest, offset, _ = offline.envelope(media, pin)
+        kit.require(media.stat().st_size == size and kit.sha(media) == digest,
                     "Unexpected offline media.")
         # Exactly one diagnostic import. The native launcher independently
-        # verifies the full TAR and embedded media before executing any QEMU.
-        result.update(archiveSHA256=pin["archiveSHA256"], stage="disconnected-desktop")
+        # verifies the same held file and guest members before executing QEMU.
+        result.update(archiveFormat="deb" if offset else "tar", archiveBytes=size,
+                      archiveSHA256=digest, stage="disconnected-desktop")
         folder = work / "offline-guest"
         print("Running one disconnected guest. TCG may take several minutes. Keep the supervisor open.",
               file=sys.stderr, flush=True)

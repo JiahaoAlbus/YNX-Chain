@@ -1,4 +1,4 @@
-"""Offline QA19 source/selector checks; default requires the real pinned catalog.
+"""Offline QA20 source/selector checks; default requires the real pinned catalog.
 
 No substitute payload hashes, guest execution or native dialogs are used here.
 """
@@ -45,10 +45,10 @@ def load(name, path):
     return module
 
 
-kit = load('qa19_prepare_checks', HERE / 'prepare.py')
-installed = load('qa19_installed_checks', HERE / 'tests/installed.py')
-offline = load('qa19_offline_checks', HERE / 'tests/check_offline.py')
-measure = load('qa19_measure', HERE / 'tests/measure_release.py')
+kit = load('qa20_prepare_checks', HERE / 'prepare.py')
+installed = load('qa20_installed_checks', HERE / 'tests/installed.py')
+offline = load('qa20_offline_checks', HERE / 'tests/check_offline.py')
+measure = load('qa20_measure', HERE / 'tests/measure_release.py')
 
 
 class CatalogSourceChecks(unittest.TestCase):
@@ -455,6 +455,7 @@ class CatalogSourceChecks(unittest.TestCase):
             self.assertIn('Windows QA27', doc)
             self.assertIn('Windows QA31', doc)
             self.assertIn('Windows QA32', doc)
+            self.assertIn('Windows QA33', doc)
             self.assertIn(current['debianInstaller']['name'], doc)
             self.assertIn(current['debianInstaller']['sha256'], doc)
             self.assertIn('仅核对安装包…', doc)
@@ -481,13 +482,14 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertIn('Always hold Session.lock.', storage)
         self.assertIn('Path.Combine(root, "Active.json")', storage)
 
-    def test_qa19_versions_architectures_and_python_syntax(self):
+    def test_qa20_versions_architectures_and_python_syntax(self):
         project = ElementTree.parse(HERE / 'YNXBrowser.VM.csproj')
-        self.assertEqual(kit.VERSION, '0.4.3-windows-vm-qa19')
+        self.assertEqual(kit.VERSION, '0.4.3-windows-vm-qa20')
         self.assertEqual(project.findtext('./PropertyGroup/Version'), kit.VERSION)
         for leaf in ['Program.cs', 'Setup.cs', 'NativeSetupDialogs.cs', 'tests/installed.py']:
             code = (HERE / leaf).read_text(encoding='utf-8')
-            self.assertIn('Windows QA19', code)
+            self.assertIn('Windows QA20', code)
+            self.assertNotIn('Windows QA19', code)
             self.assertNotIn('Windows QA18', code)
             self.assertNotIn('Windows QA17', code)
             self.assertNotIn('Windows QA16', code)
@@ -499,7 +501,7 @@ class CatalogSourceChecks(unittest.TestCase):
         self.assertEqual(kit.MACHINE, {'win-x64': 0x8664, 'win-arm64': 0xAA64})
         ns = {'a': 'urn:schemas-microsoft-com:asm.v1'}
         manifest = ElementTree.parse(HERE / 'vm.manifest')
-        self.assertEqual(manifest.find('a:assemblyIdentity', ns).get('version'), '0.4.3.19')
+        self.assertEqual(manifest.find('a:assemblyIdentity', ns).get('version'), '0.4.3.20')
         for path in [*HERE.glob('*.py'), *(HERE / 'tests').glob('*.py')]:
             ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
 

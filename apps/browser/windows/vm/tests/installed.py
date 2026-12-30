@@ -279,11 +279,11 @@ def installed_picker(exe, work):
         child = subprocess.Popen([str(exe), *args], cwd=work, stdin=subprocess.DEVNULL,
                                  env=env, creationflags=subprocess.CREATE_NO_WINDOW)
         try:
-            picker = visible("YNX Browser VM · Windows QA19", "version")
+            picker = visible("YNX Browser VM · Windows QA20", "version")
             if selected is not None:
                 if selected != sorted(releases)[-1]:
                     post(picker, 0x400 + 102, 201)
-                    picker = visible("YNX Browser VM · Windows QA19 · 所有版本", "all versions")
+                    picker = visible("YNX Browser VM · Windows QA20 · 所有版本", "all versions")
                 post(picker, 0x400 + 110, picker_radio_id(releases, selected))  # TDM_CLICK_RADIO_BUTTON
                 post(picker, 0x400 + 102, 200)   # TDM_CLICK_BUTTON, Continue
                 chooser = visible("选择 " + selected + " 原始离线包（不要解压）", "offline archive")
@@ -296,7 +296,7 @@ def installed_picker(exe, work):
                 child.terminate()
                 child.wait(timeout=5)
     kit.require(not (local / "YNXBrowserVM").exists(), "Cancellation wrote user data.")
-    print("PASS installed Windows QA19 version selection and archive picker cancellation. No guest started.")
+    print("PASS installed Windows QA20 version selection and archive picker cancellation. No guest started.")
 
 
 def valid_inputs(args):

@@ -61,7 +61,7 @@ class RouteVM(unittest.TestCase):
             info, archive = vm.receipt(root, rid, sha(raw))
             self.assertEqual(archive, folder / name)
             self.assertEqual(info["requiredOfflineMedia"]["version"], "81.34.1.1")
-            self.assertEqual(name, f"YNX-Browser-VM-0.4.3-windows-vm-qa19-{rid}.zip")
+            self.assertEqual(name, f"YNX-Browser-VM-0.4.3-windows-vm-qa20-{rid}.zip")
             self.assertEqual(info["supportedGuestMedia"]["81.31.1.1"], releases["81.31.1.1"])
             self.assertEqual(info["supportedGuestMedia"]["81.32.1.1"], releases["81.32.1.1"])
             self.assertEqual(info["supportedGuestMedia"]["81.33.1.1"], releases["81.33.1.1"])
@@ -95,7 +95,8 @@ class RouteVM(unittest.TestCase):
                                  ("bytes", deb["bytes"] + 1), ("dataTarOffset", deb["dataTarOffset"] + 1),
                                  ("dataTarOffset", float(deb["dataTarOffset"]))):
                 modified.append(dict(current, debianInstaller={**deb, field: value}))
-            changes = [{"launcher": "0.4.3-windows-vm-qa18"},
+            changes = [{"launcher": "0.4.3-windows-vm-qa19"},
+                       {"launcher": "0.4.3-windows-vm-qa18"},
                        {"launcher": "0.4.3-windows-vm-qa17"},
                        {"supportedGuestMedia": {**releases, old["version"]: dict(old, debianInstaller=deb)}}]
             changes.extend([

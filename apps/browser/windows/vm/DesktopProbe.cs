@@ -12,6 +12,21 @@ internal enum GuestScreen { Other, Standard, Seat }
 // clipboard, guest agent, monitor port, or framebuffer server is involved.
 internal static class ScreenSignature
 {
+    // These are the guest's native GTK colors, not Web content. Do not
+    // combine colors across releases or count a blocked route as ready.
+    readonly record struct Skin(int Tabs, int Boundary, int Banner, int Paper,
+                                int Bookmark, int History, int Downloads, int Settings);
+
+    static int Pixel(byte[] row, int x) =>
+        row[3 * x] << 16 | row[3 * x + 1] << 8 | row[3 * x + 2];
+
+    // 81.32+ uses the same four tile backgrounds on Standard and private
+    // tabs. Look for the parallel strokes of the local 21 px bookmark
+    // glyph inside the first tile. A private tab shows a network glyph.
+    static bool BookmarkStroke(byte[] row, int x) =>
+        x >= 4 && x + 16 < row.Length / 3 && Pixel(row, x + 12) == 0x002fa7 &&
+        Pixel(row, x - 4) == 0xe3ebff && Pixel(row, x + 6) == 0xe3ebff && Pixel(row, x + 16) == 0xe3ebff;
+
     internal static GuestScreen Read(Stream source, GuestRelease release)
     {
         string Line()
@@ -44,6 +59,11 @@ internal static class ScreenSignature
             "81.19" => false, "81.20" or "81.21" or "81.23" or "81.24" or "81.25" or "81.27" or "81.28" or "81.29" or "81.30" or "81.31" or "81.32" or "81.33" or "81.34" => true,
             _ => throw new InvalidDataException("No reviewed layout for this guest.")
         };
+        bool refreshed = release.Version is "81.32" or "81.33" or "81.34";
+        var skin = refreshed
+            ? new Skin(0xe6edf7, 0xdbe4f0, 0xf1f5fc, 0xf8faff, 0xe3ebff, 0xece7ff, 0xdcf2f0, 0xe7edf5)
+            : new Skin(0xe9eef7, 0xe3e9f2, 0xf3f6fe, 0xf9fbff, 0xeaf0ff, 0xf0ebff, 0xe3f4f2, 0xeaf0f5);
+        int badge = 0, bookmarkRows = 0;
         int tabs = 0, tools = 0, logo = 0, search = 0, standard = 0, paper = 0, panel = 0;
         int boundary = 0, field = 0, routeBanner = 0;
         int outline = 0, menuInk = 0, list = 0, marker = 0, titleInk = 0;
@@ -53,6 +73,8 @@ internal static class ScreenSignature
         for (int y = 0; y < height; ++y)
         {
             source.ReadExactly(row);
+            bool bookmark = false;
+            bool actionRow = compact && y * 2 > height && y * 10 < height * 9;
             for (int x = 0, pos = 0; x < width; ++x, pos += 3)
             {
                 int rgb = row[pos] << 16 | row[pos + 1] << 8 | row[pos + 2];
@@ -64,26 +86,32 @@ internal static class ScreenSignature
                     if (rgb == 0xfff2db && y > height / 2) marker++;
                     if (rgb == 0x002fa7 && x < width / 2 && y < height / 2 - 115) titleInk++;
                 }
+                if (compact)
+                {
+                    if (rgb == skin.Tabs && y < height / 5) tabs++;
+                    if (rgb == skin.Boundary && y < height / 4) boundary++;
+                    if (rgb == skin.Banner && y < height / 3) routeBanner++;
+                    if (rgb == skin.Paper) paper++;
+                    if (refreshed && rgb == 0xe3f2ee && y < height / 5 && x * 2 > width) badge++;
+                    if (actionRow)
+                    {
+                        // Four native shortcuts below the central field.
+                        int tile = rgb == skin.Bookmark ? 0 : rgb == skin.History ? 1 :
+                                   rgb == skin.Downloads ? 2 : rgb == skin.Settings ? 3 : -1;
+                        if (tile >= 0 && (tile < 2) == (x * 2 < width)) shortcuts[tile]++;
+                        if (refreshed && rgb == 0x002fa7 && x * 2 < width && BookmarkStroke(row, x))
+                            bookmark = true;
+                    }
+                }
                 switch (rgb)
                 {
                     case 0xedf1f8 when !compact && y < height / 5: tabs++; break;
                     case 0xf6f8fc when !compact && y < height / 4: tools++; break;
-                    case 0xe9eef7 when compact && y < height / 5: tabs++; break;
-                    case 0xe3e9f2 when compact && y < height / 4: boundary++; break;
-                    case 0xf3f6fe when compact && y < height / 3: routeBanner++; break;
-                    case 0xf9fbff when compact: paper++; break;
                     case 0xffffff:
                         if (!compact) paper++;
                         else if (y < height / 4) tools++;
                         else if (y * 10 > height * 4 && y * 10 < height * 7 &&
                                  x * 5 > width && x * 5 < width * 4) field++;
-                        break;
-                    // The four native shortcuts are below the central search
-                    // field in a single row. Require both sides of the logo.
-                    case 0xeaf0ff or 0xf0ebff or 0xe3f4f2 or 0xeaf0f5
-                        when compact && y * 2 > height && y * 10 < height * 9:
-                        int tile = rgb switch { 0xeaf0ff => 0, 0xf0ebff => 1, 0xe3f4f2 => 2, _ => 3 };
-                        if ((tile < 2) == (x * 2 < width)) shortcuts[tile]++;
                         break;
                     case 0xf5f7fb: panel++; break;
                     case 0x002fa7:
@@ -93,8 +121,12 @@ internal static class ScreenSignature
                         break;
                 }
             }
+            if (bookmark) bookmarkRows++;
         }
-        bool complete = !compact || (boundary >= width / 2 && field > 3000 && routeBanner < width &&
+        // The badge reflects the local Standard controller only. The
+        // diagnostic guest has no NIC and cannot establish a network route.
+        bool complete = !compact || ((!refreshed || (badge > 300 && bookmarkRows >= 8)) &&
+            boundary >= width / 2 && field > 3000 && routeBanner < width &&
             shortcuts[0] > 300 && shortcuts[1] > 300 && shortcuts[2] > 300 && shortcuts[3] > 300);
         if (complete && tabs >= width * 4 && tools >= width * 3 && paper > width * height / 2 &&
             logo > 120 && search >= 600) return GuestScreen.Standard;

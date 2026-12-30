@@ -23,6 +23,13 @@ internal sealed record RuntimeReview(string SystemTool, string DiskTool, string 
 
 internal sealed record HostRuntime(string Bin, string Code, string Variables, RuntimeReview Review);
 internal sealed record SetupChoice(string Release, bool Installed);
+// Cancelling the native picker still ends the request. Only an explicit
+// Back command, which cannot carry a file, may revisit the version list.
+internal abstract record ArchiveChoice
+{
+    internal sealed record Back : ArchiveChoice;
+    internal sealed record UseFile(string Path) : ArchiveChoice;
+}
 internal enum RuntimeRequest { Exit, CheckInstaller, SelectInstallation }
 
 // Keep the original reviewed radio IDs, even in a filtered list. No row is
@@ -48,7 +55,7 @@ internal sealed record ReleaseRow(int Id, SetupChoice Choice)
 internal interface ISetupDialogs
 {
     string? ChooseRelease(IReadOnlyList<SetupChoice> choices);
-    string? ChooseArchive(GuestRelease release);
+    ArchiveChoice? ChooseArchive(GuestRelease release);
     bool ConfirmImport(GuestRelease release, string archive);
     void Import(GuestRelease release, Action install);
     RuntimeRequest PrepareRuntime(GuestRelease release, bool imported, QemuSupply source);
@@ -62,25 +69,32 @@ internal static class SetupFlow
     internal static Options? Prepare(ISetupDialogs ui, Func<GuestRelease, bool> present,
                                      Action<string, GuestRelease> install, Action<string>? phase = null)
     {
-        phase?.Invoke("graphical version selection");
-        var choices = GuestRelease.All.Select(pin => new SetupChoice(pin.Release, present(pin))).ToArray();
-        string? requested = ui.ChooseRelease(choices);
-        if (requested == null) return null;
-        var selected = GuestRelease.Exact(requested)
-            ?? throw new InvalidDataException("Choose an approved full release number.");
-        // Recheck after selection; a displayed status is never installation authority.
+        GuestRelease selected;
         bool imported = false;
-        if (!present(selected))
+        while (true)
         {
+            phase?.Invoke("graphical version selection");
+            var choices = GuestRelease.All.Select(pin => new SetupChoice(pin.Release, present(pin))).ToArray();
+            string? requested = ui.ChooseRelease(choices);
+            if (requested == null) return null;
+            selected = GuestRelease.Exact(requested)
+                ?? throw new InvalidDataException("Choose an approved full release number.");
+            // Recheck after selection; a displayed status is never installation authority.
+            if (present(selected)) break;
             phase?.Invoke("original archive selection");
-            string? archive = ui.ChooseArchive(selected);
-            if (archive == null) return null;
+            var choice = ui.ChooseArchive(selected);
+            if (choice == null) return null;
+            if (choice is ArchiveChoice.Back) continue;
+            if (choice is not ArchiveChoice.UseFile file || string.IsNullOrWhiteSpace(file.Path))
+                throw new InvalidDataException("未选择有效的离线包。本次未导入。");
+            string archive = file.Path;
             phase?.Invoke("original archive import consent");
             if (!ui.ConfirmImport(selected, archive)) return null;
             phase?.Invoke("offline archive verification and import");
             ui.Import(selected, () => install(archive, selected));
             Guest.Require(present(selected), "Import did not publish the selected media. Nothing was started.");
             imported = true;
+            break;
         }
         phase?.Invoke("local QEMU preparation");
         var source = QemuSupply.Reviewed(RuntimeInformation.OSArchitecture);

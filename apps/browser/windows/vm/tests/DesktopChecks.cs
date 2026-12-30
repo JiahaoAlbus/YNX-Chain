@@ -45,8 +45,9 @@ static partial class Checks
         {
             bool compact = pin.Version is "81.20" or "81.21" or "81.23" or "81.24" or "81.25" or "81.27" or "81.28" or "81.29" or "81.30" or "81.31" or "81.32" or "81.33" or "81.34";
             bool explicitChoice = pin.Version is "81.27" or "81.28" or "81.29" or "81.30" or "81.31" or "81.32" or "81.33" or "81.34";
+            bool refreshed = pin.Version is "81.32" or "81.33" or "81.34";
             Assert(ScreenSignature.Read(Synthetic(GuestScreen.Other), pin) == GuestScreen.Other, "white background not a browser");
-            Assert(ScreenSignature.Read(Synthetic(GuestScreen.Standard, compact), pin) == GuestScreen.Standard,
+            Assert(ScreenSignature.Read(Synthetic(GuestScreen.Standard, compact, refreshed: refreshed), pin) == GuestScreen.Standard,
                    "version-specific standard layout " + pin.Release);
             Assert(ScreenSignature.Read(Synthetic(GuestScreen.Standard, !compact), pin) == GuestScreen.Other,
                    "layout mismatch " + pin.Release);
@@ -59,9 +60,17 @@ static partial class Checks
                     Assert(ScreenSignature.Read(Synthetic(GuestScreen.Seat, variant: missing), pin)
                            == GuestScreen.Other, "incomplete selection screen " + missing);
             if (compact)
+            {
+                Assert(ScreenSignature.Read(Synthetic(GuestScreen.Standard, true, refreshed: !refreshed), pin)
+                       == GuestScreen.Other, "compact palette mismatch " + pin.Release);
                 foreach (var incomplete in new[] { "field", "actions", "banner", "boundary" })
-                    Assert(ScreenSignature.Read(Synthetic(GuestScreen.Standard, true, incomplete), pin) == GuestScreen.Other,
+                    Assert(ScreenSignature.Read(Synthetic(GuestScreen.Standard, true, incomplete, refreshed), pin) == GuestScreen.Other,
                            "incomplete or blocked landing " + incomplete);
+            }
+            if (refreshed)
+                foreach (var mismatch in new[] { "badge", "private", "old-tabs", "old-paper", "old-tile" })
+                    Assert(ScreenSignature.Read(Synthetic(GuestScreen.Standard, true, mismatch, true), pin)
+                           == GuestScreen.Other, "inconsistent 81.32+ landing " + mismatch);
             Refuse<InvalidDataException>(() => ScreenSignature.Read(Bytes("P6\n640 480\n255\n"), pin), "truncated guest pixels");
             Refuse<InvalidDataException>(() => ScreenSignature.Read(Bytes("P6\n9999 8888\n255\n"), pin), "oversize guest pixels");
         }
@@ -89,7 +98,7 @@ static partial class Checks
     }
 
     // Memory-only classifier fixtures. They produce no acceptance file.
-    static Stream Synthetic(GuestScreen desired, bool compact = false, string? variant = null)
+    static Stream Synthetic(GuestScreen desired, bool compact = false, string? variant = null, bool refreshed = false)
     {
         const int w = 640, h = 480;
         var header = Encoding.ASCII.GetBytes("P6\n640 480\n255\n");
@@ -98,22 +107,34 @@ static partial class Checks
         for (int y = 0; y < h; ++y)
         for (int x = 0; x < w; ++x)
         {
-            int pixel = desired == GuestScreen.Seat ? 0xf5f7fb : compact ? 0xf9fbff : 0xffffff;
+            int pixel = desired == GuestScreen.Seat ? 0xf5f7fb : !compact ? 0xffffff :
+                        refreshed && variant != "old-paper" ? 0xf8faff : 0xf9fbff;
             if (x is > 290 and < 350 && y is > 160 and < 182) pixel = 0x002fa7;
             if (desired == GuestScreen.Standard)
             {
-                if (y < 35) pixel = compact ? 0xe9eef7 : 0xedf1f8;
+                if (y < 35) pixel = !compact ? 0xedf1f8 : refreshed && variant != "old-tabs" ? 0xe6edf7 : 0xe9eef7;
                 else if (y < 72) pixel = compact ? 0xffffff : 0xf6f8fc;
                 if (compact)
                 {
-                    if (y == 72 && variant != "boundary") pixel = 0xe3e9f2;
-                    if (y is > 72 and < 91 && variant == "banner") pixel = 0xf3f6fe;
+                    if (refreshed && y is > 4 and < 30 && x is > 558 and < 628)
+                        pixel = variant == "badge" ? 0xfff0d8 : 0xe3f2ee;
+                    if (y == 72 && variant != "boundary") pixel = refreshed ? 0xdbe4f0 : 0xe3e9f2;
+                    if (y is > 72 and < 91 && variant == "banner") pixel = refreshed ? 0xf1f5fc : 0xf3f6fe;
                     if (x is > 110 and < 481 && y is > 240 and < 280 && variant != "field") pixel = 0xffffff;
                     if (y is > 300 and < 334 && variant != "actions")
+                    {
                         pixel = x switch {
-                            > 146 and < 181 => 0xeaf0ff, > 255 and < 290 => 0xf0ebff,
-                            > 353 and < 388 => 0xe3f4f2, > 455 and < 490 => 0xeaf0f5, _ => pixel
+                            > 146 and < 181 => refreshed ? 0xe3ebff : 0xeaf0ff,
+                            > 255 and < 290 => refreshed ? 0xece7ff : 0xf0ebff,
+                            > 353 and < 388 => refreshed ? 0xdcf2f0 : 0xe3f4f2,
+                            > 455 and < 490 => refreshed && variant != "old-tile" ? 0xe7edf5 : 0xeaf0f5,
+                            _ => pixel
                         };
+                        // The network glyph only matches three rows of
+                        // the parallel strokes in the bookmark glyph.
+                        if (refreshed && (x is 157 or 169) && y > 307 && y < (variant == "private" ? 311 : 321))
+                            pixel = 0x002fa7;
+                    }
                 }
                 if (x is > 480 and < 540 && y is > 240 and < 280) pixel = 0x002fa7;
             }

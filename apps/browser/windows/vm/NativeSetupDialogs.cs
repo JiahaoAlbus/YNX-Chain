@@ -36,7 +36,7 @@ internal struct NativeTaskConfig
 [SupportedOSPlatform("windows10.0.19041")]
 internal sealed class NativeSetupDialogs : ISetupDialogs
 {
-    const string Caption = "YNX Browser VM · Windows QA19";
+    const string Caption = "YNX Browser VM · Windows QA20";
     const int Continue = 200, Cancel = 2;
     const uint AllowCancel = 0x0008, Timer = 0x0800, Marquee = 0x0400, NoDefaultRadio = 0x4000;
     const uint ClickButton = 0x0400 + 102, ProgressMarquee = 0x0400 + 107, EnableButton = 0x0400 + 111;
@@ -125,7 +125,7 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
         }
     }
 
-    public string? ChooseArchive(GuestRelease pin)
+    public ArchiveChoice? ChooseArchive(GuestRelease pin)
     {
         bool Available(string path)
         {
@@ -158,15 +158,18 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
             {
                 using var file = Storage.Input(path);
                 pin.CheckSelection(file.Name, file.Length);
-                return file.Name;
+                return new ArchiveChoice.UseFile(file.Name);
             }
             catch (Exception error) when (error is InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
             {
                 string reason = error is InvalidDataException ? error.Message :
                     "请选择本机固定磁盘上可读取的原文件，不要选择快捷方式、云端占位文件或网络位置。";
-                if (Dialog("无法选择 " + pin.Release + " 的离线包", reason +
+                const int versions = 202;
+                int action = Dialog("无法选择 " + pin.Release + " 的离线包", reason +
                     "\n\n该版本支持\n" + pin.Choices + "\n\n尚未导入任何文件。",
-                    [(Continue, "重新选择原包…"), (Cancel, "取消")]).Button != Continue) return null;
+                    [(Continue, "重新选择原包…"), (versions, "返回版本选择"), (Cancel, "取消")]).Button;
+                if (action == versions) return new ArchiveChoice.Back();
+                if (action != Continue) return null;
                 nearby = null;
             }
         }

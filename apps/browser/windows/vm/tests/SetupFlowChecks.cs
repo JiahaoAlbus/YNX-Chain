@@ -16,11 +16,27 @@ static partial class Checks
         internal int InstallerChecks;
         internal bool BadInstaller;
         internal bool ImportAccepted = true, StartAccepted = true;
-        internal int Archives, Imports, Folders, Consents;
+        internal int Selections, Archives, ImportPrompts, Imports, Folders, Consents;
+        internal Action<SetupDialogs>? OnBack;
         internal IReadOnlyList<SetupChoice>? Choices;
-        public string? ChooseRelease(IReadOnlyList<SetupChoice> choices) { Choices = choices; return Release; }
-        public string? ChooseArchive(GuestRelease release) { Archives++; return Archive; }
-        public bool ConfirmImport(GuestRelease release, string archive) => ImportAccepted;
+        public string? ChooseRelease(IReadOnlyList<SetupChoice> choices) { Selections++; Choices = choices; return Release; }
+        public ArchiveChoice? ChooseArchive(GuestRelease release)
+        {
+            Archives++;
+            if (OnBack is { } change)
+            {
+                OnBack = null;
+                change(this);
+                return new ArchiveChoice.Back();
+            }
+            return Archive == null ? null : new ArchiveChoice.UseFile(Archive);
+        }
+        public bool ConfirmImport(GuestRelease release, string archive)
+        {
+            ImportPrompts++;
+            Assert(release.Release == Release && archive == Archive, "confirm only the current selection");
+            return ImportAccepted;
+        }
         public void Import(GuestRelease release, Action install) { Imports++; install(); }
         public RuntimeRequest PrepareRuntime(GuestRelease release, bool imported, QemuSupply source)
         {
@@ -72,9 +88,57 @@ static partial class Checks
         Refuse<InvalidDataException>(() => review.Recheck(system, disk, review.Code, Guest.Hash(changed)), "changed VARS");
     }
 
+    static void ArchiveBackChecks()
+    {
+        var previous = GuestRelease.Named("81.33.1.1");
+        static void NoImport(string path, GuestRelease pin) => throw new InvalidOperationException("unexpected import");
+        foreach (string stage in new[] { "version", "file", "consent" })
+        {
+            var cancelled = new SetupDialogs { OnBack = ui => {
+                ui.Release = stage == "version" ? null : previous.Release;
+                ui.Archive = stage == "file" ? null : previous.Name;
+                ui.ImportAccepted = false;
+            } };
+            Assert(SetupFlow.Prepare(cancelled, _ => false, NoImport) == null &&
+                   cancelled.Selections == 2 && cancelled.Archives == (stage == "version" ? 1 : 2) &&
+                   cancelled.ImportPrompts == (stage == "consent" ? 1 : 0) &&
+                   cancelled.Imports == 0 && cancelled.Folders == 0 && cancelled.Consents == 0,
+                   "cancel after returning to versions: " + stage);
+        }
+        bool installed = false;
+        var back = new SetupDialogs { OnBack = ui => {
+            ui.Release = previous.Release;
+            ui.Archive = previous.Installer!.Name;
+        } };
+        var result = SetupFlow.Prepare(back, pin => installed && pin == previous, (path, pin) =>
+        {
+            Assert(!installed && pin == previous && path == previous.Installer!.Name, "no stale file or version");
+            installed = true;
+        });
+        Assert(result?.GuestVersion == previous.Release && back.Selections == 2 && back.Archives == 2 &&
+               back.ImportPrompts == 1 && back.Imports == 1 && back.Consents == 1,
+               "the explicitly reselected release gets its own file and consents");
+        installed = false;
+        var existing = new SetupDialogs { StartAccepted = false, OnBack = ui => {
+            ui.Release = previous.Release;
+            installed = true;
+        } };
+        Assert(SetupFlow.Prepare(existing, pin => installed && pin == previous, NoImport) == null &&
+               existing.Choices!.Single(c => c.Release == previous.Release).Installed &&
+               existing.Archives == 1 && existing.ImportPrompts == 0 && existing.Fresh == false &&
+               existing.Folders == 1 && existing.Consents == 1,
+               "return refreshes installed versions and never carries startup consent");
+        var invalid = new SetupDialogs { OnBack = ui => ui.Release = "81.33" };
+        Refuse<InvalidDataException>(() => SetupFlow.Prepare(invalid, _ => false, NoImport),
+                                    "return cannot shorten a reviewed version");
+        Assert(invalid.Archives == 1 && invalid.ImportPrompts == 0 && invalid.Folders == 0,
+               "invalid reselection stops before revisiting the archive");
+    }
+
     static void SetupFlowChecks()
     {
         int before = assertions;
+        ArchiveBackChecks();
         Assert(Marshal.SizeOf<NativeTaskConfig>() == 160 && Marshal.SizeOf<NativeTaskButton>() == 12 &&
                Marshal.OffsetOf<NativeTaskConfig>(nameof(NativeTaskConfig.Callback)).ToInt32() == 140 &&
                Marshal.OffsetOf<NativeTaskButton>(nameof(NativeTaskButton.Text)).ToInt32() == 4,
@@ -211,7 +275,7 @@ static partial class Checks
             int writes = 0;
             var state = new HashSet<string>();
             var result = SetupFlow.Prepare(stop, pin => state.Contains(pin.Release), (path, pin) => { writes++; state.Add(pin.Release); });
-            Assert(result == null, "explicit cancel at " + stage + " never yields a launch request");
+            Assert(result == null && stop.Selections == 1, "explicit cancel at " + stage + " never reopens the chooser or launches");
             Assert(stop.Consents == (stage == "tcg" ? 1 : 0), "no launch prompt for an incomplete selection: " + stage);
             Assert(writes == (stage is "folder" or "tcg" ? 1 : 0), "cancel preserves already authorized import only at " + stage);
         }

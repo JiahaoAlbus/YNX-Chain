@@ -119,16 +119,17 @@ class ProofChecks(unittest.TestCase):
                      "host": {"architecture": "Other"}, "profile": {"productionProfile": True}}
         kit.write(folder / "desktop.json", {**payload, **mutations.get(self.case, {})})
 
-    def check(self, case, expect=False):
+    def check(self, case, expect=False, *, medium=None):
         self.case = case
         self.args.output = self.root / case
         stdout, stderr = io.StringIO(), io.StringIO()
         sha = kit.sha
-        media = SimpleNamespace(stat=lambda: SimpleNamespace(st_size=self.pin["bytes"]))
+        size, expected_hash = medium or (self.pin["bytes"], self.pin["archiveSHA256"])
+        media = SimpleNamespace(stat=lambda: SimpleNamespace(st_size=size), suffix=self.args.bundle.suffix)
 
         def supplied(path):
             if path is media:
-                return digest("wrong TAR") if case == "tar" else self.pin["archiveSHA256"]
+                return digest("wrong TAR") if case == "tar" else expected_hash
             return sha(path)
 
         def runtime(args, context):
@@ -173,6 +174,45 @@ class ProofChecks(unittest.TestCase):
             self.assertIs(result["runtimePinsChecked"], True)
             self.assertIs(result["shutdownObserved"], True)
             self.assertIs(result["sourceArchivesChecked"], False)
+            self.assertEqual(result["archiveFormat"], "tar")
+            self.assertEqual(result["archiveSHA256"], self.pin["archiveSHA256"])
+            self.assertEqual(result["archiveBytes"], self.pin["bytes"])
+
+    def test_selected_debian_wrapper_only(self):
+        catalog = kit.reviewed_guests(kit.manifest(kit.HERE / "supply.json", kit.SUPPLY_SHA))
+        for release in ("81.33.1.1", "81.34.1.1"):
+            self.pin = catalog[release]
+            self.args.expect_guest = self.release = release
+            package = self.pin["debianInstaller"]
+            self.args.bundle = self.root / package["name"]
+            medium = (package["bytes"], package["sha256"])
+            result = self.check("deb-" + release, True, medium=medium)
+            self.assertEqual(len(self.calls), 1)
+            self.assertEqual(result["guestRelease"], release)
+            self.assertEqual(result["archiveFormat"], "deb")
+            self.assertEqual(result["archiveSHA256"], package["sha256"])
+            self.assertEqual(result["archiveBytes"], package["bytes"])
+            self.assertIs(result["guestNetwork"], False)
+            other = catalog["81.33.1.1" if release == "81.34.1.1" else "81.34.1.1"]["debianInstaller"]
+            for label, bad in {
+                    "different-release": (other["bytes"], other["sha256"]),
+                    "truncated": (package["bytes"] - 1, package["sha256"]),
+                    "inner-app": (package["bytes"], self.pin["applicationDebSHA256"]),
+                    "tar-as-deb": (self.pin["bytes"], self.pin["archiveSHA256"]),
+                    "wrong-digest": (package["bytes"], digest("modified"))}.items():
+                with self.subTest(release=release, label=label):
+                    refused = self.check(label + release, medium=bad)
+                    self.assertEqual(refused["stage"], "offline-archive")
+                    self.assertNotIn("archiveSHA256", refused)
+                    self.assertEqual(self.calls, [])
+            self.args.bundle = self.root / self.pin["archive"]
+            self.assertEqual(self.check("deb-as-tar-" + release, medium=medium)["stage"], "offline-archive")
+            self.assertEqual(self.calls, [])
+        self.args.expect_guest = self.release = "81.32.1.1"
+        self.pin = catalog[self.release]
+        self.args.bundle = self.root / "old.deb"
+        self.assertEqual(self.check("unsupported")["stage"], "offline-archive")
+        self.assertEqual(self.calls, [])
 
     def test_refuse_before_launch(self):
         (self.root / "occupied").mkdir()
