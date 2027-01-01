@@ -1815,6 +1815,168 @@ static class Checks
                 TestHost.NavigatedUrls.Count == 0, "private controller reclaimed the later focus request");
             w.TestClose();
         });
+        // A newly published ordinary Home accepts input before its controller.
+        // Completing the controller must not override a later keyboard choice.
+        foreach (string choice in new[] { "draft", "address", "engine", "custom", "tabs", "unowned" })
+            await Case("home-focus-during-start-" + choice, async file =>
+            {
+                var w = new MainWindow(file);
+                try
+                {
+                    await w.TestOpen(AddressPolicy.Blank);
+                    var gate = Gate();
+                    int count = TestHost.ControllerCalls;
+                    TestHost.ControllerSteps.Enqueue(() => gate.Task);
+                    var pending = w.TestHomeOpen();
+                    await Wait(() => TestHost.ControllerCalls == count + 1);
+                    Assert(w.TestSelected == 1 && w.TestHasHome && !pending.IsCompleted,
+                        "home was not usable during initialization");
+                    switch (choice)
+                    {
+                        case "draft":
+                            w.Address.Focus();
+                            w.TestDraft("本机待编辑");
+                            break;
+                        case "address":
+                            Assert(w.TestTabKey(Key.L, ModifierKeys.Control), "address shortcut not handled");
+                            break;
+                        case "engine":
+                            Assert(w.TestTabKey(Key.E, ModifierKeys.Control | ModifierKeys.Shift)
+                                && w.Engine.IsDropDownOpen && w.Engine.IsKeyboardFocusWithin,
+                                "engine list did not open");
+                            break;
+                        case "custom":
+                            w.TestPickEngine("Custom");
+                            w.TemplateInput.Text = "https://qa.invalid/{query}";
+                            break;
+                        case "tabs":
+                            w.Tabs.Focus();
+                            w.Tabs.IsDropDownOpen = true;
+                            break;
+                        case "unowned":
+                            w.TestForeground = false;
+                            new FakeText().Focus();
+                            break;
+                    }
+                    var chosen = Keyboard.FocusedElement;
+                    int calls = w.HomeInput.FocusCalls;
+                    gate.SetResult();
+                    await pending;
+                    string expected = choice == "draft" ? "本机待编辑" : "";
+                    Assert(ReferenceEquals(chosen, Keyboard.FocusedElement) && calls == w.HomeInput.FocusCalls &&
+                           w.TestAddressText == expected && w.TestHomeText == expected &&
+                           (choice != "custom" || w.TemplateInput.Text == "https://qa.invalid/{query}") &&
+                           w.TestSelected == 1 && TestHost.NavigatedUrls.Count == 0,
+                        "a late Home controller reclaimed the next interaction");
+                }
+                finally { w.TestClose(); }
+            });
+        // A second InPrivate controller can finish while the original verified
+        // private tab is being edited. It may open, but not consume that edit.
+        foreach (string choice in new[] { "address", "home", "engine", "custom", "once", "picked", "armed" })
+            await Case("private-later-edit-" + choice, async file =>
+            {
+                var w = new MainWindow(file);
+                try
+                {
+                    await w.TestOpen(AddressPolicy.Blank, true);
+                    var gate = Gate();
+                    int count = TestHost.ControllerCalls;
+                    TestHost.ControllerSteps.Enqueue(() => gate.Task);
+                    var pending = w.TestHomeOpen();
+                    await Wait(() => TestHost.ControllerCalls == count + 1);
+                    Assert(!w.Address.IsReadOnly && !w.HomeInput.IsReadOnly && w.TestSelected == 0,
+                        "verified private editor must stay available");
+                    switch (choice)
+                    {
+                        case "address": w.Address.Focus(); w.TestDraft("本机未提交"); break;
+                        case "home": w.HomeInput.Focus(); w.TestHomeDraft("本机未提交"); break;
+                        case "engine":
+                            Assert(w.TestTabKey(Key.E, ModifierKeys.Control | ModifierKeys.Shift)
+                                && w.Engine.IsDropDownOpen && w.Engine.IsKeyboardFocusWithin,
+                                "private engine list unavailable");
+                            break;
+                        case "custom":
+                            w.TestPickEngine("Custom");
+                            w.TemplateInput.Text = "https://qa.invalid/{query}";
+                            break;
+                        case "picked":
+                            w.TestPickEngine("Google");
+                            break;
+                        case "once":
+                        case "armed":
+                            w.TestOnceOpen();
+                            if (choice == "armed")
+                                w.OnceOptions.Children.Single(b => Equals(b.Tag, "Google")).Press();
+                            break;
+                    }
+                    var chosen = Keyboard.FocusedElement;
+                    gate.SetResult();
+                    await pending;
+                    string expected = choice is "address" or "home" ? "本机未提交" : "";
+                    Assert(w.TestSelected == 0 && w.TestPrivateCount == 2 && w.TestCount == 2 &&
+                        ReferenceEquals(Keyboard.FocusedElement, chosen) && w.TestAddressText == expected &&
+                        w.TestHomeText == expected && !w.Address.IsReadOnly && !w.HomeInput.IsReadOnly &&
+                        (choice != "custom" || w.TemplateInput.Text == "https://qa.invalid/{query}") &&
+                        (choice != "once" || w.OnceOptions.Children.Count > 0) &&
+                        (choice != "picked" || w.TestEngine == "Google") &&
+                        (choice != "armed" || w.TestOnceEngine == "Google"),
+                        "late private controller took over an active private editor");
+                    if (choice == "engine")
+                    {
+                        w.TestPickEngine("Google");
+                        w.TestEngineClosed();
+                        Assert(w.TestEngine == "Google", "engine selection left its originating profile");
+                    }
+                    await w.TestSelect(1);
+                    Assert(w.TestCore(1).Profile.IsInPrivateModeEnabled && w.TestEngine == "Bing" && w.TestOnceEngine == null &&
+                        w.TestAddressText == "" && w.TestHomeText == "" && TestHost.NavigatedUrls.Count == 0 &&
+                        !File.Exists(file), "new private tab inherited input or persisted a page");
+                    await w.TestSelect(0);
+                    Assert(w.TestAddressText == expected && w.TestHomeText == expected &&
+                        (choice is not ("engine" or "picked") || w.TestEngine == "Google") &&
+                        (choice != "armed" || w.TestOnceEngine == "Google"), "returning lost the original edit");
+                }
+                finally { w.TestClose(); }
+            });
+        await Case("home-focus-during-start-background-template", async file =>
+        {
+            var w = new MainWindow(file);
+            try
+            {
+                await w.TestOpen(AddressPolicy.Blank);
+                // WPF can still report IsActive while another HWND is foreground.
+                var other = new FakeText();
+                other.Focus();
+                w.TestForeground = false;
+                w.TestPickEngine("Custom");
+                w.TemplateInput.Text = "https://qa.invalid/{query}";
+                w.TestPickEngine("Custom");
+                Assert(ReferenceEquals(Keyboard.FocusedElement, other) && w.TemplateInput.FocusCalls == 0 &&
+                    w.TemplateInput.Text == "https://qa.invalid/{query}" && w.TestEngine == "Bing" &&
+                    TestHost.NavigatedUrls.Count == 0, "background template took focus or committed");
+            }
+            finally { w.TestClose(); }
+        });
+        await Case("reopen-mode-direct-focus-after-menu", async file =>
+        {
+            var w = new MainWindow(file);
+            try
+            {
+                await w.TestOpen(AddressPolicy.Blank);
+                const string page = "https://qa.invalid/restore-focus";
+                await w.TestOpen(page);
+                await w.TestCloseTab();
+                w.TestReopenMenu();
+                Assert(w.ReviewOpenButton.IsVisible && w.NetworkModeButton.Focus(),
+                       "expected a local review and accessible Mode button");
+                await Task.Yield();
+                Assert(w.NetworkModeButton.IsKeyboardFocused && w.TestAddressText == page &&
+                    TestHost.NavigatedUrls.SequenceEqual(new[] { page }),
+                    "delayed reopen moved focus from the network button or sent another request");
+            }
+            finally { w.TestClose(); }
+        });
         await Case("network-key-keeps-focus-while-home-finishes", async file =>
         {
             var w = new MainWindow(file);
@@ -3219,6 +3381,50 @@ static class Checks
                 w.TestClose();
             });
         }
+        // The real target must still be delivered once, but must not take
+        // over the selected tab after the user has moved to browser controls.
+        foreach (bool privacy in new[] { false, true })
+        foreach (string choice in new[] { "mode", "address", "custom" })
+            await Case($"deferred-popup-owner-{privacy}-{choice}", async file =>
+            {
+                var w = new MainWindow(file);
+                try
+                {
+                    const string opener = "https://qa.invalid/input";
+                    const string target = "https://qa.invalid/link";
+                    await w.TestOpen(opener, privacy);
+                    var gate = Gate();
+                    TestHost.ControllerSteps.Enqueue(() => gate.Task);
+                    var request = w.TestCore(0).Popup(target);
+                    await Wait(() => TestHost.ControllerCalls == 2);
+                    Assert(request.Handled && request.Deferred == 1 && request.Completed == 0,
+                        "popup was not waiting on the owned controller");
+                    if (choice == "mode") Assert(w.NetworkModeButton.Focus(), "mode unavailable");
+                    if (choice == "address") Assert(w.TestTabKey(Key.L, ModifierKeys.Control), "address unavailable");
+                    if (choice == "custom")
+                    {
+                        w.TestPickEngine("Custom");
+                        w.TemplateInput.Text = "https://qa.invalid/{query}";
+                    }
+                    var chosen = Keyboard.FocusedElement;
+                    gate.SetResult();
+                    await Wait(() => request.Completed == 1);
+                    Assert(w.TestSelected == 0 && w.TestCount == 2 && ReferenceEquals(chosen, Keyboard.FocusedElement) &&
+                        w.TestAddressText == opener && (choice != "custom" || w.TemplateInput.Text == "https://qa.invalid/{query}"),
+                        "late popup took the active browser control or cleared the template");
+                    var child = w.TestCore(1);
+                    Assert(child.Profile.IsInPrivateModeEnabled == privacy &&
+                        (privacy ? request.NewWindow == null : ReferenceEquals(child, request.NewWindow)) &&
+                        TestHost.NavigatedUrls.SequenceEqual(privacy ? new[] { opener, target } : new[] { opener }),
+                        "popup lost its verified profile or replayed a URL");
+                    if (!privacy) child.NavigateFromPage(target, true);
+                    Assert(w.TestSelected == 0 && w.TestAddressText == opener, "background result replaced the opener");
+                    await w.TestSelect(1);
+                    Assert(w.TestAddressText == target && TestHost.NavigatedUrls.SequenceEqual(new[] { opener, target }),
+                        "explicit selection did not reveal the existing target");
+                }
+                finally { w.TestClose(); }
+            });
         await Case("popup-never-claims-input-from-another-tab", async file =>
         {
             var w = new MainWindow(file);

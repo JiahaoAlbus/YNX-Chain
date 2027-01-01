@@ -60,7 +60,7 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'ynx-win'
           dotnet "$root/test/NativeUi.dll" --bundle "$root/extracted" --output "$root/observations" --timeout-seconds 360
           exit $LASTEXITCODE
-      - name: Verify QA45 installed launcher, media notices, foreground menu and private search settings
+      - name: Verify QA46 installed launcher, media notices, foreground menu and private search settings
         if: "!cancelled() && steps.windows_qa_build.outcome == 'success' && runner.environment == 'github-hosted'"
         timeout-minutes: 1
         env:
@@ -95,7 +95,7 @@ jobs:
             throw 'Window controller checks failed'
           }
           $report = Get-Content -Raw "$checks/RESULT.json" | ConvertFrom-Json
-          $qa45Cases = @(
+          $qa46Cases = @(
             'visible-host-while-awaiting-standard-completion',
             'failure-does-not-adopt-previous-site-title',
             'in-flight-tab-finder-labels-follow-only-live-public-sources',
@@ -115,12 +115,33 @@ jobs:
             'network-guide-no-stale-restore-background',
             'network-setup-no-late-activation-disabled',
             'network-setup-no-late-activation-background',
-            'network-guide-owner-lost-while-cancelling-check'
+            'network-guide-owner-lost-while-cancelling-check',
+            'home-focus-during-start-draft',
+            'home-focus-during-start-address',
+            'home-focus-during-start-engine',
+            'home-focus-during-start-custom',
+            'home-focus-during-start-tabs',
+            'home-focus-during-start-unowned',
+            'private-later-edit-address',
+            'private-later-edit-home',
+            'private-later-edit-engine',
+            'private-later-edit-custom',
+            'private-later-edit-once',
+            'private-later-edit-picked',
+            'private-later-edit-armed',
+            'home-focus-during-start-background-template',
+            'reopen-mode-direct-focus-after-menu',
+            'deferred-popup-owner-False-mode',
+            'deferred-popup-owner-False-address',
+            'deferred-popup-owner-False-custom',
+            'deferred-popup-owner-True-mode',
+            'deferred-popup-owner-True-address',
+            'deferred-popup-owner-True-custom'
           )
-          foreach ($expected in $qa45Cases) {
+          foreach ($expected in $qa46Cases) {
             $observed = @($report.observations.checks | Where-Object { $_.name -ceq $expected })
             if ($observed.Count -ne 1 -or $observed[0].status -cne 'PASS') {
-              throw "Missing, repeated or unsuccessful QA45 controller case $expected"
+              throw "Missing, repeated or unsuccessful QA46 controller case $expected"
             }
             Write-Host ("{0} {1}" -f $expected, $observed[0].status)
           }

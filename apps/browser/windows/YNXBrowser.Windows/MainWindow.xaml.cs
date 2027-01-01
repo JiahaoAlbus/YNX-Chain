@@ -111,6 +111,19 @@ public partial class MainWindow : Window
     long lifecycleGeneration, focusGeneration, networkFocusRequests, tabSelection, privateBlankRequest;
     readonly HashSet<Action> downloadObservers = [];
 
+    // The network menu can keep focus as an InPrivate controller arrives.
+    // Editing a verified tab is different: do not even change the tab that
+    // owns the shared editors. Track intent, never a copy of the draft.
+    long editorIntent;
+    bool ChoosingInput => Engine.IsDropDownOpen || Tabs.IsDropDownOpen ||
+        CustomPanel.Visibility == Visibility.Visible || onceMenu != null;
+
+    void ClaimEditor()
+    {
+        editorIntent++;
+        focusGeneration++;
+    }
+
     public MainWindow()
     {
         // Overlap file access and JSON validation with WPF/XAML startup.
@@ -118,7 +131,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 45 · WebView2";
+        Title = "YNX Browser · Windows QA 46 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -185,7 +198,7 @@ public partial class MainWindow : Window
         var owner = active;
         bool home = homeEditor;
         if (!Engine.Focus() || active != owner || !OwnsInput()) return;
-        focusGeneration++;
+        ClaimEditor();
         engineReturnTab = owner.State.Id;
         engineReturnHome = home;
         Engine.IsDropDownOpen = true;
@@ -218,6 +231,7 @@ public partial class MainWindow : Window
     void Choose(SearchChoice desired)
     {
         if (WaitingForPrivateEngine) { SelectEngine(); return; }
+        ClaimEditor();
         CancelWaiting(active);
         if (active?.State.Private == true)
             active.PrivateSearch = desired;
@@ -242,15 +256,16 @@ public partial class MainWindow : Window
     void EditCustom(object sender, RoutedEventArgs e)
     {
         if (closedWindow || clearing || WaitingForPrivateEngine) return;
+        ClaimEditor();
         if (CustomPanel.Visibility == Visibility.Visible)
         {
-            if (IsActive) TemplateInput.Focus();
+            if (OwnsInput()) TemplateInput.Focus();
             return;
         }
         CancelWaiting(active);
         TemplateInput.Text = Selection?.Template ?? "";
         CustomPanel.Visibility = Visibility.Visible;
-        if (IsActive && TemplateInput.Focus()) TemplateInput.SelectAll();
+        if (OwnsInput() && TemplateInput.Focus()) TemplateInput.SelectAll();
     }
 
     void CancelCustom(object sender, RoutedEventArgs e)
@@ -360,7 +375,7 @@ public partial class MainWindow : Window
         // Opening the chooser never resumes a stored address or submits a draft.
         var tab = active;
         CancelWaiting(tab, keepOnce: true);
-        focusGeneration++;
+        ClaimEditor();
         CloseOnceMenu();
         var menu = onceMenu = new OnceMenu(tab, lifecycleGeneration,
             homeEditor && Welcome.Visibility == Visibility.Visible);
@@ -572,6 +587,7 @@ public partial class MainWindow : Window
         // private controller finishes after the user selects another field.
         bool requestedFocus = privateBlank && OwnsInput();
         long request = privateBlank ? ++privateBlankRequest : 0;
+        long editor = editorIntent;
         var id = Guid.NewGuid();
         var runtime = new RuntimeTab(new(id, AddressPolicy.Blank, privacy ? "Private tab" : "New tab", privacy))
         {
@@ -607,9 +623,11 @@ public partial class MainWindow : Window
                 firstPrivateDraft = null;
             }
             all.Add(runtime);
-            // A later selection keeps its own controls and draft. Only a
-            // verified, selected tab may take ownership of the shared fields.
-            if (privateBlank && (request != privateBlankRequest || tabSelection != selection))
+            // The existing InPrivate editor stays writable while another
+            // controller is prepared. Keep the verified new tab in the
+            // background rather than clearing a chooser or moving a draft.
+            if (privateBlank && (request != privateBlankRequest || tabSelection != selection ||
+                (active?.State.Private == true && (editor != editorIntent || ChoosingInput))))
             {
                 runtime.View.Visibility = Visibility.Collapsed;
                 Refresh();
@@ -1150,7 +1168,11 @@ public partial class MainWindow : Window
             }
             catch { all.Remove(tab); throw; }
             preparing = null;
-            if (active == source && focusGeneration == focus && source.Draft == null)
+            // Deliver the requested window to its verified profile, but keep
+            // the user's newer keyboard destination and its tab in front.
+            if (active == source && focusGeneration == focus && source.Draft == null &&
+                !ChoosingInput && !BrowserMenu.IsSubmenuOpen && !FinderIsOpen &&
+                !NetworkModeButton.IsKeyboardFocused && !VmGuideHasFocus)
                 Show(tab.State.Id);
             else
             {
@@ -1448,7 +1470,7 @@ public partial class MainWindow : Window
         ClaimEarlyInput();
         if (active == null) return;
         CancelWaiting(active, keepOnce: true);
-        focusGeneration++;
+        ClaimEditor();
         // Editing a pending address retires its confirmation UI immediately.
         // The edited text now belongs solely to this tab's normal draft.
         bool editedReview = active.ReviewAddress is { } review && Address.Text != review.AbsoluteUri;
@@ -1936,9 +1958,10 @@ public partial class MainWindow : Window
     {
         // Closing a WPF menu can return focus to the previous tab's control.
         await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Input);
-        if (IsActive && !closedWindow && !clearing && !FinderIsOpen && active == owner &&
+        if (OwnsInput() && !FinderIsOpen && active == owner && !ChoosingInput &&
             focus == focusGeneration && owner.Engine == EngineState.LocalReview && owner.ReviewAddress != null &&
-            openingPrivate == 0 && onceMenu == null && CustomPanel.Visibility != Visibility.Visible &&
+            openingPrivate == 0 && !NetworkModeButton.IsKeyboardFocused && !VmGuideHasFocus &&
+            !BrowserMenu.IsSubmenuOpen &&
             !ReferenceEquals(Keyboard.FocusedElement, Address) && !ReferenceEquals(Keyboard.FocusedElement, HomeInput))
             FocusAddress(this, new());
     }
@@ -2233,15 +2256,20 @@ public partial class MainWindow : Window
         long selection = tabSelection, request = privateBlankRequest;
         bool privacy = active?.State.Private == true;
         bool requestedFocus = OwnsInput();
+        long editor = editorIntent;
         await BlankTab(privacy);
+        // Standard Home publishes its address field synchronously. Even a
+        // Ctrl+L on that same field, with no text change, owns the next key.
+        if (!requestedFocus || !OwnsInput() || editor != editorIntent || ChoosingInput || BrowserMenu.IsSubmenuOpen ||
+            (!privacy && !ReferenceEquals(Keyboard.FocusedElement, Address))) return;
         // Tab and accessibility focus can reach Mode without a shortcut or
         // an opened menu. Leave that choice intact when WebView2 finishes.
-        if (requestedFocus && OwnsInput() && !NetworkModeButton.IsKeyboardFocused &&
+        if (!NetworkModeButton.IsKeyboardFocused &&
             selection + 1 == tabSelection && (!privacy || request + 1 == privateBlankRequest) &&
             active?.State.Private == privacy &&
             !HoldOrdinaryEntry && networkRequest == networkFocusRequests && !VmGuideHasFocus && !closedWindow && !clearing &&
             active?.State.Url == AddressPolicy.Blank &&
-            !FinderIsOpen && onceMenu == null && active.OnceSearch == null) HomeInput.Focus();
+            !FinderIsOpen && active.OnceSearch == null) HomeInput.Focus();
     }
 
     // A read-only inventory result belongs to this panel opening. Never pass
@@ -3079,7 +3107,14 @@ public partial class MainWindow : Window
         }
         if (SelectTabShortcut(e.Key, Keyboard.Modifiers)) { e.Handled = true; return; }
         if ((Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.L) ||
-            (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.F6)) FocusAddress(s, new());
+            (Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.F6))
+        {
+            if (OwnsInput())
+            {
+                ClaimEditor();
+                FocusAddress(s, new());
+            }
+        }
         else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.T) NewTab(s, new());
         else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.W) CloseTab(s, new());
         else if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.N) NewPrivate(s, new());

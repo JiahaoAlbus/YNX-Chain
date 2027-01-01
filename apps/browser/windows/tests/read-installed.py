@@ -7,8 +7,8 @@ import re
 import stat
 
 
-VERSION = "0.4.3-windows-qa45"
-PROBE = "qa45-live-source-1"
+VERSION = "0.4.3-windows-qa46"
+PROBE = "qa46-live-source-1"
 LAUNCHER = "0.4.3-windows-vm-qa27"
 GUEST = "81.39.1.1"
 DEBIAN_INSTALLER = {

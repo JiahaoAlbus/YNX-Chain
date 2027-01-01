@@ -513,7 +513,8 @@ namespace YNXBrowser.Windows
         }
         public void ScrollIntoView(object item) { }
     }
-    public class FakeMenu { public bool IsSubmenuOpen, IsEnabled; public string? ToolTip; }
+    // ReopenClosedTab routes real MenuItem senders through its deferred focus path.
+    public class FakeMenu : System.Windows.Controls.MenuItem { public bool IsSubmenuOpen, IsEnabled; public string? ToolTip; }
     public class FakeContent
     {
         public List<Microsoft.Web.WebView2.Wpf.WebView2> Children = new();
