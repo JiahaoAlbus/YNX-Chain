@@ -202,12 +202,23 @@ class NymRelayProgressTests(unittest.IsolatedAsyncioTestCase):
         second_upstream = Writer()
         second_peer = reader(b"\x05\x00" + SUCCESS + b"second-response", eof=True)
         self.factory.return_value = second_peer, second_upstream
+        prior_tasks = set(self.relay.tasks)
         self.relay.accept(reader(b"\x05\x01\x00" + REQUEST + b"second-request", eof=True), second_client)
-        await self.settled(lambda: second_client.closed)
+        second_job, = self.relay.tasks - prior_tasks
+        # close() starts a normal flush; only completion of this exact owner
+        # proves its response tail and accounting have actually been retired.
+        await asyncio.wait_for(asyncio.shield(second_job), 1)
+        self.assertTrue(second_client.closed and second_upstream.closed)
+        self.assertNotIn(second_job, self.relay.tasks)
         self.assertTrue(bytes(second_client.data).endswith(b"second-response"))
         self.assertTrue(bytes(second_upstream.data).endswith(b"second-request"))
         self.assertEqual(self.relay.streams.snapshot()["active"], 1)
         self.assertEqual(self.factory.await_count, 2)
+        await self.stop()
+        view = self.relay.streams.snapshot()
+        self.assertEqual(view["active"], 0)
+        self.assertEqual((view["opened"], view["closed"]), (2, 2))
+        self.assertEqual(self.relay.tasks, set())
 
 
 class NymRelayCancellationTests(unittest.IsolatedAsyncioTestCase):
