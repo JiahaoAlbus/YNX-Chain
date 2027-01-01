@@ -474,6 +474,8 @@ class PrivatePresentation:
     fast_poll_until: float = 0
     first_site: object = None
     first_status: tuple[str, str, bool] | None = None
+    main_resource: object = None
+    committed_uri: str = ''
 
 
 @dataclass(eq=False)
@@ -2848,14 +2850,63 @@ class Browser:
                 and tab.opening is opening and opening.presentation is presentation and not presentation.retired
                 and (generation is None or presentation.generation == generation))
 
+    def _adopt_document_address(self, tab, view, opening, presentation):
+        """A site can replace its history entry while CSS holds back first paint.
+
+        URI notifications can also introduce a *different* document before
+        STARTED. Only adopt an idle, finished document with the same WebKit
+        main resource, original response, origin and live history entry.
+        This updates display identity only. It never navigates or grants GET
+        permission, and the old address's paint callback is no longer usable.
+        """
+        if (not presentation.finished or not presentation.committed or presentation.main_resource is None
+                or tab.stopped or tab.failed or tab.private_wait is not None
+                or not self._presentation_current(tab, view, opening, presentation)):
+            return False
+        current = tab.pending_url.partition('#')[0]
+        if not current or same_private_target(current, presentation.uri.partition('#')[0]):
+            return False
+        original = presentation.committed_uri.partition('#')[0]
+        if not web_address(current) or not web_address(original) or not self.search.allows(current):
+            return False
+        def origin(url):
+            u = urlsplit(url)
+            return u.scheme, u.hostname, u.port or (443 if u.scheme == 'https' else 80)
+        if origin(current) != origin(original):
+            return False
+        try:
+            if view.is_loading() or view.get_main_resource() is not presentation.main_resource:
+                return False
+            response = presentation.main_resource.get_response()
+            history = view.get_back_forward_list().get_current_item()
+            if (not response or not history
+                    or not same_private_target((response.get_uri() or '').partition('#')[0], original)
+                    or not same_private_target((history.get_uri() or '').partition('#')[0], current)
+                    or not same_private_target((view.get_uri() or '').partition('#')[0], current)):
+                return False
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return False
+        presentation.generation += 1
+        presentation.uri = tab.pending_url
+        presentation.method, presentation.response_url, presentation.status = '', '', 0
+        tab.response_method, tab.response_url, tab.response_status = '', '', 0
+        tab.pending_method = ''
+        presentation.checking = presentation.fast_poll_pending = False
+        presentation.next_check = 0
+        return True
+
     def _request_private_paint(self, tab, view, opening, now):
         presentation = opening.presentation
-        if (presentation is None or not presentation.committed or presentation.checking or presentation.available is False
-                or now < presentation.next_check or not self._presentation_current(tab, view, opening, presentation)):
+        if (presentation is None or not presentation.committed
+                or not self._presentation_current(tab, view, opening, presentation)):
             return
         # A hidden tab has no visible surface. Keep transport timeouts and
         # failures active but leave its isolated script world alone.
         if self.current() is not tab:
+            return
+        if self._adopt_document_address(tab, view, opening, presentation):
+            self._presentation_hint(tab, opening, presentation)
+        if presentation.checking or presentation.available is False or now < presentation.next_check:
             return
         if not hasattr(view, 'evaluate_javascript'):
             presentation.available = False
@@ -3331,6 +3382,8 @@ class Browser:
                 opening.followup_started = time.monotonic()
             presentation.generation += 1
             presentation.committed = presentation.finished = presentation.checking = False
+            presentation.main_resource = None
+            presentation.committed_uri = ''
             presentation.available = None
             tab.response_method, tab.response_url, tab.response_status = '', '', 0
             if opening.followup_started is not None:
@@ -3367,7 +3420,8 @@ class Browser:
             presentation.fast_poll_until = time.monotonic() + 1.4
             presentation.next_check = 0
             presentation.finished = presentation.checking = False
-            presentation.uri = uri
+            presentation.uri = presentation.committed_uri = uri
+            presentation.main_resource = view.get_main_resource() if hasattr(view, 'get_main_resource') else None
             presentation.method, presentation.response_url, presentation.status = tab.response_method, tab.response_url, tab.response_status
             tab.pending_url = uri
             self._request_private_paint(tab, view, opening, time.monotonic())
@@ -3947,7 +4001,10 @@ class Browser:
                         tab.pending_method = ''
                     tab.pending_url = uri
                 if tab.opening.presentation is not None:
-                    self._presentation_hint(tab, tab.opening, tab.opening.presentation)
+                    opening = tab.opening
+                    if self._adopt_document_address(tab, tab.view, opening, opening.presentation):
+                        self._request_private_paint(tab, tab.view, opening, time.monotonic())
+                    self._presentation_hint(tab, opening, opening.presentation)
                 if self.current() is tab:
                     self._sync()
             return

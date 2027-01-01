@@ -362,6 +362,82 @@ class PresentationTests(unittest.TestCase):
         self.assertIsNotNone(tab.opening);self.assertEqual(old.destroyed,0)
         self.assertFalse(tab.opening.presentation.committed)
 
+    def history_before_paint(self, browser, tab, view):
+        # A rewrite of a live main document changes the address without
+        # issuing a new GET. Neither the old URL nor a same-host string
+        # alone can prove which page is active.
+        original = view.uri
+        response = types.SimpleNamespace(get_uri=lambda: original)
+        main = types.SimpleNamespace(get_response=lambda: response)
+        item = types.SimpleNamespace(get_uri=lambda: view.uri)
+        view.get_main_resource = lambda: main
+        view.get_back_forward_list = lambda: types.SimpleNamespace(get_current_item=lambda: item)
+        self.commit(browser, tab, view)
+        view.uri = 'https://next.example/edited?lang=zh'
+        browser._uri(tab)
+        return item, main
+
+    def test_history_update_before_first_paint_promotes_only_new_visible_state(self):
+        for previous in (False, True):
+            with self.subTest(previous=previous):
+                b,t,v,old = self.browser(previous)
+                self.history_before_paint(b,t,v)
+                first_callback = v.calls[0][2]
+                v.loading = False
+                b._load_changed(v,3,t)
+                first_callback(v,{'available':True,'painted':True})
+                self.assertIsNotNone(t.opening)
+                self.assertFalse(v.sensitive)
+                if old:
+                    self.assertEqual(old.destroyed,0)
+                self.assertEqual(len(v.calls),2)
+                v.respond(True,index=1)
+                self.assertIsNone(t.opening)
+                self.assertTrue(v.sensitive)
+                self.assertEqual((t.url,t.pending_url),('https://next.example/edited?lang=zh',''))
+                self.assertFalse(t.safe_restore)
+                self.assertEqual((t.committed_status,t.committed_response_url),(0,''))
+                self.assertNotEqual(t.response_method,'GET')
+
+    def test_history_update_requires_idle_native_document_and_matching_history(self):
+        for failure in ('origin','scheme','port','response','resource','history','missing','loading','forbidden'):
+            with self.subTest(failure=failure):
+                b,t,v,old = self.browser(True)
+                item,main = self.history_before_paint(b,t,v)
+                if failure=='origin': v.uri='https://other.example/edited'
+                if failure=='scheme': v.uri='http://next.example/edited'
+                if failure=='port': v.uri='https://next.example:8443/edited'
+                if failure=='response': main.get_response=lambda: types.SimpleNamespace(get_uri=lambda:v.uri)
+                if failure=='resource': v.get_main_resource=lambda: types.SimpleNamespace(get_response=main.get_response)
+                if failure=='history': item.get_uri=lambda:'https://next.example/uncommitted'
+                if failure=='missing': v.get_back_forward_list=lambda:None
+                if failure=='forbidden': b.search.allows=lambda uri:False
+                b._uri(t)
+                v.loading = failure=='loading'
+                b._load_changed(v,3,t)
+                v.respond(True)
+                self.assertIsNotNone(t.opening)
+                self.assertFalse(v.sensitive)
+                self.assertEqual(old.destroyed,0)
+                self.assertEqual(t.url,old.uri)
+
+    def test_finished_document_rewrite_with_no_paint_signal_restores_manual_reveal(self):
+        b,t,v,_ = self.browser(False)
+        item,main = self.history_before_paint(b,t,v)
+        v.respond(False,available=False)
+        v.loading = False
+        b._load_changed(v,3,t)
+        stage = t.opening.presentation
+        self.assertTrue(stage.reveal.visible and stage.reveal.sensitive)
+        self.assertFalse(v.sensitive)
+        v.uri = 'https://next.example/changed-again'
+        b._uri(t)
+        stage.reveal.callback(None)
+        self.assertIsNone(t.opening)
+        self.assertEqual(t.url, v.uri)
+        self.assertFalse(t.safe_restore)
+        self.assertEqual(t.committed_status,0)
+
     def test_location_before_start_cannot_carry_the_last_document_get(self):
         browser,tab,view,old=self.browser();self.commit(browser,tab,view)
         view.uri='https://new.example/form'

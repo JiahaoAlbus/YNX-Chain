@@ -381,6 +381,40 @@ class BrokerFeedbackPath(unittest.IsolatedAsyncioTestCase):
 
 
 class FeedbackContract(unittest.TestCase):
+    def test_late_directory_report_does_not_restart_the_early_directory_label(self):
+        # The current Tor maps onehop_create and enough_dirinfo to the
+        # same public phase. Neither the percentage nor the label is a lease.
+        boot = tor.Bootstrap(cases.PID, True)
+        c = route.Controller.__new__(route.Controller)
+        c.mode, c.channel = "tor", None
+        c._connected = c._requested_stop = False
+        for pct, tag, text in ((20, "onehop_create", "获取 Tor 目录"),
+                               (50, "loading_descriptors", "获取 Tor 中继信息"),
+                               (75, "enough_dirinfo", "准备 Tor 线路"),
+                               (95, "circuit_create", "建立 Tor 线路")):
+            state = boot.observe(cases.observation(pct, tag, "0"), 321)
+            c.message = dict(mode="tor", state=state, phase=boot.phase, progress=boot.progress)
+            self.assertIn(text, c._stage())
+            self.assertIn(f"{pct}%", c._stage())
+            self.assertFalse(c.ready())
+            if pct == 75:
+                self.assertIn(text, c.connection_stage())
+                self.assertNotIn("已连接", c._stage())
+                c.message.update(state="blocked", reason="bridge_bootstrap_timeout", stamp=10.)
+                c.last = 10.
+                with patch.object(route, "uptime", return_value=10.):
+                    c._control_eof()
+                self.assertIn("准备线路超时", c.status())
+                self.assertIn(text, c.connection_stage())
+                self.assertFalse(c.ready())
+                self.assertTrue(c.can_retry())
+        for progress in (None, 20, 74, 76, 75., "75", True):
+            c.message = dict(state="bootstrapping", phase="directory", progress=progress)
+            self.assertNotIn("准备 Tor 线路", c._stage())
+        c.mode = "nym"
+        c.message.update(progress=75)
+        self.assertNotIn("Tor", c._stage())
+
     def test_known_control_errors_keep_the_exact_stage_without_exposing_backend_text(self):
         controller = route.Controller.__new__(route.Controller)
         controller._connected = controller._requested_stop = False

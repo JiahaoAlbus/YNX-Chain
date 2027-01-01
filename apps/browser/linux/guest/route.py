@@ -249,6 +249,14 @@ def tor_bootstrap_hint(value):
     return dict(value)
 
 
+def preparing_tor_circuit(mode, message):
+    # Display only. The current client publishes both onehop_create and
+    # enough_dirinfo as "directory". Match only the latter's observed pair,
+    # never infer readiness or a completed circuit from a percentage.
+    return (mode == "tor" and message.get("phase") == "directory"
+            and type(message.get("progress")) is int and message["progress"] == 75)
+
+
 def tor_bootstrap_status(value):
     hint = tor_bootstrap_hint(value)
     if hint is None:
@@ -421,6 +429,7 @@ def _serialized(method):
 
 class Controller:
     chain_available = "chain" in MODES
+    _reopening = None
 
     @cached_property
     def _control_lock(self):
@@ -448,6 +457,7 @@ class Controller:
 
     @_serialized
     def _drop(self, cause):
+        self._reopening = None
         self._isolation_sample = None
         self._forget_nym_flow()
         # The broker may send its final denial immediately before closing
@@ -530,6 +540,8 @@ class Controller:
                 "initializing", "bridge", "relay", "handshake", "directory", "consensus",
                 "certificates", "descriptors", "circuit"):
             self.message["phase"] = phase
+            if preparing_tor_circuit(self.mode, final):
+                self.message["progress"] = final["progress"]
 
     def _isolation_current(self, *, fresh=False):
         # The network namespace and systemd policy remain the enforcement
@@ -657,6 +669,24 @@ class Controller:
                     # A recent timestamp cannot conceal a missing interval.
                     self._drop("expired")
                     return
+                if self._reopening is not None:
+                    # A blocked heartbeat may cross the user's reconnect
+                    # command. Broker.begin always emits starting first on
+                    # this ordered channel. Until then an exact repeat cannot
+                    # re-offer the old button/ticket or extend its deadline.
+                    # Compare JSON types too (e.g. true is not ticket 1).
+                    channel, prior = self._reopening
+                    if channel is self.channel:
+                        if stamp < prior["stamp"]:
+                            self._drop("expired")
+                            return
+                        if (msg["state"] == "blocked"
+                                and json.dumps(dict(msg, stamp=prior["stamp"]), sort_keys=True)
+                                == json.dumps(prior, sort_keys=True)):
+                            # Check wire order without refreshing self.last.
+                            self._reopening = channel, msg
+                            continue
+                    self._reopening = None
                 self.last = stamp
                 if self._connected and msg["state"] != "ready":
                     self._had_loss = True
@@ -886,6 +916,8 @@ class Controller:
             stage = "HTTPS 连通性验证"
         elif self.mode in ("tor", "chain") and reason in ("listener_conflict", "listener_unconfirmed"):
             stage = "核对本地 Tor 连接"
+        elif preparing_tor_circuit(self.mode, self.message):
+            stage = "准备 Tor 线路"
         elif self.mode == "nym" and reason == "provisioning_unknown":
             stage = "核对 Nym 网关注册结果"
         elif self.mode == "nym" or self.mode == "chain" and phase.startswith("nym_"):
@@ -1012,6 +1044,8 @@ class Controller:
                 # is a separate, later gate. Neither is ready at this point.
                 if pct == 100:
                     status = "正在等待 Tor 确认线路"
+                elif preparing_tor_circuit(self.mode, self.message):
+                    status = f"正在准备 Tor 线路 · {pct}%"
                 else:
                     status = detail + (f" · {pct}%" if pct else "…")
                 hint = tor_bootstrap_status(self.message.get("tor_bootstrap"))
@@ -1044,6 +1078,8 @@ class Controller:
         if self.mode == "nym" and reason == "policy_expired":
             return "本次 Nym 会话已到期，联网已停止。请重新连接以核对最新节点目录。"
         if self.mode in ("tor", "chain") and reason in ("bootstrap_timeout", "bridge_bootstrap_timeout"):
+            if preparing_tor_circuit(self.mode, self.message):
+                return "Tor 准备线路超时，请重新连接"
             stage = {"descriptors": "获取中继信息", "directory": "获取节点目录",
                      "consensus": "更新网络信息", "certificates": "验证目录签名",
                      "circuit": "建立线路"}.get(self.message.get("phase"))
@@ -1114,6 +1150,10 @@ class Controller:
             self._forget_nym_flow()
             self._had_loss = self._requested_stop = self._connected = False
             self.connect_started = uptime()
+            if (self.mode in ("tor", "nym") and self.message.get("mode") == self.mode
+                    and type(self.message.get("stamp")) in (int, float)
+                    and self.message["stamp"] == getattr(self, "last", None)):
+                self._reopening = self.channel, self.message
             self.message = {"state": "starting"}
             packet = b"connect" if new_reply is None else b"new-reply:" + str(new_reply).encode("ascii")
             if self.channel.send(packet) != len(packet):

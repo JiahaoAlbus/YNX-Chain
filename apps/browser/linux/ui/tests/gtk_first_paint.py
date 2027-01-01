@@ -69,9 +69,9 @@ class RecoverySession(Session):
 
 
 def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=False, blank=False, draft=False,
-             home_light=False, resources=False, background=False, mode='nym'):
+             home_light=False, resources=False, background=False, rewrite=False, mode='nym'):
     assert mode in ('nym', 'tor')
-    assert mode == 'nym' or (blank or reduced or home_light or resources or background) and not (recovery or draft or manual or surface)
+    assert mode == 'nym' or (blank or reduced or home_light or resources or background or rewrite) and not (recovery or draft or manual or surface)
     assert not draft or recovery
     session = RecoverySession() if recovery else Session()
     browser = Browser(mode, session, Gtk, Gdk, GLib, WebKit2, Search)
@@ -622,6 +622,32 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
             tab = browser.new_tab()
             assert browser.current() is tab and tab is not first
         overlay = waiting('styled')
+        if rewrite:
+            # Use the controlled stylesheet to keep a real client-side
+            # history update ahead of first paint. No new HTTP response.
+            candidate = tab.view
+            target = 'http://' + LANDING + '/history-state?lang=zh'
+            done = []
+            def rewritten(view, result, *_):
+                done.append(view.evaluate_javascript_finish(result).to_boolean())
+            candidate.evaluate_javascript(
+                "history.replaceState(null,'','/history-state?lang=zh');true",
+                -1, None, None, None, rewritten, None)
+            until(lambda: done and candidate.get_uri() == target)
+            assert done == [True] and tab.opening and not candidate.get_sensitive()
+            assert tab.pending_url == target and tab.pending_method == ''
+            finish_style.set()
+            until(lambda: overlay.finished and not candidate.is_loading())
+            until(lambda: not tab.opening and tab.committed and tab.view is candidate
+                  and candidate.get_sensitive() and tab.url == target)
+            assert overlay.retired and tab.committed_status == 0 and not tab.safe_restore
+            assert not tab.committed_response_url and not tab.pending_url
+            assert observed('request','/styled') == observed('request','/style.css') == 1
+            assert not observed('request','/history-state?lang=zh')
+            capture('single-response-history-state')
+            note('same_document_address_rewrite_visible', mode=mode, width=width,
+                 documentGets=1, historyGets=0, reusedHttpStatus=False)
+            return
         if background:
             # Keep the first tab behind a real stylesheet request. Let the
             # response finish while a second tab owns the window and draft.
@@ -693,7 +719,8 @@ if __name__ == '__main__':
                             ['results', '--light-blank', '--tor'], ['results', '--reduced', '--tor'],
                             ['results', '--home-light'], ['results', '--home-light', '--tor'],
                             ['results', '--resource-status'], ['results', '--resource-status', '--tor'],
-                            ['results', '--background'], ['results', '--background', '--tor'])
+                            ['results', '--background'], ['results', '--background', '--tor'],
+                            ['results', '--history-state'], ['results', '--history-state', '--tor'])
     out = Path('results')
     out.mkdir(mode=0o700)
     old = sys.excepthook
@@ -713,7 +740,7 @@ if __name__ == '__main__':
                      draft='--recovery-draft' in sys.argv[2:], surface='--surface' in sys.argv[2:],
                      blank='--light-blank' in sys.argv[2:], home_light='--home-light' in sys.argv[2:],
                      resources='--resource-status' in sys.argv[2:], background='--background' in sys.argv[2:],
-                     mode='tor' if '--tor' in sys.argv[2:] else 'nym')
+                     rewrite='--history-state' in sys.argv[2:], mode='tor' if '--tor' in sys.argv[2:] else 'nym')
         finally:
             server.shutdown()
     if faults:

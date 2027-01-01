@@ -111,6 +111,152 @@ class GatewayFeedback(unittest.TestCase):
         c.channel.send.assert_not_called()
 
 
+class ReconnectFeedback(unittest.TestCase):
+    """Replay the broker heartbeat that crosses the explicit reconnect command."""
+    def setUp(self):
+        self.now = 100.
+        for target in (route, broker):
+            self.enterContext(patch.object(target, "uptime", lambda: self.now))
+        self.enterContext(patch.object(socket, "MSG_NOSIGNAL", 0, create=True))
+        self.enterContext(patch.object(route, "loopback_only", return_value=True))
+        self.enterContext(patch.object(broker.host_link, "required", return_value=False))
+        self.enterContext(patch.object(broker, "log"))
+
+    def begin(self, mode, ticket=None):
+        packets = []
+        b = broker.Broker(mode, Mock())
+        b.channel.send.side_effect = lambda packet, flags: packets.append(packet) or len(packet)
+        b.state, b.reason, b.reply_ticket = "blocked", "cancelled", ticket
+        b.emit()
+        c = object.__new__(route.Controller)
+        c.mode, c.channel, c.last = mode, Mock(), self.now
+        c._connected = c._had_loss = c._requested_stop = False
+        c.message = {"state": "starting"}
+
+        def receive(_):
+            if not packets:
+                raise BlockingIOError
+            return packets.pop(0)
+
+        def send(command):
+            # The broker has not consumed the command yet.
+            self.now += .1
+            b.emit()
+            return len(command)
+
+        c.channel.recv.side_effect = receive
+        c.channel.send.side_effect = send
+        self.assertTrue(c.can_retry())
+        c.reconnect(new_reply=ticket)
+        return c, b
+
+    def test_old_denial_does_not_reoffer_the_button_or_send_a_second_command(self):
+        for mode, ticket in (("tor", None), ("nym", None), ("nym", 17)):
+            with self.subTest(mode=mode, ticket=ticket):
+                c, b = self.begin(mode, ticket)
+                self.now += .45
+                b.emit()
+                if ticket:
+                    with self.assertRaises(RuntimeError):
+                        c.reconnect(new_reply=ticket)
+                else:
+                    c.reconnect()
+                c.channel.send.assert_called_once_with(b"new-reply:17" if ticket else b"connect")
+                self.assertTrue(c.is_connecting())
+                self.assertFalse(c.can_retry())
+                self.assertFalse(c.ready())
+                self.assertIsNone(c.new_reply_offer())
+                self.assertNotIn("已取消", c.status())
+                # The same reason after begin() is a new denial, even in the same clock tick.
+                b.reason, b.reply_ticket = "", None
+                b.mark("starting")
+                b.reason = "cancelled"
+                b.mark("blocked")
+                self.assertTrue(c.can_retry())
+                self.assertIn("已取消", c.status())
+
+    def test_old_denials_cannot_extend_silence_or_authorize_any_request(self):
+        for mode in ("tor", "nym"):
+            with self.subTest(mode=mode):
+                c, b = self.begin(mode)
+                deadline = c.last + route.STALE
+                self.now = deadline - .1
+                b.emit()
+                self.assertFalse(c.ready())
+                self.assertFalse(c.can_retry())
+                self.assertEqual(c.last, deadline - route.STALE)
+                self.now = deadline
+                self.assertFalse(c.ready())
+                self.assertIsNone(c.channel)
+                self.assertEqual(c.message["reason"], "expired")
+
+    def test_changed_denial_and_unknown_cleanup_win_immediately(self):
+        for mode, reason in (("tor", "host_link_lost"), ("tor", "cleanup_unknown"),
+                             ("nym", "provisioning_unknown"), ("nym", "cleanup_unknown")):
+            with self.subTest(mode=mode, reason=reason):
+                c, b = self.begin(mode)
+                b.reason = reason
+                b.emit()
+                self.assertFalse(c.is_connecting())
+                self.assertFalse(c.ready())
+                self.assertEqual(c.message["reason"], reason)
+                self.assertEqual(c.can_retry(), reason == "host_link_lost")
+
+    def test_reply_change_channel_change_and_cancel_are_not_hidden(self):
+        c, b = self.begin("nym", 17)
+        b.reply_ticket = 18
+        b.emit()
+        self.assertTrue(c.can_retry())
+        self.assertEqual(c.new_reply_offer(), 18)
+        c, b = self.begin("tor")
+        c.channel = Mock(recv=c.channel.recv)
+        self.assertTrue(c.can_retry())
+        c, b = self.begin("tor")
+        c.cancel()
+        self.assertFalse(c.ready())
+        self.assertFalse(c.can_retry())
+        self.assertIn("停止", c.status())
+        b.reason = ""
+        b.mark("starting")
+        b.reason = "cancelled"
+        b.mark("blocked")
+        self.assertIn("已取消", c.status())
+        self.assertTrue(c.can_retry())
+        self.assertEqual([call.args[0] for call in c.channel.send.call_args_list], [b"connect", b"cancel"])
+
+    def test_crossed_heartbeat_still_checks_order_and_closure(self):
+        c, b = self.begin("tor")
+        self.now -= .05
+        b.mark("starting")
+        self.assertFalse(c.ready())
+        self.assertIsNone(c.channel)
+        self.assertEqual(c.message["reason"], "expired")
+        c, b = self.begin("nym", 1)
+        b.reply_ticket = True
+        b.emit()
+        self.assertFalse(c.is_connecting())
+        self.assertIsNone(c.new_reply_offer())
+        c, b = self.begin("tor")
+        self.assertFalse(c.ready())
+        c.channel.recv.side_effect = [b""]
+        self.assertFalse(c.ready())
+        self.assertIsNone(c.channel)
+        self.assertEqual(c.message["reason"], "control_lost")
+
+    def test_duplicate_does_not_bridge_a_missing_interval_before_ready(self):
+        c, b = self.begin("tor")
+        deadline = c.last + route.STALE
+        self.assertFalse(c.ready())
+        self.now = deadline - .1
+        b.emit()
+        b.reason = ""
+        self.now += .2
+        b.mark("ready")
+        self.assertFalse(c.ready())
+        self.assertIsNone(c.channel)
+        self.assertEqual(c.message["reason"], "expired")
+
+
 class RouteFeedback(unittest.TestCase):
     def setUp(self):
         self.now = 101
