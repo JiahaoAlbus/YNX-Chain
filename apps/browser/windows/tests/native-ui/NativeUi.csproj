@@ -9,4 +9,10 @@
     <UseSharedCompilation>false</UseSharedCompilation>
     <UseAppHost>false</UseAppHost>
   </PropertyGroup>
+  <!-- Explicit, local-only QA mode. The hosted entry point remains the default. -->
+  <PropertyGroup Condition="'$(YNXDesktopObservation)' == 'true'">
+    <DefineConstants>$(DefineConstants);YNX_DESKTOP_OBSERVATION</DefineConstants>
+    <StartupObject>YNXBrowser.NativeUi.DesktopObservation</StartupObject>
+    <AssemblyName>NativeUi.Desktop</AssemblyName>
+  </PropertyGroup>
 </Project>

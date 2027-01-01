@@ -118,7 +118,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 43 · WebView2";
+        Title = "YNX Browser · Windows QA 44 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -870,6 +870,17 @@ public partial class MainWindow : Window
                 e.Cancel = true;
                 return;
             }
+            var navigation = e.NavigationId;
+            bool redirected = e.IsRedirected;
+            bool pending = runtime.PendingNavigationGenerations.TryGetValue(navigation, out var generation);
+            // A redirect continues one open request. Never let a stopped,
+            // superseded or settled ID reclaim a tab, even to show its warning.
+            if ((redirected && !pending) || (pending && (generation != lifecycleGeneration ||
+                runtime.NavigationId != navigation || runtime.StopRequestedFor == navigation)))
+            {
+                e.Cancel = true;
+                return;
+            }
             runtime.CompletedForReopen = null;
             var requested = e.Uri;
             if (!AddressPolicy.CanOpen(requested))
@@ -879,18 +890,12 @@ public partial class MainWindow : Window
                 SetStatus(runtime, AddressPolicy.HasOnion(requested) ? AddressPolicy.OnionWarning : UnsupportedScheme);
                 return;
             }
-            var navigation = e.NavigationId;
-            if (runtime.PendingNavigationGenerations.TryGetValue(navigation, out var startedGeneration) && startedGeneration != lifecycleGeneration)
-            {
-                e.Cancel = true;
-                return;
-            }
             if (runtime.State.Id == onionOrigin) WithdrawOnionNotice();
-            runtime.PendingNavigationGenerations[navigation] = lifecycleGeneration;
-            if (!e.IsRedirected || runtime.NavigationId != navigation)
+            if (!redirected)
             {
+                runtime.PendingNavigationGenerations[navigation] = lifecycleGeneration;
                 if ((runtime.OnceSearch != null || onceMenu?.Owner == runtime) &&
-                    !e.IsRedirected && !runtime.ExplicitNavigationRequested && e.IsUserInitiated)
+                    !runtime.ExplicitNavigationRequested && e.IsUserInitiated)
                     DropOnceSearch(runtime);
                 CancelPopups(runtime);
                 runtime.StopRequestedFor = null;
@@ -918,9 +923,11 @@ public partial class MainWindow : Window
         view.CoreWebView2.NavigationCompleted += (_, e) =>
         {
             var navigation = e.NavigationId;
-            bool observed = runtime.PendingNavigationGenerations.Remove(navigation, out long startedGeneration);
-            if (closedWindow || clearing || !all.Contains(runtime) || runtime.NavigationId != navigation ||
-                runtime.NavigationGeneration != lifecycleGeneration)
+            // NavigationId remains the live document identity after completion.
+            // Only an outstanding start can publish its terminal result, once.
+            if (!runtime.PendingNavigationGenerations.Remove(navigation, out var generation) ||
+                generation != lifecycleGeneration || closedWindow || clearing || !all.Contains(runtime) ||
+                runtime.NavigationId != navigation || runtime.NavigationGeneration != lifecycleGeneration)
                 return;
             var failure = NavigationFailure(e, runtime.StopRequestedFor == navigation);
             runtime.StopRequestedFor = null;
@@ -951,7 +958,7 @@ public partial class MainWindow : Window
                 if (!runtime.State.Private)
                 {
                     runtime.Recovery = runtime.State;
-                    runtime.CompletedForReopen = observed && startedGeneration == lifecycleGeneration ? navigation : null;
+                    runtime.CompletedForReopen = navigation;
                     pendingRestore.Remove(runtime.State.Id);
                     if (!recoveryOrder.Contains(runtime.State.Id))
                         recoveryOrder.Add(runtime.State.Id);

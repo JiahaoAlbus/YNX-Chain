@@ -494,6 +494,110 @@ static class Checks
                 "Stop overrode a real success or earlier cancellations persisted");
             w.TestClose();
         });
+        await Case("navigation-stopped-before-headers-denies-redirect", async file =>
+        {
+            const string previous = "https://kept.invalid/article";
+            var w = new MainWindow(file);
+            await w.TestOpen(previous);
+            var core = w.TestCore(0);
+            // NavigationStarting without SourceChanged. The old document is still live.
+            ulong id = ++core.Latest;
+            Assert(!core.ReplayStart(id, false, "https://pending.invalid/jump"), "initial request denied");
+            w.TestStop();
+            bool denied = core.ReplayStart(id, url: "https://landing.invalid/stale");
+            core.Complete(id, false, WebError.OperationCanceled);
+            await w.TestWrites();
+            Assert(denied && core.StopCalls == 1 && w.TestStatus == "已停止加载。" && w.ReloadButton.IsVisible &&
+                w.TestAddressText == previous && w.TestIdentity == "普通网络 · kept.invalid" &&
+                Urls(file).SequenceEqual(new[] { previous }), "a stopped navigation could still follow a redirect");
+            w.TestClose();
+        });
+        foreach (var privacy in new[] { false, true })
+        {
+            await Case("navigation-superseded-search-redirect-" + privacy, async file =>
+            {
+                var w = new MainWindow(file);
+                await w.TestOpen(AddressPolicy.Blank, privacy);
+                var core = w.TestCore(0);
+                core.AutoComplete = false;
+                w.TestDraft("first search");
+                await w.TestSubmit();
+                ulong old = core.Latest;
+                w.TestStop();
+                w.TestChoose("Yandex");
+                w.TestDraft("新的搜索");
+                await w.TestSubmit();
+                ulong current = core.Latest;
+                string live = core.Source;
+                Assert(old != current && live.Contains("yandex") && w.TestAddressText == live,
+                    "second submission did not use the selected engine");
+                w.TestDraft("正在编辑的草稿");
+                await w.TestOpen(AddressPolicy.Blank);
+                bool denied = core.ReplayStart(old, url: "https://stale.invalid/from-first-search");
+                core.Complete(old, false, WebError.OperationCanceled);
+                Assert(w.TestSelected == 1 && w.TestAddressText == "" && w.ReloadButton.IsVisible,
+                    "background cancellation changed the active tab");
+                await w.TestCloseTab();
+                Assert(w.TestSelected == 0 && w.TestAddressText == "正在编辑的草稿" &&
+                    w.TestStatus == "正在加载…" && w.StopButton.IsVisible && w.TestEngine == "Yandex",
+                    "a superseded redirect took over the current search while its tab was hidden");
+                Assert(denied && !core.ReplayStart(current, url: "https://final.invalid/document"),
+                    "old redirect escaped or current redirect denied");
+                core.CurrentUri = new Uri("https://final.invalid/document");
+                core.SignalSource();
+                core.DocumentTitle = "Correct result";
+                core.Complete(current);
+                await w.TestWrites();
+                Assert(w.TestAddressText == "正在编辑的草稿" && w.TestIdentity.EndsWith("final.invalid") &&
+                    w.TestTitle(0).EndsWith("Correct result") && w.ReloadButton.IsVisible &&
+                    TestHost.NavigatedUrls.Count == 2 && (privacy ? !File.Exists(file) :
+                    Urls(file).SequenceEqual(new[] { core.Source })),
+                    "the final page lost its draft or title, or persisted under the wrong profile");
+                w.TestClose();
+            });
+        }
+        await Case("navigation-superseded-policy-redirect-keeps-current-page", async file =>
+        {
+            const string current = "https://current.invalid/page";
+            var w = new MainWindow(file);
+            await w.TestOpen(AddressPolicy.Blank);
+            var core = w.TestCore(0);
+            core.AutoComplete = false;
+            core.Navigate("https://older.invalid/jump");
+            ulong old = core.Latest;
+            core.Navigate(current);
+            core.DocumentTitle = "Current document";
+            core.Complete(core.Latest);
+            Assert(core.ReplayStart(old, url: "https://late.onion/"), "unsupported redirect escaped policy");
+            core.Complete(old, false, WebError.OperationCanceled);
+            Assert(w.TestAddressText == current && w.TestStatus.StartsWith("HTTPS") &&
+                w.TestTitle(0) == "Current document", "an old policy refusal was displayed on the current page");
+            await w.TestCloseTab();
+            Assert(w.TestClosedPages == 1, "a stale redirect revoked the current page's close review");
+            w.TestClose();
+        });
+        await Case("navigation-cancelled-identity-is-terminal", async file =>
+        {
+            const string previous = "https://kept.invalid/success";
+            var w = new MainWindow(file);
+            await w.TestOpen(previous);
+            var core = w.TestCore(0);
+            core.AutoComplete = false;
+            core.Navigate("https://pending.invalid/document");
+            ulong id = core.Latest;
+            w.TestStop();
+            core.Complete(id, false, WebError.OperationCanceled);
+            core.DocumentTitle = "Late title";
+            core.Complete(id, true, http: 200);
+            await w.TestWrites();
+            Assert(w.TestStatus == "已停止加载。" && w.TestTitle(0) == "pending.invalid" &&
+                Urls(file).SequenceEqual(new[] { previous }) &&
+                File.ReadAllLines(Path.Combine(Path.GetDirectoryName(file)!, "history.jsonl")).Length == 1,
+                "a second completion revived a cancelled request in status, recovery or history");
+            Assert(core.ReplayStart(id, url: "https://late.invalid/") && w.ReloadButton.IsVisible,
+                "a terminal navigation accepted a redirect");
+            w.TestClose();
+        });
         await Case("navigation-http-error-document-preserves-last-good-page", async file =>
         {
             const string previous = "https://qa.invalid/first";
