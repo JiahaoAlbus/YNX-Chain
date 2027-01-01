@@ -1,5 +1,7 @@
 """Page hints are transfer observations only, never authorization or replay."""
+import gc
 import unittest
+import weakref
 from unittest.mock import Mock, patch
 import test_browser as fixture
 
@@ -275,6 +277,127 @@ class VisibleResourceStatus(unittest.TestCase):
         b._sync_status()
         self.assertEqual(b.status.text, '')
         self.assertIsNone(b.status.tooltip)
+
+
+class MainResourceOwnershipTests(unittest.TestCase):
+    def fixture(self, route):
+        browser, tab = VisibleResourceStatus().browser()
+        browser.route, browser.private = route, route != 'standard'
+        tab.transfers = fixture.ui.PageTransfers(began=100)
+        return browser, tab, tab.transfers
+
+    def observe(self, browser, tab, resource, *, main=True):
+        if main:
+            tab.view.get_main_resource.return_value = resource
+        browser._observe_resource(tab.view, resource, Mock(), tab)
+
+    @staticmethod
+    def cancel(resource):
+        resource.events['failed'](resource, Mock(domain='WebKitNetworkError', code=302))
+
+    def test_explicit_replacement_main_is_not_poisoned_by_prior_cancel_before_or_after(self):
+        for route in ('standard', 'tor', 'nym'):
+            for late in (False, True):
+                with self.subTest(route=route, late=late):
+                    browser, tab, counts = self.fixture(route)
+                    old, current = Resource(), Resource()
+                    self.observe(browser, tab, old)
+                    if not late:
+                        self.cancel(old)
+                    self.observe(browser, tab, current)
+                    counts.committed_at = 101
+                    current.response = object()
+                    current.fire('notify::response')
+                    current.fire('finished')
+                    if late:
+                        self.cancel(old)
+                    old.fire('finished')
+                    self.assertFalse(counts.main_failed or counts.main_cancelled)
+                    self.assertEqual((counts.total, counts.ended, counts.errors), (2, 2, 1))
+                    self.assertEqual(counts.main_replacements, 1)
+                    self.assertIn('主资源观察已切换 1 次', counts.detail())
+                    self.assertIn('主文档已接收', counts.summary())
+                    self.assertNotIn('已取消', browser._page_status(tab))
+                    tab.view.load_uri.assert_not_called()
+                    tab.view.reload.assert_not_called()
+
+    def test_unknown_resource_or_duplicate_main_never_erases_a_true_current_error(self):
+        for route in ('standard', 'tor', 'nym'):
+            with self.subTest(route=route):
+                browser, tab, counts = self.fixture(route)
+                current = Resource()
+                self.observe(browser, tab, current)
+                self.cancel(current)
+                # No explicit new main-resource event: paint/headers/assets
+                # and even a duplicate observer registration are not success.
+                self.observe(browser, tab, Resource(), main=False)
+                self.observe(browser, tab, current)
+                current.response = object()
+                current.fire('notify::response')
+                current.fire('finished')
+                counts.committed_at = 101
+                self.assertTrue(counts.main_failed and counts.main_cancelled)
+                self.assertEqual(counts.main_error, 'WebKit 302')
+                self.assertIn('已取消', browser._page_status(tab))
+                self.assertEqual(counts.total, 2)
+                self.assertEqual(counts.main_replacements, 0)
+
+    def test_prior_response_finish_cannot_complete_or_supply_headers_to_current_main(self):
+        browser, tab, counts = self.fixture('nym')
+        old, current = Resource(), Resource()
+        self.observe(browser, tab, old)
+        old.response = object()
+        old.fire('notify::response')
+        counts.committed_at = 101
+        self.observe(browser, tab, current)
+        old.fire('finished')
+        self.assertFalse(counts.main_headers or counts.main_ended)
+        self.assertIsNone(counts.committed_at)
+        self.assertEqual((counts.total, counts.ended), (2, 1))
+        self.assertIn('等待响应', counts.detail())
+        current.response = object()
+        current.fire('finished')
+        self.assertTrue(counts.main_headers and counts.main_ended)
+
+    def test_new_main_failure_and_manual_stop_are_not_hidden_by_replacement(self):
+        for route in ('standard', 'tor', 'nym'):
+            with self.subTest(route=route):
+                browser, tab, counts = self.fixture(route)
+                old, current = Resource(), Resource()
+                self.observe(browser, tab, old)
+                self.cancel(old)
+                self.observe(browser, tab, current)
+                current.events['failed'](current, Mock(domain='g-tls-error-quark', code=7))
+                current.fire('finished')
+                counts.committed_at = 101
+                self.assertTrue(counts.main_failed)
+                self.assertFalse(counts.main_cancelled)
+                self.assertEqual(counts.main_error, 'TLS 7')
+                self.assertIn('未完成', browser._page_status(tab))
+                tab.stopped = True
+                self.assertEqual(browser._page_status(tab), '已停止加载')
+                self.assertTrue(counts.main_failed)
+
+    def test_observation_does_not_retain_the_resource_or_read_its_address(self):
+        counts = fixture.ui.PageTransfers(began=100)
+        resource = Resource()
+        reference = weakref.ref(resource)
+        counts.observe(resource, main=True)
+        del resource
+        gc.collect()
+        self.assertIsNone(reference())
+        self.assertIsNone(counts.main_observation())
+
+    def test_previous_navigation_terminal_still_discards_every_late_callback(self):
+        browser, tab, counts = self.fixture('nym')
+        old = Resource()
+        self.observe(browser, tab, old)
+        browser._forget_page_transfers(tab)
+        self.cancel(old)
+        old.fire('finished')
+        self.assertTrue(counts.terminal)
+        self.assertEqual((counts.errors, counts.ended), (0, 0))
+        self.assertIsNone(tab.transfers)
 
 
 if __name__ == '__main__':

@@ -107,14 +107,29 @@ def publish(path, token, now, reason=None):
             with suppress(OSError):
                 note.unlink(missing_ok=True)
         return False
+    _publish_sample(path, token, now)
+    try:
+        note.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def _publish_sample(path, token, now):
+    # This service is the sole writer. Successful replacement consumes .new.
+    # Only a leftover requires unlink; never open an existing file or symlink.
     tmp = path.with_name(".new")
-    tmp.unlink(missing_ok=True)
-    with tmp.open("xb") as stream:
-        stream.write(f"{token} {int(now * 1000)}\n".encode("ascii"))
+    try:
+        stream = tmp.open("xb", buffering=0)
+    except FileExistsError:
+        tmp.unlink(missing_ok=True)
+        stream = tmp.open("xb", buffering=0)
+    with stream:
+        line = f"{token} {int(now * 1000)}\n".encode("ascii")
+        if stream.write(line) != len(line):
+            raise OSError("incomplete host notification")
         os.fchmod(stream.fileno(), 0o644)
     os.replace(tmp, path)
-    with suppress(OSError):
-        note.unlink(missing_ok=True)
 
 
 def _read_record(path, limit):
@@ -195,10 +210,13 @@ def _record_revocation(reason, written, *, timing=None):
             flag = "true" if written else "false"
             extra = ""
             if (reason in _TIMED_LOSSES
-                    and isinstance(timing, tuple) and len(timing) == 3
+                    and isinstance(timing, tuple) and len(timing) in (3, 6)
                     and all(type(n) is int and 0 <= n <= 60000 for n in timing)):
                 extra = (f',"host_interval_ms":{timing[0]},"guest_interval_ms":{timing[1]}'
                          f',"batch_frames":{timing[2]}')
+                if len(timing) == 6:
+                    extra += (f',"handle_ms":{timing[3]},"wait_ms":{timing[4]}'
+                              f',"read_ms":{timing[5]}')
             os.write(2, ('{"event":"host_link_revoked","reason":"' + reason +
                          '","note_written":' + flag + extra + '}\n').encode("ascii"))
 
@@ -211,36 +229,60 @@ def required():
             or Path("/dev/disk/by-id/virtio-YNXPROFILES1").is_block_device())
 
 
+def _observe_clock():
+    # Optional phase boundaries only. Never supply an authorization timestamp.
+    try:
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
 def monitor(fd):
     state = LinkState()
     data = b""
-    live = False
+    live = note_cleared = False
 
     def commit(token, now, reason, gap=None):
-        nonlocal live
+        nonlocal live, note_cleared
+        if token is not None and note_cleared:
+            # Always replace the lease with this sample. No note can reappear
+            # until we ourselves revoke it. Retry any failed cleanup instead.
+            _publish_sample(STATE, token, now)
+            return
         written = publish(STATE, token, now, reason)
         revoked = live and token is None
         live = token is not None
+        note_cleared = live and written
         if revoked:
             if gap is None:
                 _record_revocation(reason, written)
             else:
                 # Derive bounded intervals only after revoking the lease.
-                previous, current, count = gap
+                previous, current, count, waiting, reading = gap
                 timing = (current[2] - previous[2],
                           min(60000, round(1000 * (current[3] - previous[3]))), count)
+                # These are wall intervals including scheduling delays, not
+                # CPU costs. Only split a whole single-frame interval.
+                if (count == 1 and waiting is not None and reading is not None
+                        and previous[3] <= waiting <= reading <= current[3]
+                        and current[3] - previous[3] <= 60):
+                    handle = round(1000 * (waiting - previous[3]))
+                    wake = round(1000 * (reading - previous[3]))
+                    timing += (handle, wake - handle, timing[1] - wake)
                 _record_revocation(reason, written, timing=timing)
 
     commit(None, 0, state.reason)
     final_reason = "host_channel_closed"
     try:
         while True:
+            waiting = _observe_clock() if live and not data else None
             readable, _, _ = select.select([fd], [], [], MAX_GAP)
             if not readable:
                 state.reset("host_notification_timeout")
                 commit(None, 0, state.reason)
                 data = b""
                 continue
+            reading = _observe_clock() if waiting is not None else None
             buf = os.read(fd, 4096)
             if not buf:
                 break
@@ -262,7 +304,7 @@ def monitor(fd):
                             # Compare the sending and receiving intervals of
                             # the first loss. Later queued frames share now.
                             # Never export raw clocks, keys or frame contents.
-                            gap = (previous, state.previous, len(frames))
+                            gap = (previous, state.previous, len(frames), waiting, reading)
                 commit(token, now, first_loss or state.reason, gap)
     except ValueError:
         final_reason = "host_notification_invalid"

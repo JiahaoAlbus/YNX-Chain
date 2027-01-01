@@ -1,9 +1,12 @@
 """Presence and lifetime of a route are decided by the broker, never by UI hints."""
 import asyncio
+from contextlib import redirect_stdout
 import json
+import os
 from pathlib import Path
 import socket
 import sys
+import threading
 import time
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -15,6 +18,135 @@ from guest import broker, route
 def hint(seconds, limiter="directory_epoch", renewable=False, **extra):
     return {"lease": {"remainingSeconds": seconds, "limiter": limiter,
                       "renewable": renewable, **extra}}
+
+
+class TorJournal(unittest.TestCase):
+    """Journal output cannot stall the broker's state or watchdog loop."""
+    def setUp(self):
+        self.enterContext(patch.object(broker, "uptime", return_value=110.))
+        self.enterContext(patch.object(broker.host_link, "required", return_value=False))
+        self.enterContext(patch.object(socket, "MSG_NOSIGNAL", 0, create=True))
+        self.channel = Mock()
+        self.channel.send.side_effect = lambda data, flags: len(data)
+        self.b = broker.Broker("tor", self.channel)
+        self.tx, self.rx = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(self.rx.close)
+        self.addCleanup(self.tx.close)
+        self.rx.settimeout(1)
+        self.output = self.enterContext(os.fdopen(os.dup(self.tx.fileno()), "w"))
+
+    def test_full_journal_does_not_delay_a_progress_or_watchdog_frame(self):
+        self.tx.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)
+        self.tx.setblocking(False)
+        with self.assertRaises(BlockingIOError):
+            for _ in range(4096):
+                self.tx.send(b"x" * 1024)
+        self.tx.setblocking(True)
+        # Release a regression without hanging the suite. The journal must
+        # not be drained to deliver either frame on an available channel.
+        drained = threading.Event()
+        def release():
+            drained.set()
+            self.rx.recv(1 << 18)
+        timer = threading.Timer(1, release)
+        timer.start()
+        try:
+            with redirect_stdout(self.output), patch.object(
+                    broker.asyncio, "sleep", new=AsyncMock(side_effect=lambda _: self.b.closing.set())):
+                self.b.mark("bootstrapping", phase="descriptors", progress=62)
+                asyncio.run(self.b.heartbeat())
+        finally:
+            timer.cancel()
+            timer.join()
+        self.assertFalse(drained.is_set())
+        self.assertTrue(os.get_blocking(self.tx.fileno()))
+        self.assertEqual(self.channel.send.call_count, 2)
+        for call in self.channel.send.call_args_list:
+            msg = json.loads(call.args[0])
+            self.assertEqual((msg["state"], msg["progress"]), ("bootstrapping", 62))
+        self.assertFalse(self.b.ready())
+
+    def test_three_second_watchdog_still_revokes_when_journal_is_lost(self):
+        self.b.state, self.b.phase, self.b.progress = "bootstrapping", "descriptors", 62
+        self.b.last -= 3
+        self.b.last_awake -= 3
+        self.rx.close()
+        with redirect_stdout(self.output), patch.object(
+                broker.asyncio, "sleep", new=AsyncMock(side_effect=lambda _: self.b.closing.set())):
+            asyncio.run(self.b.heartbeat())
+        self.assertFalse(self.b.ready())
+        self.assertTrue(self.b.end.is_set())
+        self.assertEqual(self.b.first_stop, "watchdog_gap")
+        packet = json.loads(self.channel.send.call_args.args[0])
+        self.assertEqual((packet["state"], packet["reason"]), ("stopping", "watchdog_gap"))
+
+    def test_ordinary_journal_retains_exact_event_and_shared_socket_flags(self):
+        with redirect_stdout(self.output):
+            self.b.mark("bootstrapping", phase="descriptors", progress=62)
+        self.assertEqual(json.loads(self.rx.recv(4096)), {
+            "event": "route", "mode": "tor", "state": "bootstrapping",
+            "phase": "descriptors", "progress": 62, "boottime": 110.})
+        self.assertTrue(os.get_blocking(self.tx.fileno()))
+        self.channel.send.assert_called_once()
+
+
+class TorExpiry(unittest.TestCase):
+    def poll(self, packets, previous=107.75, mode="tor"):
+        ctl = object.__new__(route.Controller)
+        ctl.mode, ctl.last, ctl._checked_at = mode, 100., previous
+        ctl.message = dict(mode=mode, stamp=100., state="bootstrapping",
+                           phase="descriptors", progress=62, ignored="private-tag")
+        ctl._connected = ctl._had_loss = ctl._requested_stop = False
+        ch = ctl.channel = Mock()
+        ch.recv.side_effect = [json.dumps(dict(mode=mode, **p)).encode() for p in packets] + [BlockingIOError]
+        with patch.object(route, "uptime", return_value=108.):
+            self.assertFalse(ctl.ready())
+        self.assertIsNone(ctl.channel)
+        self.assertFalse(ctl._connected)
+        self.assertEqual(ctl.message["reason"], "expired")
+        ch.close.assert_called_once()
+        ch.send.assert_not_called()
+        self.assertNotIn("private-tag", str(ctl.message))
+        self.assertNotIn("private-tag", ctl.connection_stage())
+        return ctl
+
+    def test_silent_channel_and_delayed_consumer_report_distinct_observations(self):
+        for previous, text in [(107.75, "未收到新状态"), (100., "窗口检查间隔过长")]:
+            with self.subTest(previous=previous):
+                ctl = self.poll([], previous)
+                self.assertIn(text, ctl.connection_stage())
+                self.assertIn("读取 Tor 中继信息", ctl.connection_stage())
+                self.assertEqual(ctl.last, 100.)
+                self.assertNotIn("stamp", ctl.message)
+        self.assertEqual(self.poll([], mode="nym").message, {"state": "blocked", "reason": "expired"})
+
+    def test_unusable_stop_hint_does_not_hide_expiry(self):
+        ctl = self.poll([dict(stamp=101., state="stopping", reason="host_link_lost")])
+        for value in ([], {"reason": "not-for-display"}, None):
+            ctl.message["tor_stop_hint"] = value
+            stage = ctl.connection_stage()
+            self.assertIn("停止通知", stage)
+            self.assertNotIn("服务报告", stage)
+            self.assertNotIn("not-for-display", stage)
+
+    def test_stale_stop_preserves_only_bounded_observation_not_a_denial_ticket(self):
+        for reason in ("watchdog_gap", "host_link_lost", "private-tag"):
+            ctl = self.poll([dict(stamp=100.5, state="bootstrapping", phase="descriptors"),
+                             dict(stamp=101., state="stopping", reason=reason, new_reply=42)])
+            self.assertIn("停止通知", ctl.connection_stage())
+            self.assertEqual(reason in ctl.connection_stage(), reason != "private-tag")
+            self.assertNotIn("new_reply", ctl.message)
+            self.assertEqual(ctl.last, 100.5)
+
+    def test_queued_check_or_ready_and_missing_intervals_remain_closed(self):
+        for state in ("checking", "ready"):
+            ctl = self.poll([dict(stamp=100.5, state="bootstrapping", phase="descriptors"),
+                             dict(stamp=102., state=state, reason="private-tag")])
+            self.assertIn("状态积压期间", ctl.connection_stage())
+            self.assertEqual(ctl.last, 100.5)
+        self.assertIn("消息间隔过长", self.poll([dict(stamp=107.9, state="ready")]).connection_stage())
+        self.assertIn("时序", self.poll([dict(stamp=99., state="stopping",
+                                              reason="private-tag")]).connection_stage())
 
 
 class GatewayFeedback(unittest.TestCase):

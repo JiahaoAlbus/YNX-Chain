@@ -843,13 +843,14 @@ class PublicDirectory:
         self._checkpoint_inputs = None
         self._incomplete_inputs = None
         self._pending_descriptors = False
+        self._next_consensus_stat = 0.0
 
     def _observe_coverage(self, found, listed):
         # Match counts from the current validated selection only. This is a
         # local scheduling hint, never persisted or used to grant readiness.
         self._pending_descriptors = found < listed
 
-    def checkpoint_due(self, elapsed: float, *, saved: bool) -> bool:
+    def checkpoint_due(self, elapsed: float, *, saved: bool, directory: Path | None = None) -> bool:
         """Only prompts a local check after a new healthy Tor observation."""
         if elapsed < PUBLIC_CHECKPOINT_RETRY:
             return False
@@ -869,7 +870,34 @@ class PublicDirectory:
         # monotonic retry floor and the existing final UTC expiry window.
         window, _, _ = self._checkpoint_inputs
         horizon = max(PUBLIC_CHECKPOINT_RETRY, PUBLIC_CHECKPOINT_INTERVAL - elapsed)
-        return time.time() >= window[1] - horizon
+        if time.time() >= window[1] - horizon:
+            return True
+        # A current consensus can be replaced much earlier than its expiry.
+        # A link loss before our regular checkpoint would strand the older
+        # generation for a later explicit reconnect. At most once per retry
+        # interval, inspect just the public consensus metadata. A change is
+        # a scheduling hint only. checkpoint() still revalidates everything.
+        if directory is None:
+            return False
+        now = time.monotonic()
+        if now < self._next_consensus_stat:
+            return False
+        self._next_consensus_stat = now + PUBLIC_CHECKPOINT_RETRY
+        try:
+            parent = os.open(directory / "cache", os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                info = os.fstat(parent)
+                if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                    return False
+                meta = os.stat(CONSENSUS, dir_fd=parent, follow_symlinks=False)
+                return (stat.S_ISREG(meta.st_mode) and meta.st_uid == info.st_uid
+                        and stat.S_IMODE(meta.st_mode) == 0o600 and meta.st_nlink == 1
+                        and 0 < meta.st_size <= PUBLIC_LIMITS[0]
+                        and _file_generation(meta) != self._checkpoint_inputs[2][CONSENSUS])
+            finally:
+                os.close(parent)
+        except OSError:
+            return False
 
     def _unchanged_snapshot(self, directory, check, snapshot):
         """A same-session no-write hint only. Never used to load or publish data."""
@@ -1750,6 +1778,95 @@ def emit(state: str, pid: int | None, progress: int, **details) -> None:
         raise Blocked("owner_closed") from exc
 
 
+def _child_cpu_ms(pid):
+    """Linux QA only. Direct child's cumulative user + system CPU, coarse 100ms."""
+    try:
+        hz = os.sysconf("SC_CLK_TCK")
+        if hz <= 0:
+            return None
+        with open(f"/proc/{pid}/stat", "rb") as stream:
+            row = stream.read(4096)
+        # The comm field can contain spaces and ')'. Do not emit it or any
+        # process identifier. Refuse a vanished or no-longer-owned child.
+        fields = row.rpartition(b") ")[2].split()
+        if (len(row) >= 4096 or not row.startswith(f"{pid} (".encode("ascii"))
+                or len(fields) < 13 or fields[0] in (b"Z", b"X") or int(fields[1]) != os.getpid()):
+            return None
+        ticks = int(fields[11]) + int(fields[12])
+        return (ticks * 10 // hz) * 100 if 0 <= ticks <= hz * 3600 else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _public_sizes(directory):
+    """Stat only the four public cache leaves. No enumeration or content read."""
+    unknown = (None, None, None)
+    try:
+        fd = os.open(directory / "cache", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            parent = os.fstat(fd)
+            if parent.st_uid != os.geteuid() or parent.st_mode & 0o077:
+                return unknown
+
+            def size(name, limit):
+                try:
+                    st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    return 0
+                if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != parent.st_uid
+                        or st.st_mode & 0o077 or not 0 <= st.st_size <= limit):
+                    return None
+                return st.st_size
+
+            def blocks(value):
+                return None if value is None else (value + 65535) // 65536
+
+            consensus = size(CONSENSUS, PUBLIC_LIMITS[0])
+            certs = size(CERTS, PUBLIC_LIMITS[1])
+            base = size(MICRODESCS, PUBLIC_LIMITS[2])
+            journal = size(MICRODESCS + ".new", PUBLIC_LIMITS[2])
+            total = None if base is None or journal is None else base + journal
+            if total is not None and total > PUBLIC_LIMITS[2]:
+                total = None
+            return blocks(consensus), blocks(total), None if certs is None else certs > 0
+        finally:
+            os.close(fd)
+    except OSError:
+        return unknown
+
+
+class DirectoryTiming:
+    """Piggyback on existing verified progress only. Never schedule another query."""
+    def __init__(self):
+        self.last_phase = None
+        self.first_seen = set()
+        self.last_time = 0
+        self.remaining = 96
+        self.polls = self.peak_ms = 0
+
+    def read(self, start, received):
+        if start is not None:
+            self.polls = min(4096, self.polls + 1)
+            self.peak_ms = min(60000, max(self.peak_ms, round((received - start) * 1000)))
+
+    def sample(self, boot, directory, now):
+        # 25/30 and 45/50 share labels but mark different protocol events.
+        # Preserve the first observation at each boundary even when close.
+        edge = boot.progress in (25, 30, 45, 50, 75, 95) and boot.progress not in self.first_seen
+        if (not self.remaining or not boot.inode or boot.ready or not 20 <= boot.progress <= 95
+                or boot.phase not in ("directory", "consensus", "certificates", "descriptors", "circuit")
+                or (not edge and boot.phase == self.last_phase and now - self.last_time < BOOTSTRAP_REPORT_SECONDS)):
+            return None
+        self.first_seen.add(boot.progress)
+        self.remaining -= 1
+        self.last_time, self.last_phase = now, boot.phase
+        consensus, descriptors, certs = _public_sizes(directory)
+        result = dict(cpu_ms=_child_cpu_ms(boot.pid), consensus_64k=consensus, descriptors_64k=descriptors,
+                      certs_present=certs, polls=self.polls, poll_max_ms=self.peak_ms if self.polls else None)
+        self.polls = self.peak_ms = 0
+        return result
+
+
 class Session:
     def __init__(self, root: Path, timeout: int, reuse_public_directory: bool = False,
                  *, via_nym: bool = False):
@@ -1972,6 +2089,8 @@ class Session:
         last_public_checkpoint = None
         saved = False
         awaiting_first_bind = not self.via_nym
+        timing = (DirectoryTiming() if not self.via_nym and self.root == TOR_ROOT
+                  and os.environ.get("YNX_RUNTIME_DIAGNOSTICS") == "1" else None)
         try:
             while True:
                 self.check(until)
@@ -2018,6 +2137,8 @@ class Session:
                 if self.bootstrap.phase != reported_phase:
                     reported_phase, phase_started = self.bootstrap.phase, now
                     last_phase_hint = now
+                if timing is not None and not ready_candidate:
+                    timing.read(poll_started, received)
                 if transition:
                     details = {}
                     # Progress can advance repeatedly within a long phase.
@@ -2028,6 +2149,11 @@ class Session:
                             and (self.bootstrap.problem or elapsed >= BOOTSTRAP_REPORT_SECONDS)):
                         details["tor_bootstrap"] = {"phase_seconds": max(0, int(elapsed))}
                         last_phase_hint = now
+                    if timing is not None and not ready_candidate:
+                        report = timing.sample(self.bootstrap, self.directory, now)
+                        if report is not None:
+                            details["directoryTiming"] = report
+                            self.check(until)
                     self.notify(transition, **details)
                     if transition == "ready":
                         self.bootstrap.ready = True
@@ -2036,7 +2162,13 @@ class Session:
                       and now - last_phase_hint >= BOOTSTRAP_REPORT_SECONDS):
                     # Waiting is not progress or a lease. Emit it only after
                     # this poll's full ownership/listener/circuit checks.
-                    self.notify("bootstrapping", tor_bootstrap={"phase_seconds": max(0, int(now - phase_started))})
+                    details = {"tor_bootstrap": {"phase_seconds": max(0, int(now - phase_started))}}
+                    if timing is not None:
+                        report = timing.sample(self.bootstrap, self.directory, now)
+                        if report is not None:
+                            details["directoryTiming"] = report
+                            self.check(until)
+                    self.notify("bootstrapping", **details)
                     last_phase_hint = now
                 elif self.bootstrap.ready and next_heartbeat is not None and now >= next_heartbeat:
                     # Only a fresh, fully verified observation can renew the
@@ -2045,7 +2177,8 @@ class Session:
                     next_heartbeat = now + HEARTBEAT_SECONDS
                 if (self.public and self.bootstrap.ready
                         and (last_public_checkpoint is None or self.public.checkpoint_due(
-                            now - last_public_checkpoint, saved=saved))):
+                            now - last_public_checkpoint, saved=saved,
+                            directory=None if self.via_nym else self.directory))):
                     # All ordinary ownership, control, listener and circuit checks
                     # above have passed for this observation. A seed is data, never
                     # a lease: the next attempt still needs its own complete proof.

@@ -1,5 +1,7 @@
 """Offline Tor control/bootstrap feedback. No Tor process, network or user profile."""
 import asyncio
+import io
+import tempfile
 from contextlib import ExitStack
 import importlib.util
 import json
@@ -273,6 +275,60 @@ class SessionFeedback(unittest.TestCase):
         control.command.side_effect = observe
         return session, child, launch, listener, control, clock
 
+    def test_timing_uses_only_existing_samples_and_preserves_bootstrap_edges(self):
+        timeline = [(1, cases.observation(25, "requesting_status", "0")),
+                    (2, cases.observation(30, "loading_status", "0")),
+                    (3, cases.observation(30, "loading_status", "0")),
+                    (6, cases.observation(30, "loading_status", "0")),
+                    (11, cases.observation(30, "loading_status", "0")),
+                    (12, cases.observation(50, "loading_descriptors", "0")),
+                    (13, cases.observation(95, "circuit_create", "0")),
+                    (14, cases.observation()), (15, tor.Cancelled())]
+        session, _, _, _, control, clock = self.fixture(timeline)
+        session.notify = tor.Session.notify.__get__(session)
+        updates = []
+        with patch.object(tor, "TOR_ROOT", session.root), patch.dict(os.environ, YNX_RUNTIME_DIAGNOSTICS="1"), \
+                patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(tor, "_child_cpu_ms", return_value=None), \
+                patch.object(tor, "_public_sizes", return_value=(None,None,None)), \
+                patch.object(tor, "emit", side_effect=lambda s, pid, p, **kw: updates.append((s,p,kw))):
+            self.assertEqual(session.supervise(), 0)
+        self.assertEqual(control.command.call_count, len(timeline))
+        self.assertTrue(all(call.args[0] == tor.QUERY for call in control.command.call_args_list))
+        self.assertEqual([p for s,p,f in updates if "directoryTiming" in f], [25,30,30,50,95])
+        self.assertTrue(all(s == "bootstrapping" for s,_,f in updates if "directoryTiming" in f))
+        self.assertEqual([p for s,p,f in updates if s == "ready"], [100])
+
+    def test_no_timing_reads_without_explicit_service_setting(self):
+        session, _, _, _, control, clock = self.fixture(
+            [(1, cases.observation(50, "loading_descriptors", "0")), (2,tor.Cancelled())])
+        with patch.object(tor, "TOR_ROOT", session.root), patch.dict(os.environ, YNX_RUNTIME_DIAGNOSTICS="0"), \
+                patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(tor, "DirectoryTiming") as meter:
+            self.assertEqual(session.supervise(), 0)
+            meter.assert_not_called()
+            self.assertEqual(control.command.call_count, 2)
+
+    def test_cancel_or_deadline_during_qa_sample_never_grants_or_delays_access(self):
+        for cancel in (True,False):
+            session, _, _, _, control, clock = self.fixture([(1,cases.observation(50, "loading_descriptors", "0"))])
+            session.notify = Mock()
+            def observe(_):
+                if cancel:
+                    session.cancelled.set()
+                else:
+                    clock[0] = 40
+                return None
+            with self.subTest(cancel=cancel), patch.object(tor, "TOR_ROOT", session.root), \
+                    patch.dict(os.environ, YNX_RUNTIME_DIAGNOSTICS="1"), \
+                    patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]), \
+                    patch.object(tor, "_child_cpu_ms", side_effect=observe), \
+                    patch.object(tor, "_public_sizes", return_value=(None,None,None)):
+                self.assertEqual(session.supervise(), 0 if cancel else 1)
+                self.assertEqual([c.args[0] for c in session.notify.call_args_list],
+                                 ["starting","stopped" if cancel else "blocked"])
+                self.assertEqual(control.command.call_count, 1)
+
     def test_long_phase_fresh_feedback_without_claiming_progress_or_ready(self):
         fields = cases.observation(50, "loading_descriptors", "0")
         timeline = [(1, fields), (5.99, fields), (6, fields), (11, fields),
@@ -351,6 +407,61 @@ class SessionFeedback(unittest.TestCase):
 
 
 class BrokerFeedbackPath(unittest.IsolatedAsyncioTestCase):
+    async def test_qa_flag_reaches_only_tor_controller_without_enabling_stderr(self):
+        for enabled in ("1", "0"):
+            with self.subTest(enabled=enabled), patch.dict(os.environ, YNX_RUNTIME_DIAGNOSTICS=enabled), \
+                    patch.object(broker, "uptime", return_value=100), patch.object(broker, "log"), \
+                    patch.object(broker, "uplink", return_value=([1], [], ["ok"])), \
+                    patch.object(broker.asyncio, "create_subprocess_exec", side_effect=RuntimeError) as spawn:
+                owner = broker.Broker("tor", Mock())
+                owner.channel.send.side_effect = lambda raw, flags: len(raw)
+                owner.same_link = Mock(return_value=True)
+                await owner.drive()
+                spawn.assert_awaited_once()
+                kwargs = spawn.call_args.kwargs
+                self.assertEqual(kwargs["env"].get("YNX_RUNTIME_DIAGNOSTICS"), "1" if enabled == "1" else None)
+                self.assertEqual(kwargs["stderr"], broker.asyncio.subprocess.DEVNULL)
+                self.assertEqual(owner.reason, "transport_exit")
+
+    async def test_timing_goes_to_qa_only_and_cannot_authorize(self):
+        sample = {"cpu_ms": 1200, "consensus_64k": 45, "descriptors_64k": 24,
+                  "certs_present": True, "poll_max_ms": 300, "polls": 9}
+        for on, mode, supplied, expected in [
+                ("1", "tor", sample, True), ("0", "tor", sample, False),
+                ("1", "nym", sample, False), ("1", "tor", dict(sample, cpu_ms=True), False),
+                ("1", "tor", dict(sample, raw="never forward"), False),
+                ("1", "tor", dict(sample, descriptors_64k=257), False)]:
+            with self.subTest(enabled=on, mode=mode, valid=expected), \
+                    patch.dict(os.environ, YNX_RUNTIME_DIAGNOSTICS=on), \
+                    patch.object(broker, "uptime", return_value=100), \
+                    patch.object(broker, "log"), patch.object(broker, "_write_tor_timing") as write:
+                owner = broker.Broker(mode, Mock())
+                owner.channel.send.side_effect = lambda raw, flags: len(raw)
+                stream = asyncio.StreamReader()
+                owner.supervisor = Mock(stdout=stream)
+                message = {"state": "bootstrapping", "phase": "descriptors", "progress": 50,
+                           "directoryTiming": supplied}
+                stream.feed_data((json.dumps(message) + "\n"
+                                  + json.dumps({"state":"blocked", "reason":"cancelled"}) + "\n").encode())
+                await owner.watch()
+                self.assertEqual(write.called, expected)
+                if expected:
+                    self.assertEqual(write.call_args.args[0], dict(sample, phase="descriptors", progress=50))
+                packet = json.loads(owner.channel.send.call_args_list[0].args[0])
+                self.assertEqual(packet["state"], "bootstrapping")
+                self.assertNotIn("directoryTiming", packet)
+                self.assertNotIn("never forward", json.dumps(packet))
+                self.assertEqual(owner.reason, "cancelled")
+                self.assertIsNone(owner.proof)
+
+    def test_private_timing_never_logs_malformed_phase_or_raw_value(self):
+        stamp = dict(cpu_ms=None, consensus_64k=12, descriptors_64k=None,
+                     certs_present=None, poll_max_ms=812, polls=1)
+        for phase, progress in (("descriptors", 100), ("raw", 50), ("consensus", True)):
+            self.assertIsNone(broker.tor_directory_timing(phase, progress, stamp))
+        self.assertEqual(broker.tor_directory_timing("consensus", 30, stamp),
+                         dict(stamp, phase="consensus", progress=30))
+
     async def test_real_watch_emit_and_user_stage_validate_the_optional_hint(self):
         good = {"phase_seconds": 40, "severity": "warn", "problem": "timeout", "recommendation": "warn", "count": 10}
         for supplied, expected in ((good, good), (dict(good, raw="not emitted"), None), (None, None)):
@@ -381,6 +492,90 @@ class BrokerFeedbackPath(unittest.IsolatedAsyncioTestCase):
 
 
 class FeedbackContract(unittest.TestCase):
+    def test_qa_environment_is_not_passed_to_tor_or_plugins(self):
+        binary=Mock(st_uid=0,st_mode=0o100755)
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ,YNX_RUNTIME_DIAGNOSTICS="1"), \
+                patch.object(tor.os,"stat",return_value=binary), patch.object(tor,"torrc",return_value=""), \
+                patch.object(tor.subprocess,"Popen") as spawn:
+            tor.launch(Path(root))
+            self.assertNotIn("YNX_RUNTIME_DIAGNOSTICS",spawn.call_args.kwargs["env"])
+            self.assertEqual(spawn.call_args.kwargs["stderr"],tor.subprocess.DEVNULL)
+
+    def test_journal_pressure_drops_sample_without_blocking_or_altering_stdout(self):
+        with patch.object(broker.os,"dup",return_value=888) as duplicate, \
+                patch.object(broker.socket,"socket") as wrap, \
+                patch.object(broker.socket,"MSG_DONTWAIT",64,create=True), \
+                patch.object(broker.socket,"MSG_NOSIGNAL",128,create=True), \
+                patch.object(broker,"uptime",return_value=10):
+            journal=wrap.return_value.__enter__.return_value
+            journal.family=broker.socket.AF_UNIX
+            journal.send.side_effect=BlockingIOError
+            broker._write_tor_timing({"phase":"consensus"})
+            duplicate.assert_called_once_with(1)
+            wrap.assert_called_once_with(fileno=888)
+            raw, flags = journal.send.call_args.args
+            self.assertEqual(flags, 192)
+            self.assertEqual(json.loads(raw)["event"], "tor_directory_timing")
+            self.assertEqual(len(journal.send.call_args_list),1)
+            journal.family=broker.socket.AF_INET
+            broker._write_tor_timing({"phase":"consensus"})
+            self.assertEqual(len(journal.send.call_args_list),1)
+
+    def test_public_timing_counts_only_owned_metadata_without_following_links(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            cache = folder / "cache"
+            cache.mkdir(mode=0o700)
+            for name,size in [(tor.CERTS, 1), (tor.CONSENSUS, 65537),
+                              (tor.MICRODESCS, 65535), (tor.MICRODESCS+".new", 2)]:
+                item = cache/name
+                with item.open("xb") as stream:
+                    stream.truncate(size)
+                item.chmod(0o600)
+            self.assertEqual(tor._public_sizes(folder), (2, 2, True))
+            (cache/tor.MICRODESCS).unlink()
+            (cache/tor.MICRODESCS).symlink_to(cache/tor.CERTS)
+            self.assertEqual(tor._public_sizes(folder), (2, None, True))
+            (cache/tor.CERTS).chmod(0o644)
+            self.assertEqual(tor._public_sizes(folder), (2, None, None))
+            cache.rename(folder/"saved")
+            cache.symlink_to(folder/"saved", target_is_directory=True)
+            self.assertEqual(tor._public_sizes(folder), (None, None, None))
+
+    def test_cpu_from_own_child_only_and_counter_quantization(self):
+        # stat after "comm" starts with state, ppid, then nine fields before utime.
+        line = b"567 (redacted ) name) R 123 " + b"0 " * 9 + b"111 16 0 0\n"
+        with patch.object(tor.os, "getpid", return_value=123), \
+                patch.object(tor.os, "sysconf", return_value=100), \
+                patch.object(tor, "open", create=True, side_effect=lambda *_: io.BytesIO(line)):
+            self.assertEqual(tor._child_cpu_ms(567), 1200)
+            self.assertIsNone(tor._child_cpu_ms(568))
+            with patch.object(tor.os,"getpid",return_value=777):
+                self.assertIsNone(tor._child_cpu_ms(567))
+
+    def test_bounded_qa_samples_measure_pending_control_without_exposing_sources(self):
+        boot = tor.Bootstrap(cases.PID, True)
+        boot.observe(cases.observation(50, "loading_descriptors", "0"), 321)
+        probe = tor.DirectoryTiming()
+        with patch.object(tor, "_public_sizes", return_value=(26, 41, True)) as sizes, \
+                patch.object(tor, "_child_cpu_ms", return_value=1200):
+            probe.read(0.0,0.25)
+            result = probe.sample(boot, Path("/never-read"), 0.25)
+            self.assertEqual(result,dict(cpu_ms=1200, consensus_64k=26, descriptors_64k=41,
+                                         certs_present=True, polls=1, poll_max_ms=250))
+            probe.read(1.0,1.25)
+            self.assertIsNone(probe.sample(boot, Path("/never-read"), 1.25))
+            probe.read(2.0,5.75)
+            result = probe.sample(boot, Path("/never-read"), 5.75)
+            self.assertEqual((result["polls"], result["poll_max_ms"]), (2,3750))
+            self.assertEqual(sizes.call_count,2)
+            probe.remaining = 0
+            self.assertIsNone(probe.sample(boot, Path("/never-read"), 11.5))
+            probe.remaining = 1
+            boot.observe(cases.observation(),321)
+            self.assertIsNone(probe.sample(boot, Path("/never-read"), 12))
+            self.assertEqual(sizes.call_count,2)
+
     def test_late_directory_report_does_not_restart_the_early_directory_label(self):
         # The current Tor maps onehop_create and enough_dirinfo to the
         # same public phase. Neither the percentage nor the label is a lease.

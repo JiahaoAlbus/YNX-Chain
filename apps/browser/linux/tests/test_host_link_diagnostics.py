@@ -18,6 +18,116 @@ from guest import broker, host_link, route
 
 
 class LinkDiagnostics(unittest.TestCase):
+    def test_healthy_ticks_publish_every_sample_without_removing_absent_files(self):
+        times = range(1000, 6200, 400)
+        frames = [f"YNX1 {i} 1 {t} 1\n".encode() for i, t in enumerate(times, 1)] + [b""]
+        for fail_cleanup in (False, True):
+            with self.subTest(fail_cleanup=fail_cleanup), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "state"
+                unlinks, samples = [], []
+                unlink = Path.unlink
+
+                def remove(target, **kwargs):
+                    if target.name in (".new", "reason"):
+                        unlinks.append(target.name)
+                        if fail_cleanup and target.name == "reason" and unlinks.count("reason") == 1:
+                            raise PermissionError("one failed cleanup")
+                    return unlink(target, **kwargs)
+
+                def select_ready(rd, *_):
+                    if path.exists():
+                        samples.append(int(path.read_bytes().split()[1]))
+                    return rd, [], []
+
+                with patch.object(host_link, "STATE", path), patch.object(Path, "unlink", new=remove), \
+                     patch.object(host_link, "_record_revocation"), \
+                     patch.object(host_link.select, "select", side_effect=select_ready), \
+                     patch.object(host_link, "clock", side_effect=[t / 1000 for t in times]), \
+                     patch.object(host_link.os, "read", side_effect=frames):
+                    host_link.monitor(7)
+                self.assertFalse(path.exists())
+                self.assertEqual(samples, list(times)[1:])
+                self.assertEqual(unlinks, ["reason"] * (2 if fail_cleanup else 1))
+
+    def test_temporary_leftover_does_not_follow_links_or_restore_stale_content(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state"
+            outside = Path(tmp) / "other"
+            outside.write_bytes(b"unchanged")
+            path.with_name(".new").symlink_to(outside)
+            host_link.publish(path, "a" * 32, 14)
+            self.assertEqual(host_link.snapshot(path, 14), b"a" * 32)
+            self.assertEqual(outside.read_bytes(), b"unchanged")
+            self.assertFalse(path.is_symlink())
+
+    def test_short_write_during_live_renewal_fails_closed_before_replacing_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state"
+            frames = [f"YNX1 {i} 1 {t} 1\n".encode() for i, t in enumerate((1000, 1400, 1800), 1)]
+            opened, saved = Path.open, os.replace
+            writes = []
+
+            def open_sample(p, mode, *args, **kwargs):
+                stream = opened(p, mode, *args, **kwargs)
+                if p.name == ".new" and writes:
+                    stream.write = Mock(return_value=1)
+                return stream
+
+            def record(src, dst):
+                if dst == path:
+                    writes.append(True)
+                return saved(src, dst)
+
+            with patch.object(host_link, "STATE", path), patch.object(Path, "open", new=open_sample), \
+                 patch.object(host_link, "_record_revocation") as revoked, \
+                 patch.object(host_link.os, "replace", side_effect=record), \
+                 patch.object(host_link.select, "select", return_value=([7], [], [])), \
+                 patch.object(host_link, "clock", side_effect=[9.6, 10., 10.4]), \
+                 patch.object(host_link.os, "read", side_effect=frames):
+                with self.assertRaises(OSError):
+                    host_link.monitor(7)
+            self.assertEqual(len(writes), 1)
+            self.assertFalse(path.exists())
+            revoked.assert_called_once_with("host_channel_error", True)
+
+    def test_guest_gap_then_mismatch_revoke_before_bounded_timing(self):
+        # Interval pairs from .40. These phase splits are synthetic, not measurements.
+        frames = [f"YNX1 {i} 1 {t} 1\n".encode()
+                  for i, t in enumerate((1000, 1400, 1839, 2250, 3685), 1)] + [b""]
+        for valid in (True, False):
+            with self.subTest(valid=valid), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "state"
+                keys, events = [], []
+
+                def select_ready(rd, wr, *_):
+                    if rd and path.exists():
+                        keys.append(path.read_bytes().split()[0])
+                    return rd, wr, []
+
+                def record(fd, data):
+                    self.assertEqual(fd, 2)
+                    self.assertFalse(path.exists())
+                    events.append(json.loads(data))
+                    return len(data)
+
+                samples = [10.012, 13.210, 13.629, 13.633] if valid else [11., 9., 14., 15.]
+                with patch.object(host_link, "STATE", path), \
+                     patch.object(host_link.select, "select", side_effect=select_ready), \
+                     patch.object(host_link, "clock", side_effect=[9.6, 10., 13.216, 13.627, 13.635]), \
+                     patch.object(host_link, "_observe_clock", side_effect=samples, create=True), \
+                     patch.object(host_link.os, "read", side_effect=frames), \
+                     patch.object(host_link.os, "write", side_effect=record):
+                    host_link.monitor(7)
+                self.assertEqual(len(set(keys)), 2)
+                self.assertFalse(path.exists())
+                common = dict(event="host_link_revoked", note_written=True, batch_frames=1)
+                first = dict(common, reason="host_guest_gap", host_interval_ms=439, guest_interval_ms=3216)
+                second = dict(common, reason="host_clock_mismatch", host_interval_ms=1435, guest_interval_ms=8)
+                if valid:
+                    first.update(handle_ms=12, wait_ms=3198, read_ms=6)
+                    second.update(handle_ms=2, wait_ms=4, read_ms=2)
+                self.assertEqual(events, [first, second])
+
     def established(self):
         link = host_link.LinkState()
         link.ingest(b"YNX1 1 1 1000 1", 10)

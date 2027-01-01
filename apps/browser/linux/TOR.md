@@ -31,6 +31,8 @@ The controller rechecks all four source file generations, including an absent jo
 
 If the saved consensus would expire by the next regular checkpoint, a healthy session checks for changed local files at most once every ten seconds. This lets a later same-boot reconnect use a replacement observed before an unexpected link loss. Unchanged files need only metadata checks. The original UTC expiry, boot and configuration binding, and fresh Tor verification still apply.
 
+Standalone Tor can also replace a complete consensus well before expiry. During an already verified connection the supervisor checks that one public file's metadata at most once every ten seconds between regular checkpoints. A different generation schedules the same bounded validation and publication as a normal checkpoint. If the connection then fails and the older directory expires before the user reconnects, the fresh public documents remain available for Tor to verify within this guest boot. A first launch with an empty cache still downloads directory data through the configured route.
+
 The [Debian 0.4.9.15 source](https://deb.debian.org/debian/pool/main/t/tor/tor_0.4.9.15.orig.tar.gz) under `src/feature/nodelist` documents the distinction between verified and pending consensuses in `networkstatus.c`, certificate reload in `authcert.c`, and descriptor cleanup and listing dates in `microdesc.c`. Recheck these formats on upgrades. A cache miss is safe.
 
 ## Optional administrator selection

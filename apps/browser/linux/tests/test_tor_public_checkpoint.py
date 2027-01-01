@@ -208,6 +208,11 @@ class PublicCheckpointTests(unittest.TestCase):
         # to inspect a replacement during the old final ten-second window.
         self.check_rotated_directory(expires=120, observed=11, lost=15, reopen=121)
 
+    def test_renewal_reused_after_loss_well_before_old_expiry(self):
+        # The old directory is complete and valid *beyond* the next normal
+        # checkpoint. Tor renews it, then the link fails before that checkpoint.
+        self.check_rotated_directory(expires=310, observed=11, lost=15, reopen=320)
+
     def check_rotated_directory(self, *, expires, observed, lost, reopen):
         wall = int(time.time())
         with patch.object(tor.time, 'time', return_value=wall - 2400 + expires):
@@ -297,6 +302,69 @@ class PublicCheckpointFileTests(unittest.TestCase):
     setUp = cases.PublicDirectoryTests.setUp
     fresh = cases.PublicDirectoryTests.fresh
     save = cases.PublicDirectoryTests.save
+
+    def test_early_renewal_only_checks_consensus_metadata_on_the_retry_cadence(self):
+        cursor = self.fresh()
+        cursor.load()
+        self.assertTrue(cursor.checkpoint(self.session, time.monotonic() + 1))
+        clock = [10.]
+        replacement = self.cache / "new-public"
+        cases.write_fixture(replacement, self.docs[0])
+        with patch.object(tor.time, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(tor, 'read_public') as read, patch.object(tor, 'public_documents') as scan, \
+             patch.object(tor.os, 'stat', wraps=os.stat) as meta:
+            def due():
+                return cursor.checkpoint_due(clock[0], saved=True, directory=self.session)
+            self.assertFalse(due())
+            replacement.replace(self.cache / tor.CONSENSUS)
+            for elapsed in (10.5, 11., 19.99):
+                clock[0] = elapsed
+                self.assertFalse(due())
+            clock[0] = 20.
+            self.assertTrue(due())
+            self.assertEqual([call.args[0] for call in meta.call_args_list], [tor.CONSENSUS] * 2)
+            self.assertTrue(all(call.kwargs["follow_symlinks"] is False for call in meta.call_args_list))
+            read.assert_not_called()
+            scan.assert_not_called()
+
+    def test_early_probe_never_follows_links_or_unsafe_replacements(self):
+        cursor = self.fresh()
+        cursor.load()
+        self.assertTrue(cursor.checkpoint(self.session, time.monotonic() + 1))
+        path = self.cache / tor.CONSENSUS
+        target = self.cache / "other"
+        path.rename(target)
+        with patch.object(tor.time, 'monotonic', side_effect=(10, 20, 30, 40, 50)), \
+             patch.object(tor, 'read_public') as read:
+            def due():
+                return cursor.checkpoint_due(11, saved=True, directory=self.session)
+            self.assertFalse(due())
+            path.symlink_to(target)
+            self.assertFalse(due())
+            path.unlink()
+            os.link(target, path)
+            self.assertFalse(due())
+            target.unlink()
+            path.chmod(0o644)
+            self.assertFalse(due())
+            path.chmod(0o600)
+            moved = self.session / "moved"
+            self.cache.rename(moved)
+            self.cache.symlink_to(moved, target_is_directory=True)
+            self.assertFalse(due())
+            read.assert_not_called()
+        self.assertEqual(self.fresh().load(), self.docs)
+
+    def test_early_change_never_replaces_a_good_snapshot_with_incomplete_input(self):
+        cursor = self.fresh()
+        cursor.load()
+        self.assertTrue(cursor.checkpoint(self.session, time.monotonic() + 1))
+        before = self.file.stat()
+        cases.write_fixture(self.cache / tor.CONSENSUS, self.docs[0][:-24])
+        self.assertTrue(cursor.checkpoint_due(10, saved=True, directory=self.session))
+        self.assertFalse(cursor.checkpoint(self.session, time.monotonic() + 1))
+        self.assertTrue(os.path.samestat(before, self.file.stat()))
+        self.assertEqual(self.fresh().load(), self.docs)
 
     def test_partial_warm_seed_checks_only_generations_until_the_journal_grows(self):
         name = tor.MICRODESCS + '.new'

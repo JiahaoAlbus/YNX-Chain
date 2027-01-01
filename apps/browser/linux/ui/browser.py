@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+import weakref
 from urllib.parse import urlsplit
 
 BLUE = '#002FA7'
@@ -501,6 +502,8 @@ class PageTransfers:
     first_asset_error: str = ''
     main_interrupted: bool = False
     main_cancelled: bool = False
+    main_observation: object = field(default=None, repr=False, compare=False)
+    main_replacements: int = 0
 
     @staticmethod
     def _interrupted(problem):
@@ -530,16 +533,31 @@ class PageTransfers:
     def observe(self, resource, main):
         if self.terminal:
             return
+        # A later observation may identify a different main WebResource in
+        # this counter. Only that explicit identity change may replace its
+        # diagnostic state; paint, assets and FINISHED cannot clear an error.
+        if main and self.main_observation is not None and self.main_observation() == resource:
+            return
         if self.total >= 256:
             self.partial = True
             return
         self.total += 1
+        observation = None
         if main:
+            if self.main_observation is not None:
+                self.committed_at = None
+                self.main_replacements += 1
+            # Never extend a resource/view lifetime or retain its URI/body.
+            observation = self.main_observation = weakref.ref(resource)
             self.main_known = True
+            self.main_headers = self.main_ended = self.main_failed = False
+            self.main_interrupted = self.main_cancelled = False
+            self.main_error = ''
         done = failed = False
 
         def response(sender, *_):
-            if not self.terminal and not done and sender.get_response() is not None:
+            if (not self.terminal and not done and self.main_observation is observation
+                    and sender.get_response() is not None):
                 self.main_headers = True
 
         def error(_sender, problem=None, *_):
@@ -549,14 +567,15 @@ class PageTransfers:
             failed = True
             self.errors += 1
             if main:
-                self.main_failed = True
-                self.main_error = self._error_code(problem)
-                self.main_interrupted = self._interrupted(problem)
-                # WEBKIT_NETWORK_ERROR_CANCELLED is 302 in *this* domain.
-                # It is not an HTTP redirect or proof that the route failed.
-                code = getattr(problem, 'code', None)
-                self.main_cancelled = (getattr(problem, 'domain', None) == 'WebKitNetworkError'
-                                       and type(code) is int and code == 302)
+                if self.main_observation is observation:
+                    self.main_failed = True
+                    self.main_error = self._error_code(problem)
+                    self.main_interrupted = self._interrupted(problem)
+                    # WEBKIT_NETWORK_ERROR_CANCELLED is 302 in this domain.
+                    # It is neither an HTTP redirect nor route-failure proof.
+                    code = getattr(problem, 'code', None)
+                    self.main_cancelled = (getattr(problem, 'domain', None) == 'WebKitNetworkError'
+                                           and type(code) is int and code == 302)
             elif not self.first_asset_error:
                 self.first_asset_error = self._error_code(problem)
 
@@ -564,7 +583,7 @@ class PageTransfers:
             nonlocal done
             if self.terminal or done:
                 return
-            if main:
+            if main and self.main_observation is observation:
                 response(sender)
                 self.main_ended = True
             done = True
@@ -608,7 +627,9 @@ class PageTransfers:
         if self.main_error:
             phase += f'（{self.main_error}）'
         asset = f'\n子资源错误代码 {self.first_asset_error}' if self.first_asset_error else ''
-        return f'主文档{phase}。\nWebKit 资源结束 {self.ended}/{self.total}，失败或取消 {self.errors}（{scope}）。{asset}'
+        replaced = (f'\n主资源观察已切换 {self.main_replacements} 次；计数包含被替换的请求。'
+                    if self.main_replacements else '')
+        return f'主文档{phase}。\nWebKit 资源结束 {self.ended}/{self.total}，失败或取消 {self.errors}（{scope}）。{replaced}{asset}'
 
 
 @dataclass(eq=False)
@@ -955,6 +976,7 @@ class Tab:
     temporary_engine: str | None = None
     editing: bool = False
     unsent_submission: bool = False
+    stopped_address_draft: bool = False
     route_message: str = ''
     home: bool = True
     committed: bool = False
@@ -2374,6 +2396,7 @@ class Browser:
             if tab.home and tab.unsent_submission:
                 tab.unsent_submission = False
                 self._clear_draft_action()
+            tab.stopped_address_draft = False  # A real edit is now the user's draft.
             tab.draft = entry.get_text()
             tab.editing = True
             self._refresh_route_input(tab)
@@ -2581,6 +2604,7 @@ class Browser:
             if kind in ('error', 'onion'):
                 self._notice(value)
                 return
+            tab.stopped_address_draft = False
             if engine_id is None:
                 tab.temporary_engine = None
             if kind == 'local':
@@ -3199,6 +3223,7 @@ class Browser:
         if not web_address(url) or not self.search.allows(url) or not self._available():
             self._notice('当前模式不允许打开此地址', tab)
             return
+        tab.stopped_address_draft = False
         tab.restore_target = ''
         tab.route_message = ''
         self._clear_discard(tab)
@@ -4488,6 +4513,14 @@ class Browser:
             self._retry_first(tab, tab.first)
             return
         if loading:
+            # Only this Nym tab's first explicit GET can return an address to
+            # its editor. This is text, never a retry ticket or a queued load.
+            opening = tab.opening
+            stopped_address = (tab.pending_url if self.route == 'nym' and self.private
+                and opening is not None and opening.previous is None
+                and not tab.committed and not tab.internal and not tab.editing
+                and tab.pending_method == 'GET' and web_address(tab.pending_url)
+                and self.search.allows(tab.pending_url) else '')
             self._forget_page_transfers(tab)
             self._drop_private_wait(tab)
             tab.stopped = True
@@ -4502,6 +4535,10 @@ class Browser:
             tab.home = tab.first_retry or (not tab.committed and not tab.internal)
             if tab.home:
                 _empty_caption(tab, '新标签页')
+                if (stopped_address and tab.view is None and not tab.editing
+                        and tab in self.tabs and self._available()):
+                    tab.draft, tab.editing = stopped_address, True
+                    tab.stopped_address_draft = True
             tab.stack.set_visible_child_name('home' if tab.home else 'web')
             tab.first_retry = False
             if tab.first is not None:
@@ -4516,7 +4553,8 @@ class Browser:
                 self._persist()
             if manual is not None and tab.link_hint is manual:
                 self._update_link_hint(tab, time.monotonic())
-            self._notice('已停止加载；已发出的请求无法撤回')
+            self._notice('已停止加载；地址栏已保留网址，按回车可重新打开。已发出的请求无法撤回。'
+                         if tab.stopped_address_draft else '已停止加载；已发出的请求无法撤回')
         elif tab.failed:
             self.retry(tab)
         else:
@@ -5598,6 +5636,8 @@ class Browser:
             # Keep the ordinary saved document and all tabs. Private addresses are
             # only an in-memory manual retry candidate; neither mode auto-replays.
             if self.private:
+                if tab.stopped_address_draft:
+                    tab.draft, tab.editing, tab.stopped_address_draft = '', False, False
                 tab.url = ''
                 if not tab.editing:
                     tab.draft = ''
@@ -5625,6 +5665,8 @@ class Browser:
             return
         if not self._tab_picker():
             self._close_picker()
+        if tab.stopped_address_draft:
+            tab.draft, tab.editing, tab.stopped_address_draft = '', False, False
         self._drop_private_wait(tab)
         self._release_prior(tab)
         self._release_first(tab)
@@ -5980,6 +6022,8 @@ class Browser:
             self._cancel_download(download)
         self._retire_download_views(0, shutdown=True)
         for tab in self.tabs:
+            if tab.stopped_address_draft:
+                tab.draft, tab.editing, tab.stopped_address_draft = '', False, False
             self._release_prior(tab)
             self._release_first(tab)
             self._discard_opening(tab)

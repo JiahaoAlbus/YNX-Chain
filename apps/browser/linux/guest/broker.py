@@ -9,8 +9,10 @@ import os
 from pathlib import Path
 import pwd
 import re
+import select
 import signal
 import socket
+import stat
 import sys
 import time
 
@@ -105,8 +107,67 @@ def uplink():
 
 def log(event, **fields):
     # No navigation URLs, search strings, external addresses or credentials.
-    print(json.dumps(dict(event=event, boottime=round(uptime(), 3), **fields),
-                     separators=(",", ":")), flush=True)
+    row = dict(event=event, boottime=round(uptime(), 3), **fields)
+    if fields.get("mode") == "tor":
+        # mark() runs on the watchdog's event loop. Never wait for systemd
+        # to drain stdout before emitting a status or revoking a connection.
+        # Do not change file flags shared with the service manager.
+        try:
+            fd = sys.stdout.fileno()
+            if stat.S_ISSOCK(os.fstat(fd).st_mode):
+                if select.select([], [fd], [], 0)[1]:
+                    _journal_packet(row, fd)
+                return
+        except (AttributeError, OSError, ValueError):
+            return
+    print(json.dumps(row, separators=(",", ":")), flush=True)
+
+
+def tor_directory_timing(phase, progress, sample):
+    """Independent QA counters. Never pass the controller's untrusted object through."""
+    if (phase not in ("directory", "consensus", "certificates", "descriptors", "circuit")
+            or type(progress) is not int or not 20 <= progress <= 95
+            or type(sample) is not dict or set(sample) != {
+                "cpu_ms", "consensus_64k", "descriptors_64k", "certs_present", "poll_max_ms", "polls"}):
+        return None
+    certs = sample["certs_present"]
+    if certs is not None and type(certs) is not bool:
+        return None
+    data = dict(phase=phase, progress=progress, certs_present=certs)
+    for name, limit in (("cpu_ms", 3600000), ("consensus_64k", 128), ("descriptors_64k", 256),
+                        ("poll_max_ms", 60000), ("polls", 4096)):
+        value = sample[name]
+        if value is not None and (type(value) is not int or not 0 <= value <= limit):
+            return None
+        data[name] = value
+    if (data["polls"] is None or (data["polls"] == 0) != (data["poll_max_ms"] is None)
+            or data["cpu_ms"] is not None and data["cpu_ms"] % 100):
+        return None
+    return data
+
+
+def _write_tor_timing(data):
+    row = dict(event="tor_directory_timing", mode="tor", boottime=round(uptime(), 3), **data)
+    _journal_packet(row, 1)
+
+
+def _journal_packet(row, output):
+    """Best effort only on the existing local journal socket, no blocking fallback."""
+    fd = None
+    try:
+        fd = os.dup(output)
+        with socket.socket(fileno=fd) as journal:
+            fd = None
+            if journal.family != socket.AF_UNIX:
+                return
+            raw = (json.dumps(row, separators=(",", ":")) + "\n").encode("ascii")
+            journal.send(raw, socket.MSG_DONTWAIT | socket.MSG_NOSIGNAL)
+    except OSError:
+        pass
+    finally:
+        if fd is not None:
+            with suppress(OSError):
+                os.close(fd)
 
 
 def log_exec_mismatch(mode, message):
@@ -706,6 +767,7 @@ class Broker:
         stream = self.supervisor.stdout
         last_snapshot = None
         retry_seen = False
+        timing_budget = 96 if self.mode == "tor" and os.environ.get("YNX_RUNTIME_DIAGNOSTICS") == "1" else 0
         try:
             while True:
                 data = await stream.readline()
@@ -763,6 +825,11 @@ class Broker:
                     return
                 if state in ("starting", "bootstrapping") and self.state not in ("ready", "checking"):
                     phase = msg.get("phase")
+                    if timing_budget and state == "bootstrapping" and "directoryTiming" in msg:
+                        timing_budget -= 1
+                        sample = tor_directory_timing(phase, msg.get("progress"), msg["directoryTiming"])
+                        if sample is not None:
+                            _write_tor_timing(sample)
                     if self.transport == "tor":
                         self.tor_bootstrap = tor_bootstrap_hint(msg.get("tor_bootstrap"))
                     if (self.transport == "nym" and state == "bootstrapping" and phase == "directory"
@@ -853,7 +920,9 @@ class Broker:
             env = {"PATH": "/usr/bin:/bin", "HOME": root, "LANG": "C.UTF-8", "TMPDIR": root}
             # Only the development service manager may request aggregate counters.
             counters = self.transport == "nym" and os.environ.get("YNX_RUNTIME_DIAGNOSTICS") == "1"
-            if counters:
+            # Standalone Tor timing stays on its existing stdout protocol.
+            # Keep its stderr private and never pass diagnostics to C Tor.
+            if counters or self.mode == "tor" and os.environ.get("YNX_RUNTIME_DIAGNOSTICS") == "1":
                 env["YNX_RUNTIME_DIAGNOSTICS"] = "1"
             self.supervisor = await asyncio.create_subprocess_exec(
                 "/usr/bin/python3", "-I", "-B", str(exe), *role, "--runtime-dir", root, *options,

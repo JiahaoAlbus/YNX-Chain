@@ -33,6 +33,16 @@ def chain_enabled():
 MODES = frozenset(("standard", "tor", "nym")) | ({"chain"} if chain_enabled() else set())
 BIND = ("127.0.0.1", 19050)
 STALE = 4.0
+_TOR_EXPIRY = {
+    "packet": "状态消息的数量、来源或时序异常",
+    "gap": "状态消息间隔过长",
+    "silence": "未收到新状态",
+    "delayed": "窗口检查间隔过长，未能取得有效状态",
+    "backlog": "状态积压期间连接阶段已变化",
+    "stop": "积压的状态中已收到停止通知",
+}
+_TOR_STOP_OBSERVATIONS = ("watchdog_gap", "resumed", "host_link_lost", "network_changed",
+                          "transport_unresponsive", "transport_exit", "listener_lost", "control_lost")
 _NETNS_COOKIE = getattr(socket, "SO_NETNS_COOKIE", 71)
 LABEL = {"standard": "Standard", "tor": "Tor", "nym": "Nym", "chain": "Nym＋Tor"}
 # Keep the cause separate from advice. After an uncertain shutdown the
@@ -471,6 +481,21 @@ class Controller:
             self.channel.close()
             self.channel = None
 
+    def _expire(self, observation, stop=None):
+        """Revoke first. Preserve only display hints, never a lease or retry ticket."""
+        last = self.message
+        self._drop("expired")
+        if self.mode != "tor" or self.message.get("reason") != "expired":
+            return
+        self.message["tor_expiry"] = observation
+        if (last.get("mode") == "tor" and last.get("stamp") == self.last
+                and last.get("state") == "bootstrapping" and last.get("phase") in (
+                    "initializing", "bridge", "relay", "handshake", "directory",
+                    "consensus", "certificates", "descriptors", "circuit")):
+            self.message["phase"] = last["phase"]
+        if observation == "stop" and stop in _TOR_STOP_OBSERVATIONS:
+            self.message["tor_stop_hint"] = stop
+
     def _control_eof(self):
         # Always revoke and close first. Only display a fresh, already
         # validated denial from this channel, never the packet itself.
@@ -607,6 +632,7 @@ class Controller:
         if self.channel is None:
             return
         try:
+            prior_check = getattr(self, "_checked_at", None)
             self._checked_at = uptime()
             # A busy GUI can fall behind a continuous sequence of progress
             # reports. A private backlog is display-only and only before the
@@ -627,7 +653,7 @@ class Controller:
                 now = uptime()
                 if (index == 40 or msg["mode"] != self.mode or type(stamp) not in (int, float)
                         or not math.isfinite(stamp) or stamp < self.last or stamp > now + 0.1):
-                    self._drop("expired")
+                    self._expire("packet")
                     return
                 if self.retry_hold():
                     # A late packet cannot authorize another operation. Keep
@@ -663,11 +689,14 @@ class Controller:
                         valid = (msg["state"] in ("starting", "ready")
                                  and (not self._connected or msg["state"] == "ready"))
                     if not valid or stamp - self.last >= STALE or self._had_loss or self._requested_stop:
-                        self._drop("expired")
+                        if msg["state"] == "stopping":
+                            self._expire("stop", msg.get("reason"))
+                        else:
+                            self._expire("gap" if stamp - self.last >= STALE else "backlog")
                         return
                 elif self.mode != "standard" and stamp - self.last >= STALE and msg["state"] == "ready":
                     # A recent timestamp cannot conceal a missing interval.
-                    self._drop("expired")
+                    self._expire("gap")
                     return
                 if self._reopening is not None:
                     # A blocked heartbeat may cross the user's reconnect
@@ -678,7 +707,7 @@ class Controller:
                     channel, prior = self._reopening
                     if channel is self.channel:
                         if stamp < prior["stamp"]:
-                            self._drop("expired")
+                            self._expire("packet")
                             return
                         if (msg["state"] == "blocked"
                                 and json.dumps(dict(msg, stamp=prior["stamp"]), sort_keys=True)
@@ -694,7 +723,8 @@ class Controller:
                 self._observe_nym_flow(msg)
                 self.message = msg
             if uptime() - self.last >= STALE:
-                self._drop("expired")
+                late = prior_check is not None and self._checked_at - prior_check >= STALE
+                self._expire("delayed" if late else "silence")
             elif self._connected:
                 # Drain queued denials before considering a ready packet. The
                 # lock prevents a provisional ready state escaping this poll.
@@ -934,6 +964,13 @@ class Controller:
         lines = ["阶段 · " + (stage or ("启动连接" if state == "starting" else "暂无可核对的阶段"))]
         if state in ("blocked", "stopping") and reason:
             lines.append("原因码 · " + reason)
+            if self.mode == "tor" and reason == "expired" and self.channel is None:
+                observed = self.message.get("tor_expiry")
+                if type(observed) is str and observed in _TOR_EXPIRY:
+                    lines.append("本机状态 · " + _TOR_EXPIRY[observed])
+                    hint = self.message.get("tor_stop_hint")
+                    if observed == "stop" and type(hint) is str and hint in _TOR_STOP_OBSERVATIONS:
+                        lines.append("服务报告 · " + hint)
             if self.mode == "tor" and reason == "proof":
                 steps = tor_proof_stages(self.message)
                 if steps:
