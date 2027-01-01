@@ -36,7 +36,7 @@ internal struct NativeTaskConfig
 [SupportedOSPlatform("windows10.0.19041")]
 internal sealed class NativeSetupDialogs : ISetupDialogs
 {
-    const string Caption = "YNX Browser VM · Windows QA31";
+    const string Caption = "YNX Browser VM · Windows QA32";
     const int Continue = 200, Cancel = 2;
     const uint AllowCancel = 0x0008, Timer = 0x0800, Marquee = 0x0400, NoDefaultRadio = 0x4000;
     const uint ClickButton = 0x0400 + 102, ProgressMarquee = 0x0400 + 107, EnableButton = 0x0400 + 111;
@@ -102,13 +102,14 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
 
     public ReleaseRequest? ChooseRelease(IReadOnlyList<SetupChoice> choices, int? catalogPage)
     {
-        const int More = 201, CheckOnly = 203, Previous = 204, Next = 205;
+        const int More = 201, CheckOnly = 203, Previous = 204, Next = 205, FromFile = 206;
         int page = catalogPage ?? 0, pages = ReleaseRow.Pages(choices);
         bool showAll = catalogPage.HasValue;
         while (true)
         {
             var rows = ReleaseRow.ForPage(choices, showAll, page);
             List<(int, string)> commands = [(Continue, "继续"), (CheckOnly, "仅核验原包…")];
+            if (!showAll) commands.Add((FromFile, "从原包导入…"));
             if (showAll && page > 0) commands.Add((Previous, "上一页"));
             if (showAll && page + 1 < pages) commands.Add((Next, "下一页"));
             if (showAll || rows.Length < choices.Count)
@@ -117,6 +118,7 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
             string unavailable = !showAll && choices.Any(item => item.Unavailable)
                 ? "\n有版本目录不可用，请在「所有版本…」查看。仍可单独核验原包。" : "";
             var selected = Dialog(showAll ? $"所有版本 · 第 {page + 1} / {pages} 页" : "打开 YNX 浏览器",
+                (showAll ? "" : "首次使用可点「从原包导入…」直接选文件，再确认版本。\n") +
                 "选中版本后点「继续」导入或打开。仅核验原包不会导入或启动。\n81.40.1.1 可用原 .deb 或 .tar，二选一。81.39.1.1、81.38.1.1、81.37.1.1、81.36.1.1、81.35.1.1、81.34.1.1、81.33.1.1 也支持两种原包。" + unavailable,
                 commands, rows.Select(row => (row.Id, row.Choice.Label)),
                 details: "首次导入 " + GuestRelease.Default.Release + " 需要以下原件之一，不要解压。\n" +
@@ -128,6 +130,35 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
             if (selected.Button == More) { showAll = !showAll; page = 0; continue; }
             if (selected.Button == Previous) { page--; continue; }
             if (selected.Button == Next) { page++; continue; }
+            if (selected.Button == FromFile)
+            {
+                string? narrowed = ReleaseRow.Selected(rows, selected.Radio);
+                if (selected.Radio != 0 && narrowed == null) return null;
+                string? path = Pick("选择原始 Linux 离线包（不要解压）", false, "Linux 安装包或离线包",
+                    "*.deb;*.tar", null, "查看版本");
+                if (path == null) return null;
+                ReleaseRequest request;
+                try
+                {
+                    using var input = Storage.Input(path);
+                    request = ReleaseRequest.FromOriginal(input.Name, input.Length, narrowed);
+                }
+                catch (Exception error) when (SelectionIssue.CanReselect(error))
+                {
+                    Notice("没有导入文件", SelectionIssue.Describe(error, "所选离线包",
+                        "请选择本机固定磁盘上的原文件。") + "\n请核对来源与完整版本号。未启动虚拟机。");
+                    continue;
+                }
+                var shown = choices.Single(item => item.Release == request.Release);
+                if (!shown.Installed && !shown.Unavailable) return request;
+                // A discovered directory is not proof of a working guest.
+                // Drop the file; only the user can choose to open or verify.
+                Notice(shown.Release + (shown.Unavailable ? " 的目录不可用" : " 已有本机目录"),
+                    "未覆盖文件或启动虚拟机。请保留原资料，在版本列表查看该版本的状态。");
+                showAll = true;
+                page = choices.Reverse().TakeWhile(item => item != shown).Count() / ReleaseRow.PageSize;
+                continue;
+            }
             if (selected.Button is not (Continue or CheckOnly)) return null;
             if (ReleaseRow.Selected(rows, selected.Radio) is string version)
                 return new ReleaseRequest(version, selected.Button == CheckOnly ? ReleaseAction.VerifyOnly : ReleaseAction.Open);
@@ -209,7 +240,7 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
     }
 
     public bool ConfirmImport(GuestRelease pin, string path) => Dialog("导入 " + pin.Release + "？",
-        $"只需这份 {Path.GetExtension(path)} 原包，不用解压。\n" + path +
+        $"请核对版本 {pin.Release} 和这份 {Path.GetExtension(path)} 原包。文件内容尚未核验。\n" + path +
         "\n\n预期整包 SHA-256：\n" + pin.MediaForPath(path).Hash +
         "\n\n" + StorageBudget.ImportNotice(pin) +
         "\n\n将按长度、摘要和原清单核对，只导入该版本的系统盘、原记录与空模板；不覆盖现有系统或资料。" +

@@ -244,8 +244,8 @@ public partial class MainWindow
 // command line, search text, profile, or URL is an input to this launch.
 internal sealed class InstalledRouteVM : IDisposable
 {
-    const string BrowserVersion = "0.4.3-windows-qa50";
-    const string Launcher = "0.4.3-windows-vm-qa31";
+    const string BrowserVersion = "0.4.3-windows-qa51";
+    const string Launcher = "0.4.3-windows-vm-qa32";
     const string Exe = "YNXBrowser.VM.exe";
     const string Resource = "YNXBrowser.Windows.RouteVM.Pins.json";
     const int Count = 191;

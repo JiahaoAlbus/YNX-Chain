@@ -26,6 +26,7 @@ static partial class Checks
         internal readonly List<int?> Pages = [];
         internal IReadOnlyList<SetupChoice>? Choices;
         internal ReleaseAction Requested = ReleaseAction.Open;
+        internal ReleaseRequest? FileRequest;
         internal int VerificationRequests;
         internal Action<GuestRelease, string>? OnVerify;
         public ReleaseRequest? ChooseRelease(IReadOnlyList<SetupChoice> choices, int? catalogPage)
@@ -33,7 +34,7 @@ static partial class Checks
             Pages.Add(catalogPage);
             Selections++;
             Choices = choices;
-            return Release == null ? null : new ReleaseRequest(Release, Requested);
+            return FileRequest ?? (Release == null ? null : new ReleaseRequest(Release, Requested));
         }
         public void VerifyArchive(GuestRelease release, string path)
         {
@@ -311,6 +312,69 @@ static partial class Checks
                                     "return cannot shorten a reviewed version");
         Assert(invalid.Archives == 1 && invalid.ImportPrompts == 0 && invalid.Folders == 0,
                "invalid reselection stops before revisiting the archive");
+    }
+
+    static void OriginalImportChecks()
+    {
+        static void NoImport(string _, GuestRelease __) => throw new InvalidOperationException("unexpected import");
+        foreach (var pin in GuestRelease.All)
+        {
+            var names = new List<string> { pin.Name };
+            if (pin.Installer != null) names.Add(pin.Installer.Name);
+            foreach (var name in names)
+            {
+                string path = Path.GetFullPath(Path.Combine("本机 原包,1", name));
+                long bytes = pin.MediaForPath(path).Bytes;
+                var request = ReleaseRequest.FromOriginal(path, bytes, null);
+                Assert(request == new ReleaseRequest(pin.Release, ReleaseAction.ImportOriginal, path) &&
+                       ReleaseRequest.FromOriginal(path, bytes, pin.Release) == request,
+                       "the complete file label identifies one catalog revision without replacing an existing choice");
+                Refuse<InvalidDataException>(() => ReleaseRequest.FromOriginal(path, bytes - 1, null),
+                    "refuse wrong length before consent");
+                var other = GuestRelease.All.First(item => item != pin);
+                Refuse<InvalidDataException>(() => ReleaseRequest.FromOriginal(path, bytes, other.Release),
+                    "a selected version is never silently changed");
+                var ui = new SetupDialogs { Release = pin.Release, Archive = path, FileRequest = request,
+                    ImportAccepted = false, Next = RuntimeRequest.Exit };
+                Assert(SetupFlow.Prepare(ui, _ => false, NoImport) == null && ui.ImportPrompts == 1 &&
+                    ui.Archives == 0 && ui.Imports == 0 && ui.ShownSource == null && ui.Consents == 0,
+                    "the actual file reaches confirmation once and cancellation never launches tools");
+                ui.ImportAccepted = true;
+                bool installed = false;
+                Assert(SetupFlow.Prepare(ui, p => installed && p == pin, (file, expected) =>
+                    {
+                        Assert(!installed && file == path && expected == pin && ui.ImportPrompts == 2,
+                            "fully verify the explicitly confirmed original against that exact row");
+                        installed = true;
+                    }) == null && installed && ui.Imports == 1 && ui.Fresh == true && ui.Archives == 0 &&
+                    ui.Folders == 0 && ui.InputChecks == 0 && ui.Consents == 0,
+                    "import and exit never grants a runtime choice or automatic start");
+            }
+        }
+        var current = GuestRelease.Default;
+        var deb = current.Installer!;
+        Refuse<InvalidDataException>(() => ReleaseRequest.FromOriginal("renamed.deb", deb.Bytes, null),
+            "length alone is not a version hint");
+        var direct = ReleaseRequest.FromOriginal(deb.Name, deb.Bytes, null);
+        foreach (var invalid in new[] { direct with { Action = ReleaseAction.VerifyOnly },
+            direct with { Action = ReleaseAction.Open }, direct with { Original = null },
+            direct with { Release = GuestRelease.All.First(pin => pin != current).Release } })
+        {
+            var ui = new SetupDialogs { FileRequest = invalid };
+            Refuse<InvalidDataException>(() => SetupFlow.Prepare(ui, _ => false, NoImport), "invalid file intent");
+            Assert(ui.Archives == 0 && ui.ImportPrompts == 0 && ui.VerificationRequests == 0 && ui.Consents == 0,
+                "a mismatched intent cannot open another picker, verify, import or start");
+        }
+        foreach (int appears in new[] { 1, 2, 3 })
+        {
+            int reads = 0;
+            var ui = new SetupDialogs { FileRequest = direct, Release = current.Release, Archive = deb.Name };
+            Refuse<InvalidDataException>(() => SetupFlow.Prepare(ui,
+                pin => pin == current && ++reads >= appears, NoImport), "reject existing or concurrently published version");
+            Assert(ui.ImportPrompts == (appears == 3 ? 1 : 0) && ui.Imports == 0 &&
+                   ui.ShownSource == null && ui.Archives == 0 && ui.Consents == 0,
+                   "a prior or concurrent installation cannot become an implicit open");
+        }
     }
 
     static void VerifyOnlyChecks()
@@ -884,6 +948,7 @@ static partial class Checks
         UnavailableDirectoryChecks(GuestRelease.Named("81.38.1.1"));
         UnavailableDirectoryChecks(GuestRelease.Named("81.39.1.1"));
         ArchiveBackChecks();
+        OriginalImportChecks();
         VerifyOnlyChecks();
         InstalledCheckFlow();
         ChangedDirectoryChecks();

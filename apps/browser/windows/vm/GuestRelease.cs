@@ -28,13 +28,17 @@ internal sealed class GuestRelease
         return (deb.Bytes, deb.Hash);
     }
 
-    internal GuestRelease? OtherArchiveLabel(string path)
+    // A label can suggest one exact catalog row. Install still measures the
+    // complete held file and authenticates the original payload against that row.
+    internal static GuestRelease? ArchiveLabel(string path)
     {
         string name = Path.GetFileName(path);
-        return All.FirstOrDefault(other => other != this &&
-            (name.Equals(other.Name, StringComparison.OrdinalIgnoreCase) ||
-             name.Equals(other.Installer?.Name, StringComparison.OrdinalIgnoreCase)));
+        return All.SingleOrDefault(pin => name.Equals(pin.Name, StringComparison.OrdinalIgnoreCase) ||
+            name.Equals(pin.Installer?.Name, StringComparison.OrdinalIgnoreCase));
     }
+
+    internal GuestRelease? OtherArchiveLabel(string path) =>
+        ArchiveLabel(path) is { } pin && pin != this ? pin : null;
 
     // This is an early usability check, not authentication. Renaming a file
     // can never admit it: Install still checks the entire held stream.

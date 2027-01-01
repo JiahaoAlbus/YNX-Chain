@@ -69,8 +69,21 @@ internal sealed record SetupChoice(string Release, bool Installed)
         }
     }
 }
-internal enum ReleaseAction { Open = 1, VerifyOnly = 2 }
-internal sealed record ReleaseRequest(string Release, ReleaseAction Action);
+internal enum ReleaseAction { Open = 1, VerifyOnly = 2, ImportOriginal = 3 }
+internal sealed record ReleaseRequest(string Release, ReleaseAction Action, string? Original = null)
+{
+    // A deliberate file-first choice can narrow, never override, a version
+    // that is already selected. No guessing from sizes shared by releases.
+    internal static ReleaseRequest FromOriginal(string path, long length, string? selected)
+    {
+        var pin = GuestRelease.ArchiveLabel(path) ??
+            throw new InvalidDataException("未识别原文件名。若文件已改名，请按完整版本号选择后点「继续」。");
+        Guest.Require(selected == null || selected == pin.Release,
+            $"文件名对应 {pin.Release}，与已选的 {selected} 不同。请核对版本后重新选择。");
+        pin.CheckSelection(path, length);
+        return new(pin.Release, ReleaseAction.ImportOriginal, path);
+    }
+}
 // Cancelling the native picker still ends the request. Only an explicit
 // Back command, which cannot carry a file, may revisit the version list.
 internal abstract record ArchiveChoice
@@ -180,8 +193,10 @@ internal static class SetupFlow
                 ?? throw new InvalidDataException("Choose an approved full release number.");
             bool verifyOnly = requested.Action switch
             {
-                ReleaseAction.Open => false,
-                ReleaseAction.VerifyOnly => true,
+                ReleaseAction.Open when requested.Original == null => false,
+                ReleaseAction.VerifyOnly when requested.Original == null => true,
+                ReleaseAction.ImportOriginal when requested.Original != null &&
+                    GuestRelease.ArchiveLabel(requested.Original) == selected => false,
                 _ => throw new InvalidDataException("Unknown release action. Nothing was started.")
             };
             // A read-only request always refers to the chosen original, even
@@ -207,10 +222,17 @@ internal static class SetupFlow
                         $"{selected.Release} {change}。本次没有导入或启动。\n" +
                         "请保留原资料，核对已完成的导入和当前账户，再重新选择版本。");
                 }
-                if (installed) break;
+                if (installed)
+                {
+                    Guest.Require(requested.Original == null, "已有本机目录。未重复导入，也未改为打开已安装版本。");
+                    break;
+                }
             }
             phase?.Invoke(verifyOnly ? "read-only archive selection" : "original archive selection");
-            var choice = ui.ChooseArchive(selected, verifyOnly);
+            // Do not open a second picker or silently prefer a file beside the
+            // executable. This path is valid only for the explicit import above.
+            var choice = requested.Original is { } chosen
+                ? new ArchiveChoice.UseFile(chosen) : ui.ChooseArchive(selected, verifyOnly);
             if (choice == null) return null;
             if (choice is ArchiveChoice.Back back)
             {

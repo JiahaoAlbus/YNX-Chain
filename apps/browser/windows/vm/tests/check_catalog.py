@@ -1,4 +1,4 @@
-"""Offline QA31 source/selector checks; default requires the real pinned catalog.
+"""Offline QA32 source/selector checks; default requires the real pinned catalog.
 
 No substitute payload hashes, guest execution or native dialogs are used here.
 """
@@ -45,10 +45,10 @@ def load(name, path):
     return module
 
 
-kit = load('qa31_prepare_checks', HERE / 'prepare.py')
-installed = load('qa31_installed_checks', HERE / 'tests/installed.py')
-offline = load('qa31_offline_checks', HERE / 'tests/check_offline.py')
-measure = load('qa31_measure', HERE / 'tests/measure_release.py')
+kit = load('qa32_prepare_checks', HERE / 'prepare.py')
+installed = load('qa32_installed_checks', HERE / 'tests/installed.py')
+offline = load('qa32_offline_checks', HERE / 'tests/check_offline.py')
+measure = load('qa32_measure', HERE / 'tests/measure_release.py')
 
 
 class CatalogSourceChecks(unittest.TestCase):
@@ -681,7 +681,8 @@ class CatalogSourceChecks(unittest.TestCase):
             self.assertIn('Windows QA47 配套 VM-QA28', doc)
             self.assertIn('Windows QA48 配套 VM-QA29', doc)
             self.assertIn('Windows QA49 配套 VM-QA30', doc)
-            self.assertIn('Windows QA50', doc)
+            self.assertIn('Windows QA50 配套 VM-QA31', doc)
+            self.assertIn('Windows QA51', doc)
             self.assertIn(current['debianInstaller']['name'], doc)
             self.assertIn(current['debianInstaller']['sha256'], doc)
             self.assertIn('仅核对安装包…', doc)
@@ -710,11 +711,11 @@ class CatalogSourceChecks(unittest.TestCase):
 
     def test_current_versions_architectures_and_python_syntax(self):
         project = ElementTree.parse(HERE / 'YNXBrowser.VM.csproj')
-        self.assertEqual(kit.VERSION, '0.4.3-windows-vm-qa31')
+        self.assertEqual(kit.VERSION, '0.4.3-windows-vm-qa32')
         self.assertEqual(project.findtext('./PropertyGroup/Version'), kit.VERSION)
         for leaf in ['Program.cs', 'Setup.cs', 'NativeSetupDialogs.cs', 'tests/installed.py']:
             code = (HERE / leaf).read_text(encoding='utf-8')
-            self.assertIn('Windows QA31', code)
+            self.assertIn('Windows QA32', code)
             for build in range(11, int(kit.VERSION.rsplit('-qa', 1)[1])):
                 self.assertNotIn(f'Windows QA{build}', code)
         self.assertEqual(kit.MACHINE, {'win-x64': 0x8664, 'win-arm64': 0xAA64})

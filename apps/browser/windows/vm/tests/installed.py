@@ -233,7 +233,7 @@ def picker_steps(releases, selected):
         # Return once via Previous, without selecting any version, before
         # verifying the oldest dialog still opens the exact expected archive.
         steps.extend(((204, page - 1), (205, page)))
-    return [(button, f"YNX Browser VM · Windows QA31 · 所有版本 ({number}/{total})")
+    return [(button, f"YNX Browser VM · Windows QA32 · 所有版本 ({number}/{total})")
             for button, number in steps]
 
 
@@ -292,15 +292,21 @@ def installed_picker(exe, work):
     releases = kit.reviewed_guests(kit.manifest(kit.HERE / "supply.json", kit.SUPPLY_SHA))
     # Keep every original import-cancellation observation and exercise the
     # read-only button separately on both current and older reviewed releases.
-    actions = [(key, False) for key in (None, *sorted(releases))]
+    actions = [(key, False) for key in (None, "file-first", *sorted(releases))]
     actions.extend((key, True) for key in ("81.40.1.1", "81.39.1.1", "81.38.1.1", "81.37.1.1", "81.36.1.1", "81.35.1.1", "81.34.1.1", "81.33.1.1", "81.32.1.1"))
     for selected, verify_only in actions:
         args = [] if selected is None else ["gui"]
         child = subprocess.Popen([str(exe), *args], cwd=work, stdin=subprocess.DEVNULL,
                                  env=env, creationflags=subprocess.CREATE_NO_WINDOW)
         try:
-            picker = visible("YNX Browser VM · Windows QA31", "version")
-            if selected is not None:
+            picker = visible("YNX Browser VM · Windows QA32", "version")
+            if selected == "file-first":
+                # Follow the normal explicit import action without selecting a
+                # radio or reading any filenames. Cancel only our own dialog.
+                post(picker, 0x400 + 102, 206)
+                chooser = visible("选择原始 Linux 离线包（不要解压）", "file-first import")
+                post(chooser, 0x10, 0)
+            elif selected is not None:
                 for button, expected_title in picker_steps(releases, selected):
                     post(picker, 0x400 + 102, button)
                     picker = visible(expected_title, "reviewed versions")
@@ -317,7 +323,7 @@ def installed_picker(exe, work):
                 child.terminate()
                 child.wait(timeout=5)
     kit.require(not (local / "YNXBrowserVM").exists(), "Cancellation wrote user data.")
-    print("PASS installed Windows QA31 version selection, import and read-only picker cancellations. No guest started.")
+    print("PASS installed Windows QA32 version selection, file-first import, versioned import and read-only picker cancellations. No guest started.")
 
 
 def valid_inputs(args):

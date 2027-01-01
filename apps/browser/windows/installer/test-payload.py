@@ -80,8 +80,8 @@ var payload = Read(raw, rid);
 foreach (string architecture in new[] { "win-arm64", "win-x64" })
 {
     var edition = Read(raw with { Rid = architecture }, architecture);
-    Check(edition.InstallName == "0.4.3-windows-qa50-" + architecture);
-    Check(edition.ShortcutName == "YNX Browser Windows QA 50 (" + architecture + ").lnk");
+    Check(edition.InstallName == "0.4.3-windows-qa51-" + architecture);
+    Check(edition.ShortcutName == "YNX Browser Windows QA 51 (" + architecture + ").lnk");
     // An entry with the wrong filesystem kind still occupies its name.
     // Reject it before the full payload is copied or a shortcut is saved.
     string menu = Directory.CreateDirectory(Path.Combine(parent, architecture, "menu")).FullName;
