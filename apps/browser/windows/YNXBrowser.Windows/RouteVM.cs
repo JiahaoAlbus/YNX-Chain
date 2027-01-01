@@ -87,7 +87,9 @@ public partial class MainWindow
         const string caption = "Tor / Nym 独立窗口";
         const string retry = "未启动 · 请从网络菜单重新打开";
         var application = Application.Current;
-        if (closedWindow || clearing || !IsActive || application == null) return;
+        // A background UIA request can arrive before WPF reports deactivation.
+        // Returning during verification must not turn it into a fresh launch.
+        if (application == null || !OwnsInput()) return;
         var window = new WindowInteropHelper(this).Handle;
         if (window == IntPtr.Zero) return;
         bool fromNotice = ReferenceEquals(sender, OnionLauncher);
@@ -231,7 +233,7 @@ public partial class MainWindow
 // command line, search text, profile, or URL is an input to this launch.
 internal sealed class InstalledRouteVM : IDisposable
 {
-    const string BrowserVersion = "0.4.3-windows-qa42";
+    const string BrowserVersion = "0.4.3-windows-qa43";
     const string Launcher = "0.4.3-windows-vm-qa26";
     const string Exe = "YNXBrowser.VM.exe";
     const string Resource = "YNXBrowser.Windows.RouteVM.Pins.json";

@@ -605,6 +605,7 @@ class CatalogSourceChecks(unittest.TestCase):
             self.assertIn('Windows QA40 配套 VM-QA24', doc)
             self.assertIn('Windows QA41 配套 VM-QA25', doc)
             self.assertIn('Windows QA42', doc)
+            self.assertIn('Windows QA43', doc)
             self.assertIn(current['debianInstaller']['name'], doc)
             self.assertIn(current['debianInstaller']['sha256'], doc)
             self.assertIn('仅核对安装包…', doc)

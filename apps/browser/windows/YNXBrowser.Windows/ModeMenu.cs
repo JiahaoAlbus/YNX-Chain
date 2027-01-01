@@ -20,7 +20,7 @@ public partial class MainWindow
             button.ContextMenu is not { } menu || menu.IsOpen)
             return;
 
-        keyboardMenuTab = IsActive && button.IsKeyboardFocused ? active?.State.Id : null;
+        keyboardMenuTab = OwnsInput() && button.IsKeyboardFocused ? active?.State.Id : null;
         menu.PlacementTarget = button;
         menu.Placement = PlacementMode.Custom;
         menu.CustomPopupPlacementCallback = AlignModeMenu;
@@ -49,7 +49,7 @@ public partial class MainWindow
         bool restore = escapeToNetworkButton && keyboardMenuTab == active?.State.Id;
         keyboardMenuTab = null;
         escapeToNetworkButton = false;
-        if (!restore || closedWindow || clearing || !IsActive || FinderIsOpen ||
+        if (!restore || !OwnsInput() || FinderIsOpen ||
             sender is not ContextMenu menu || menu.IsOpen || !NetworkModeButton.IsVisible ||
             !NetworkModeButton.IsEnabled || NetworkModeButton.IsKeyboardFocused) return;
         // Prefer the native return target. If WPF released focus entirely

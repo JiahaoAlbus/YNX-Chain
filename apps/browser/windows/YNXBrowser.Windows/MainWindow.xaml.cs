@@ -118,7 +118,7 @@ public partial class MainWindow : Window
         initialRecovery = BeginRecoveryRead(state);
         InitializeComponent();
 #if YNX_WINDOWS_QA
-        Title = "YNX Browser · Windows QA 42 · WebView2";
+        Title = "YNX Browser · Windows QA 43 · WebView2";
         WalletItem.Visibility = Visibility.Collapsed;
 #endif
         Loaded += async (_, _) =>
@@ -2336,6 +2336,8 @@ public partial class MainWindow : Window
             _ => VmUnsupported
         };
 
+    // A read-only command may be invoked on a background window.
+    // Showing its instructions does not entitle it to move the keyboard.
     Guid? vmGuideOrigin;
     UIElement? vmGuideReturnTarget;
     bool VmGuideHasFocus => ReferenceEquals(Keyboard.FocusedElement, VmHelpScroll) ||
@@ -2385,7 +2387,7 @@ public partial class MainWindow : Window
             VmHelpPanel.Visibility = Visibility.Visible;
             VmHelpScroll.ScrollToTop();
         }
-        if (IsActive && !VmGuideHasFocus)
+        if (OwnsInput() && !VmGuideHasFocus)
         {
             vmGuideOrigin = active?.State.Id;
             vmGuideReturnTarget = ReferenceEquals(sender, ModeGuideEntry) ? NetworkModeButton :
@@ -2398,14 +2400,16 @@ public partial class MainWindow : Window
     void CloseVmGuide(object sender, RoutedEventArgs e)
     {
         if (VmHelpPanel.Visibility != Visibility.Visible) return;
-        bool restore = IsActive && VmGuideHasFocus && !closedWindow && !clearing && active != null;
+        bool restore = VmGuideHasFocus && active != null && OwnsInput();
         var target = vmGuideOrigin == active?.State.Id ? vmGuideReturnTarget : null;
         vmGuideOrigin = null;
         vmGuideReturnTarget = null;
         ForgetVmCheck();
         VmHelpPanel.Visibility = Visibility.Collapsed;
-        if (!restore || !IsActive) return;
-        if (target is not { IsVisible: true } || !target.Focus()) FocusTabContent();
+        // Cancelling a pending inventory or collapsing the panel can
+        // dispatch callbacks. Never restore a stale target across owners.
+        if (!restore || !OwnsInput()) return;
+        if ((target is not { IsVisible: true } || !target.Focus()) && OwnsInput()) FocusTabContent();
     }
 
     // One menu invocation, owned by the UI thread. A local modal dialog may
@@ -2443,7 +2447,7 @@ public partial class MainWindow : Window
 
     void ModeInformation(object s, RoutedEventArgs e)
     {
-        if (!IsActive || closedWindow || clearing) return;
+        if (!OwnsInput()) return;
         if (active == null)
         {
             MessageBox.Show(this, "尚未有已验证的活动标签页。\n\n选择网络菜单中的“打开 Tor / Nym 独立窗口…”使用虚拟机。未就绪的无痕标签不会改为普通标签。\n\n独立 VM-QA26 的使用说明见浏览器菜单，或按 Ctrl+Shift+P。", "当前浏览模式");

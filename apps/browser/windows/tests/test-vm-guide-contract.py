@@ -72,6 +72,11 @@ def evaluate(root):
     if route_path.is_file():
         paths.append(route_path)
         route = route_path.read_text(encoding='utf-8')
+    menu_path = product / 'ModeMenu.cs'
+    menu_source = ''
+    if menu_path.is_file():
+        paths.append(menu_path)
+        menu_source = menu_path.read_text(encoding='utf-8')
     tree = ET.fromstring(xaml)
     xname = '{http://schemas.microsoft.com/winfx/2006/xaml}Name'
     by_id = {n.get('AutomationProperties.AutomationId'): n for n in tree.iter()
@@ -96,7 +101,7 @@ def evaluate(root):
           'VmHelpTitle.Text=VmGuideTitle;varplatform=CompanionPlatform;'
           'VmHelpText.Text=VmHostIssue(platform)is{}reason?reason+VmReadOnly:VmGuideFor(platform.Host);'
           'VmHelpPanel.Visibility=Visibility.Visible;VmHelpScroll.ScrollToTop();}'
-          'if(IsActive&&!VmGuideHasFocus){vmGuideOrigin=active?.State.Id;'
+          'if(OwnsInput()&&!VmGuideHasFocus){vmGuideOrigin=active?.State.Id;'
           'vmGuideReturnTarget=ReferenceEquals(sender,ModeGuideEntry)?NetworkModeButton:'
           'ReferenceEquals(Keyboard.FocusedElement,Address)?Address:'
           'ReferenceEquals(Keyboard.FocusedElement,HomeInput)?HomeInput:null;VmHelpScroll.Focus();}')
@@ -117,7 +122,15 @@ def evaluate(root):
     check('guide_returns_to_own_network_button', by_name.get('NetworkModeButton') is by_id['Mode'] and
           by_name.get('ModeGuideEntry') is by_id['ModeVmGuide'] and
           'vmGuideOrigin == active?.State.Id ? vmGuideReturnTarget : null' in source and
-          'if (!restore || !IsActive) return;' in source and 'vmGuideReturnTarget = homeEditor ? HomeInput : Address;' in source)
+          'bool restore = VmGuideHasFocus && active != null && OwnsInput();' in source and
+          'if (!restore || !OwnsInput()) return;' in source and
+          'vmGuideReturnTarget = homeEditor ? HomeInput : Address;' in source)
+    check('network_menu_requires_current_owner',
+          'keyboardMenuTab = OwnsInput() && button.IsKeyboardFocused' in menu_source and
+          0 <= menu_source.find('if (!restore || !OwnsInput()') < menu_source.find('NetworkModeButton.Focus();') and
+          0 <= setup.find('if (application == null || !OwnsInput()) return;') <
+          setup.find('new PendingCompanion()') < setup.find('Task.Run(InstalledRouteVM.Verify)') <
+          setup.find('intent.Withdrawn || !Foreground()') < setup.find('intent.Take(Current() && Foreground())'))
     panel = by_id.get('VmHelpPanel', ET.Element('none'))
     scroll = by_id.get('VmHelpScroll', ET.Element('none'))
     close = by_id.get('VmHelpClose', ET.Element('none'))

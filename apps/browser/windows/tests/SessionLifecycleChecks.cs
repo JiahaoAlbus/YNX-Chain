@@ -1424,6 +1424,115 @@ static class Checks
             Assert(w.VmCheckResult.Text == "" && w.VmCheckResult.Visibility == System.Windows.Visibility.Collapsed &&
                 TestHost.NavigatedUrls.Count == 0, "late failure reappeared after exit");
         });
+        // The dispatcher can still report IsActive while Windows has
+        // transferred foreground ownership or disabled a modal owner.
+        foreach (bool disabled in new[] { false, true })
+        {
+            string loss = disabled ? "disabled" : "background";
+            await Case("network-guide-no-focus-" + loss, async file =>
+            {
+                var w = new MainWindow(file);
+                try
+                {
+                    await w.TestOpen(AddressPolicy.Blank, true);
+                    w.TestHomeDraft("本地草稿");
+                    var other = new FakeText();
+                    other.Focus();
+                    w.TestForeground = disabled;
+                    w.TestEnabled = !disabled;
+                    w.TestNetworkGuide();
+                    Assert(w.IsActive && w.VmHelpPanel.Visibility == System.Windows.Visibility.Visible &&
+                        w.VmHelpScroll.FocusCalls == 0 && ReferenceEquals(Keyboard.FocusedElement, other),
+                        "a background read-only guide requested keyboard focus");
+                    w.TestCloseInactiveGuide();
+                    w.TestForeground = w.TestEnabled = true;
+                    w.TestNetworkGuide();
+                    Assert(ReferenceEquals(Keyboard.FocusedElement, w.VmHelpScroll) &&
+                        w.TestTabKey(Key.Escape, ModifierKeys.None) && w.NetworkModeButton.IsKeyboardFocused &&
+                        w.TestHomeText == "本地草稿" && TestHost.NavigatedUrls.Count == 0,
+                        "an explicit foreground guide could not return to its button");
+                }
+                finally { w.TestClose(); }
+            });
+            await Case("network-guide-no-stale-restore-" + loss, async file =>
+            {
+                var w = new MainWindow(file);
+                try
+                {
+                    await w.TestOpen(AddressPolicy.Blank);
+                    w.TestNetworkGuide();
+                    Assert(ReferenceEquals(Keyboard.FocusedElement, w.VmHelpScroll), "guide did not own focus");
+                    w.TestForeground = disabled;
+                    w.TestEnabled = !disabled;
+                    w.TestCloseInactiveGuide();
+                    Assert(w.IsActive && w.VmHelpPanel.Visibility == System.Windows.Visibility.Collapsed &&
+                        !w.NetworkModeButton.IsKeyboardFocused, "a stale guide moved focus on dismissal");
+                    int calls = System.Windows.MessageBox.Calls;
+                    w.TestModeInformation();
+                    Assert(System.Windows.MessageBox.Calls == calls, "a stale menu opened a modal dialog");
+                }
+                finally { w.TestClose(); }
+            });
+            await Case("network-setup-no-late-activation-" + loss, async file =>
+            {
+                var w = new MainWindow(file);
+                try
+                {
+                    await w.TestOpen(AddressPolicy.Blank, true);
+                    w.TestHomeDraft("保留草稿");
+                    var gate = Gate();
+                    w.TestVerification = gate.Task;
+                    w.TestForeground = disabled;
+                    w.TestEnabled = !disabled;
+                    var stale = w.TestMenuClick();
+                    // Regaining the foreground cannot authorize an earlier request.
+                    w.TestForeground = w.TestEnabled = true;
+                    gate.SetResult();
+                    await stale;
+                    Assert(w.TestLaunches == 0 && w.TestVerifications == 0 &&
+                        w.CompanionStatus.Visibility == System.Windows.Visibility.Collapsed,
+                        "a stale menu command survived until the browser regained input");
+                    await w.TestMenuClick();
+                    Assert(w.TestLaunches == 1 && w.TestVerifications == 1 && w.TestPrivateCount == 1 &&
+                        w.TestHomeText == "保留草稿" && TestHost.NavigatedUrls.Count == 0,
+                        "a new foreground command failed or changed private browsing");
+                }
+                finally { w.TestClose(); }
+            });
+        }
+        await Case("network-guide-owner-lost-while-cancelling-check", async file =>
+        {
+            var w = new MainWindow(file);
+            try
+            {
+                await w.TestOpen(AddressPolicy.Blank);
+                w.Address.Focus();
+                w.TestDraft("待编辑");
+                var other = new FakeText();
+                var gate = Gate();
+                w.InspectInstalledLauncherAsync = async token =>
+                {
+                    using var registration = token.Register(() =>
+                    {
+                        w.TestForeground = false;
+                        other.Focus();
+                        gate.TrySetResult();
+                    });
+                    await gate.Task;
+                    token.ThrowIfCancellationRequested();
+                    return (Architecture.X64, 191);
+                };
+                var pending = w.TestVmCheck();
+                Assert(ReferenceEquals(Keyboard.FocusedElement, w.VmHelpScroll), "guide not open");
+                w.TestCloseGuideButton();
+                Assert(gate.Task.IsCompleted, "pending check not cancelled");
+                await pending;
+                Assert(ReferenceEquals(Keyboard.FocusedElement, other) && w.VmCheckResult.Text == "" &&
+                    w.TestAddressText == "待编辑" && TestHost.NavigatedUrls.Count == 0,
+                    "panel dismissal reclaimed input following a mid-close ownership change");
+            }
+            finally { w.TestClose(); }
+        });
         await Case("network-shortcut-requires-live-foreground", async file =>
         {
             const ModifierKeys combo = ModifierKeys.Control | ModifierKeys.Shift;
