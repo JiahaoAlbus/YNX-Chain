@@ -1,12 +1,12 @@
-# Windows VM QA30 的本机供件与断网检查
+# Windows VM QA31 的本机供件与断网检查
 
-## QA30 两种封装共用 81.40.1.1
+## QA31 两种封装共用 81.40.1.1
 
 | 文件 | 字节 | SHA-256 |
 | --- | ---: | --- |
 | `ynx-browser-vm-qa_81.40.1.1-1_all.deb` | 794368192 | `dd4c72e4e1e2a9a150f1c16556a3dd79d54dac3f9a654efe7f61eea768021294` |
 | `YNX-Browser-Linux-Offline-81.40.1.1.tar` | 794398720 | `2623a48db3fc45a11f4fb363623e4e4bc51f65582952d40f73ebaee75b81ee5d` |
-| QA30 supply.json | 27404 | `bfba5033defed83e23d984cc7b9deff1469dc270bacde3441a8b84cc3e8a4728` |
+| QA31 supply.json | 27404 | `bfba5033defed83e23d984cc7b9deff1469dc270bacde3441a8b84cc3e8a4728` |
 
 任选一份，不要解压。选用 .deb 时，请区分 Linux 宿主安装包和来宾内部的应用包。此处只接受完整宿主安装包。81.39.1.1、81.38.1.1、81.37.1.1、81.36.1.1、81.35.1.1、81.34.1.1、81.33.1.1 也接受配套的两种原包。更早版本只用原 .tar。
 
@@ -14,7 +14,7 @@
 
 在只读原件上使用 Checks 的 `--verify-media-pair 81.40.1.1 <deb路径> <tar路径>` 可核对两种封装。该项不启动虚拟机，也不代表联网验收通过。
 
-Windows QA26 配套 VM-QA16。Windows QA27 至 QA30 附带 VM-QA17。Windows QA31 配套 VM-QA18。Windows QA32 配套 VM-QA19。Windows QA33 配套 VM-QA20。Windows QA34 配套 VM-QA21。Windows QA35 与 QA36 配套 VM-QA22。Windows QA37 至 QA39 配套 VM-QA23。Windows QA40 配套 VM-QA24。Windows QA41 配套 VM-QA25。Windows QA42、Windows QA43 和 Windows QA44 配套 VM-QA26。Windows QA45 和 Windows QA46 配套 VM-QA27。Windows QA47 配套 VM-QA28。Windows QA48 配套 VM-QA29。Windows QA49 可通过“打开 Tor / Nym 独立窗口…”启动随附的 VM-QA30。Ctrl+Shift+P 仅打开说明。普通用户可直接参照[首次使用](README.md)，不必构建或再次下载启动器。单独核验发行包时可使用下方命令。
+Windows QA26 配套 VM-QA16。Windows QA27 至 QA30 附带 VM-QA17。Windows QA31 配套 VM-QA18。Windows QA32 配套 VM-QA19。Windows QA33 配套 VM-QA20。Windows QA34 配套 VM-QA21。Windows QA35 与 QA36 配套 VM-QA22。Windows QA37 至 QA39 配套 VM-QA23。Windows QA40 配套 VM-QA24。Windows QA41 配套 VM-QA25。Windows QA42、Windows QA43 和 Windows QA44 配套 VM-QA26。Windows QA45 和 Windows QA46 配套 VM-QA27。Windows QA47 配套 VM-QA28。Windows QA48 配套 VM-QA29。Windows QA49 配套 VM-QA30。Windows QA50 可通过“打开 Tor / Nym 独立窗口…”启动随附的 VM-QA31。Ctrl+Shift+P 仅打开说明。普通用户可直接参照[首次使用](README.md)，不必构建或再次下载启动器。单独核验发行包时可使用下方命令。
 
 ## 来源和适用范围
 
@@ -125,7 +125,7 @@ python -I -B tests/check_catalog.py
 
 历史 QA8 的六个 radio 选择项来自同一排序，无默认新版本。新系统只安装到 `media-81.24.1.1`，不覆盖旧介质。启动仍先持有同根 `Session.lock` 再打开 `Profiles-v1.qcow2`；任何版本的 `Active.json` 未解决时，切换版本也不能绕过。跨版本关闭／校验失败回归随原 C# Checks 执行。本次只做离线源码检查；没有将启动器编译、旧来宾或其他平台验收当作同版 Tor／Nym 浏览成功。
 
-## QA30 与 Linux 81.40.1.1
+## QA31 与 Linux 81.40.1.1
 
 首次导入后，系统盘位于独立目录 media-81.40.1.1。切换前请在来宾内正常关机并等待资料盘核验完成。下列记录只用于文件核对，Windows 实机启动、关机和联网仍需单独验收。
 
@@ -461,7 +461,7 @@ if ($LASTEXITCODE -ne 0) { throw '主机或封存输入检查失败' }
 
 ## 生成 Windows 启动器 ZIP
 
-Windows QA30 的正常构建会从同一批已验证的本地 NuGet 依赖生成 `launcher/kit`，同时将其完整文件清单嵌入浏览器。请复用同一次构建的启动器，核对 `seal/PACKAGE.json` 的 `routeVM.sha256` 与 `launcher/kit/PACKAGE.json` 的 `sha256`。独立启动器的准备命令仅用于单独构建场景。
+Windows QA31 的正常构建会从同一批已验证的本地 NuGet 依赖生成 `launcher/kit`，同时将其完整文件清单嵌入浏览器。请复用同一次构建的启动器，核对 `seal/PACKAGE.json` 的 `routeVM.sha256` 与 `launcher/kit/PACKAGE.json` 的 `sha256`。独立启动器的准备命令仅用于单独构建场景。
 
 使用 QA6 正常构建校验过的本地 NuGet feed 和 .NET SDK 8.0.428。在同一个已授权的 Windows 构建环境运行以下命令。ARM64 使用对应的 `win-arm64` feed 和参数。工具仅从已有本地包源恢复，并保留 NuGet 正常签名验证。系统信任校验可能需要本机原有服务。
 
@@ -484,7 +484,7 @@ python -I -B tests/installed.py --kit $kit --sha256 $approved --rid win-x64 --ou
 if ($LASTEXITCODE -ne 0) { throw '启动器成品验证失败' }
 ```
 
-### Windows VM QA30 与 81.40.1.1
+### Windows VM QA31 与 81.40.1.1
 
 下例使用 Windows x64 的已审核 QEMU 安装和唯一配套的 EDK2 固件，从原构建记录独立取得与主机架构对应的 ZIP 摘要。只有已明确同意本次慢速软件模拟时才能执行带 `--allow-tcg` 的命令。此步骤已包含成品自检，无需重复执行前一条命令。
 

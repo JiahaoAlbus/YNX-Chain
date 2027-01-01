@@ -36,7 +36,7 @@ internal struct NativeTaskConfig
 [SupportedOSPlatform("windows10.0.19041")]
 internal sealed class NativeSetupDialogs : ISetupDialogs
 {
-    const string Caption = "YNX Browser VM · Windows QA30";
+    const string Caption = "YNX Browser VM · Windows QA31";
     const int Continue = 200, Cancel = 2;
     const uint AllowCancel = 0x0008, Timer = 0x0800, Marquee = 0x0400, NoDefaultRadio = 0x4000;
     const uint ClickButton = 0x0400 + 102, ProgressMarquee = 0x0400 + 107, EnableButton = 0x0400 + 111;
@@ -253,30 +253,40 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
         worker!.GetAwaiter().GetResult();
     }
 
-    public RuntimeRequest PrepareRuntime(GuestRelease pin, bool imported, QemuSupply source)
+    public (RuntimeRequest Action, string? SelectedBin) PrepareRuntime(
+        GuestRelease pin, bool imported, QemuSupply source)
     {
-        const int check = 202, local = 203;
+        const int check = 202, local = 203, suggested = 204;
+        var offer = RuntimeInputs.DefaultInstallation(
+            () => Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolderOption.DoNotVerify),
+            path => Storage.Present(path));
+        List<(int, string)> actions = [];
+        if (offer.Bin != null) actions.Add((suggested, "使用默认目录"));
+        actions.Add((Continue, "选择安装目录…"));
+        actions.Add((local, "核验已导入版本"));
+        actions.Add((check, "仅核对安装包…"));
+        actions.Add((Cancel, "退出"));
         static string Lines(string hex) => string.Join("\n", hex.Chunk(32).Select(part => new string(part)));
         string title = imported ? "已导入 " + pin.Release : "准备打开 " + pin.Release;
         string host = source.Rid == "win-arm64" ? "Windows 11 ARM64（实验性）" : "Windows x64";
-        var choice = Dialog(title, "可先核验本机系统文件，无需原包或 QEMU。\n\n" +
-            "启动需要 " + host + " 版 QEMU 和 ARM64 固件。\n" +
-            "已按正常流程安装并核实来源？选择含 qemu-system-aarch64.exe 和 qemu-img.exe 的安装目录或 bin 目录。\n\n" +
-            "只有安装包？可先核对 QEMU " + source.Version + " 的 " + source.Name +
-            "。核对仅读取文件，不下载、不安装。退出后会保留已导入的版本和原资料。",
-            [(Continue, "选择安装目录…"), (local, "核验已导入版本"),
-             (check, "仅核对安装包…"), (Cancel, "退出")],
+        var choice = Dialog(title, "启动需要 " + host + " 版 QEMU 和 ARM64 固件。\n" +
+            offer.Notice + "\n\n请先核实安装来源和签名，再选目录。也可手动选择含两份程序的目录。\n" +
+            "只有安装包？可只读核对 QEMU " + source.Version + " 的 " + source.Name +
+            "。不会下载或安装。核验已导入版本无需 QEMU，退出会保留资料。",
+            actions,
             details: "本机导入目录\n" + Path.Combine(Setup.LocalData, "YNXBrowserVM", pin.FolderName) +
-                "\n选择安装目录前先检查来宾文件是否可用。启动前会核对完整内容。" +
+                "\n选择目录后先检查来宾文件。程序目录须同时含有 qemu-system-aarch64.exe 和 qemu-img.exe。" +
+                "\n发现文件名不代表已批准。启动前仍会核验程序、固件及来宾，并要求明确同意。" +
                 "\n\n本机审核清单中的来源\n" + source.Url +
                 "\n\nSHA-256\n" + Lines(source.Hash256) + "\n\nSHA-512\n" + Lines(source.Hash512) +
                 "\n\n请按 SUPPLY.md 独立核实发布方和签名。MSYS2 包请使用其中的专用核验步骤。");
         return choice.Button switch
         {
-            Continue => RuntimeRequest.SelectInstallation,
-            local => RuntimeRequest.CheckInstalled,
-            check => RuntimeRequest.CheckInstaller,
-            _ => RuntimeRequest.Exit
+            suggested when offer.Bin != null => (RuntimeRequest.SelectInstallation, offer.Bin),
+            Continue => (RuntimeRequest.SelectInstallation, null),
+            local => (RuntimeRequest.CheckInstalled, null),
+            check => (RuntimeRequest.CheckInstaller, null),
+            _ => (RuntimeRequest.Exit, null)
         };
     }
 
@@ -321,12 +331,13 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
             "\n\n本次未运行安装包或虚拟机。准备好后重新打开启动器，选择已导入版本和已审核的安装目录。");
     }
 
-    public HostRuntime? ChooseRuntime()
+    public HostRuntime? ChooseRuntime(string? selectedBin)
     {
         Storage.RequireOrdinaryUser();
         return RuntimePicker.Select(
             () => Pick("选择已核实的 QEMU 安装目录或 bin 目录", true, "", "", null, "使用此 QEMU 目录"),
-            Setup.CheckedToolDirectory, SelectFirmware, ReviewRuntime, RecoverRuntime);
+            path => Setup.CheckedToolDirectory(path, exact: string.Equals(path, selectedBin, StringComparison.OrdinalIgnoreCase)),
+            SelectFirmware, ReviewRuntime, RecoverRuntime, selectedBin);
     }
 
     static RuntimeRecovery RecoverRuntime(Exception error, string? bin)

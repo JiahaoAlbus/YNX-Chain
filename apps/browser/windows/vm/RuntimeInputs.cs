@@ -27,20 +27,57 @@ internal static class RuntimeInputs
         input.Position = 0;
     }
 
-    // Only examine the folder the user picked and its conventional bin child.
-    internal static string ToolDirectory(string selected, Func<string, bool> exists)
+    // Inspect only two named tools in the selected folder or its conventional
+    // bin child. A name match never approves a binary or its publisher.
+    static string? FindTools(string selected, Func<string, bool> exists, out bool foundSystem)
     {
-        bool foundSystem = false;
+        foundSystem = false;
         foreach (var folder in new[] { selected, Path.Combine(selected, "bin") })
         {
             if (!exists(Path.Combine(folder, "qemu-system-aarch64.exe"))) continue;
             foundSystem = true;
             if (exists(Path.Combine(folder, "qemu-img.exe"))) return folder;
         }
-        throw new InvalidDataException((foundSystem
+        return null;
+    }
+
+    internal static string ToolDirectory(string selected, Func<string, bool> exists)
+    {
+        return FindTools(selected, exists, out bool foundSystem) ?? throw new InvalidDataException((foundSystem
             ? "找到 qemu-system-aarch64.exe，但同目录缺少 qemu-img.exe。"
             : "所选目录及其 bin 子目录均未找到 qemu-system-aarch64.exe。") +
             "请选择同时包含两份程序的已核实安装目录。");
+    }
+
+    // Advisory metadata for this dialog only. No PATH, registry, working
+    // directory, search, file execution or persisted approval. In production
+    // Storage.Present checks fixed local storage and rejects redirected paths.
+    internal static (string? Bin, string Notice) DefaultInstallation(
+        Func<string> programFiles, Func<string, bool> present)
+    {
+        const string unavailable = "无法确认默认位置。可手动选择已核实的本机安装目录。";
+        try
+        {
+            var prefix = programFiles();
+            if (!Path.IsPathFullyQualified(prefix) || prefix.Contains(';') || prefix == Path.GetPathRoot(prefix) ||
+                prefix.StartsWith(@"\\", StringComparison.Ordinal) || prefix.StartsWith("//", StringComparison.Ordinal))
+                return (null, unavailable);
+            string root = Path.Combine(prefix, "qemu");
+            var bin = FindTools(root, present, out bool foundSystem);
+            if (bin != null) return (bin, "默认位置发现两份程序，尚未核验。\n" + bin);
+            return (null, (foundSystem
+                ? "默认位置缺少与 qemu-system-aarch64.exe 同目录的 qemu-img.exe。"
+                : "默认位置未找到 qemu-system-aarch64.exe。") +
+                "\n" + root + " 或其 bin 子目录");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+            InvalidDataException or System.Security.SecurityException or System.ComponentModel.Win32Exception or
+            ArgumentException or NotSupportedException)
+        {
+            // An inaccessible optional location cannot disable manual choice
+            // or read-only guest verification. Never try a different prefix.
+            return (null, unavailable);
+        }
     }
 
     // Native file picker guidance only. Firmware() validates the actual pair

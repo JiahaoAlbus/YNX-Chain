@@ -13,7 +13,7 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 PINS = "RouteVM.Pins.json"
-VERSION = "0.4.3-windows-vm-qa30"
+VERSION = "0.4.3-windows-vm-qa31"
 PREFIX = "RouteVM/"
 APP = {"YNXBrowser.VM" + ext for ext in (".exe", ".dll", ".deps.json", ".runtimeconfig.json")}
 

@@ -115,11 +115,11 @@ internal interface ISetupDialogs
     void VerifyArchive(GuestRelease release, string path);
     bool ConfirmImport(GuestRelease release, string archive);
     void Import(GuestRelease release, Action install);
-    RuntimeRequest PrepareRuntime(GuestRelease release, bool imported, QemuSupply source);
+    (RuntimeRequest Action, string? SelectedBin) PrepareRuntime(GuestRelease release, bool imported, QemuSupply source);
     void CheckInstalled(GuestRelease release);
     void InspectInputs(GuestRelease release);
     void CheckInstaller(QemuSupply source);
-    HostRuntime? ChooseRuntime();
+    HostRuntime? ChooseRuntime(string? selectedBin);
     HostRuntime ReviewRuntime(string bin, string code, string variables);
     bool ConfirmStart(GuestRelease release, HostRuntime runtime);
 }
@@ -246,7 +246,8 @@ internal static class SetupFlow
         }
         phase?.Invoke("local QEMU preparation");
         var source = QemuSupply.Reviewed(RuntimeInformation.OSArchitecture);
-        switch (ui.PrepareRuntime(selected, imported, source))
+        var request = ui.PrepareRuntime(selected, imported, source);
+        switch (request.Action)
         {
             case RuntimeRequest.CheckInstalled:
                 phase?.Invoke("read-only installed guest verification");
@@ -270,7 +271,7 @@ internal static class SetupFlow
                 throw new InvalidDataException("Unknown QEMU preparation choice. Nothing was started.");
         }
         phase?.Invoke("local QEMU and firmware selection");
-        var runtime = ui.ChooseRuntime();
+        var runtime = ui.ChooseRuntime(request.SelectedBin);
         return runtime == null ? null : Confirm(ui, selected, runtime, phase);
     }
 
@@ -447,9 +448,12 @@ internal static class RuntimePicker
     internal static HostRuntime? Select(Func<string?> chooseFolder, Func<string, string> checkFolder,
         Func<string, (string Code, string Variables)?> chooseFirmware,
         Func<string, string, string, HostRuntime> review,
-        Func<Exception, string?, RuntimeRecovery> recover)
+        Func<Exception, string?, RuntimeRecovery> recover, string? selectedBin = null)
     {
-        string? keep = null;
+        // Only the explicit default-folder button supplies a resolved path.
+        // It gets the same fresh checks as a firmware retry. A stale hint must
+        // never silently switch from the displayed root to a different bin.
+        string? keep = selectedBin;
         while (true)
         {
             string? selected = keep ?? chooseFolder();

@@ -222,8 +222,8 @@ sealed partial class Probe
         Require(!page.IsEmpty && page.Width > 0 && page.Height > 0 &&
             (page.Right <= area.Left || page.Bottom <= area.Top), "VmGuideOverlapsPage");
         string text = Name(body).Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
-        const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa30-win-x64.zip";
-        const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa30-win-arm64.zip";
+        const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa31-win-x64.zip";
+        const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa31-win-arm64.zip";
         // Preflight resolves rid from the system, even if a process runs under emulation.
         var (local, recommended, other, alternate) = rid switch
         {
@@ -236,8 +236,8 @@ sealed partial class Probe
                                 "无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n";
         Require(text.StartsWith(included + $"本机 Windows {local}，请选择\n{recommended}\n以下仅供 {other} 系统使用，不能混用\n{alternate}\n",
             StringComparison.Ordinal), "VmGuideWrongSystemArchive");
-        Require(text.Contains("VM-QA30", StringComparison.Ordinal) &&
-            text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa30", StringComparison.Ordinal) &&
+        Require(text.Contains("VM-QA31", StringComparison.Ordinal) &&
+            text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa31", StringComparison.Ordinal) &&
             text.Contains("新系统明确选择 " + VmRelease, StringComparison.Ordinal) &&
             text.Contains("首次导入任选一份，不要解压", StringComparison.Ordinal) &&
             text.Contains(VmDeb + "\n或原离线包\n" + VmTar, StringComparison.Ordinal) &&

@@ -448,7 +448,7 @@
               <MenuItem Header="自定义搜索引擎…" AutomationProperties.AutomationId="CustomSearch" Click="EditCustom"/>
               <MenuItem Header="当前模式说明…" Click="ModeInformation"/>
               <MenuItem Header="Tor / Nym 独立虚拟机说明…" AutomationProperties.AutomationId="VmGuide" Click="ShowVmGuide"
-                        InputGestureText="Ctrl+Shift+P" AutomationProperties.HelpText="只读说明，按本机 Windows 架构提示 VM-QA30 文件。81.40.1.1 可用原 .deb 或 .tar，二选一。需另备 QEMU 和固件，不启动程序或传送网页。"/>
+                        InputGestureText="Ctrl+Shift+P" AutomationProperties.HelpText="只读说明，按本机 Windows 架构提示 VM-QA31 文件。81.40.1.1 可用原 .deb 或 .tar，二选一。需另备 QEMU 和固件，不启动程序或传送网页。"/>
               <MenuItem Header="核验已装独立启动器" AutomationProperties.AutomationId="CheckInstalledVm"
                         AutomationProperties.HelpText="只读核对随浏览器安装的 Tor / Nym 启动器文件。不会运行程序或联网。"
                         Click="CheckInstalledVm"/>

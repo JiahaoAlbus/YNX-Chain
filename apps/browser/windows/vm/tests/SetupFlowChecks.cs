@@ -11,6 +11,7 @@ static partial class Checks
         internal string Code = @"D:\审核的固件\AAVMF_CODE.fd", Variables = @"D:\审核的固件\AAVMF_VARS.fd";
         internal HostRuntime? ConsentedRuntime;
         internal RuntimeRequest Next = RuntimeRequest.SelectInstallation;
+        internal string? SelectedBin;
         internal QemuSupply? ShownSource;
         internal bool? Fresh;
         internal int InstallerChecks, InstalledChecks, InputChecks, Reviews;
@@ -60,12 +61,13 @@ static partial class Checks
             return ImportAccepted;
         }
         public void Import(GuestRelease release, Action install) { Imports++; install(); }
-        public RuntimeRequest PrepareRuntime(GuestRelease release, bool imported, QemuSupply source)
+        public (RuntimeRequest Action, string? SelectedBin) PrepareRuntime(
+            GuestRelease release, bool imported, QemuSupply source)
         {
             Assert(release.Release == Release, "preparation refers to exactly the selected guest");
             Fresh = imported;
             ShownSource = source;
-            return Next;
+            return (Next, SelectedBin);
         }
         public void InspectInputs(GuestRelease pin)
         {
@@ -87,7 +89,12 @@ static partial class Checks
             using var invalid = Bytes("unreviewed installer");
             source.Check(invalid);
         }
-        public HostRuntime? ChooseRuntime() { Folders++; return Qemu == null ? null : new(Qemu, Code, Variables, Review); }
+        public HostRuntime? ChooseRuntime(string? selectedBin)
+        {
+            if (selectedBin == null) Folders++;
+            string? bin = selectedBin ?? Qemu;
+            return bin == null ? null : new(bin, Code, Variables, Review);
+        }
         public HostRuntime ReviewRuntime(string bin, string code, string variables)
         {
             Reviews++;
@@ -635,6 +642,83 @@ static partial class Checks
         }
     }
 
+    static void DefaultInstallationChecks()
+    {
+        string prefix = Path.GetFullPath("本机, Program Files"), root = Path.Combine(prefix, "qemu");
+        string nested = Path.Combine(root, "bin");
+        const string system = "qemu-system-aarch64.exe", image = "qemu-img.exe";
+        var files = new HashSet<string>();
+        var reads = new List<string>();
+        bool Exists(string path)
+        {
+            Assert((Path.GetDirectoryName(path) == root || Path.GetDirectoryName(path) == nested) &&
+                   (Path.GetFileName(path) == system || Path.GetFileName(path) == image), "default lookup is limited to the known pair");
+            reads.Add(path);
+            return files.Contains(path);
+        }
+        (string? Bin, string Notice) Offer() => RuntimeInputs.DefaultInstallation(() => prefix, Exists);
+        foreach (string invalid in new[] { "", "relative", prefix + ";other", Path.GetPathRoot(prefix)!, @"\\remote\share" })
+            Assert(RuntimeInputs.DefaultInstallation(() => invalid, Exists).Bin == null && reads.Count == 0,
+                   "a missing or unsuitable known folder cannot fall back to the working directory");
+        foreach (Exception error in new Exception[] { new InvalidDataException("private detail"),
+                   new UnauthorizedAccessException("private detail"), new IOException("private detail") })
+        {
+            int calls = 0;
+            var blocked = RuntimeInputs.DefaultInstallation(() => prefix, _ => { calls++; throw error; });
+            Assert(blocked.Bin == null && calls == 1 && !blocked.Notice.Contains("private detail"),
+                   "do not search through a blocked location or grant a choice");
+        }
+        var empty = Offer();
+        Assert(empty.Bin == null && empty.Notice.Contains(system), "missing QEMU has actionable guidance");
+        files.Add(Path.Combine(root, system));
+        files.Add(Path.Combine(nested, image));
+        var partial = Offer();
+        Assert(partial.Bin == null && partial.Notice.Contains(image), "never combine separate folders");
+        files.Add(Path.Combine(nested, system));
+        Assert(Offer().Bin == nested, "a complete bin pair can be offered");
+        files.Add(Path.Combine(root, image));
+        reads.Clear();
+        var offered = Offer();
+        Assert(offered.Bin == root && offered.Notice.Contains(root) && offered.Notice.Contains("尚未核验") &&
+            reads.SequenceEqual(new[] { Path.Combine(root, system), Path.Combine(root, image) }),
+            "display the precise default, stop looking and do not claim approval");
+
+        static string? NoBrowse() => throw new InvalidOperationException("manual browse without request");
+        static RuntimeRecovery NoRecovery(Exception _, string? __) => throw new InvalidOperationException("unexpected retry");
+        var steps = new List<string>();
+        var runtime = RuntimePicker.Select(NoBrowse,
+            selected => { steps.Add("tools"); return RuntimeInputs.ToolDirectory(selected, Exists); },
+            bin => { steps.Add("pair"); return ("code", "vars"); },
+            (bin, code, vars) => { steps.Add("review"); return new(bin, code, vars, SetupDialogs.Files); },
+            NoRecovery, offered.Bin);
+        Assert(runtime?.Bin == root && steps.SequenceEqual(new[] { "tools", "pair", "review" }),
+            "default choice only replaces browsing, never PE, firmware or digest checks");
+
+        files.Remove(Path.Combine(root, system));
+        int changed = 0;
+        Assert(RuntimePicker.Select(NoBrowse, selected => RuntimeInputs.ToolDirectory(selected, Exists),
+            _ => throw new Exception("unexpected firmware"), (_, _, _) => throw new Exception("unexpected review"),
+            (error, bin) => { Assert(error is InvalidDataException && bin == null, "a stale offer cannot select bin");
+                changed++; return RuntimeRecovery.Cancel; }, offered.Bin) == null && changed == 1,
+            "a suggested root changing to another folder requires an explicit new selection");
+        Refuse<UnauthorizedAccessException>(() => RuntimePicker.Select(NoBrowse, _ => throw new UnauthorizedAccessException(),
+            _ => null, (_, _, _) => throw new Exception(), NoRecovery, offered.Bin),
+            "access denial after a choice must stop the request");
+
+        static void NoImport(string _, GuestRelease __) => throw new InvalidOperationException("unexpected import");
+        var ui = new SetupDialogs { SelectedBin = nested, StartAccepted = false };
+        Assert(SetupFlow.Prepare(ui, _ => true, NoImport) == null && ui.Folders == 0 &&
+               ui.InputChecks == 1 && ui.Consents == 1 && ui.ConsentedRuntime?.Bin == nested,
+               "even the default path needs a fresh guest check and explicit TCG consent");
+        ui.StartAccepted = true;
+        var result = SetupFlow.Prepare(ui, _ => true, NoImport);
+        Assert(result?.QemuRoot == nested && result.ConfirmedRuntime == ui.Review && result.Mode == Operation.Open &&
+               ui.Consents == 2 && ui.InputChecks == 2, "the explicit path reaches the verified Open operation");
+        ui.SelectedBin = null;
+        Assert(SetupFlow.Prepare(ui, _ => true, NoImport)?.QemuRoot == ui.Qemu && ui.Folders == 1,
+               "no previous suggestion carries into a manual request");
+    }
+
     static void RuntimePickerChecks()
     {
         string bin = Path.GetFullPath("程序, QEMU/bin");
@@ -807,6 +891,7 @@ static partial class Checks
         ImportCapacityChecks();
         InstalledInputsChecks();
         SelectionRecoveryChecks();
+        DefaultInstallationChecks();
         RuntimePickerChecks();
         Assert(Marshal.SizeOf<NativeTaskConfig>() == 160 && Marshal.SizeOf<NativeTaskButton>() == 12 &&
                Marshal.OffsetOf<NativeTaskConfig>(nameof(NativeTaskConfig.Callback)).ToInt32() == 140 &&

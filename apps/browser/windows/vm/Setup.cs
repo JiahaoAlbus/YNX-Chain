@@ -109,11 +109,13 @@ internal static class Setup
         return RuntimeInputs.FindPair(bin, path => Storage.Present(path));
     }
 
-    internal static string CheckedToolDirectory(string selected)
+    internal static string CheckedToolDirectory(string selected, bool exact)
     {
         string root = Storage.Local(selected, true);
         Guest.Require(root.Length > 3 && !root.Contains(';'), "请选择本地固定磁盘上的 QEMU 安装目录。");
-        string bin = RuntimeInputs.ToolDirectory(root, path => Storage.Present(path));
+        // A displayed default is already the directory containing the pair.
+        // If its files disappear, do not even inspect replacement children.
+        string bin = exact ? root : RuntimeInputs.ToolDirectory(root, path => Storage.Present(path));
         foreach (var leaf in new[] { "qemu-system-aarch64.exe", "qemu-img.exe" })
         {
             using var file = Storage.Input(Path.Combine(bin, leaf));
@@ -153,7 +155,7 @@ internal static class Setup
     internal static Options? Interactive()
     {
         RuntimeInputs.NativeArchitecture();
-        Console.WriteLine("YNX Browser VM · Windows QA30 · Debian ARM64");
+        Console.WriteLine("YNX Browser VM · Windows QA31 · Debian ARM64");
         if (RuntimeInformation.OSArchitecture == Architecture.Arm64)
             Console.WriteLine("Windows 11 ARM64 为实验性支持，需要原生 ARM64 工具。");
         Console.WriteLine("本窗口可安装本地离线包或启动虚拟机。输入 0 退出。");
