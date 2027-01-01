@@ -1185,6 +1185,80 @@ class LifecycleTests(unittest.TestCase):
         control.command.assert_called_once()
         launch.assert_called_once()
 
+    def test_slow_pinned_directory_sample_does_not_hide_last_timely_circuit(self):
+        for result in ("ready", "rebound", "no_circuit", "late", "cancelled"):
+            with self.subTest(result=result):
+                session, _, launch, listener, control, events, _ = self.fixture()
+                listener.side_effect = [None, 321, 321, 322 if result == "rebound" else 321]
+                clock, starts = [0.], []
+                def connect(until):
+                    clock[0] = until - 1.25
+                    return control
+                def status(*args):
+                    starts.append(clock[0])
+                    if len(starts) == 2:
+                        clock[0] += .375
+                    if len(starts) <= 2:
+                        return observation(50, "loading_descriptors", "0")
+                    if result == "late":
+                        clock[0] = session.timeout
+                    return observation(circuit="0" if result == "no_circuit" else "1")
+                def sleep(seconds):
+                    clock[0] += seconds
+                    if result == "cancelled" and len(starts) == 2:
+                        session.cancelled.set()
+                def record(state, **details):
+                    events.append((state, details))
+                    if state == "ready":
+                        session.cancelled.set()
+                session.connect.side_effect = connect
+                session.notify = record
+                control.command.side_effect = status
+                with patch.object(tor, "POLL_SECONDS", .5), \
+                     patch.object(tor.time, "sleep", side_effect=sleep), \
+                     patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]):
+                    code = session.supervise()
+                self.assertEqual(starts, [28.75, 29.25] if result == "cancelled" else [28.75, 29.25, 29.75])
+                self.assertEqual(any(state == "ready" for state, _ in events), result == "ready")
+                self.assertEqual(code, int(result not in ("ready", "cancelled")))
+                expected = {"ready": "cancelled", "cancelled": "cancelled", "rebound": "listener_changed"}
+                self.assertEqual(events[-1][1]["reason"], expected.get(result, "bootstrap_timeout"))
+                self.assertLessEqual(clock[0], session.timeout)
+                launch.assert_called_once()
+
+    def test_directory_sampling_never_catches_up_or_shortens_a_fresh_recheck(self):
+        session, _, launch, listener, control, events, _ = self.fixture()
+        clock, starts = [0.], []
+        building = observation(95, "circuit_create", "0")
+        warn = dict(building, **{"status/bootstrap-phase": "WARN BOOTSTRAP PROGRESS=95 TAG=circuit_create"})
+        replies = iter([
+            (0., observation(30, "loading_status", "0")),
+            (1.25, building),  # More than two poll intervals. One next sample, no backlog.
+            (0., building),
+            (.25, warn),       # Back off normally following a warning.
+            (2.25, observation()),  # This completion is stale. Recheck immediately.
+            (0., building),         # The recheck is not ready. No extra immediate query.
+            (.25, observation()),
+        ])
+        listener.side_effect = [None] + [321] * 7
+        def query(*args):
+            starts.append(clock[0])
+            try:
+                elapsed, fields = next(replies)
+            except StopIteration:
+                raise tor.Cancelled
+            clock[0] += elapsed
+            return fields
+        control.command.side_effect = query
+        with patch.object(tor, "POLL_SECONDS", .5), \
+             patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(tor.time, "sleep", side_effect=lambda dt: clock.__setitem__(0, clock[0] + dt)):
+            self.assertEqual(session.supervise(), 0)
+        self.assertEqual(starts, [0., .5, 1.75, 2.25, 3., 5.25, 5.75, 6.5])
+        self.assertEqual([state for state, _ in events][-2:], ["ready", "stopped"])
+        self.assertEqual(sum(state == "ready" for state, _ in events), 1)
+        launch.assert_called_once()
+
     def test_progress_in_long_phase_preserves_first_five_second_feedback(self):
         session, _, launch, listener, control, events, _ = self.fixture()
         session.timeout = 420

@@ -1118,6 +1118,17 @@ class Relay:
             try:
                 if tasks:
                     await asyncio.gather(*tasks, return_exceptions=True)
+                if self.mode == "nym" and completed and not discard:
+                    # Normal close can still be flushing a final sub-high-water
+                    # tail. Keep this task/capacity owned until it closes, just
+                    # as for drain(), under the original route/stop lifetime.
+                    await asyncio.shield(_client_transport_closed(wr))
+            except asyncio.CancelledError:
+                if self.mode == "nym":
+                    # Revocation must not wait for a slow browser to read that
+                    # normal-close tail, including cancellation during the join.
+                    _close_owned_stream(wr, discard=True)
+                raise
             finally:
                 # Another stop may cancel this join. Socket abort and transfer
                 # cancellation already happened above; always release this

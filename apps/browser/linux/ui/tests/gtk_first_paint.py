@@ -69,15 +69,19 @@ class RecoverySession(Session):
 
 
 def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=False, blank=False, draft=False,
-             home_light=False, resources=False, background=False, rewrite=False, mode='nym'):
+             home_light=False, resources=False, background=False, rewrite=False, image_wait=False,
+             early=False, mode='nym'):
+    assert not image_wait or rewrite
     assert mode in ('nym', 'tor')
-    assert mode == 'nym' or (blank or reduced or home_light or resources or background or rewrite) and not (recovery or draft or manual or surface)
+    assert mode == 'nym' or (early or blank or reduced or home_light or resources or background or rewrite) and not (recovery or draft or manual or surface)
     assert not draft or recovery
-    session = RecoverySession() if recovery else Session()
+    session = RecoverySession() if recovery or early else Session()
+    if early:
+        session.online, session.busy, session.text = False, True, '等待受控测试连接'
     browser = Browser(mode, session, Gtk, Gdk, GLib, WebKit2, Search)
     tab = browser.current()
     window = browser.window
-    until(lambda: browser.context is not None and window.get_mapped())
+    until(lambda: (early or browser.context is not None) and window.get_mapped())
     screen = window.get_screen()
     width, height = min(1200, screen.get_width()), min(760, screen.get_height())
     window.resize(width, height)
@@ -99,8 +103,10 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
         until(lambda: observed('request', css) == count and tab.opening and tab.opening.presentation
               and tab.opening.presentation.committed and tab.transfers and tab.transfers.main_ended)
         overlay = tab.opening.presentation
+        pending = 2 if image_wait and path == 'styled' else 1
         until(lambda: overlay.reveal.get_mapped() and overlay.message.get_mapped()
-              and '等待 1 项资源' in overlay.message.get_text())
+              and f'等待 {pending} 项资源' in overlay.message.get_text())
+        assert tab.transfers.total - tab.transfers.ended == pending
         # Measure the actual laid-out frame, not a fixed sampling delay.
         frames = []
         clock = window.get_frame_clock()
@@ -367,21 +373,64 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
                  discardedDraftGets=0, automaticGets=0, keyboardHandler=True)
 
 
-    def printed(fresh):
+    def printed(fresh, *, title='Awaiting styles', navy=False):
         # Wait for the GTK frame, not just the WebKit callback. On this
         # controlled page the only dark pixels at the top are the heading.
-        if (fresh.view.get_title() != 'Awaiting styles' or not fresh.view.get_mapped()
+        if (fresh.view.get_title() != title or not fresh.view.get_mapped()
                 or fresh.view.get_allocated_width() < 400):
             return False
         x, y = fresh.view.translate_coordinates(window, 0, 0)
         if x < 0 or y < 0 or x + 388 > width or y + 85 > height:
             return False
         area = Gdk.pixbuf_get_from_window(window.get_window(), x, y, 388, 85)
+        if area is None:
+            return False
         raw, stride, channels = area.get_pixels(), area.get_rowstride(), area.get_n_channels()
         def ink(col, row):
             offset = row * stride + col * channels
+            if navy:
+                r, g, b = raw[offset:offset + 3]
+                return max(r, g) < 60 and 85 < b < 165
             return max(raw[offset:offset+3]) < 65
         return sum(ink(x, y) for y in range(7, 75) for x in range(5, 365)) > 450
+
+    def painted_heading(fresh, name, *, pending_image=False):
+        # COMMITTED, a title or the absence of an overlay can precede the
+        # first composited frame. Match the controlled document in the
+        # WebView's own bounds, including the stylesheet when one is required.
+        view, clock = fresh.view, window.get_frame_clock()
+        title = 'Awaiting styles' if pending_image else 'Starting page'
+        start = time.monotonic()
+        frames = 0
+        painted = False
+
+        def frame(*_):
+            nonlocal frames, painted
+            if painted:
+                return
+            frames += 1
+            if (browser.current() is fresh and fresh.view is view and fresh.committed
+                    and not fresh.failed and not fresh.opening and view.get_sensitive()
+                    and fresh.stack.get_visible_child_name() == 'web'
+                    and fresh.url == view.get_uri() and view.is_loading() == pending_image
+                    and printed(fresh, title=title, navy=pending_image)):
+                capture(name)
+                painted = True
+            else:
+                window.queue_draw()
+
+        signal = clock.connect_after('after-paint', frame)
+        try:
+            window.queue_draw()
+            until(lambda: painted, 8)
+        except Exception:
+            capture(name + '-unpainted')
+            raise
+        finally:
+            clock.disconnect(signal)
+            note('controlled_heading', screenshot=name, painted=painted, frames=frames,
+                 pendingImage=pending_image, afterReadyMs=round((time.monotonic() - start) * 1000))
+        assert painted and browser.current() is fresh and fresh.view is view
 
     def settled_content(fresh, name):
         # /hidden contains only the controlled heading on a white body. The
@@ -605,8 +654,53 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
         assert observed('request', '/hidden') == observed('request', '/hidden.css') == 1
         note('manual_reveal_esc_return', width=width, seconds=hint.seconds)
 
+    def first_enter():
+        assert browser.context is None and tab.home and not tab.view
+        key('l', control=True)
+        browser.address.set_text(SOURCE)
+        browser.address.emit('activate')
+        assert tab.unsent_submission and tab.editing and tab.draft == SOURCE
+        assert not observed('request', '/source')
+        # The old six-second transient notice can expire before route readiness.
+        browser.notice_until = 0
+        browser._poll()
+        assert '未发送' in browser.status.get_text() and browser._draft_action is None
+        session.restore()
+        session.text = '受控测试连接就绪'
+        until(lambda: browser.context is not None and browser._draft_action)
+        button = browser._draft_action[0]
+        until(lambda: button.get_mapped() and button.get_allocated_width() > 1)
+        assert button.get_label() == '前往' and '前往' in browser.status.get_text()
+        assert browser.address.get_text() == SOURCE and not tab.view
+        assert SOURCE not in browser.status.get_text()
+        assert window.get_size() == (width, height)
+        for widget in (browser.address, button, browser.engine):
+            x, y = widget.translate_coordinates(window, 0, 0)
+            assert 0 <= x < x + widget.get_allocated_width() <= width
+            assert 0 <= y < y + widget.get_allocated_height() <= height
+        capture('first-draft-ready')
+        key('t', control=True)
+        until(lambda: tab is not browser.current() and not browser._draft_action)
+        assert browser.address.get_text() == '' and not observed('request', '/source')
+        key('1', control=True)
+        until(lambda: tab is browser.current() and browser._draft_action)
+        active_button = browser._draft_action[0]
+        assert button is not active_button and not observed('request', '/source')
+        active_button.clicked()
+        until(lambda: tab.committed and not tab.opening and tab.view and tab.view.get_sensitive()
+              and tab.view.get_title() == 'Starting page' and not tab.view.is_loading())
+        assert observed('request', '/source') == 1 and not tab.unsent_submission
+        assert not browser._draft_action and not tab.failed and browser.manager.is_ephemeral()
+        painted_heading(tab, 'first-draft-open')
+        assert observed('request', '/source') == 1
+        note('explicit_first_enter_after_ready', mode=mode, width=width,
+             autoRequests=0, requestedOnce=True, retainedAcrossTabSwitch=True)
+
     style_snapshot.set()
     try:
+        if early:
+            first_enter()
+            return
         if resources:
             resource_status()
             return
@@ -621,6 +715,8 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
                   and first.view.get_sensitive() and not first.view.is_loading())
             tab = browser.new_tab()
             assert browser.current() is tab and tab is not first
+        if image_wait:
+            resource_status_snapshot.set()
         overlay = waiting('styled')
         if rewrite:
             # Use the controlled stylesheet to keep a real client-side
@@ -636,14 +732,32 @@ def exercise(folder, *, manual=False, reduced=False, recovery=False, surface=Fal
             until(lambda: done and candidate.get_uri() == target)
             assert done == [True] and tab.opening and not candidate.get_sensitive()
             assert tab.pending_url == target and tab.pending_method == ''
+            if image_wait:
+                until(lambda: observed('request', '/pending.png') == 1)
             finish_style.set()
-            until(lambda: overlay.finished and not candidate.is_loading())
+            if not image_wait:
+                until(lambda: overlay.finished and not candidate.is_loading())
             until(lambda: not tab.opening and tab.committed and tab.view is candidate
                   and candidate.get_sensitive() and tab.url == target)
             assert overlay.retired and tab.committed_status == 0 and not tab.safe_restore
             assert not tab.committed_response_url and not tab.pending_url
             assert observed('request','/styled') == observed('request','/style.css') == 1
             assert not observed('request','/history-state?lang=zh')
+            if image_wait:
+                # Main bytes and first contentful paint arrived, FINISHED did not.
+                assert candidate.is_loading() and not overlay.finished
+                assert tab.transfers.main_ended and not tab.transfers.main_failed
+                assert not observed('peer_closed', '/pending.png')
+                painted_heading(tab, 'history-state-visible-during-image', pending_image=True)
+                assert candidate.is_loading() and not observed('peer_closed', '/pending.png')
+                key('Escape')
+                until(lambda: tab.stopped and observed('peer_closed', '/pending.png') == 1)
+                assert candidate.get_uri() == target and not tab.safe_restore
+                assert observed('request', '/styled') == observed('request', '/pending.png') == 1
+                assert not observed('request', '/history-state?lang=zh')
+                note('rewritten_address_visible_before_image', mode=mode, width=width,
+                     documentGets=1, historyGets=0, assetCancelled=True, reusedHttpStatus=False)
+                return
             capture('single-response-history-state')
             note('same_document_address_rewrite_visible', mode=mode, width=width,
                  documentGets=1, historyGets=0, reusedHttpStatus=False)
@@ -720,7 +834,9 @@ if __name__ == '__main__':
                             ['results', '--home-light'], ['results', '--home-light', '--tor'],
                             ['results', '--resource-status'], ['results', '--resource-status', '--tor'],
                             ['results', '--background'], ['results', '--background', '--tor'],
-                            ['results', '--history-state'], ['results', '--history-state', '--tor'])
+                            ['results', '--history-state'], ['results', '--history-state', '--tor'],
+                            ['results', '--early-enter'], ['results', '--early-enter', '--tor'],
+                            ['results', '--history-state-asset'], ['results', '--history-state-asset', '--tor'])
     out = Path('results')
     out.mkdir(mode=0o700)
     old = sys.excepthook
@@ -740,7 +856,9 @@ if __name__ == '__main__':
                      draft='--recovery-draft' in sys.argv[2:], surface='--surface' in sys.argv[2:],
                      blank='--light-blank' in sys.argv[2:], home_light='--home-light' in sys.argv[2:],
                      resources='--resource-status' in sys.argv[2:], background='--background' in sys.argv[2:],
-                     rewrite='--history-state' in sys.argv[2:], mode='tor' if '--tor' in sys.argv[2:] else 'nym')
+                     rewrite=any(x in sys.argv[2:] for x in ('--history-state', '--history-state-asset')),
+                     image_wait='--history-state-asset' in sys.argv[2:],
+                     early='--early-enter' in sys.argv[2:], mode='tor' if '--tor' in sys.argv[2:] else 'nym')
         finally:
             server.shutdown()
     if faults:

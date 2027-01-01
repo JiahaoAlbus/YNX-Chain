@@ -317,6 +317,48 @@ class SnapshotWatchdog(unittest.TestCase):
         self.assertEqual((warm / 'cache' / tor.MICRODESCS).read_bytes(),
                          cases.installed_docs(self.docs)[2])
 
+    def test_incomplete_compaction_retries_metadata_until_inputs_change(self):
+        seed = self.fresh()
+        seed.load()
+        self.assertTrue(seed.checkpoint(self.session, time.monotonic() + 1))
+        before = self.file.stat()
+        journal = self.cache / (tor.MICRODESCS + '.new')
+        pending = journal.read_bytes()
+        journal.unlink()
+        self.assertFalse(seed.checkpoint(self.session, time.monotonic() + 1))
+        with patch.object(tor, 'read_public', wraps=tor.read_public) as read, \
+             patch.object(tor, 'public_documents', wraps=tor.public_documents) as scan:
+            for _ in range(2):
+                self.assertTrue(seed.checkpoint_due(10, saved=False))
+                self.assertFalse(seed.checkpoint(self.session, time.monotonic() + 1))
+            self.assertEqual((read.call_count, scan.call_count), (0, 0))
+            self.assertTrue(os.path.samestat(self.file.stat(), before))
+            # A returned journal must take the full validation path.
+            cases.write_fixture(journal, pending)
+            self.assertTrue(seed.checkpoint(self.session, time.monotonic() + 1))
+            self.assertEqual(scan.call_count, 2)
+        self.assertEqual(self.fresh().load(), self.docs)
+
+    def test_incomplete_retry_never_carries_across_expiry_or_a_different_seed(self):
+        seed = self.fresh()
+        seed.load()
+        self.assertTrue(seed.checkpoint(self.session, time.monotonic() + 1))
+        (self.cache / (tor.MICRODESCS + '.new')).unlink()
+        self.assertFalse(seed.checkpoint(self.session, time.monotonic() + 1))
+        stop = tor.StopRequest()
+        stop.set()
+        with self.assertRaises(tor.Cancelled):
+            seed.checkpoint(self.session, time.monotonic() + 1, cancelled=stop)
+        replaced = self.root / 'new-generation'
+        cases.write_fixture(replaced, self.file.read_bytes())
+        replaced.replace(self.file)
+        with patch.object(tor, 'public_documents', wraps=tor.public_documents) as scan:
+            self.assertFalse(seed.checkpoint(self.session, time.monotonic() + 1))
+            self.assertEqual(scan.call_count, 2)
+        with patch.object(tor.time, 'time', return_value=time.time() + 2401):
+            self.assertFalse(seed.checkpoint(self.session, time.monotonic() + 1))
+            self.assertFalse(self.file.exists())
+
     def test_identical_selected_documents_do_not_rewrite_seed_after_live_rotation(self):
         seed = self.fresh()
         seed.load()

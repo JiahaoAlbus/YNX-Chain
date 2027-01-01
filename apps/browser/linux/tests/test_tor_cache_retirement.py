@@ -70,6 +70,23 @@ class RetirementFileTests(unittest.TestCase):
             self.assertEqual(self.fresh().load(), updated,
                              'the next explicit reconnect needs the current public seed, not expired earlier data')
 
+    def test_clean_exit_uses_final_flush_after_an_incomplete_compaction(self):
+        public = self.fresh()
+        public.load()
+        self.assertTrue(public.checkpoint(self.session, time.monotonic() + 1))
+        (self.cache / (tor.MICRODESCS + '.new')).unlink()
+        self.assertFalse(public.checkpoint(self.session, time.monotonic() + 1))
+        with patch.object(tor, 'read_public', wraps=tor.read_public) as read:
+            self.assertFalse(public.checkpoint(self.session, time.monotonic() + 1))
+            read.assert_not_called()
+        # A clean shutdown can leave the new records in the main file even
+        # though the journal is still absent. Detect that change on cleanup.
+        updated = self.update_cache(60)
+        session = self.make_session(public)
+        self.assertTrue(session.cleanup(graceful=True))
+        self.assertEqual(self.fresh().load(), updated)
+        self.assertFalse(self.session.exists())
+
     def test_foreign_replacement_is_preserved_after_checkpoint_and_retirement(self):
         public = self.fresh()
         public.load()

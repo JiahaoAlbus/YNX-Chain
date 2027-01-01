@@ -98,6 +98,27 @@ class PageTransferTests(unittest.TestCase):
         self.observe(Resource())
         self.assertEqual(self.t.transfers.total, 1)
 
+    def test_cancelled_resource_is_distinct_from_an_http_redirect_or_an_early_eof(self):
+        for domain, code, cancelled in [('WebKitNetworkError', 302, True),
+                                       ('WebKitPolicyError', 302, False),
+                                       ('soup-session-error-quark', 302, False),
+                                       ('WebKitNetworkError', 301, False),
+                                       ('WebKitNetworkError', '302', False)]:
+            with self.subTest(domain=domain, code=code):
+                self.start()
+                self.first = self.v.get_main_resource.return_value = Resource()
+                self.observe(self.first)
+                self.first.events['failed'](self.first, Mock(domain=domain, code=code))
+                self.first.fire('finished')
+                p = self.t.transfers
+                self.assertEqual((p.errors, p.ended), (1, 1))
+                self.assertTrue(p.main_failed)
+                self.assertFalse(p.main_interrupted)
+                self.assertEqual('已取消' in p.summary(), cancelled)
+                self.assertEqual('主文档请求已取消' in p.detail(), cancelled)
+                self.assertNotIn('302', p.summary())
+                self.v.load_uri.assert_not_called()
+
     def test_private_details_allow_only_error_identifiers_never_gerror_text(self):
         self.observe(self.first)
         redact = 'https://person.example/private'
@@ -181,6 +202,38 @@ class VisibleResourceStatus(unittest.TestCase):
                 for value in ('HTTP 200', '主文档已接收', '等待 2 项资源', '1 项失败或取消', '76 秒', 'Esc 停止'):
                     self.assertIn(value, text)
                 self.assertNotIn('已显示', text)  # response is never a paint claim
+
+    def test_cancelled_main_must_not_look_like_a_successful_http_200(self):
+        for route in ('standard', 'tor', 'nym'):
+            b, tab = self.browser()
+            b.route = route
+            tab.transfers.main_failed = True
+            tab.transfers.main_error = 'WebKit 302'
+            tab.transfers.main_cancelled = True
+            for loading in (True, False):
+                with self.subTest(route=route, loading=loading):
+                    tab.view.is_loading.return_value = loading
+                    text = b._page_status(tab)
+                    self.assertIn('已取消', text)
+                    self.assertIn('可能不完整', text)
+                    self.assertNotIn('HTTP 200', text)
+                    self.assertNotIn('302', text)
+                    self.assertNotIn('主文档已接收', text)
+                    self.assertEqual('Esc' in text, loading)
+                    tab.view.load_uri.assert_not_called()
+                    tab.view.reload.assert_not_called()
+            for obj, key, val in [(tab, 'navigation_ticket', object()), (tab, 'stopped', True),
+                    (tab, 'pending_url', 'https://next.invalid/'), (tab, 'internal', True),
+                    (tab, 'committed_response_url', 'https://previous.invalid/'),
+                    (tab.transfers, 'committed_at', None), (tab.transfers, 'terminal', True)]:
+                with self.subTest(route=route, field=key), patch.object(obj, key, val):
+                    self.assertNotIn('已取消', b._page_status(tab))
+            tab.transfers.main_error = 'TLS 7'
+            tab.transfers.main_cancelled = False
+            self.assertIn('未完成', b._page_status(tab))
+            self.assertNotIn('已取消', b._page_status(tab))
+            tab.transfers.main_failed = False
+            self.assertIn('HTTP 200', b._page_status(tab))
 
     def test_narrow_status_preserves_the_entire_message_as_tooltip(self):
         b, tab = self.browser()

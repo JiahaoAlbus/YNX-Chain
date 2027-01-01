@@ -399,6 +399,68 @@ class PresentationTests(unittest.TestCase):
                 self.assertEqual((t.committed_status,t.committed_response_url),(0,''))
                 self.assertNotEqual(t.response_method,'GET')
 
+    def paint_during_history_load(self, previous):
+        b,t,v,old = self.browser(previous)
+        item,main = self.history_before_paint(b,t,v)
+        v.loading = True
+        t.transfers = ui.PageTransfers(began=20, total=3, ended=2, committed_at=21,
+                                       main_headers=True, main_known=True, main_ended=True)
+        # The in-flight check ran before notify::uri and must never be
+        # attributed to the edited address, even if it returns FCP now.
+        v.respond(True)
+        self.assertIsNotNone(t.opening)
+        self.assertFalse(v.sensitive)
+        b._request_private_paint(t,v,t.opening, t.opening.presentation.next_check+1)
+        self.assertEqual(len(v.calls),2)
+        return b,t,v,old,item
+
+    def test_painted_history_document_does_not_wait_for_hanging_image(self):
+        for previous in (True, False):
+            with self.subTest(previous=previous):
+                b,t,v,old,item = self.paint_during_history_load(previous)
+                v.respond(True,index=1)
+                self.assertIsNone(t.opening)
+                self.assertTrue(v.sensitive and v.loading)
+                self.assertEqual(t.url, v.uri)
+                self.assertEqual(t.pending_url, '')
+                self.assertEqual(t.committed_status, 0)
+                self.assertFalse(t.committed_response_url or t.safe_restore)
+                self.assertNotEqual(t.response_method, 'GET')
+                self.assertEqual(v.stops,0)
+                self.assertEqual((t.transfers.ended,t.transfers.total), (2,3))
+                if old:
+                    self.assertEqual(old.destroyed, 1)
+
+    def test_busy_rewrite_must_still_have_its_painted_main_document(self):
+        for change in ('resource','stopped','no-fcp','main-failed','main-pending',
+                       'new-load','history','page','route','no-headers','partial','no-pending',
+                       'finished-before-restart','no-commit','terminal','origin','unknown-main'):
+            with self.subTest(change=change):
+                b,t,v,old,item = self.paint_during_history_load(True)
+                if change=='resource': v.get_main_resource=lambda:None
+                if change=='stopped': t.stopped=True
+                if change=='main-failed': t.transfers.main_failed=True
+                if change=='main-pending': t.transfers.main_ended=False
+                if change=='new-load':
+                    t.transfers=ui.PageTransfers(0, total=2, ended=1, committed_at=1,
+                                                 main_headers=True, main_known=True, main_ended=True)
+                if change=='history': item.get_uri=lambda:'https://next.example/old-history'
+                if change=='page': v.uri=t.pending_url='https://next.example/changed-again'
+                if change=='origin': v.uri=t.pending_url='https://another.example/edited'
+                if change=='route': b.revoking=True
+                if change=='no-headers': t.transfers.main_headers=False
+                if change=='partial': t.transfers.partial=True
+                if change=='no-pending': t.transfers.ended=t.transfers.total
+                if change=='finished-before-restart': t.opening.presentation.finished=True
+                if change=='no-commit': t.transfers.committed_at=None
+                if change=='terminal': t.transfers.terminal=True
+                if change=='unknown-main': t.transfers.main_known=False
+                v.respond(change!='no-fcp',index=1)
+                self.assertIsNotNone(t.opening)
+                self.assertFalse(v.sensitive)
+                self.assertEqual(old.destroyed,0)
+                self.assertEqual(t.url,old.uri)
+
     def test_history_update_requires_idle_native_document_and_matching_history(self):
         for failure in ('origin','scheme','port','response','resource','history','missing','loading','forbidden'):
             with self.subTest(failure=failure):

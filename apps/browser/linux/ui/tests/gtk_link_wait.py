@@ -181,7 +181,10 @@ class Proxy(socketserver.StreamRequestHandler):
                 assert style_snapshot.wait(12)
             sheet = b'/style.css' if path == '/styled' else b'/hidden.css'
             content = (b'<!doctype html><title>Awaiting styles</title><link rel="stylesheet" href="'
-                       + sheet + b'"><body><h1>Controlled heading</h1></body>')
+                       + sheet + b'"><body><h1>Controlled heading</h1>')
+            if path == '/styled' and resource_status_snapshot.is_set():
+                content += b'<img src="/pending.png" alt="controlled pending image">'
+            content += b'</body>'
         elif path == '/style.css':
             assert finish_style.wait(58)
             kind = b'text/css'

@@ -1,5 +1,6 @@
 """Same-boot public cache file/lifecycle contracts. No Tor, services or network."""
 from contextlib import ExitStack
+import errno
 import hashlib
 import importlib.util
 import io
@@ -25,6 +26,178 @@ PASSWD = 'root:x:0:0:root:/root:/bin/sh\nynx-net-tor:x:2000:2000::/run/ynx-tor:/
 
 class LifecycleTests(unittest.TestCase):
     fixture = cases.LifecycleTests.fixture
+
+    def local_seed(self, binding=BINDING, *, readonly=False):
+        # The separate per-boot tmpfs is initially absent or read-only.
+        # The broker and its runtime survive an explicit reconnect.
+        session, child, launch, listener, control, _, _ = self.fixture()
+        shared = Path(self.enterContext(tempfile.TemporaryDirectory())) / "boot"
+        self.enterContext(patch.object(tor, "private_tmpfs", return_value=True))
+        self.enterContext(patch.object(tor, "TOR_ROOT", session.root))
+        self.enterContext(patch.object(tor, "BOOT_PUBLIC_ROOT", shared))
+        current = self.enterContext(patch.object(tor, "boot_public_binding", return_value=binding))
+        docs, _ = cases.public_sample_files()
+        session.reuse_public_directory = True
+        child.returncode = None
+        listener.side_effect = [None, 321]
+        control.command.side_effect = [cases.observation(), tor.Blocked("control_closed")]
+
+        def start(directory, *, seeded):
+            self.assertFalse(seeded)
+            cache = directory / "cache"
+            cache.mkdir(mode=0o700)
+            for name, raw in zip(tor.PUBLIC_FILES, docs):
+                cases.write_fixture(cache / name, raw)
+            cases.write_fixture(directory / "cookie", b"DO-NOT-COPY")
+            cases.write_fixture(cache / "cached-descriptors", b"DO-NOT-COPY")
+            return child
+
+        launch.side_effect = start
+        attempts = []
+        with ExitStack() as stack:
+            if readonly:
+                shared.mkdir(mode=0o700)
+                temporary = tempfile.TemporaryDirectory
+
+                def stage(*args, **kwargs):
+                    if kwargs.get("dir") == shared:
+                        attempts.append(errno.EROFS)
+                        raise OSError(errno.EROFS, "read-only boot mount")
+                    return temporary(*args, **kwargs)
+
+                def mount(fd):
+                    self.assertTrue(os.path.samestat(os.fstat(fd), shared.stat()))
+                    return NS(f_flag=os.ST_RDONLY)
+
+                stack.enter_context(patch.object(tor.tempfile, "TemporaryDirectory", new=stage))
+                stack.enter_context(patch.object(tor.os, "fstatvfs", side_effect=mount))
+            self.assertEqual(session.supervise(), 1)
+        self.assertEqual(attempts, [])
+        self.assertEqual(session.public.root, session.root)
+        self.assertTrue((session.root / tor.PUBLIC_NAME).is_file())
+        shared.mkdir(mode=0o700, exist_ok=True)
+        return session.root, shared, current, docs
+
+    def resume(self, root, shared, docs, *, healthy=False):
+        session, child, launch, listener, control, events, _ = self.fixture()
+        present = (shared / tor.PUBLIC_NAME).exists()
+        session.root, session.reuse_public_directory = root, True
+        child.returncode = None
+        listener.side_effect = [None, 321]
+        control.command.side_effect = [cases.observation(circuit="1" if healthy else "0"),
+                                       tor.Blocked("control_closed")]
+
+        def start(directory, *, seeded):
+            self.assertEqual({p.name for p in shared.iterdir()}, {tor.PUBLIC_NAME} if present else set())
+            self.assertEqual({item.name for item in directory.iterdir()}, {"cache"} if seeded else set())
+            if seeded:
+                cache = directory / "cache"
+                self.assertEqual({p.name for p in cache.iterdir()}, set(tor.PUBLIC_FILES))
+                self.assertEqual(tuple((cache / n).read_bytes() for n in tor.PUBLIC_FILES),
+                                 cases.installed_docs(docs))
+            return child
+
+        launch.side_effect = start
+        self.assertEqual(session.supervise(), 1)
+        self.assertEqual(launch.call_count, 1)
+        session.connect.assert_called_once()
+        self.assertEqual(session.public.root, shared)
+        self.assertEqual(any(s == "ready" for s, _ in events), healthy)
+        self.assertEqual((shared / tor.PUBLIC_NAME).exists(), healthy or present)
+        return launch.call_args.kwargs["seeded"]
+
+    def test_recovered_empty_boot_slot_retains_runtime_seed_but_never_a_lease(self):
+        root, shared, _, docs = self.local_seed()
+        before = (root / tor.PUBLIC_NAME).read_bytes()
+        self.assertTrue(self.resume(root, shared, docs))
+        self.assertEqual((root / tor.PUBLIC_NAME).read_bytes(), before)
+        self.assertTrue(self.resume(root, shared, docs, healthy=True))
+        self.assertEqual((shared / tor.PUBLIC_NAME).read_bytes(), before)
+        self.assertNotIn(b"DO-NOT-COPY", before)
+        # A valid boot seed wins on the next attempt; do not even open
+        # an old service copy, including an otherwise recognizable one.
+        damaged = before[:-1]
+        cases.write_fixture(root / tor.PUBLIC_NAME, damaged)
+        self.assertTrue(self.resume(root, shared, docs))
+        self.assertEqual((root / tor.PUBLIC_NAME).read_bytes(), damaged)
+
+    def test_recovered_boot_slot_survives_clean_window_close_and_runtime_removal(self):
+        root, shared, _, docs = self.local_seed()
+        shared.rmdir()  # The separate tmpfs is unavailable at startup.
+        live, child, launch, listener, control, events, _ = self.fixture()
+        live.root, live.reuse_public_directory = root, True
+        child.returncode = None
+        listener.side_effect = [None, 321]
+        with patch.object(tor.time, 'time', return_value=time.time() + 60):
+            newer, _ = cases.public_sample_files()
+
+        def status(*args):
+            if control.command.call_count == 2:
+                self.assertEqual(live.public.root, root)
+                self.assertTrue((root / tor.PUBLIC_NAME).is_file())
+                live.cancelled.set()
+            return cases.observation()
+
+        def stop():
+            shared.mkdir(mode=0o700)  # Available again by the final flush.
+            for name, raw in zip(tor.PUBLIC_FILES, newer):
+                cases.write_fixture(live.directory / 'cache' / name, raw)
+            cases.write_fixture(live.directory / 'cookie', b'DO-NOT-COPY')
+            child.returncode = 0
+            child.poll.return_value = 0
+
+        control.command.side_effect = status
+        child.terminate.side_effect = stop
+        self.assertEqual(live.supervise(), 0)
+        self.assertTrue(launch.call_args.kwargs['seeded'])
+        self.assertEqual(events[-1][0], 'stopped')
+        self.assertFalse(live.directory.exists())
+        self.assertNotEqual(docs, newer)
+        self.assertEqual({item.name for item in shared.iterdir()}, {tor.PUBLIC_NAME})
+        self.assertNotIn(b'DO-NOT-COPY', (shared / tor.PUBLIC_NAME).read_bytes())
+        shutil.rmtree(root)
+        root.mkdir(mode=0o700)
+        self.assertTrue(self.resume(root, shared, newer))
+
+    def test_empty_readonly_mount_never_consumes_the_live_snapshot_write(self):
+        root, shared, _, docs = self.local_seed(readonly=True)
+        self.assertFalse((shared / tor.PUBLIC_NAME).exists())
+        self.assertTrue(self.resume(root, shared, docs, healthy=True))
+        # A verified boot seed is still readable on a read-only mount.
+        (root / tor.PUBLIC_NAME).unlink()
+        with patch.object(tor.os, "fstatvfs", return_value=NS(f_flag=os.ST_RDONLY)):
+            self.assertTrue(self.resume(root, shared, docs))
+
+    def test_recovered_boot_slot_never_imports_old_unbound_or_changed_runtime(self):
+        for original in (None, b"z" * 32):
+            with self.subTest(original=original):
+                root, shared, current, docs = self.local_seed(original)
+                before = (root / tor.PUBLIC_NAME).read_bytes()
+                current.return_value = BINDING
+                self.assertFalse(self.resume(root, shared, docs))
+                self.assertEqual((root / tor.PUBLIC_NAME).read_bytes(), before)
+
+    def test_recovered_boot_slot_rechecks_runtime_permissions_and_binding_at_install(self):
+        root, shared, current, docs = self.local_seed()
+        source = root / tor.PUBLIC_NAME
+        before = source.read_bytes()
+        source.chmod(0o640)
+        self.assertFalse(self.resume(root, shared, docs))
+        source.chmod(0o600)
+        original = tor._public_hash
+
+        def replace_config(raw, check):
+            current.return_value = b"c" * 32
+            return original(raw, check)
+
+        with patch.object(tor, "_public_hash", side_effect=replace_config) as digest:
+            self.assertFalse(self.resume(root, shared, docs))
+            digest.assert_called()
+        self.assertEqual(source.read_bytes(), before)
+        current.return_value = BINDING
+        with patch.object(tor.time, "time", return_value=time.time() + 2401):
+            self.assertFalse(self.resume(root, shared, docs))
+        self.assertFalse(source.exists())  # Recognized but expired.
 
     def test_explicit_reopen_after_runtime_removal_can_seed_but_not_grant_readiness(self):
         first, child, launch, listener, _, events, _ = self.fixture()
@@ -106,6 +279,86 @@ class CacheFileTests(unittest.TestCase):
 
     def bound(self, binding=BINDING):
         return tor.PublicDirectory(self.root, self.lock, binding=binding)
+
+    def retiring_fallback(self):
+        # macOS can expose its temporary parent through /var -> /private/var.
+        # Supply the canonical fixture root required by production lock_runtime.
+        shared = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve(strict=True)
+        self.enterContext(patch.object(tor, 'TOR_ROOT', self.root))
+        self.enterContext(patch.object(tor, 'BOOT_PUBLIC_ROOT', shared))
+        self.enterContext(patch.object(tor, 'private_tmpfs', return_value=True))
+        self.enterContext(patch.object(tor, 'boot_public_binding', return_value=BINDING))
+        public = self.bound()
+        self.assertIsNone(public.load())
+        self.assertTrue(public.checkpoint(self.session, time.monotonic() + 1))
+        return public, shared
+
+    def test_close_does_not_follow_open_or_repair_an_occupied_boot_slot(self):
+        public, shared = self.retiring_fallback()
+        leaf = shared / tor.PUBLIC_NAME
+        busy = tor.lock_runtime(shared)
+        try:
+            public.retain_on_close(self.session, time.monotonic() + 1)
+            self.assertFalse(leaf.exists())
+            os.fstat(busy)
+        finally:
+            os.close(busy)
+        for kind in ('symlink', 'invalid', 'fifo'):
+            with self.subTest(kind=kind):
+                if kind == 'symlink':
+                    leaf.symlink_to(self.file)
+                elif kind == 'invalid':
+                    cases.write_fixture(leaf, self.file.read_bytes()[:-1])
+                else:
+                    os.mkfifo(leaf, 0o600)
+                original = leaf.lstat()
+                with patch.object(tor, 'read_public') as read:
+                    public.retain_on_close(self.session, time.monotonic() + 1)
+                read.assert_not_called()
+                self.assertTrue(os.path.samestat(original, leaf.lstat()))
+                leaf.unlink()
+        os.close(tor.lock_runtime(shared))
+
+    def test_close_never_replaces_a_late_arrival(self):
+        public, shared = self.retiring_fallback()
+        original = tor.os.link
+        def race(*args, **kwargs):
+            cases.write_fixture(shared / tor.PUBLIC_NAME, b'UNRELATED')
+            return original(*args, **kwargs)
+        with patch.object(tor.os, 'link', side_effect=race) as create, \
+             patch.object(tor.os, 'replace') as replace:
+            public.retain_on_close(self.session, time.monotonic() + 1)
+        create.assert_called_once()
+        replace.assert_not_called()
+        self.assertEqual((shared / tor.PUBLIC_NAME).read_bytes(), b'UNRELATED')
+        self.assertEqual(public.load(), self.docs)
+        os.close(tor.lock_runtime(shared))
+
+    def test_close_only_reuses_the_confirmed_flush_in_the_remaining_budget(self):
+        public, shared = self.retiring_fallback()
+        for reason in ('deadline', 'binding', 'readonly', 'mount', 'flush'):
+            with self.subTest(reason=reason), ExitStack() as stack:
+                clock = [0.]
+                stack.enter_context(patch.object(tor.time, 'monotonic', side_effect=lambda: clock[0]))
+                bound = stack.enter_context(patch.object(tor, 'boot_public_binding', return_value=BINDING))
+                if reason == 'mount':
+                    stack.enter_context(patch.object(tor, 'private_tmpfs', side_effect=[True, False]))
+                if reason == 'readonly':
+                    stack.enter_context(patch.object(tor.os, 'fstatvfs', return_value=NS(f_flag=os.ST_RDONLY)))
+                original = tor.read_public
+                def read(*args, **kwargs):
+                    if reason == 'deadline':
+                        clock[0] = 1.
+                    if reason == 'binding':
+                        bound.return_value = b'z' * 32
+                    if reason == 'flush' and args[1] == tor.CERTS:
+                        cases.write_fixture(self.cache / tor.CERTS, self.docs[1].replace(b'public', b'other'))
+                    return original(*args, **kwargs)
+                with patch.object(tor, 'read_public', side_effect=read) as opened:
+                    public.retain_on_close(self.session, 1.)
+                self.assertEqual(opened.called, reason in ('deadline', 'binding', 'flush'))
+                self.assertEqual(list(shared.iterdir()), [])
+                os.close(tor.lock_runtime(shared))
 
     def save(self):
         public = self.bound()

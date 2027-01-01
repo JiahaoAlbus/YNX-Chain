@@ -124,6 +124,13 @@
 .home-submit { min-width: 44px; min-height: 44px; border-radius: 11px; background: #002fa7; color: #fff; }
 .home-submit:hover, .retry:hover { background: #0a3db8; }
 .home-submit:active, .retry:active { background: #062472; }
+.address-shell button.draft-go {
+  min-height: 22px; padding: 0 9px; margin: 3px 0; border: 0;
+  color: #fff; background: #002fa7; border-radius: 6px;
+}
+.address-shell button.draft-go:hover { background: #0a3db8; }
+.address-shell button.draft-go:focus { box-shadow: inset 0 0 0 2px #afc7ff; }
+.address-shell button.draft-go:active { background: #062472; }
 .jump-button { padding: 8px; border-radius: 10px; min-width: 80px; }
 .jump-button:hover { background: #eaf0fa; }
 .jump-button:active { background: #dbe5f8; }

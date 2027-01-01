@@ -566,9 +566,10 @@ def boot_public_binding() -> bytes | None:
         return None
 
 
-def open_boot_public(binding: bytes | None, *, install_to: Path | None = None, check=_unlimited):
+def open_boot_public(binding: bytes | None, *, install_to: Path | None = None,
+                     vacant_only: bool = False, check=_unlimited):
     """Lock the optional public-only tmpfs, never create or repair its root."""
-    if binding is None or boot_public_binding() != binding:
+    if (vacant_only and install_to is not None) or binding is None or boot_public_binding() != binding:
         return None
     fd = None
     try:
@@ -582,11 +583,27 @@ def open_boot_public(binding: bytes | None, *, install_to: Path | None = None, c
         # install() already performs the full validation. Do not read, hash
         # and select the same consensus and every descriptor a second time
         # during a CPU-heavy emulated reconnect.
-        if install_to is None:
+        if vacant_only:
+            # A late recovery must not read, repair or replace any leaf,
+            # including one created by a different package or configuration.
+            try:
+                os.stat(PUBLIC_NAME, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                public.writable = True
+            else:
+                return None
+        elif install_to is None:
             public.load(check=check)
         else:
             public.install(install_to, check=check)
         if not public.writable:
+            return None
+        # An empty directory says nothing about the mount's write flag.
+        # Pick the already isolated service runtime before doing a full
+        # checkpoint that would fail at staging. Keep a usable read-only
+        # seed if it was successfully installed into the new Tor cache.
+        if ((vacant_only or install_to is not None) and not public.seeded
+                and os.fstatvfs(fd).f_flag & os.ST_RDONLY):
             return None
         result = public, fd
         fd = None
@@ -824,6 +841,7 @@ class PublicDirectory:
         self.writable = False
         self.seeded = False
         self._checkpoint_inputs = None
+        self._incomplete_inputs = None
         self._pending_descriptors = False
 
     def _observe_coverage(self, found, listed):
@@ -853,11 +871,11 @@ class PublicDirectory:
         horizon = max(PUBLIC_CHECKPOINT_RETRY, PUBLIC_CHECKPOINT_INTERVAL - elapsed)
         return time.time() >= window[1] - horizon
 
-    def _already_saved(self, directory, check):
+    def _unchanged_snapshot(self, directory, check, snapshot):
         """A same-session no-write hint only. Never used to load or publish data."""
-        if self._checkpoint_inputs is None:
+        if snapshot is None:
             return False
-        window, published, inputs = self._checkpoint_inputs
+        window, published, inputs = snapshot
         try:
             check()
             if _file_generation(os.stat(PUBLIC_NAME, dir_fd=self.lock, follow_symlinks=False)) != published:
@@ -976,6 +994,52 @@ class PublicDirectory:
             # An empty private cache remains available for normal bootstrap.
             pass
 
+    def recover_local(self, root: Path, lock: int, directory: Path, *, check):
+        """A previously unavailable boot slot may now be empty on reconnect."""
+        if self.binding is None or self.previous is not None or self.seeded:
+            return
+        try:
+            local = os.stat(PUBLIC_NAME, dir_fd=lock, follow_symlinks=False)
+        except OSError:
+            return
+        if stat.S_ISREG(local.st_mode):
+            # Both runtime locks are held. Validate the exact same boot and
+            # configuration, and install to the new private cache only. The
+            # empty boot slot still needs a fresh verified circuit before
+            # its first publication. Never inherit a previous checkpoint.
+            fallback = PublicDirectory(root, lock, binding=self.binding)
+            fallback.install(directory, check=check)
+            self.seeded = fallback.seeded
+
+    def retain_on_close(self, directory: Path, deadline: float) -> None:
+        """Recover a vacant same-boot slot before systemd retires the local runtime."""
+        if self.binding is None or self.root != TOR_ROOT or self._checkpoint_inputs is None:
+            return
+
+        def check():
+            if time.monotonic() >= deadline:
+                raise _SnapshotExpired
+
+        try:
+            check()
+            if not private_tmpfs(self.root, self.lock):
+                return
+            check()
+            slot = open_boot_public(self.binding, vacant_only=True, check=check)
+            if slot is None:
+                return
+            public, fd = slot
+            try:
+                # Re-select the confirmed child's public cache under the same
+                # deadline. Never transfer a service file, session or lease.
+                # No prior leaf was loaded, so publication can only use link().
+                if self._unchanged_snapshot(directory, check, self._checkpoint_inputs):
+                    public.refresh(directory, deadline, check=check, expected_inputs=self._checkpoint_inputs[2])
+            finally:
+                os.close(fd)
+        except (_SnapshotExpired, OSError):
+            return  # Recovery is optional. Do not hold up normal cleanup.
+
     def checkpoint(self, directory: Path, deadline: float, *, cancelled=None) -> bool:
         """Refresh only public tmpfs seed; never reuse stale publication ownership.
 
@@ -997,7 +1061,10 @@ class PublicDirectory:
         # emulated CPUs. Apply one budget to the old seed and live data, and
         # never unlink a good seed just because its validation was interrupted.
         try:
-            if self._already_saved(directory, check):
+            if self._unchanged_snapshot(directory, check, self._incomplete_inputs):
+                return False
+            self._incomplete_inputs = None
+            if self._unchanged_snapshot(directory, check, self._checkpoint_inputs):
                 return True
             current = PublicDirectory(self.root, self.lock, binding=self.binding)
             covered = set()
@@ -1006,6 +1073,7 @@ class PublicDirectory:
             del docs  # release the old descriptor bodies before reading the live inputs
             check()
             saved = current.refresh(directory, deadline, check=check, prior=prior)
+            self._incomplete_inputs = current._incomplete_inputs
             if saved:
                 self._checkpoint_inputs = current._checkpoint_inputs
                 self._pending_descriptors = current._pending_descriptors
@@ -1014,7 +1082,8 @@ class PublicDirectory:
             return False
 
     def refresh(self, directory: Path, deadline: float, *, check=_unlimited,
-                prior: _PriorSelection | None = None) -> bool:
+                prior: _PriorSelection | None = None,
+                expected_inputs: dict[str, tuple | None] | None = None) -> bool:
         if (not self.writable or time.monotonic() >= deadline
                 or (self.binding is not None and boot_public_binding() != self.binding)):
             return False
@@ -1046,7 +1115,8 @@ class PublicDirectory:
             finally:
                 os.close(parent)
             # Do not spend the descriptor budget on an already mixed view.
-            if (len(inputs[2]) + len(inputs[3]) > PUBLIC_LIMITS[2]
+            if ((expected_inputs is not None and generations != expected_inputs)
+                    or len(inputs[2]) + len(inputs[3]) > PUBLIC_LIMITS[2]
                     or time.monotonic() >= deadline
                     or not _same_inputs(directory, generations, check)):
                 return False
@@ -1062,13 +1132,21 @@ class PublicDirectory:
                 # reads. Never trade already listed bodies for a partial view
                 # of that *same* consensus. A new consensus stands on its own.
                 if not prior.coverage.issubset(covered):
+                    # A stable but less complete cache can persist after
+                    # compaction. Keep reporting a miss on the short retry
+                    # cadence without rehashing both stores on each poll.
+                    # Remember only generations, never a partial selection.
+                    if self.previous is not None:
+                        snapshot = window, _file_generation(self.previous), generations
+                        if self._unchanged_snapshot(directory, check, snapshot):
+                            self._incomplete_inputs = snapshot
                     return False
                 if prior.coverage == covered and prior.certificates == docs[1]:
                     # Same ordered public payload despite file rotation. Recheck
                     # both generations, binding, cancellation and validity. No
                     # seed bytes are written or trusted to grant a connection.
                     self._checkpoint_inputs = window, _file_generation(self.previous), generations
-                    return self._already_saved(directory, check)
+                    return self._unchanged_snapshot(directory, check, self._checkpoint_inputs)
             # Preserve the exact frame and digest without concatenating the
             # whole selected directory twice inside the live checkpoint budget.
             payload = (PUBLIC_SIZES.pack(*map(len, docs)), *docs)
@@ -1866,8 +1944,9 @@ class Session:
             retained = open_boot_public(binding, install_to=self.directory, check=check_preflight)
             if retained is not None:
                 self.public, self.public_lock = retained
+                self.public.recover_local(self.root, self.lock, self.directory, check=check_preflight)
             else:
-                self.public = PublicDirectory(self.root, self.lock)
+                self.public = PublicDirectory(self.root, self.lock, binding=binding)
                 self.public.install(self.directory, check=check_preflight)
         self.check(until)
         try:
@@ -1899,6 +1978,8 @@ class Session:
                 deadline = self.deadline(until)
                 if self.chain:
                     control.check_chain_config(deadline, active=True)
+                poll_started = (time.monotonic() if not self.via_nym and self.bootstrap.inode
+                                and not self.bootstrap.ready else None)
                 fields = self.query_status(control, until, deadline)
                 received = time.monotonic()
                 self.check(until)
@@ -1979,6 +2060,15 @@ class Session:
                     # never the connection, and never in a tight polling loop.
                     last_public_checkpoint = time.monotonic()
                 wake_at = next_heartbeat if next_heartbeat is not None else until
+                # Count time spent getting a timely directory/circuit sample
+                # towards this poll interval. Adding a full sleep afterwards
+                # can miss the final pre-cutoff circuit. Anchor only this
+                # poll, never replay missed intervals or accelerate a delayed
+                # completion recheck, a warning or a live heartbeat.
+                if (poll_started is not None and next_heartbeat is None and received < deadline
+                        and self.bootstrap.problem is None and self.bootstrap.phase in (
+                            "directory", "consensus", "certificates", "descriptors", "circuit")):
+                    wake_at = min(wake_at, poll_started + POLL_SECONDS)
                 self.cancelled.wait(min(POLL_SECONDS, max(0.0, wake_at - time.monotonic())))
         finally:
             control.sock.close()
@@ -1997,7 +2087,9 @@ class Session:
                     # A live checkpoint may have replaced the startup seed.
                     # Revalidate its current inode before publishing the final
                     # public files flushed by this positively reaped Tor.
-                    self.public.checkpoint(self.directory, deadline)
+                    if (self.public.checkpoint(self.directory, deadline)
+                            and not self.via_nym and self.public_lock is None):
+                        self.public.retain_on_close(self.directory, deadline)
                 shutil.rmtree(self.directory)
             return True
         except OSError:

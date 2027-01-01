@@ -500,6 +500,7 @@ class PageTransfers:
     main_error: str = ''
     first_asset_error: str = ''
     main_interrupted: bool = False
+    main_cancelled: bool = False
 
     @staticmethod
     def _interrupted(problem):
@@ -551,6 +552,11 @@ class PageTransfers:
                 self.main_failed = True
                 self.main_error = self._error_code(problem)
                 self.main_interrupted = self._interrupted(problem)
+                # WEBKIT_NETWORK_ERROR_CANCELLED is 302 in *this* domain.
+                # It is not an HTTP redirect or proof that the route failed.
+                code = getattr(problem, 'code', None)
+                self.main_cancelled = (getattr(problem, 'domain', None) == 'WebKitNetworkError'
+                                       and type(code) is int and code == 302)
             elif not self.first_asset_error:
                 self.first_asset_error = self._error_code(problem)
 
@@ -573,7 +579,7 @@ class PageTransfers:
 
     def summary(self):
         if self.main_failed:
-            return '网页主请求未完成'
+            return '网页主请求已取消' if self.main_cancelled else '网页主请求未完成'
         if not self.main_known or self.partial:
             return ''
         if self.main_ended:
@@ -587,7 +593,7 @@ class PageTransfers:
 
     def detail(self):
         if self.main_failed:
-            phase = '传输失败或取消'
+            phase = '请求已取消' if self.main_cancelled else '传输未完成'
         elif self.main_ended:
             phase = '接收结束'
         elif self.main_headers or self.committed_at is not None:
@@ -1255,6 +1261,8 @@ class Browser:
         self.engine.set_always_show_image(True)
         self.engine.set_tooltip_text('选择搜索引擎 Ctrl+K')
         address_shell.pack_end(self.engine, False, False, 0)
+        self._draft_box = address_shell
+        self._draft_action = None
         self.mode = G.ComboBoxText()
         self.mode.get_style_context().add_class('mode-combo')
         self.mode.get_accessible().set_name('浏览模式')
@@ -2134,8 +2142,63 @@ class Browser:
         hint = tab.link_hint
         return bool(hint is not None and not hint.collapsed and self._mapped_feedback(hint.row))
 
+    def _pending_first_input(self, tab):
+        return (tab.home and tab.unsent_submission and tab.editing and bool(tab.draft.strip())
+                and self.private and self.route in ('tor', 'nym') and not tab.lost_route
+                and not tab.failed and not tab.pending_url and not tab.opening and not tab.view
+                and not self.destroying and not self.revoking and tab is self.current())
+
+    def _can_send_first_input(self, tab):
+        return (self._pending_first_input(tab) and self.context is not None
+                and tab.home_light_pending is None and self.address.get_text() == tab.draft
+                and self._ready())
+
+    def _clear_draft_action(self):
+        action = getattr(self, '_draft_action', None)
+        if action:
+            self._draft_action = None
+            action[0].destroy()
+
+    def _sync_draft_action(self, tab):
+        # Only the visible editor can submit. A readiness change must never
+        # retain an executable navigation or resubmit a previous attempt.
+        if getattr(self, '_draft_box', None) is None:
+            return
+        if not self._can_send_first_input(tab):
+            self._clear_draft_action()
+            return
+        if (getattr(self, 'notice_tab', None) is tab
+                and self.notice_message == '未发送请求。连接就绪后，请再按回车。'):
+            self.notice_until = 0
+        engine = tab.temporary_engine or self.search.default()
+        current = getattr(self, '_draft_action', None)
+        if current and current[1] is tab and current[2] is self.context and current[3] == engine:
+            return
+        self._clear_draft_action()
+
+        def go(widget):
+            action = self._draft_action
+            if (not action or action[0] is not widget or action[1] is not tab
+                    or action[2] is not self.context or not self._can_send_first_input(tab)
+                    or getattr(self, '_picker', None) is not None
+                    or (tab.temporary_engine or self.search.default()) != action[3]):
+                return
+            self._clear_draft_action()
+            self._submit(self.address, tab)
+
+        button = self._button('前往', go, '用当前线路提交地址栏中的内容')
+        button.get_style_context().add_class('draft-go')
+        button.get_accessible().set_name('前往，提交地址栏中的内容')
+        self._draft_action = (button, tab, self.context, engine)
+        self._draft_box.pack_end(button, False, False, 0)
+        button.show()
+
     def _page_status(self, tab):
         if tab.home:
+            if self._pending_first_input(tab):
+                if self._can_send_first_input(tab):
+                    return f'{route_name(self.route)} 已连接。地址栏内容未发送，按回车或点「前往」。'
+                return '地址栏内容未发送。线路就绪后请再次提交。'
             return ''
         if tab.failed:
             return '此网页 · ' + friendly_error(tab.message, route=self.route)
@@ -2156,10 +2219,22 @@ class Browser:
         if tab.stopped:
             return '已停止加载'
         view = tab.view
+        transfers = tab.transfers
+        # A partially rendered page may remain readable after a main-resource
+        # failure. Do not show the committed response code as the final state.
+        # Never initiate a load, discard the page or infer an outage here.
+        if (view and transfers is not None and transfers.main_failed and not transfers.terminal
+                and transfers.main_known and transfers.committed_at is not None
+                and not tab.internal and not tab.opening and not tab.pending_url and tab.committed
+                and tab.navigation_ticket is not None and tab.navigation_ticket is tab.started_ticket
+                and self.current() is tab and tab.url and view.get_uri() == tab.url == tab.committed_response_url):
+            text = transfers.summary() + '，内容可能不完整'
+            if view.is_loading() and self._can_offer_stop():
+                text += ' · Esc 停止'
+            return text
         if view and (tab.opening or view.is_loading()):
             uri = tab.pending_url or view.get_uri() or ''
             host = urlsplit(uri).hostname if web_address(uri) else None
-            transfers = tab.transfers
             if (self.current() is tab and not tab.internal and tab.committed and not tab.pending_url
                     and tab.navigation_ticket is not None and tab.navigation_ticket is tab.started_ticket
                     and uri == tab.url == tab.committed_response_url
@@ -2173,9 +2248,7 @@ class Browser:
                 if transfers.errors:
                     text += f' · {transfers.errors} 项失败或取消'
                 text += f' · {display_seconds(time.monotonic(), transfers.began)} 秒'
-                if (not self.destroying and not self.revoking and self.context is not None
-                        and self._ready() and getattr(self, '_picker', None) is None
-                        and not getattr(self, 'dialogs', None)):
+                if self._can_offer_stop():
                     text += ' · Esc 停止'
                 return (host + ' · ' if host else '') + text
             return '网页正在加载' + (' · ' + host if host else '') + '…'
@@ -2191,6 +2264,11 @@ class Browser:
         same_document = tab.committed_response_url.split('#', 1)[0] == tab.url.split('#', 1)[0]
         code = ' · HTTP ' + str(tab.committed_status) if same_document and tab.committed_status else ''
         return transport + ' · ' + host + code
+
+    def _can_offer_stop(self):
+        return (not self.destroying and not self.revoking and self.context is not None
+                and self._ready() and getattr(self, '_picker', None) is None
+                and not getattr(self, 'dialogs', None))
 
     def _sync_status(self):
         tab = self.current()
@@ -2293,6 +2371,9 @@ class Browser:
     def _draft_changed(self, entry):
         tab = self.current()
         if tab and not self.syncing:
+            if tab.home and tab.unsent_submission:
+                tab.unsent_submission = False
+                self._clear_draft_action()
             tab.draft = entry.get_text()
             tab.editing = True
             self._refresh_route_input(tab)
@@ -2388,6 +2469,7 @@ class Browser:
                 else:
                     style.remove_class('selected')
         self._sync_home_light(tab)
+        self._sync_draft_action(tab)
         self._sync_status()
         return False
 
@@ -2850,19 +2932,29 @@ class Browser:
                 and tab.opening is opening and opening.presentation is presentation and not presentation.retired
                 and (generation is None or presentation.generation == generation))
 
-    def _adopt_document_address(self, tab, view, opening, presentation):
+    def _adopt_document_address(self, tab, view, opening, presentation, *, painted_load=None):
         """A site can replace its history entry while CSS holds back first paint.
 
         URI notifications can also introduce a *different* document before
-        STARTED. Only adopt an idle, finished document with the same WebKit
-        main resource, original response, origin and live history entry.
+        STARTED. Require the same WebKit main resource, original response,
+        origin and live history entry. Normally wait for an idle document.
+        With a pending asset, accept only a fresh contentful paint sampled
+        after the rewrite on a completed main resource of this exact load.
         This updates display identity only. It never navigates or grants GET
         permission, and the old address's paint callback is no longer usable.
         """
-        if (not presentation.finished or not presentation.committed or presentation.main_resource is None
+        if (not presentation.committed or presentation.main_resource is None
                 or tab.stopped or tab.failed or tab.private_wait is not None
                 or not self._presentation_current(tab, view, opening, presentation)):
             return False
+        if not presentation.finished:
+            if (painted_load is None or painted_load is not tab.transfers
+                    or painted_load.terminal or painted_load.partial
+                    or painted_load.committed_at is None or not painted_load.main_known
+                    or not painted_load.main_headers or not painted_load.main_ended
+                    or painted_load.main_failed or painted_load.main_interrupted
+                    or not 1 <= painted_load.ended < painted_load.total):
+                return False
         current = tab.pending_url.partition('#')[0]
         if not current or same_private_target(current, presentation.uri.partition('#')[0]):
             return False
@@ -2875,7 +2967,9 @@ class Browser:
         if origin(current) != origin(original):
             return False
         try:
-            if view.is_loading() or view.get_main_resource() is not presentation.main_resource:
+            if view.get_main_resource() is not presentation.main_resource:
+                return False
+            if bool(view.is_loading()) != (not presentation.finished):
                 return False
             response = presentation.main_resource.get_response()
             history = view.get_back_forward_list().get_current_item()
@@ -2919,6 +3013,9 @@ class Browser:
                 self._presentation_hint(tab, opening, presentation)
                 return
         generation = presentation.generation
+        # A paint sample for the previous address must not promote a later
+        # history entry. Keep this snapshot local to the single WebKit call.
+        sampled_url, sampled_load = tab.pending_url, tab.transfers
         presentation.checking = True
         # One outstanding read, with a short high-frequency window on first
         # commit. No "success by timeout" and no background JavaScript loop.
@@ -2939,6 +3036,10 @@ class Browser:
                 data = paint_boolean_result(value.to_string())
                 presentation.available = data['available']
                 if data['painted']:
+                    if (not presentation.finished and sampled_url == tab.pending_url
+                            and sampled_url != presentation.uri):
+                        self._adopt_document_address(tab, sender, opening, presentation,
+                                                     painted_load=sampled_load)
                     self._present_private(tab, sender, opening, presentation, confirmed=True)
                 else:
                     self._presentation_hint(tab, opening, presentation)
