@@ -118,14 +118,15 @@ func exerciseInstallDecisions(t *testing.T, exercise func(context.Context, insta
 	}
 	keys := [2]authorityChoice{{decisions[0].anchor, 9}, {decisions[1].anchor, 9}}
 	originals := [2]string{decisions[0].raw, decisions[1].raw}
+	pins := [2]OriginalVerifierFile{testDecisionFile(t, originals[0]), testDecisionFile(t, originals[1])}
 	changed := selected
 	changed[0].Submitter = changed[0].Authority
-	if intake().installation(ctx, o, changed, keys, originals) == nil {
+	if intake().installation(ctx, o, changed, keys, pins) == nil {
 		t.Fatal("changed selection")
 	}
 	wrongKeys := keys
 	wrongKeys[1].pin = keys[0].pin
-	if intake().installation(ctx, o, selected, wrongKeys, originals) == nil {
+	if intake().installation(ctx, o, selected, wrongKeys, pins) == nil {
 		t.Fatal("wrong authority")
 	}
 	var altered installEnvelope
@@ -138,15 +139,15 @@ func exerciseInstallDecisions(t *testing.T, exercise func(context.Context, insta
 	}
 	proof[len(proof)-1] ^= 1
 	altered.Certificate = base64.RawURLEncoding.EncodeToString(proof)
-	damaged := originals
-	damaged[1] = string(mustIDEJSON(t, altered))
+	damaged := pins
+	damaged[1] = testDecisionFile(t, string(mustIDEJSON(t, altered)))
 	if intake().installation(ctx, o, selected, keys, damaged) == nil {
 		t.Fatal("altered certificate")
 	}
 	if _, err = admin.ExecContext(ctx, `ALTER TABLE ynx_review.received ADD CONSTRAINT qa_interrupt CHECK (purpose<>'ide-e11-native-release/v1')`); err != nil {
 		t.Fatal(err)
 	}
-	if err = intake().installation(ctx, o, selected, keys, originals); !errors.Is(err, ErrUnknown) {
+	if err = intake().installation(ctx, o, selected, keys, pins); !errors.Is(err, ErrUnknown) {
 		t.Fatal("second receipt", err)
 	}
 	var n int
@@ -157,14 +158,14 @@ func exerciseInstallDecisions(t *testing.T, exercise func(context.Context, insta
 		t.Fatal(err)
 	}
 	once := intake()
-	if err = once.installation(ctx, o, selected, keys, originals); err != nil {
+	if err = once.installation(ctx, o, selected, keys, pins); err != nil {
 		t.Fatal("install intake", err)
 	}
-	if once.installation(ctx, o, selected, keys, originals) == nil {
+	if once.installation(ctx, o, selected, keys, pins) == nil {
 		t.Fatal("reentry")
 	}
 	watch := &reviewDesk{pool: observer, database: "public_review", login: "public_observer", observeOnly: true}
-	if err = watch.installation(ctx, o, selected, keys, originals); err != nil {
+	if err = watch.installation(ctx, o, selected, keys, pins); err != nil {
 		t.Fatal("observe pair", err)
 	}
 	for i, purpose := range []string{signerInstall, nativeRelease} {

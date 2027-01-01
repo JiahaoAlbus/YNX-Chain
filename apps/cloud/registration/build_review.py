@@ -39,7 +39,7 @@ for rel, pin in json.loads(read(base/'V13-LINK-SOURCE.json',parent))['files'].it
     stage(rel,read(base/rel,pin))
 stage(package/leaf, read(auth/package/leaf,'27f5661c0a91f50857c1fbc36a81430e5dc0637c3c71dcbf5623455be8fae677'))
 components = {
-    'intake': ('ide_review_intake,ide_installer_review', {'review_intake.go','installer_review.go'}),
+    'intake': ('ide_review_intake,ide_installer_review', {'review_intake.go','review_files.go','installer_review.go'}),
     'custodian': ('ide_ledger_custodian,ide_publisher_review', {leaf,'publisher_host.go','publisher_review.go'}),
 }
 managed = {'review_common.go'}

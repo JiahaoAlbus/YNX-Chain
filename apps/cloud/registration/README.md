@@ -48,6 +48,18 @@ The independent operator links review_intake.go, installer_review.go and review_
 
 The host consumes a single private reviewDesk. Use publisher for the first publisher or installation for both installation decisions together. The selected login requires schema usage, SELECT on authority, withdrawn_authority, withdrawn_decision, received and first_publisher_current, and INSERT only on decision and received. Use a separate non-writing login and observeOnly for cold recovery. The SQL pool and peer authentication belong to the independently appointed operator. Enforce a bounded context and keep the signer, application and reviewer identities separate.
 
+For publisher, pass one independently retained OriginalVerifierFile. For installation,
+pass two pins in signer-installation and native-release order. Keep the original
+operation, path, byte count and SHA-256 for each decision with the protected
+reviewer across restarts. Do not derive pins from a file discovered on restart.
+The desk consumes the lease on the first attempt, even if opening a file fails.
+It holds the original descriptors and checks file identity and content after
+acquisition, before recording receipts, and immediately before and after commit.
+A failed check after commit leaves the operation UNKNOWN. Reopen with a separate
+read-only desk and the original pins. Never replace or reissue a decision to
+resolve an ambiguous write. File identity checks do not make filesystem changes
+atomic with the database transaction.
+
 The installation pair commits together. A conflict or uncertain commit requires observation with the original operation and exact signed bytes. Never issue a new decision or submit again because a receipt was missing. Observation verifies the signatures against the current approved authority, checks withdrawal and the immutable original receipt, and grants no installation or execution rights. The publisher and installer still independently verify the decision at use time. The QA harness uses ephemeral test identities and SQL roles and exercises actual PostgreSQL restart with the intake writer disabled.
 
 Build the two private component archives separately with the original V13 environment (GOCACHE, TMPDIR, PKG_CONFIG_PATH). Use a fresh destination.

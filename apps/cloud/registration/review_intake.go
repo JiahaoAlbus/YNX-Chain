@@ -32,7 +32,13 @@ type deskItem struct {
 	choice                                                                        authorityChoice
 }
 
-func (d *reviewDesk) publisher(ctx context.Context, expected firstStatement, key authorityChoice, raw string) error {
+func (d *reviewDesk) publisher(ctx context.Context, expected firstStatement, key authorityChoice, pin OriginalVerifierFile) (result error) {
+	var held heldDecisions
+	defer held.release(&result)
+	if e := held.acquire(ctx, d, pin); e != nil {
+		return e
+	}
+	raw := held.raw[0]
 	var e firstEnvelope
 	if len(raw) == 0 || len(raw) > 393216 || !deploymentV2Canonical([]byte(raw), &e) || e.Statement != expected {
 		return ErrDenied
@@ -52,9 +58,15 @@ func (d *reviewDesk) publisher(ctx context.Context, expected firstStatement, key
 	if err != nil {
 		return ErrDenied
 	}
-	return d.accept(ctx, slot, []deskItem{{s.Purpose, s.Authority, s.Policy, s.Decision, s.Revocation, s.Submitter, e.Certificate, raw, s.Issued, s.Expires, s, key}})
+	return d.accept(ctx, &held, slot, []deskItem{{s.Purpose, s.Authority, s.Policy, s.Decision, s.Revocation, s.Submitter, e.Certificate, raw, s.Issued, s.Expires, s, key}})
 }
-func (d *reviewDesk) installation(ctx context.Context, o installerOriginals, expected [2]installStatement, keys [2]authorityChoice, raw [2]string) error {
+func (d *reviewDesk) installation(ctx context.Context, o installerOriginals, expected [2]installStatement, keys [2]authorityChoice, pins [2]OriginalVerifierFile) (result error) {
+	var held heldDecisions
+	defer held.release(&result)
+	if e := held.acquire(ctx, d, pins[:]...); e != nil {
+		return e
+	}
+	raw := held.raw
 	subject, err := o.binding()
 	if err != nil || expected[0].Decision == expected[1].Decision || expected[0].Revocation == expected[1].Revocation {
 		return ErrDenied
@@ -74,7 +86,7 @@ func (d *reviewDesk) installation(ctx context.Context, o installerOriginals, exp
 		}
 		items[i] = deskItem{purpose, s.Authority, s.Policy, s.Decision, s.Revocation, s.Submitter, e.Certificate, raw[i], s.Issued, s.Expires, s, keys[i]}
 	}
-	return d.accept(ctx, hex.EncodeToString(o.OperationID[:]), items[:])
+	return d.accept(ctx, &held, hex.EncodeToString(o.OperationID[:]), items[:])
 }
 
 const deskAccess = `SELECT current_setting('transaction_read_only')='on',
@@ -86,8 +98,8 @@ const deskAccess = `SELECT current_setting('transaction_read_only')='on',
  AND current_database()=$2 AND NOT (rolsuper OR rolcreaterole OR rolbypassrls)
  AND NOT has_schema_privilege('ynx_review','CREATE') AND NOT pg_is_in_recovery()`
 
-func (d *reviewDesk) accept(ctx context.Context, slot string, items []deskItem) (err error) {
-	if ctx == nil || ctx.Err() != nil || d == nil || d.pool == nil || !text(d.database) || !text(d.login) || !validInstallDigest(slot) || !d.used.CompareAndSwap(false, true) {
+func (d *reviewDesk) accept(ctx context.Context, held *heldDecisions, slot string, items []deskItem) (err error) {
+	if ctx == nil || ctx.Err() != nil || d == nil || d.pool == nil || !text(d.database) || !text(d.login) || !validInstallDigest(slot) || held == nil || len(items) != len(held.files) {
 		return ErrDenied
 	}
 	if _, ok := ctx.Deadline(); !ok {
@@ -139,6 +151,9 @@ func (d *reviewDesk) accept(ctx context.Context, slot string, items []deskItem) 
 		chain = c.chain
 		deadline = min(deadline, v.expires, c.until)
 	}
+	if held.current(ctx) != nil {
+		return ErrUnknown
+	}
 	for _, v := range items {
 		digest := hash([]byte(v.raw))
 		if !d.observeOnly {
@@ -157,10 +172,16 @@ func (d *reviewDesk) accept(ctx context.Context, slot string, items []deskItem) 
 			return ErrUnknown
 		}
 	}
+	if held.current(ctx) != nil {
+		return ErrUnknown
+	}
 	if t := time.Now().UnixMilli(); t < now || t >= deadline || ctx.Err() != nil {
 		return ErrUnknown
 	}
 	if tx.Commit() != nil {
+		return ErrUnknown
+	}
+	if held.current(ctx) != nil {
 		return ErrUnknown
 	}
 	if t := time.Now().UnixMilli(); t < now || t >= deadline || ctx.Err() != nil {

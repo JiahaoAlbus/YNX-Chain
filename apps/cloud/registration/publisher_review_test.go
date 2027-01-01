@@ -224,6 +224,7 @@ func TestFirstDecisionPG(t *testing.T) {
 		return OriginalVerifierFile{Path: path, Bytes: int64(len(b)), SHA256: hash(b)}
 	}
 	var role, raw []byte
+	var decisionPin OriginalVerifierFile
 	if phase == "insert" {
 		var c firstCurrent
 		role, raw, c = publicDecision(t)
@@ -239,8 +240,9 @@ func TestFirstDecisionPG(t *testing.T) {
 			t.Fatal("invalid test envelope")
 		}
 		pin("public-independent-selection", mustIDEJSON(t, env.Statement))
+		decisionPin = pin("public-decision", raw)
 		desk := reviewDesk{pool: open(o.reviewDB, "public_intake"), database: o.reviewDB, login: "public_intake"}
-		if err = desk.publisher(ctx, env.Statement, authorityChoice{o.authorityPin, 7}, string(raw)); err != nil {
+		if err = desk.publisher(ctx, env.Statement, authorityChoice{o.authorityPin, 7}, decisionPin); err != nil {
 			t.Fatal("review intake", err)
 		}
 	}
@@ -252,7 +254,10 @@ func TestFirstDecisionPG(t *testing.T) {
 		o.authorityPin = string(stored)
 	}
 	o.minimumHeight = 7
-	rolePin, decisionPin := pin("public-role", role), pin("public-decision", raw)
+	rolePin := pin("public-role", role)
+	if phase != "insert" {
+		decisionPin = pin("public-decision", nil)
+	}
 	selectedRole, err := os.ReadFile(rolePin.Path)
 	if err != nil {
 		t.Fatal(err)
@@ -272,12 +277,8 @@ func TestFirstDecisionPG(t *testing.T) {
 		}
 	}()
 	if phase != "insert" {
-		original, err := os.ReadFile(decisionPin.Path)
-		if err != nil {
-			t.Fatal(err)
-		}
 		watch := reviewDesk{pool: open(o.reviewDB, "public_observer"), database: o.reviewDB, login: "public_observer", observeOnly: true}
-		err = watch.publisher(ctx, expected, authorityChoice{o.authorityPin, 7}, string(original))
+		err = watch.publisher(ctx, expected, authorityChoice{o.authorityPin, 7}, decisionPin)
 		if (phase == "observe") != (err == nil) {
 			t.Fatal("review observation", phase, err)
 		}
