@@ -198,3 +198,107 @@ func TestOperatorStreamIsNotReader(t *testing.T) {
 		t.Fatal("operator channel admitted or not released", err)
 	}
 }
+
+type selectionProbe struct {
+	live            operatorSelection
+	reads, releases int
+	cleanup         error
+}
+
+func (p *selectionProbe) currentSelection(context.Context) (operatorSelection, error) {
+	p.reads++
+	return p.live, nil
+}
+func (p *selectionProbe) releaseSelection() error {
+	p.releases++
+	return p.cleanup
+}
+
+// The process is real. Its pins and application custody are PUBLIC test
+// inputs. The SQL probe has no decisions and cannot authorize an install.
+func TestOperatorIntake(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Fatal("unprivileged only")
+	}
+	for _, mode := range []string{"initial", "observe", "read-spend", "wrong-channel", "wrong-entry", "changed-review", "changed-fence", "changed-operation", "wrong-slot", "cleanup", "no-deadline", "concurrent"} {
+		t.Run(mode, func(t *testing.T) {
+			h, owner, probe := testHost(t)
+			p := testOperator(t, owner)
+			s := operatorSelection{original: h.selected, expected: p.expected, operatorChannel: true, slot: h.fence.original,
+				review: h.reviewPool, read: h.fence.readPool, spend: h.fence.spendPool, reviewDB: h.database, reviewer: h.reader, fenceDB: h.fence.db}
+			if mode == "observe" || mode == "read-spend" {
+				s.original.initial = false
+				s.operatorChannel = false
+				if mode == "observe" {
+					s.spend = nil
+				}
+			}
+			if mode == "wrong-channel" {
+				s.operatorChannel = false
+			}
+			if mode == "wrong-slot" {
+				s.slot[3][1] ^= 1
+			}
+			admission := &selectionProbe{live: s}
+			op := &installerOperator{selected: s, stream: p.conn, admission: admission}
+			run := op.installSelected
+			if !s.original.initial || mode == "wrong-entry" {
+				run = op.observeSelected
+			}
+			var ctx context.Context
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			wantTx, wantCurrent, n := 0, 0, 1
+			switch mode {
+			case "initial", "observe", "concurrent", "cleanup":
+				wantTx, wantCurrent = 1, 1
+				if mode == "concurrent" {
+					n = 10
+				}
+				if mode == "cleanup" {
+					admission.cleanup = errors.New("PUBLIC cleanup")
+				}
+			case "changed-review":
+				admission.live.decisions[1].height++
+				wantCurrent = 1
+			case "changed-fence":
+				admission.live.read = new(sql.DB)
+				wantCurrent = 1
+			case "changed-operation":
+				admission.live.original.inputs.OperationID[0] ^= 1
+				wantCurrent = 1
+			case "no-deadline":
+				ctx = context.Background()
+			}
+			results := make(chan error, n)
+			for i := 0; i < n; i++ {
+				go func() { results <- run(ctx) }()
+			}
+			denied := 0
+			for i := 0; i < n; i++ {
+				e := <-results
+				if errors.Is(e, ErrDenied) {
+					denied++
+				} else if !errors.Is(e, ErrUnknown) {
+					t.Fatal(e)
+				}
+				if mode == "cleanup" && (!errors.Is(e, ErrUnknown) || !errors.Is(e, admission.cleanup)) {
+					t.Fatal(e)
+				}
+			}
+			if mode == "wrong-slot" {
+				if denied != 0 {
+					t.Fatal("slot conflict not UNKNOWN")
+				}
+			} else if denied != 1 {
+				t.Fatal(denied)
+			}
+			if probe.begins != wantTx || probe.rollbacks != wantTx || admission.reads != wantCurrent || admission.releases != 1 {
+				t.Fatal(probe.begins, probe.rollbacks, admission.reads, admission.releases)
+			}
+			if !errors.Is(op.observeSelected(ctx), ErrUnknown) || op.stream != nil || op.admission != nil || op.selected != (operatorSelection{}) || !errors.Is(p.conn.SetDeadline(time.Now()), net.ErrClosed) {
+				t.Fatal("retained or reused operation")
+			}
+		})
+	}
+}

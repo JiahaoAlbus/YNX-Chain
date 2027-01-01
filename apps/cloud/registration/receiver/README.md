@@ -16,7 +16,7 @@ The source assembly checks the parent inventory and both SDK archives and header
 
 The private operator must supply a retained originalInstallCustody for the authenticated peer. Its currentInstallerOriginals must independently check the selected peer, account, operation, protected signer profile, image, directory review, current issuer and publisher, and anti-rollback fence on every read. It must keep the original installation identity including the separately reviewed directory path and chain digest. A release method must retain any cleanup debt. The operator owns exclusion across processes until release. Neither the IDE request nor a missing directory establishes that authority.
 
-The operator obtains an installReview from acquireInstallReview using its own independently admitted origins. Transfer one exclusive review transaction and one custody object into a single originalInstaller. Call inspectSignerReservation for a read-only lease. Only the privileged operator may call installOriginalSigner on a distinct initial-install lease after actual approval. All three request fields must match the selected originals before SDK dispatch. Any error or uncertain effect must be reconciled read-only under the same original ID. The receiver closes the review transaction and releases custody even on an early failure.
+Use the private installerOperator entry points below. Internally, installerHostLease acquires the review transaction and transfers it with the retained peer into originalInstaller. Any uncertain effect requires read-only reconciliation under the original ID. The receiver releases both resources on exit.
 
 The host retains the previously reviewed record digest and the independent generation alongside the physical directory pin. Provide one installerFenceStore under the same operator with exactly the retained request, operation, subject and record digests. Select the reviewed installation ID and directory chain from this same lease. The operator supplies authenticated primary connections to the independent PostgreSQL authority. Its DBA installs r5-store/installer_fence.sql separately. No part of this receiver creates a slot or resets a spent one. Exclude previous writers before admitting R5. Never link the R3 and R5 archives together.
 
@@ -26,21 +26,27 @@ The native adapter checks SDK framing, retains one directory holder for the sync
 
 ## Operator integration
 
-The protected operator constructs one private installerHostLease per retained
-operation. Supply the independently selected heldInstallerOriginals, the two
-review decisions with their original pins, a separate authenticated review
-pool and login, and the matching R5 fence store. The operator owns the pools.
-Distinct pool pointers alone cannot demonstrate independent services.
+The admitted host constructs one private installerOperator per operation
+with a retained operatorSelection, a live installerAdmission and its own
+accepted Unix stream. Keep the admission implementation inside that host.
+Its currentSelection must independently revalidate the original selection
+at each call, including withdrawals. Returning a cached copy is insufficient.
+The host owns the database pools and releases the retained application
+lease in releaseSelection. The operator consumes the stream even on failure.
 
-For initial installation call install(ctx) with a retainedPeer on the
-independently admitted operator connection. Only the protected host sets
-initialOperator on that peer, based on its original selection. Never infer
-this role from a frame, an IDE request, or the observed process identity.
-The installer pins the application lease inside this peer and retains the
-same kernel-observed process across review and native calls. The host closes
-the operator connection on return, including failed admission.
-For observation call serveRead(ctx) with a retainedPeer on its own accepted Unix
-connection with initialOperator false and omit the spend pool and login. Never expose install to the IDE.
+* For first installation, call installSelected(ctx) on a dedicated operator
+  channel. Both the independently admitted operatorChannel and the original
+  initial flag must be true. Supply the original R5 slot key, read and
+  spend pools, and a separate read-only review pool with both decisions.
+* For recovery, call observeSelected(ctx) with a freshly authenticated
+  read channel, both flags false, no spend pool and the same original slot.
+  Never derive the selection or role from an IDE frame or socket address.
+
+The operator constructs the R5 store and installerHostLease internally.
+Distinct pool pointers alone cannot demonstrate independent services.
+The same kernel-observed process is retained across review and native calls.
+The IDE has no access to the installation method.
+
 Both paths take custody even on early failure and require a deadline. The
 host checks original selection before acquiring the read-only review
 transaction, checks it again under the decision locks and enforces the same
@@ -65,8 +71,8 @@ The receiver checks the kernel token and dynamic Security.framework guest on bot
 
 ### Private IDE reservation read over a connected stream
 
-The protected installer may pass one already admitted retainedPeer with exclusive
-ownership of a connected Unix stream to originalInstaller.serveReservationRead.
+observeSelected passes the admitted peer and its exclusive Unix stream
+to originalInstaller.serveReservationRead after acquiring the review.
 Supply a bounded context and the request ID independently selected by the host.
 Use a read lease with no spend login. Each stream serves one inspection and
 closes. Neither a listener nor a new source of authority is installed by this
@@ -179,7 +185,7 @@ environment used by assemble.py.
 
     python3 node/check-wire.py "$RECEIVER_BUILD" "$NODE_BUILD" "$NEW_OUTPUT"
 
-This check targets Go inputs 3c145bec and Node BUILD.json df819cfb. It checks
+This check targets Go inputs 9c1ed31e and Node BUILD.json df819cfb. It checks
 their hashes before and after the run, and overlays only the Go test files.
 The unprivileged child uses the actual Node addon for macOS peer observations.
 Four cases exercise wire framing on an isolated connection. The Go receiver
