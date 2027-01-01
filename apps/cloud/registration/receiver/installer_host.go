@@ -54,17 +54,23 @@ func (h *installerHostLease) consume(ctx context.Context, initial bool) (err err
 		return ErrUnknown
 	}
 	owner := h.custody
-	peer, isPeer := owner.(*retainedPeer)
+	peer, _ := owner.(*retainedPeer)
 	var tx *sql.Tx
 	transferred := false
 	defer func() {
-		if transferred {
-			return
-		}
+
 		cleanup := func(e error) {
 			if e != nil {
 				err = errors.Join(ErrUnknown, err, e)
 			}
+		}
+		// The read handler owns its stream after transfer. Installation
+		// never speaks the read protocol and keeps the stream until release.
+		if transferred {
+			if initial {
+				cleanup(peer.conn.Close())
+			}
+			return
 		}
 		if tx != nil {
 			cleanup(tx.Rollback())
@@ -80,16 +86,13 @@ func (h *installerHostLease) consume(ctx context.Context, initial bool) (err err
 		}
 	}()
 	a := h.selected
-	if ctx == nil || ctx.Err() != nil || owner == nil || initial != a.initial || initial == isPeer ||
+	if ctx == nil || ctx.Err() != nil || owner == nil || initial != a.initial || !peer.matchesMode(initial) ||
 		!text(a.requestID) || !utf8.ValidString(a.requestID) || sha256.Sum256([]byte(a.requestID)) != a.inputs.Review[0] ||
 		!filepath.IsAbs(a.absolute) || filepath.Clean(a.absolute) != a.absolute || strings.IndexByte(a.absolute, 0) >= 0 ||
 		a.directory == [32]byte{} || a.record == [32]byte{} {
 		return ErrDenied
 	}
 	if _, ok := ctx.Deadline(); !ok {
-		return ErrDenied
-	}
-	if !initial && (peer == nil || peer.conn == nil || peer.owner == nil || peer.failed || peer.closed) {
 		return ErrDenied
 	}
 	call := receiverCall{original: a, fence: h.fence}
@@ -99,8 +102,9 @@ func (h *installerHostLease) consume(ctx context.Context, initial bool) (err err
 	if h.reviewPool == nil || h.reviewPool == h.fence.readPool || h.reviewPool == h.fence.spendPool || !text(h.database) || !text(h.reader) {
 		return ErrDenied
 	}
-	pinned := selectedInstallation{owner, a}
-	if _, e := pinned.currentInstallerOriginals(ctx); e != nil {
+	// Preserve the OS peer at dispatch. Pin only the application lease.
+	peer.owner = selectedInstallation{peer.owner, a}
+	if _, e := peer.currentInstallerOriginals(ctx); e != nil {
 		return e
 	}
 	tx, err = h.reviewPool.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelReadCommitted})
@@ -111,19 +115,14 @@ func (h *installerHostLease) consume(ctx context.Context, initial bool) (err err
 	if e != nil {
 		return e
 	}
-	if _, e = pinned.currentInstallerOriginals(ctx); e != nil {
+	if _, e = peer.currentInstallerOriginals(ctx); e != nil {
 		return e
 	}
-	r := originalInstaller{custody: pinned, fence: h.fence, reviews: review}
+	r := originalInstaller{custody: peer, fence: h.fence, reviews: review}
+	transferred = true
 	if !initial {
-		// Preserve the concrete retainedPeer for the kernel checks on both sides
-		// of the read. Pin the underlying application lease for all later checks.
-		peer.owner = selectedInstallation{peer.owner, a}
-		r.custody = peer
-		transferred = true
 		return r.serveReservationRead(ctx, a.requestID)
 	}
 	digest := a.inputs.reviewHash()
-	transferred = true
 	return r.installOriginalSigner(ctx, a.requestID, hex.EncodeToString(a.inputs.Review[0][:]), hex.EncodeToString(digest[:]))
 }

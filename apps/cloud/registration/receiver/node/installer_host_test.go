@@ -8,7 +8,9 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"net"
 	"os"
+	"os/exec"
 	"sync"
 	"testing"
 	"time"
@@ -57,13 +59,56 @@ func testHost(t *testing.T) (*installerHostLease, *nodePublicOwner, *reviewProbe
 	return &installerHostLease{selected: a, custody: p, fence: f, reviewPool: pool, database: "PUBLIC", reader: "PUBLIC"}, p, probe
 }
 
+func testOperator(t *testing.T, owner originalInstallCustody) *retainedPeer {
+	t.Helper()
+	d, e := os.MkdirTemp("/private/tmp", "ynx-operator-")
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { os.Remove(d) })
+	addr := &net.UnixAddr{Name: d + "/op", Net: "unix"}
+	l, e := net.ListenUnix("unix", addr)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer l.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	child := exec.CommandContext(ctx, "node", "-e", `require("node:net").connect(process.argv[1]).resume()`, addr.Name)
+	if e := child.Start(); e != nil {
+		cancel()
+		t.Fatal(e)
+	}
+	t.Cleanup(func() {
+		defer cancel()
+		if e := child.Wait(); e != nil {
+			t.Error(e)
+		}
+	})
+	l.SetDeadline(time.Now().Add(3 * time.Second))
+	c, e := l.AcceptUnix()
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { c.Close() })
+	pin, e := observeMacPeer(c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return &retainedPeer{conn: c, expected: pin, owner: owner, initialOperator: true}
+}
+
 func TestInstallerHostLease(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Fatal("unprivileged only")
 	}
-	for _, mode := range []string{"parallel", "generation", "record", "read-on-initial", "shared-pool", "cancel", "missing-decisions"} {
+	for _, mode := range []string{"parallel", "generation", "record", "read-on-initial", "shared-pool", "cancel", "missing-decisions", "no-peer", "read-peer", "changed-process", "operator-on-read"} {
 		t.Run(mode, func(t *testing.T) {
 			h, p, probe := testHost(t)
+			var peer *retainedPeer
+			if mode != "no-peer" {
+				peer = testOperator(t, p)
+				h.custody = peer
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			run := h.install
@@ -71,6 +116,16 @@ func TestInstallerHostLease(t *testing.T) {
 			switch mode {
 			case "parallel", "missing-decisions":
 				wantTx = 1
+			case "read-peer":
+				peer.initialOperator = false
+			case "operator-on-read":
+				h.selected.initial = false
+				p.held = h.selected
+				h.fence.spendLogin = ""
+				h.fence.spendPool = nil
+				run = h.serveRead
+			case "changed-process":
+				peer.expected.audit[0] ^= 1
 			case "generation":
 				p.held.generation++
 			case "record":
@@ -105,6 +160,20 @@ func TestInstallerHostLease(t *testing.T) {
 			if denied != 1 || p.releases != 1 || probe.begins != wantTx || probe.rollbacks != wantTx || h.fence.attempted.Load() {
 				t.Fatal(denied, p.releases, probe.begins, probe.rollbacks)
 			}
+			if peer != nil {
+				if !errors.Is(peer.conn.SetDeadline(time.Now()), net.ErrClosed) {
+					t.Fatal("stream retained")
+				}
+				if !peer.closed {
+					t.Fatal("lease retained")
+				}
+			}
+			if wantTx == 1 {
+				pinned, ok := peer.owner.(selectedInstallation)
+				if !ok || pinned.selected != h.selected || pinned.originalInstallCustody != p || p.reads != 1 {
+					t.Fatal("wrong lease pinned")
+				}
+			}
 			if wantTx == 1 && (!probe.opts.ReadOnly || probe.opts.Isolation != driver.IsolationLevel(sql.LevelReadCommitted)) {
 				t.Fatal(probe.opts)
 			}
@@ -112,5 +181,20 @@ func TestInstallerHostLease(t *testing.T) {
 				t.Fatal("repeated lease")
 			}
 		})
+	}
+}
+
+func TestOperatorStreamIsNotReader(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Fatal("unprivileged only")
+	}
+	h, owner, _ := testHost(t)
+	peer := testOperator(t, owner)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	r := originalInstaller{custody: peer}
+	err := r.serveReservationRead(ctx, h.selected.requestID)
+	if !errors.Is(err, ErrDenied) || ctx.Err() != nil || owner.reads != 0 || owner.releases != 1 || !peer.closed || !errors.Is(peer.conn.SetDeadline(time.Now()), net.ErrClosed) {
+		t.Fatal("operator channel admitted or not released", err)
 	}
 }

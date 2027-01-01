@@ -32,9 +32,15 @@ review decisions with their original pins, a separate authenticated review
 pool and login, and the matching R5 fence store. The operator owns the pools.
 Distinct pool pointers alone cannot demonstrate independent services.
 
-For initial installation call install(ctx) with the original operator custody.
+For initial installation call install(ctx) with a retainedPeer on the
+independently admitted operator connection. Only the protected host sets
+initialOperator on that peer, based on its original selection. Never infer
+this role from a frame, an IDE request, or the observed process identity.
+The installer pins the application lease inside this peer and retains the
+same kernel-observed process across review and native calls. The host closes
+the operator connection on return, including failed admission.
 For observation call serveRead(ctx) with a retainedPeer on its own accepted Unix
-connection and omit the spend pool and login. Never expose install to the IDE.
+connection with initialOperator false and omit the spend pool and login. Never expose install to the IDE.
 Both paths take custody even on early failure and require a deadline. The
 host checks original selection before acquiring the read-only review
 transaction, checks it again under the decision locks and enforces the same
@@ -173,7 +179,7 @@ environment used by assemble.py.
 
     python3 node/check-wire.py "$RECEIVER_BUILD" "$NODE_BUILD" "$NEW_OUTPUT"
 
-This check targets Go inputs 59389a45 and Node BUILD.json df819cfb. It checks
+This check targets Go inputs 3c145bec and Node BUILD.json df819cfb. It checks
 their hashes before and after the run, and overlays only the Go test files.
 The unprivileged child uses the actual Node addon for macOS peer observations.
 Four cases exercise wire framing on an isolated connection. The Go receiver
@@ -182,6 +188,11 @@ The fifth case invokes the operator and requires that it refuse this non-root
 peer before any request is delivered. A sixth case passes an accepted Unix
 stream through installerHostLease. With no reviewer decisions the read-only
 transaction rolls back and the IDE sees EOF without a registration result.
+The installation checks use a second Node process on a dedicated socket
+and the real macOS identity reader. They verify that an operator reaches
+review once even under concurrent entry, while missing peers, changed
+process pins and swapped stream roles are denied. The independent approval
+records are absent and the database driver only observes transaction scope.
 Test identities observed on this socket
 must never be used as installation pins. This does not establish a successful
 authorized registration.

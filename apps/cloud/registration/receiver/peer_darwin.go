@@ -10,10 +10,12 @@ import (
 // Keep the authenticated application scope separate from the OS observation.
 // Neither a valid process signature nor the Unix uid grants approval.
 type retainedPeer struct {
-	conn           *net.UnixConn
-	expected       macPeerFacts
-	owner          originalInstallCustody
-	failed, closed bool
+	conn     *net.UnixConn
+	expected macPeerFacts
+	owner    originalInstallCustody
+	// Set only by the admitted operator on its own dedicated channel.
+	initialOperator bool
+	failed, closed  bool
 }
 
 func (p *retainedPeer) currentInstallerOriginals(ctx context.Context) (heldInstallerOriginals, error) {
@@ -50,4 +52,8 @@ func (p *retainedPeer) releaseInstallerOriginals() error {
 	}
 	// The operator retains the connection to deliver the read-only result.
 	return p.owner.releaseInstallerOriginals()
+}
+
+func (p *retainedPeer) matchesMode(initial bool) bool {
+	return p != nil && p.conn != nil && p.owner != nil && !p.failed && !p.closed && p.initialOperator == initial
 }

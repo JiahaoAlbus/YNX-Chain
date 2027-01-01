@@ -27,12 +27,12 @@ func (r *originalInstaller) serveReservationRead(ctx context.Context, requestID 
 		}
 	}()
 	p, ok := r.custody.(*retainedPeer)
-	if !ok || p == nil || p.conn == nil || p.failed || p.closed {
+	if !ok || p == nil || p.conn == nil {
 		return ErrDenied
 	}
 	c := p.conn
 	defer func() { err = errors.Join(err, c.Close()) }()
-	if ctx == nil || ctx.Err() != nil || !text(requestID) || !utf8.ValidString(requestID) {
+	if !p.matchesMode(false) || ctx == nil || ctx.Err() != nil || !text(requestID) || !utf8.ValidString(requestID) {
 		return ErrDenied
 	}
 	deadline, ok := ctx.Deadline()

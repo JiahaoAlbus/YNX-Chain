@@ -313,8 +313,8 @@ func (r *originalInstaller) dispatchOwned(ctx context.Context, request, requestS
 	if C.ynx_check_held_binding(C.uintptr_t(handle)) != 1 {
 		return out, errors.Join(ErrUnknown, h.failure)
 	}
-	_, peerBound := r.custody.(*retainedPeer)
-	if os.Geteuid() != 0 || h.fence == nil || !peerBound {
+	peer, _ := r.custody.(*retainedPeer)
+	if os.Geteuid() != 0 || h.fence == nil || !peer.matchesMode(write) {
 		out.Recovery = "unavailable"
 		return out, ErrDenied
 	}

@@ -11,7 +11,7 @@ def verify(path,digest):
     if path.resolve()!=path or hashlib.sha256(path.read_bytes()).hexdigest()!=digest:
         raise ValueError(path)
 def check():
-    verify(go/'inputs.json','59389a456ce2a093dd8cb21ca44d378dd4662cf03c35414e2d01cf1e023a239a')
+    verify(go/'inputs.json','3c145bec6a430c5a5fb55361d3d2d2053f745788cf334e4228f11372e1be0a2c')
     verify(node/'BUILD.json','df819cfb9a8bac2b823d641932b55410b3ae8d1a3b1036977867f498058053d5')
     for name,h in json.loads((go/'inputs.json').read_text()).items():
         verify(src/name,h)
@@ -27,7 +27,7 @@ overlay=out/'wire.json'
 with overlay.open('x') as f:
     json.dump({'Replace':{str(pkg/name):str(here/name) for name in ('go_peer_test.go','installer_host_test.go')}},f)
 tags='cloud_auth_v2,cloud_http_v5,cloud_auth_finite_get,cloud_link_finite_get,securelink_openssl,securelink_reviewed_server_tls,ide_installer_review,ide_installer_receiver'
-result=subprocess.run(['go','test','-count=1','-race','-p','2','-mod=readonly','-overlay',overlay,'-tags',tags,'-v','-run','^(TestNodeOriginalRead|TestInstallerHostLease)$','./internal/developerauthority'],cwd=src,env={**os.environ,'E11_TEST_BUILD':str(node),'E11_TEST_SCRIPT':str(here/'go-peer.mjs')},stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+result=subprocess.run(['go','test','-count=1','-race','-p','2','-mod=readonly','-overlay',overlay,'-tags',tags,'-v','-run','^(TestNodeOriginalRead|TestInstallerHostLease|TestOperatorStreamIsNotReader)$','./internal/developerauthority'],cwd=src,env={**os.environ,'E11_TEST_BUILD':str(node),'E11_TEST_SCRIPT':str(here/'go-peer.mjs')},stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
 print(result.stdout,flush=True)
 check()
 result.check_returncode()
@@ -35,5 +35,9 @@ for case in ['unknown','withdraw','wrong-id','wrong-review','operator','host-rec
     if result.stdout.count('--- PASS: TestNodeOriginalRead/'+case+' (')!=1:
         raise RuntimeError('missing or repeated original read case '+case)
 
-if result.stdout.count('--- PASS: TestInstallerHostLease/') != 7:
-    raise RuntimeError('incomplete installation host lifecycle checks')
+for case in ['parallel', 'generation', 'record', 'read-on-initial', 'shared-pool', 'cancel',
+             'missing-decisions', 'no-peer', 'read-peer', 'changed-process', 'operator-on-read']:
+    if result.stdout.count('--- PASS: TestInstallerHostLease/'+case+' (') != 1:
+        raise RuntimeError('missing or repeated installer case '+case)
+if result.stdout.count('--- PASS: TestOperatorStreamIsNotReader (') != 1:
+    raise RuntimeError('missing operator channel isolation check')
