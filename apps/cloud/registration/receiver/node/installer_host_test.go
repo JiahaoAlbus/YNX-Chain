@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -35,6 +36,46 @@ func (p *reviewProbe) BeginTx(_ context.Context, o driver.TxOptions) (driver.Tx,
 func (p *reviewProbe) Commit() error   { panic("review cannot commit") }
 func (p *reviewProbe) Rollback() error { p.rollbacks++; return nil }
 
+type isolationProbe struct{ sent bool }
+
+func (*isolationProbe) Columns() []string { return []string{"transaction_isolation"} }
+func (*isolationProbe) Close() error      { return nil }
+func (i *isolationProbe) Next(v []driver.Value) error {
+	if i.sent {
+		return io.EOF
+	}
+	i.sent = true
+	v[0] = "read committed"
+	return nil
+}
+func (*reviewProbe) QueryContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Rows, error) {
+	if q != "SHOW transaction_isolation" {
+		panic("unexpected review query")
+	}
+	return new(isolationProbe), nil
+}
+
+func probeDecisions(t *testing.T) (pair [2]selectedDecision) {
+	t.Helper()
+	dir := os.Getenv("E11_PUBLIC_FILE_ROOT")
+	if !originalVerifierPath(dir) {
+		t.Fatal("require isolated QA files")
+	}
+	for i, raw := range []string{"PUBLIC-install", "PUBLIC-native"} {
+		f, e := os.CreateTemp(dir, "PUBLIC-")
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(func() { os.Remove(f.Name()) })
+		n, e := f.WriteString(raw)
+		if cerr := f.Close(); e != nil || cerr != nil {
+			t.Fatal(e, cerr)
+		}
+		pair[i].pin = OriginalVerifierFile{Path: f.Name(), Bytes: int64(n), SHA256: hash([]byte(raw))}
+	}
+	return pair
+}
+
 func testHost(t *testing.T) (*installerHostLease, *nodePublicOwner, *reviewProbe) {
 	t.Helper()
 	id := "PUBLIC-IDE<&>"
@@ -56,7 +97,7 @@ func testHost(t *testing.T) (*installerHostLease, *nodePublicOwner, *reviewProbe
 		t.Fatal(e)
 	}
 	f := &installerFenceStore{db: "PUBLIC", readLogin: "ynx_e11_read", spendLogin: "ynx_e11_spend", readPool: new(sql.DB), spendPool: new(sql.DB), installation: x, directory: x, generation: 1, original: key}
-	return &installerHostLease{selected: a, custody: p, fence: f, reviewPool: pool, database: "PUBLIC", reader: "PUBLIC"}, p, probe
+	return &installerHostLease{decisions: probeDecisions(t), selected: a, custody: p, fence: f, reviewPool: pool, database: "PUBLIC", reader: "PUBLIC"}, p, probe
 }
 
 func testOperator(t *testing.T, owner originalInstallCustody) *retainedPeer {
@@ -169,8 +210,8 @@ func TestInstallerHostLease(t *testing.T) {
 				}
 			}
 			if wantTx == 1 {
-				pinned, ok := peer.owner.(selectedInstallation)
-				if !ok || pinned.selected != h.selected || pinned.originalInstallCustody != p || p.reads != 1 {
+				pinned, ok := peer.owner.(*selectedInstallation)
+				if !ok || len(pinned.held.files) != 0 || pinned.held.raw != [2]string{} || pinned.selected != h.selected || pinned.originalInstallCustody != p || p.reads != 1 {
 					t.Fatal("wrong lease pinned")
 				}
 			}
@@ -224,7 +265,7 @@ func TestOperatorIntake(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			h, owner, probe := testHost(t)
 			p := testOperator(t, owner)
-			s := operatorSelection{original: h.selected, expected: p.expected, operatorChannel: true, slot: h.fence.original,
+			s := operatorSelection{decisions: h.decisions, original: h.selected, expected: p.expected, operatorChannel: true, slot: h.fence.original,
 				review: h.reviewPool, read: h.fence.readPool, spend: h.fence.spendPool, reviewDB: h.database, reviewer: h.reader, fenceDB: h.fence.db}
 			if mode == "observe" || mode == "read-spend" {
 				s.original.initial = false

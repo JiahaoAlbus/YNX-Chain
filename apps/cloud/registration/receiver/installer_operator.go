@@ -19,7 +19,7 @@ type operatorSelection struct {
 	original                    heldInstallerOriginals
 	expected                    macPeerFacts
 	slot                        [4][32]byte
-	decisions                   [2]installDecision
+	decisions                   [2]selectedDecision
 	review, read, spend         *sql.DB
 	reviewDB, reviewer, fenceDB string
 }

@@ -189,3 +189,10 @@ func (d *reviewDesk) accept(ctx context.Context, held *heldDecisions, slot strin
 	}
 	return nil
 }
+
+func (h *heldDecisions) acquire(ctx context.Context, d *reviewDesk, pins ...OriginalVerifierFile) error {
+	if d == nil || !d.used.CompareAndSwap(false, true) {
+		return ErrUnknown
+	}
+	return h.openSelected(ctx, pins...)
+}

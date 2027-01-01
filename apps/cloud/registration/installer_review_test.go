@@ -58,7 +58,7 @@ func TestInstallDecisionsPG(t *testing.T) {
 	exerciseInstallDecisions(t, nil)
 }
 
-func exerciseInstallDecisions(t *testing.T, exercise func(context.Context, installerOriginals, func() *installReview, *sql.DB, [2]installDecision)) {
+func exerciseInstallDecisions(t *testing.T, exercise func(context.Context, installerOriginals, func() *installReview, *sql.DB, [2]installDecision, [2]OriginalVerifierFile)) {
 	id := os.Getenv("YNX_REVIEW_QA_CONTAINER")
 	if id == "" {
 		t.Skip("needs isolated review database")
@@ -200,7 +200,7 @@ func exerciseInstallDecisions(t *testing.T, exercise func(context.Context, insta
 		return h
 	}
 	if exercise != nil {
-		exercise(ctx, o, func() *installReview { return acquire(decisions, o, true) }, reader, decisions)
+		exercise(ctx, o, func() *installReview { return acquire(decisions, o, true) }, reader, decisions, pins)
 		return
 	}
 	acquire([2]installDecision{decisions[1], decisions[0]}, o, false)
@@ -338,13 +338,20 @@ func TestColdInstallPairPG(t *testing.T) {
 	rc.Dialer(reviewPipe{id})
 	reader := sql.OpenDB(rc)
 	defer reader.Close()
-	var originals [2]installDecision
-	for i, p := range saved.Pins {
-		raw, e := os.ReadFile(p.Path)
-		if e != nil || int64(len(raw)) != p.Bytes || hash(raw) != p.SHA256 {
-			t.Fatal("lost original bytes")
+	var files heldDecisions
+	defer func() {
+		var cleanup error
+		files.release(&cleanup)
+		if cleanup != nil {
+			t.Error("cold descriptor release", cleanup)
 		}
-		originals[i] = installDecision{string(raw), saved.Anchors[i], 9}
+	}()
+	if e := files.openSelected(ctx, saved.Pins[:]...); e != nil {
+		t.Fatal("lost original decision files", e)
+	}
+	var originals [2]installDecision
+	for i, raw := range files.raw {
+		originals[i] = installDecision{raw, saved.Anchors[i], 9}
 	}
 	tx, e := reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelReadCommitted})
 	if e != nil {
@@ -362,6 +369,9 @@ func TestColdInstallPairPG(t *testing.T) {
 		}
 	} else if e == nil || held != nil {
 		t.Fatal("consumer accepted invalidated decisions")
+	}
+	if e := files.current(ctx); e != nil {
+		t.Fatal("changed decision file", e)
 	}
 	t.Log("cold read-only original pair and independent installer consumer", phase)
 }

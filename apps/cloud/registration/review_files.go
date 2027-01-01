@@ -1,4 +1,4 @@
-//go:build ide_review_intake && ide_installer_review
+//go:build ide_installer_review && (ide_review_intake || ide_installer_receiver)
 
 package developerauthority
 
@@ -15,10 +15,7 @@ type heldDecisions struct {
 	raw   [2]string
 }
 
-func (h *heldDecisions) acquire(ctx context.Context, d *reviewDesk, pins ...OriginalVerifierFile) error {
-	if d == nil || !d.used.CompareAndSwap(false, true) {
-		return ErrUnknown
-	}
+func (h *heldDecisions) openSelected(ctx context.Context, pins ...OriginalVerifierFile) error {
 	if ctx == nil || ctx.Err() != nil || len(pins) < 1 || len(pins) > 2 || h.files != nil {
 		return ErrDenied
 	}

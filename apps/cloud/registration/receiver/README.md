@@ -42,6 +42,17 @@ lease in releaseSelection. The operator consumes the stream even on failure.
   read channel, both flags false, no spend pool and the same original slot.
   Never derive the selection or role from an IDE frame or socket address.
 
+Supply two selectedDecision records in signer-installation and native-release
+order. Each carries the independently retained OriginalVerifierFile path,
+length and SHA-256, the original authority commitment and the minimum height.
+The operator accepts no inline envelope or replacement path from the IDE.
+The install host opens both files inside the first authenticated peer check.
+It reads the original bytes from those descriptors, checks the independent
+database receipts and signatures, then checks the same descriptors and names
+on every later custody read and at release. A late change or failed close
+leaves the result UNKNOWN. Recover only by original operation and original
+pins. These references do not supply trust or create an installation slot.
+
 The operator constructs the R5 store and installerHostLease internally.
 Distinct pool pointers alone cannot demonstrate independent services.
 The same kernel-observed process is retained across review and native calls.
@@ -61,7 +72,18 @@ opening a real database. No launcher, enrollment or approval is implied.
 
 ## Verification limits
 
-The opt-in test is unprivileged. It uses ephemeral signed PUBLIC decisions, an isolated PostgreSQL database and a test-only in-memory peer. It exercises the Go/native preflight and cleanup. It cannot establish the authenticated OS peer, the anti-rollback source, a trusted installation, registration, business signing, or deployment. Do not run the test as root.
+The unprivileged PostgreSQL test uses ephemeral PUBLIC decisions and
+separate macOS processes. Their observed identities and in-memory application
+selection are test inputs only. Both installation and read entry points
+reach native binding and stop before privileged access. Additional cases
+replace a selected file with identical bytes, edit it during native callbacks,
+and remove it on release. The store handles have no connection to an active
+spend service. No enrollment, installation, live account or deployment is
+tested. Do not run as root.
+
+For the temporary PostgreSQL 16 socket runner documented in the parent
+directory, pass --local-pg-bin and the physical bin directory immediately
+after qa.py. The final --receiver argument remains required.
 
 ## macOS caller identity
 
@@ -185,14 +207,14 @@ environment used by assemble.py.
 
     python3 node/check-wire.py "$RECEIVER_BUILD" "$NODE_BUILD" "$NEW_OUTPUT"
 
-This check targets Go inputs 9c1ed31e and Node BUILD.json df819cfb. It checks
+This check targets Go inputs dfc51007 and Node BUILD.json df819cfb. It checks
 their hashes before and after the run, and overlays only the Go test files.
 The unprivileged child uses the actual Node addon for macOS peer observations.
 Four cases exercise wire framing on an isolated connection. The Go receiver
 has no review transaction, so even the matching selection must return unknown.
 The fifth case invokes the operator and requires that it refuse this non-root
 peer before any request is delivered. A sixth case passes an accepted Unix
-stream through installerHostLease. With no reviewer decisions the read-only
+stream through installerHostLease. With no approved reviewer anchors the read-only
 transaction rolls back and the IDE sees EOF without a registration result.
 The installation checks use a second Node process on a dedicated socket
 and the real macOS identity reader. They verify that an operator reaches

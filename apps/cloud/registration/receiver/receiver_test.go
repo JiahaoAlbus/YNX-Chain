@@ -60,30 +60,44 @@ func publicRecord(t *testing.T, o installerOriginals, h *installReview) [32]byte
 // operator and native binding. No privileged installation is possible.
 type publicOperatorAdmission struct {
 	selected        operatorSelection
+	onCheck         func(int)
 	reads, releases int
 }
 
 func (p *publicOperatorAdmission) currentSelection(ctx context.Context) (operatorSelection, error) {
 	p.reads++
+	if p.onCheck != nil {
+		p.onCheck(p.reads)
+	}
 	return p.selected, ctx.Err()
 }
-func (p *publicOperatorAdmission) releaseSelection() error { p.releases++; return nil }
+func (p *publicOperatorAdmission) releaseSelection() error {
+	p.releases++
+	if p.onCheck != nil {
+		p.onCheck(-1)
+	}
+	return nil
+}
 
 func TestHeldInstallerPG(t *testing.T) {
 	if os.Geteuid() == 0 || os.Getenv("YNX_REVIEW_QA_CONTAINER") == "" {
 		t.Fatal("only unprivileged isolated QA")
 	}
 	t.Run("MacPeer", exercisePeer)
-	exerciseInstallDecisions(t, func(ctx context.Context, o installerOriginals, acquire func() *installReview, reader *sql.DB, decisions [2]installDecision) {
+	exerciseInstallDecisions(t, func(ctx context.Context, o installerOriginals, acquire func() *installReview, reader *sql.DB, decisions [2]installDecision, pins [2]OriginalVerifierFile) {
 		review := o.reviewHash()
 		req := hex.EncodeToString(o.Review[0][:])
 		digest := hex.EncodeToString(review[:])
-		for _, mode := range []string{"operator", "read"} {
+		for _, mode := range []string{"operator", "read", "replace", "edit", "remove-at-release"} {
 			t.Run("reviewed-host-"+mode, func(t *testing.T) {
 				frame := append([]byte("E11READ1"), o.Review[0][:]...)
 				frame = append(frame, review[:]...)
-				peerCase(t, mode, frame, func(c *net.UnixConn, pin macPeerFacts) {
-					a := heldInstallerOriginals{inputs: o, requestID: "PUBLIC-operation", absolute: "/PUBLIC-unused", directory: [32]byte{2}, generation: 1, initial: mode == "operator"}
+				channel := "operator"
+				if mode == "read" {
+					channel = "read"
+				}
+				peerCase(t, channel, frame, func(c *net.UnixConn, pin macPeerFacts) {
+					a := heldInstallerOriginals{inputs: o, requestID: "PUBLIC-operation", absolute: "/PUBLIC-unused", directory: [32]byte{2}, generation: 1, initial: channel == "operator"}
 					a.record = publicRecord(t, o, &installReview{decisions: decisions})
 					slot, e := (&receiverCall{original: a}).fenceKey()
 					if e != nil {
@@ -91,24 +105,59 @@ func TestHeldInstallerPG(t *testing.T) {
 					}
 					// Deliberately unconnected store handles. Neither role may reach the
 					// spend store before the actual process privilege check.
-					s := operatorSelection{original: a, expected: pin, operatorChannel: a.initial, slot: slot, decisions: decisions, review: reader, read: new(sql.DB), reviewDB: "public_review", reviewer: "public_reader", fenceDB: "PUBLIC-unused"}
+					var sources [2]selectedDecision
+					for i, v := range decisions {
+						sources[i] = selectedDecision{pin: pins[i], anchor: v.anchor, height: v.height}
+					}
+					s := operatorSelection{original: a, expected: pin, operatorChannel: a.initial, slot: slot, decisions: sources, review: reader, read: new(sql.DB), reviewDB: "public_review", reviewer: "public_reader", fenceDB: "PUBLIC-unused"}
 					if a.initial {
 						s.spend = new(sql.DB)
 					}
+					wantReads := 7
+					fault := mode != "read" && mode != "operator"
+					if fault {
+						s.decisions[1].pin = testDecisionFile(t, decisions[1].raw)
+					}
 					admission := &publicOperatorAdmission{selected: s}
+					if fault {
+						path := s.decisions[1].pin.Path
+						if mode == "replace" {
+							wantReads = 2
+						}
+						if mode == "edit" {
+							wantReads = 4
+						}
+						admission.onCheck = func(read int) {
+							var e error
+							switch {
+							case mode == "replace" && read == 2:
+								copy := testDecisionFile(t, decisions[1].raw)
+								e = os.Rename(copy.Path, path)
+							case mode == "edit" && read == 4:
+								data := []byte(decisions[1].raw)
+								data[0] ^= 1
+								e = os.WriteFile(path, data, 0600)
+							case mode == "remove-at-release" && read == -1:
+								e = os.Remove(path)
+							}
+							if e != nil {
+								t.Fatal(e)
+							}
+						}
+					}
 					op := installerOperator{selected: s, admission: admission, stream: c}
 					run := op.observeSelected
 					if a.initial {
 						run = op.installSelected
 					}
 					err := run(ctx)
-					if !errors.Is(err, ErrDenied) || errors.Is(err, ErrUnknown) || admission.reads != 7 || admission.releases != 1 || reader.Stats().InUse != 0 {
+					if (!fault && !errors.Is(err, ErrDenied)) || errors.Is(err, ErrUnknown) != fault || admission.reads != wantReads || admission.releases != 1 || reader.Stats().InUse != 0 {
 						t.Fatal(mode, err, admission.reads, admission.releases, reader.Stats().InUse)
 					}
 					if !errors.Is(run(ctx), ErrUnknown) || admission.releases != 1 {
 						t.Fatal("second dispatch")
 					}
-					t.Log("reviewed pair reached native binding and unprivileged stop", mode, admission.reads)
+					t.Log("reviewed host", mode, "checks", admission.reads, "unknown", errors.Is(err, ErrUnknown))
 				})
 			})
 		}

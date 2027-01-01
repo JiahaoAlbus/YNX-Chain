@@ -14,6 +14,14 @@ import (
 	"unicode/utf8"
 )
 
+// Selected outside the IDE from the original independent review records.
+// Only the file pins cross the host boundary, never inline approvals.
+type selectedDecision struct {
+	pin    OriginalVerifierFile
+	anchor string
+	height uint64
+}
+
 // Construct exactly once inside the admitted operator. All inputs are retained
 // by the operator independently of the IDE stream, including the original
 // choice of mode. Ownership transfers even if preflight fails.
@@ -24,7 +32,7 @@ type installerHostLease struct {
 	fence            *installerFenceStore
 	reviewPool       *sql.DB
 	database, reader string
-	decisions        [2]installDecision
+	decisions        [2]selectedDecision
 }
 
 // Keep the host's original selection across transaction acquisition. No
@@ -32,9 +40,12 @@ type installerHostLease struct {
 type selectedInstallation struct {
 	originalInstallCustody
 	selected heldInstallerOriginals
+	pins     [2]OriginalVerifierFile
+	held     heldDecisions
+	ctx      context.Context
 }
 
-func (s selectedInstallation) currentInstallerOriginals(ctx context.Context) (heldInstallerOriginals, error) {
+func (s *selectedInstallation) currentInstallerOriginals(ctx context.Context) (heldInstallerOriginals, error) {
 	v, e := s.originalInstallCustody.currentInstallerOriginals(ctx)
 	if e != nil {
 		return heldInstallerOriginals{}, e
@@ -42,7 +53,26 @@ func (s selectedInstallation) currentInstallerOriginals(ctx context.Context) (he
 	if v != s.selected {
 		return heldInstallerOriginals{}, ErrDenied
 	}
+	if s.held.files == nil {
+		e = s.held.openSelected(ctx, s.pins[:]...)
+	} else {
+		e = s.held.current(ctx)
+	}
+	if e != nil {
+		return heldInstallerOriginals{}, e
+	}
 	return v, ctx.Err()
+}
+
+// The original files remain open through the final SDK and transaction
+// checks. A late change or close failure prevents a positive wire reply.
+func (s *selectedInstallation) releaseInstallerOriginals() (err error) {
+	defer s.held.release(&err)
+	err = s.originalInstallCustody.releaseInstallerOriginals()
+	if len(s.held.files) == 2 && s.held.current(s.ctx) != nil {
+		err = errors.Join(ErrUnknown, err)
+	}
+	return err
 }
 
 // Only the authenticated host, never the wire decoder, selects this method.
@@ -58,7 +88,6 @@ func (h *installerHostLease) consume(ctx context.Context, initial bool) (err err
 	var tx *sql.Tx
 	transferred := false
 	defer func() {
-
 		cleanup := func(e error) {
 			if e != nil {
 				err = errors.Join(ErrUnknown, err, e)
@@ -103,7 +132,9 @@ func (h *installerHostLease) consume(ctx context.Context, initial bool) (err err
 		return ErrDenied
 	}
 	// Preserve the OS peer at dispatch. Pin only the application lease.
-	peer.owner = selectedInstallation{peer.owner, a}
+	bound := &selectedInstallation{originalInstallCustody: peer.owner, selected: a, ctx: ctx,
+		pins: [2]OriginalVerifierFile{h.decisions[0].pin, h.decisions[1].pin}}
+	peer.owner = bound
 	if _, e := peer.currentInstallerOriginals(ctx); e != nil {
 		return e
 	}
@@ -111,7 +142,11 @@ func (h *installerHostLease) consume(ctx context.Context, initial bool) (err err
 	if err != nil {
 		return errors.Join(ErrUnknown, err)
 	}
-	review, e := acquireInstallReview(ctx, tx, h.database, h.reader, a.inputs, h.decisions)
+	var decisions [2]installDecision
+	for i, d := range h.decisions {
+		decisions[i] = installDecision{raw: bound.held.raw[i], anchor: d.anchor, height: d.height}
+	}
+	review, e := acquireInstallReview(ctx, tx, h.database, h.reader, a.inputs, decisions)
 	if e != nil {
 		return e
 	}
