@@ -4,7 +4,9 @@ package developerauthority
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"net"
 	"sync/atomic"
@@ -100,4 +102,83 @@ func (o *installerOperator) run(ctx context.Context, install bool) error {
 		return h.install(ctx)
 	}
 	return h.serveRead(ctx)
+}
+
+// The application host transfers one independently selected application
+// lease, the fixed service handles and the already accepted stream together.
+// No field is populated from the socket, the database or a directory scan.
+func retainInstallerOperator(s operatorSelection, owner originalInstallCustody, stream *net.UnixConn) *installerOperator {
+	return &installerOperator{selected: s, admission: &retainedInstallerAdmission{selection: s, owner: owner}, stream: stream}
+}
+
+type retainedInstallerAdmission struct {
+	selection operatorSelection
+	owner     originalInstallCustody
+	failed    bool
+}
+
+// Called serially by the one-shot operator, between the kernel peer checks.
+// Re-read original application custody on every callback. The external owner
+// remains responsible for live identity, revocation and generation continuity.
+func (a *retainedInstallerAdmission) currentSelection(ctx context.Context) (operatorSelection, error) {
+	var zero operatorSelection
+	if a == nil || a.failed || a.owner == nil {
+		return zero, ErrUnknown
+	}
+	a.failed = true
+	if ctx == nil || ctx.Err() != nil {
+		return zero, ErrUnknown
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		return zero, ErrDenied
+	}
+	s := a.selection
+	current, err := a.owner.currentInstallerOriginals(ctx)
+	if err != nil {
+		return zero, errors.Join(ErrUnknown, err)
+	}
+	if current != s.original || current.initial != s.operatorChannel {
+		return zero, ErrDenied
+	}
+	key, err := (&receiverCall{original: current}).fenceKey()
+	if err != nil || key != s.slot || !s.matchesReviewedRecord(key[2]) {
+		return zero, ErrDenied
+	}
+	if err = ctx.Err(); err != nil {
+		return zero, errors.Join(ErrUnknown, err)
+	}
+	a.failed = false
+	return s, nil
+}
+
+// Match the SDK R3 record encoding against the independently held digest.
+// Never use the computed value to select, create or repair the original.
+func (s operatorSelection) matchesReviewedRecord(subject [32]byte) bool {
+	var pins [2][32]byte
+	for i, d := range s.decisions {
+		if !validInstallDigest(d.pin.SHA256) {
+			return false
+		}
+		v, err := hex.DecodeString(d.pin.SHA256)
+		if err != nil || len(v) != 32 {
+			return false
+		}
+		pins[i] = [32]byte(v)
+	}
+	o := s.original.inputs
+	h := sha256.New()
+	h.Write([]byte("YNX-E11-SIGNER-REGISTRATION/v2\x00"))
+	for _, d := range [18][32]byte{o.Review[0], o.reviewHash(), o.SourceCurrent, o.Scope, o.Project, o.Publisher, o.Issuer, o.LedgerCurrent, pins[0], pins[1], o.SignerProfile, o.JournalIdentity, o.SDKPrefix, o.Overlay, o.OriginalGroup, o.PackagedGroup, o.InstalledImage, subject} {
+		h.Write(d[:])
+	}
+	return [32]byte(h.Sum(nil)) == s.original.record
+}
+
+func (a *retainedInstallerAdmission) releaseSelection() error {
+	if a == nil || a.owner == nil {
+		return ErrUnknown
+	}
+	owner := a.owner
+	*a = retainedInstallerAdmission{failed: true}
+	return owner.releaseInstallerOriginals()
 }

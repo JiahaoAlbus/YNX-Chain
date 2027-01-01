@@ -58,20 +58,20 @@ func publicRecord(t *testing.T, o installerOriginals, h *installReview) [32]byte
 
 // The same PUBLIC pair travels from PostgreSQL through the protected
 // operator and native binding. No privileged installation is possible.
-type publicOperatorAdmission struct {
+type publicApplicationLease struct {
 	selected        operatorSelection
 	onCheck         func(int)
 	reads, releases int
 }
 
-func (p *publicOperatorAdmission) currentSelection(ctx context.Context) (operatorSelection, error) {
+func (p *publicApplicationLease) currentInstallerOriginals(ctx context.Context) (heldInstallerOriginals, error) {
 	p.reads++
 	if p.onCheck != nil {
 		p.onCheck(p.reads)
 	}
-	return p.selected, ctx.Err()
+	return p.selected.original, ctx.Err()
 }
-func (p *publicOperatorAdmission) releaseSelection() error {
+func (p *publicApplicationLease) releaseInstallerOriginals() error {
 	p.releases++
 	if p.onCheck != nil {
 		p.onCheck(-1)
@@ -88,7 +88,7 @@ func TestHeldInstallerPG(t *testing.T) {
 		review := o.reviewHash()
 		req := hex.EncodeToString(o.Review[0][:])
 		digest := hex.EncodeToString(review[:])
-		for _, mode := range []string{"operator", "read", "replace", "edit", "remove-at-release"} {
+		for _, mode := range []string{"operator", "read", "replace", "edit", "remove-at-release", "swap-approvals", "swapped-application", "wrong-record"} {
 			t.Run("reviewed-host-"+mode, func(t *testing.T) {
 				frame := append([]byte("E11READ1"), o.Review[0][:]...)
 				frame = append(frame, review[:]...)
@@ -118,9 +118,21 @@ func TestHeldInstallerPG(t *testing.T) {
 					if fault {
 						s.decisions[1].pin = testDecisionFile(t, decisions[1].raw)
 					}
-					admission := &publicOperatorAdmission{selected: s}
+					admission := &publicApplicationLease{selected: s}
 					if fault {
 						path := s.decisions[1].pin.Path
+						switch mode {
+						case "swap-approvals":
+							s.decisions[0], s.decisions[1] = s.decisions[1], s.decisions[0]
+							wantReads = 1
+						case "swapped-application":
+							wantReads = 2
+						case "wrong-record":
+							s.original.record[0] ^= 1
+							s.slot[3] = s.original.record
+							admission.selected.original = s.original
+							wantReads = 1
+						}
 						if mode == "replace" {
 							wantReads = 2
 						}
@@ -130,6 +142,8 @@ func TestHeldInstallerPG(t *testing.T) {
 						admission.onCheck = func(read int) {
 							var e error
 							switch {
+							case mode == "swapped-application" && read == 2:
+								admission.selected.original.inputs.SourceCurrent[0] ^= 1
 							case mode == "replace" && read == 2:
 								copy := testDecisionFile(t, decisions[1].raw)
 								e = os.Rename(copy.Path, path)
@@ -145,7 +159,7 @@ func TestHeldInstallerPG(t *testing.T) {
 							}
 						}
 					}
-					op := installerOperator{selected: s, admission: admission, stream: c}
+					op := retainInstallerOperator(s, admission, c)
 					run := op.observeSelected
 					if a.initial {
 						run = op.installSelected

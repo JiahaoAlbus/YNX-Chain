@@ -14,6 +14,7 @@ import "C"
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"os"
@@ -187,6 +188,43 @@ func (h *receiverCall) checkStore() error {
 	return nil
 }
 
+// Only the initial path may reach the SDK's write entry. An already spent
+// original is read-only even when local reservation files were restored.
+// This observation is not a claim. The original SDK conditional spend remains
+// the only durable transition and resolves competing preflights.
+func (h *receiverCall) requireUnspent() error {
+	if h.ctx == nil || h.ctx.Err() != nil || !h.original.initial || h.entered || h.checkStore() != nil {
+		return ErrUnknown
+	}
+	if _, ok := h.ctx.Deadline(); !ok {
+		return ErrDenied
+	}
+	f := h.fence
+	tx, err := f.readPool.BeginTx(h.ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return ErrUnknown
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(h.ctx, "SET LOCAL search_path=pg_catalog"); err != nil {
+		return ErrUnknown
+	}
+	var ok, spent bool
+	if tx.QueryRowContext(h.ctx, installerFenceCheck, f.db, f.readLogin, "on", false).Scan(&ok) != nil || !ok {
+		return ErrUnknown
+	}
+	k := f.original
+	if tx.QueryRowContext(h.ctx, "SELECT spent FROM ONLY ynx_e11.original_slot"+installerFenceMatch, k[0][:], k[1][:], k[2][:], k[3][:], f.installation[:], f.generation, f.directory[:]).Scan(&spent) != nil {
+		return ErrUnknown
+	}
+	if tx.Commit() != nil || h.ctx.Err() != nil {
+		return ErrUnknown
+	}
+	if spent {
+		return errors.Join(ErrUnknown, errSpendWithoutResult)
+	}
+	return nil
+}
+
 // Local publication and a committed independent spend are different facts.
 // Recheck the original slot after native cleanup, while the operator still
 // holds the selection. This path never spends, repairs or retries a slot.
@@ -350,6 +388,14 @@ func (r *originalInstaller) dispatchOwned(ctx context.Context, request, requestS
 	}
 	if e := h.checkStore(); e != nil {
 		return out, e
+	}
+	if write {
+		if e := h.requireUnspent(); e != nil {
+			return out, e
+		}
+		if C.ynx_check_held_binding(C.uintptr_t(handle)) != 1 {
+			return out, errors.Join(ErrUnknown, h.failure)
+		}
 	}
 	path := C.CString(a.absolute)
 	defer C.free(unsafe.Pointer(path))

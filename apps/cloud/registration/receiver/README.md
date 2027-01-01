@@ -26,13 +26,27 @@ The native adapter checks SDK framing, retains one directory holder for the sync
 
 ## Operator integration
 
-The admitted host constructs one private installerOperator per operation
-with a retained operatorSelection, a live installerAdmission and its own
-accepted Unix stream. Keep the admission implementation inside that host.
-Its currentSelection must independently revalidate the original selection
-at each call, including withdrawals. Returning a cached copy is insufficient.
-The host owns the database pools and releases the retained application
-lease in releaseSelection. The operator consumes the stream even on failure.
+The protected application host calls retainInstallerOperator(selection,
+owner, stream) once per operation. It transfers an independently approved
+operatorSelection, its live originalInstallCustody and the accepted Unix
+stream. The returned operator consumes the stream and lease even on failure.
+The host keeps ownership of the database pools. Supply them only from the
+admitted configuration. The application owner must check the full live
+identity, scope, generation and revocation contract on every callback.
+A cached selection or IDE input cannot supply that lease.
+
+The retained admission checks every fresh application observation against
+the original operation and installation mode, verifies the four stored slot
+digests and recomputes the SDK record hash from the approved subject and
+the ordered decision file pins. This comparison cannot supply the expected
+digest or authorize the selected files. The receiver separately verifies
+the held files, live decisions and SDK encoding.
+
+After privileged admission, initial installation checks all seven fields
+on the independent read connection. A missing slot or a committed spend
+stops before the native writer. Only an exact unspent slot permits a new
+live binding check and entry to the SDK. Concurrent callers still compete
+at the SDK's conditional spend. Read recovery never calls this preflight.
 
 * For first installation, call installSelected(ctx) on a dedicated operator
   channel. Both the independently admitted operatorChannel and the original
@@ -217,7 +231,7 @@ environment used by assemble.py.
 
     python3 node/check-wire.py "$RECEIVER_BUILD" "$NODE_BUILD" "$NEW_OUTPUT"
 
-This check targets Go inputs a21cc6a4 and Node BUILD.json df819cfb. It checks
+This check targets Go inputs 156d4914 and Node BUILD.json df819cfb. It checks
 their hashes before and after the run, and overlays only the Go test files.
 The unprivileged child uses the actual Node addon for macOS peer observations.
 Four cases exercise wire framing on an isolated connection. The Go receiver

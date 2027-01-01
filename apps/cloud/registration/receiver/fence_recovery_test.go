@@ -79,6 +79,9 @@ func TestSpendCrashPG(t *testing.T) {
 		if e = h.checkStore(); e != nil {
 			t.Fatal(e)
 		}
+		if e = h.requireUnspent(); !errors.Is(e, ErrUnknown) || errors.Is(e, errSpendWithoutResult) {
+			t.Fatal("missing slot treated as fresh or spent", e)
+		}
 		_, e = connect("postgres").ExecContext(ctx, "INSERT INTO ynx_e11.original_slot(request,operation,subject,record_digest,installation,generation,directory_digest) VALUES($1,$2,$3,$4,$5,$6,$7)", key[0][:], key[1][:], key[2][:], key[3][:], f.installation[:], f.generation, f.directory[:])
 		if e != nil {
 			t.Fatal(e)
@@ -86,10 +89,23 @@ func TestSpendCrashPG(t *testing.T) {
 		if e = h.reconcileFence(0); !errors.Is(e, errInstallerFenceUnknown) || errors.Is(e, errSpendWithoutResult) {
 			t.Fatal("unspent slot", e)
 		}
+		if e = h.requireUnspent(); e != nil || f.attempted.Load() {
+			t.Fatal("preflight modified original slot", e)
+		}
 		if e = f.spend(ctx, key); e != nil {
 			t.Fatal(e)
 		}
 		os.Exit(71)
+	}
+	// A stale initial selection after restart cannot even enter the SDK.
+	// Its spender login has already been disabled by the runner.
+	stale := receiverCall{ctx: ctx, original: a, fence: &installerFenceStore{
+		db: f.db, readPool: f.readPool, readLogin: f.readLogin, installation: f.installation,
+		directory: f.directory, generation: f.generation, original: key,
+		spendPool: new(sql.DB), spendLogin: "ynx_e11_spend"}}
+	stale.original.initial = true
+	if e = stale.requireUnspent(); !errors.Is(e, ErrUnknown) || !errors.Is(e, errSpendWithoutResult) || stale.fence.attempted.Load() {
+		t.Fatal("re-entered prior spend", e)
 	}
 	if e = h.reconcileFence(0); !errors.Is(e, ErrUnknown) || !errors.Is(e, errSpendWithoutResult) {
 		t.Fatal("expected original spend with no local outcome", e)
