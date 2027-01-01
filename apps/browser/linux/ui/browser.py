@@ -479,6 +479,73 @@ class PrivatePresentation:
     committed_uri: str = ''
 
 
+class NavigationTrace:
+    """Bounded local event order. No view/resource, address or request data."""
+    EVENTS = frozenset(('start', 'redirect', 'commit', 'load-finished', 'main-bind',
+        'main-response', 'main-notify', 'main-failed', 'main-finished', 'main-duplicate',
+        'view-failed', 'ui-stop', 'wait-expired', 'download-conversion'))
+    LIMIT = 32
+    MAX_AGE_MS = 86400000
+
+    def __init__(self, began):
+        self.began = began
+        self.navigation = self.resource = self.dropped = 0
+        self.events = []
+        self.closed = self.exhausted = False
+        self.current_resource = 0
+
+    def next_navigation(self):
+        if self.navigation >= 65535:
+            self.exhausted = True
+            return 0
+        self.navigation += 1
+        self.current_resource = 0
+        return self.navigation
+
+    def next_resource(self):
+        if self.resource >= 65535:
+            self.exhausted = True
+            return 0
+        self.resource += 1
+        self.current_resource = self.resource
+        return self.resource
+
+    def note(self, event, navigation=0, resource=0, current=0, error='', flags=0):
+        # Diagnostic failure cannot affect a WebKit callback or its owner.
+        try:
+            if self.closed or self.exhausted or event not in self.EVENTS:
+                return
+            if any(type(v) is not int or not 0 <= v <= 65535 for v in (navigation, resource, current)):
+                return
+            if type(flags) is not int or not 0 <= flags <= 7:
+                return
+            if type(error) is not str or (error and not re.fullmatch(
+                    r'(?:WebKit|网页策略|GIO|TLS|HTTP|解析) (?:[0-9]{1,5})', error)):
+                error = ''
+            if error and int(error.rsplit(' ', 1)[1]) > 65535:
+                error = ''
+            elapsed = min(self.MAX_AGE_MS, max(0, round((time.monotonic() - self.began) * 1000)))
+            self.events.append((elapsed, event, navigation, resource, self.navigation, current, error, flags))
+            if len(self.events) > self.LIMIT:
+                del self.events[0]
+                self.dropped = min(65535, self.dropped + 1)
+        except Exception:
+            pass
+
+    def detail(self):
+        rows = ['主请求事件顺序（本标签内编号，0 表示未绑定，不证明响应完整）：']
+        if self.dropped:
+            rows.append(f'仅保留最近 {self.LIMIT} 项；至少 {self.dropped} 项较早记录已丢弃。')
+        if self.exhausted:
+            rows.append('编号容量已满，已停止记录。')
+        for elapsed, event, nav, resource, active_nav, current, error, flags in self.events:
+            state = [label for bit, label in ((1, '已退役'), (2, '非当前资源'), (4, '重复')) if flags & bit]
+            suffix = ' · ' + ' / '.join(state) if state else ''
+            rows.append(f'+{elapsed / 1000:.3f}s n{nav} r{resource} 当前n{active_nav}/r{current} {event}'
+                        + (' · ' + error if error else '') + suffix)
+        return '\n'.join(rows)
+
+
 @dataclass(eq=False)
 class PageTransfers:
     """Small per-navigation WebKit counters. No URIs, headers or request data.
@@ -504,6 +571,18 @@ class PageTransfers:
     main_cancelled: bool = False
     main_observation: object = field(default=None, repr=False, compare=False)
     main_replacements: int = 0
+    trace: object = field(default=None, repr=False, compare=False)
+    trace_navigation: int = 0
+    trace_resource: int = 0
+
+    def trace_event(self, event, resource=None, error='', flags=0):
+        if self.trace is not None:
+            try:
+                self.trace.note(event, self.trace_navigation,
+                    self.trace_resource if resource is None else resource,
+                    self.trace.current_resource, error, flags)
+            except Exception:
+                pass
 
     @staticmethod
     def _interrupted(problem):
@@ -537,6 +616,7 @@ class PageTransfers:
         # this counter. Only that explicit identity change may replace its
         # diagnostic state; paint, assets and FINISHED cannot clear an error.
         if main and self.main_observation is not None and self.main_observation() == resource:
+            self.trace_event('main-duplicate', flags=4)
             return
         if self.total >= 256:
             self.partial = True
@@ -553,15 +633,33 @@ class PageTransfers:
             self.main_headers = self.main_ended = self.main_failed = False
             self.main_interrupted = self.main_cancelled = False
             self.main_error = ''
+            if self.trace is not None:
+                try:
+                    self.trace_resource = self.trace.next_resource()
+                except Exception:
+                    pass
+            self.trace_event('main-bind')
+        resource_number = self.trace_resource
         done = failed = False
 
         def response(sender, *_):
+            if self.terminal or done or self.main_observation is not observation:
+                self.trace_event('main-notify', resource_number,
+                    flags=int(self.terminal) | (2 if self.main_observation is not observation else 0) | (4 if done else 0))
             if (not self.terminal and not done and self.main_observation is observation
                     and sender.get_response() is not None):
+                if not self.main_headers:
+                    self.trace_event('main-response', resource_number)
                 self.main_headers = True
 
         def error(_sender, problem=None, *_):
             nonlocal failed
+            if main:
+                try:
+                    self.trace_event('main-failed', resource_number, self._error_code(problem),
+                        int(self.terminal) | (2 if self.main_observation is not observation else 0) | (4 if done or failed else 0))
+                except Exception:
+                    pass
             if self.terminal or done or failed:
                 return
             failed = True
@@ -581,6 +679,9 @@ class PageTransfers:
 
         def finish(sender, *_):
             nonlocal done
+            if main:
+                self.trace_event('main-finished', resource_number,
+                    flags=int(self.terminal) | (2 if self.main_observation is not observation else 0) | (4 if done else 0))
             if self.terminal or done:
                 return
             if main and self.main_observation is observation:
@@ -969,6 +1070,7 @@ class Tab:
     started_ticket: object = None
     prior: PreviousPage | None = None
     transfers: PageTransfers | None = None
+    load_trace: NavigationTrace | None = field(default=None, repr=False, compare=False)
     lost_route: bool = False
     url: str = ''
     title: str = '新标签页'
@@ -1452,15 +1554,49 @@ class Browser:
             tab.transfers.terminal = True
             tab.transfers = None
 
+    @staticmethod
+    def _clear_load_trace(tab):
+        trace, tab.load_trace = getattr(tab, 'load_trace', None), None
+        if trace is not None:
+            try:
+                trace.closed = True
+            except Exception:
+                pass
+
+    @staticmethod
+    def _trace_page(tab, event, error='', *, unbound=False):
+        trace = getattr(tab, 'load_trace', None)
+        if trace is not None:
+            try:
+                trace.note(event, 0 if unbound else trace.navigation, 0,
+                           trace.current_resource, error)
+            except Exception:
+                pass
+
     def _observe_page_load(self, view, event, tab):
         if tab.view is not view or tab not in self.tabs:
             return
         if event == self.W.LoadEvent.STARTED:
             self._forget_page_transfers(tab)
             if tab.opening is None or tab.opening.admitted:
-                tab.transfers = PageTransfers(time.monotonic())
+                began = time.monotonic()
+                trace, navigation = None, 0
+                try:
+                    if getattr(tab, 'load_trace', None) is None:
+                        tab.load_trace = NavigationTrace(began)
+                    trace = tab.load_trace
+                    navigation = trace.next_navigation()
+                except Exception:
+                    trace = None
+                tab.transfers = PageTransfers(began, trace=trace, trace_navigation=navigation)
+                self._trace_page(tab, 'start')
         elif event == self.W.LoadEvent.COMMITTED and tab.transfers is not None:
             tab.transfers.committed_at = time.monotonic()
+            self._trace_page(tab, 'commit')
+        elif event == getattr(self.W.LoadEvent, 'REDIRECTED', None):
+            self._trace_page(tab, 'redirect')
+        elif event == self.W.LoadEvent.FINISHED:
+            self._trace_page(tab, 'load-finished')
 
     def _observe_resource(self, view, resource, _request, tab):
         if (tab.view is not view or tab not in self.tabs or tab.transfers is None
@@ -1764,6 +1900,7 @@ class Browser:
             raise RuntimeError('轻量加载尚未准备，未发出请求')
         if tab.view is not None:
             return tab.view
+        self._clear_load_trace(tab)
         if not self._available():
             self._error(tab, '当前模式尚未就绪。请等待连接，或使用重新连接。', retry=False)
             return None
@@ -2745,6 +2882,7 @@ class Browser:
             deadline = min(expected.response_at + PRIVATE_COMMIT_SECONDS, first_deadline + PRIVATE_COMMIT_SECONDS)
         if now >= deadline:
             # Revoke this timer's authority before WebKit can deliver cancellation callbacks.
+            self._trace_page(tab, 'wait-expired')
             tab.private_wait = None
             tab.stopped = True
             if expected.response_at is None:
@@ -3321,6 +3459,7 @@ class Browser:
                 else:
                     self._drop_private_wait(tab, opening=opening, view=view)
                     target = tab.pending_url
+                    self._trace_page(tab, 'download-conversion')
                     decision.download()
                     # download-started may re-enter GTK. Never hide a newly
                     # revoked route or navigate a replacement/closed tab.
@@ -4237,6 +4376,11 @@ class Browser:
             self._sync()
 
     def _load_failed(self, view, event, uri, error, tab):
+        if tab in self.tabs and view is tab.view:
+            try:
+                self._trace_page(tab, 'view-failed', PageTransfers._error_code(error), unbound=True)
+            except Exception:
+                pass
         if tab not in self.tabs or view is not tab.view or self.revoking or tab.stopped:
             return True
         # WebKit policy conversion to a download is not a document failure.
@@ -4513,6 +4657,7 @@ class Browser:
             self._retry_first(tab, tab.first)
             return
         if loading:
+            self._trace_page(tab, 'ui-stop')
             # Only this Nym tab's first explicit GET can return an address to
             # its editor. This is text, never a retry ticket or a queued load.
             opening = tab.opening
@@ -4850,7 +4995,13 @@ class Browser:
         except (AttributeError, OSError, ValueError):
             details = None
         if details is None:
-            extra.set_text('当前没有可核对的转发记录。暂时无法读取统计信息。')
+            text = '当前没有可核对的转发记录。暂时无法读取统计信息。'
+            if tab is not None and getattr(tab, 'load_trace', None) is not None:
+                try:
+                    text += '\n' + tab.load_trace.detail()
+                except Exception:
+                    pass
+            extra.set_text(text)
             return
         count, local = details
         lines = [f'此窗口已转发 {count} 个 TCP 连接，不含连通性检查。',
@@ -4862,6 +5013,11 @@ class Browser:
         if (self.private and tab and tab.transfers is not None and not tab.stopped
                 and not tab.failed and not tab.home and not tab.internal):
             lines.insert(0, tab.transfers.detail())
+        if tab is not None and getattr(tab, 'load_trace', None) is not None:
+            try:
+                lines.append(tab.load_trace.detail())
+            except Exception:
+                pass
         if inspect:
             settings = view.get_settings()
             lines.append('WebRTC 引擎开关' + ('已开启' if settings.get_property('enable-webrtc') else '已关闭'))
@@ -5619,6 +5775,7 @@ class Browser:
             self._cancel_download(download)
         self._retire_download_views(0, shutdown=True, revoke=True)
         for tab in list(self.tabs):
+            self._clear_load_trace(tab)
             self._forget_page_transfers(tab)
             self._release_prior(tab)
             self._release_first(tab)
@@ -5665,6 +5822,7 @@ class Browser:
             return
         if not self._tab_picker():
             self._close_picker()
+        self._clear_load_trace(tab)
         if tab.stopped_address_draft:
             tab.draft, tab.editing, tab.stopped_address_draft = '', False, False
         self._drop_private_wait(tab)
@@ -6022,6 +6180,7 @@ class Browser:
             self._cancel_download(download)
         self._retire_download_views(0, shutdown=True)
         for tab in self.tabs:
+            self._clear_load_trace(tab)
             if tab.stopped_address_draft:
                 tab.draft, tab.editing, tab.stopped_address_draft = '', False, False
             self._release_prior(tab)
