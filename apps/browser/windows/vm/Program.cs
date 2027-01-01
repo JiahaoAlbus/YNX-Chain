@@ -9,7 +9,7 @@ namespace YNXBrowser.VM;
 internal static class Program
 {
     const string Help = """
-        YNX Browser VM · Windows QA26 · Debian ARM64
+        YNX Browser VM · Windows QA27 · Debian ARM64
         Double-click or use gui for native file/folder dialogs. No automatic downloads.
         gui
         self-check
@@ -27,12 +27,12 @@ internal static class Program
             --qemu-dir DIR --firmware-code FILE --firmware-vars FILE
         run --record FILE --image QCOW2 --template QCOW2 --allow-tcg
             --qemu-dir DIR --firmware-code FILE --firmware-vars FILE
-        ORIGINAL_MEDIA is a reviewed .tar, or the original Linux desktop .deb for 81.33.1.1, 81.34.1.1, 81.35.1.1, 81.36.1.1, 81.37.1.1 or 81.38.1.1.
+        ORIGINAL_MEDIA is a reviewed .tar, or the original Linux desktop .deb for 81.33.1.1, 81.34.1.1, 81.35.1.1, 81.36.1.1, 81.37.1.1, 81.38.1.1 or 81.39.1.1.
         Use absolute local paths and your previously verified QEMU installation.
         Requires qemu-system-aarch64.exe, qemu-img.exe, SDL, user networking and
         a matching EDK2 or approved AAVMF pair. No downloads.
         TCG software emulation may be slow on both x64 and ARM64.
-        Ctrl+Alt+0 -> 关闭虚拟机   Ctrl+Alt+2 -> Tor   Ctrl+Alt+3 -> Nym
+        Ctrl+Alt+0 -> 返回选择页，选择关闭虚拟机   Ctrl+Alt+2 -> Tor   Ctrl+Alt+3 -> Nym
         """;
     static string phase = "arguments";
 
@@ -110,7 +110,7 @@ internal static class Program
                     Setup.Install(path, expected: expected);
                 }, step => phase = step);
                 if (selected == null) return 0;
-                Console.WriteLine("已明确同意本次 TCG 启动。请保留本启动器窗口，按来宾 Ctrl+Alt+0 正常关机。");
+                Console.WriteLine("已明确同意本次 TCG 启动。请保留本启动器窗口，在来宾按 Ctrl+Alt+0 返回选择页，再点“关闭虚拟机”并确认。");
                 Execute(selected);
                 success = true;
                 message = "虚拟机已退出，资料盘完整性检查通过。";

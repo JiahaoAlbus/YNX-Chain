@@ -132,12 +132,23 @@ internal static class SetupFlow
             {
                 // Never reinterpret a blocked row as a request to import, even
                 // if that directory changes while the chooser is open.
-                if (choices.Single(item => item.Release == selected.Release).DirectoryIssue is { } reason)
+                var shown = choices.Single(item => item.Release == selected.Release);
+                if (shown.DirectoryIssue is { } reason)
                     throw new InvalidDataException(
                         $"{selected.Release} 的本机目录（{selected.FolderName}）不可用。{reason}。未导入或启动。\n" +
                         "请保留原资料，核对当前 Windows 账户、本机目录及读取权限。不要改用管理员运行。\n" +
                         "返回版本选择后可点「仅核验原包…」，或明确选择其他可用版本。");
-                if (present(selected)) break;
+                // Do not reinterpret “open” as a fresh import, or the reverse,
+                // if another copy publishes or moves a directory while this dialog is open.
+                bool installed = present(selected);
+                if (shown.Installed != installed)
+                {
+                    string change = installed ? "刚出现了本机目录" : "已找不到刚才显示的目录";
+                    throw new InvalidDataException(
+                        $"{selected.Release} {change}。本次没有导入或启动。\n" +
+                        "请保留原资料，核对已完成的导入和当前账户，再重新选择版本。");
+                }
+                if (installed) break;
             }
             phase?.Invoke(verifyOnly ? "read-only archive selection" : "original archive selection");
             var choice = ui.ChooseArchive(selected, verifyOnly);

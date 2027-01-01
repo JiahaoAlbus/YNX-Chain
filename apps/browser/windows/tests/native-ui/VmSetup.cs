@@ -17,11 +17,11 @@ sealed partial class Probe
     const string VmProcessName = "YNXBrowser.VM";
     const string VmExecutable = "RouteVM/YNXBrowser.VM.exe";
     const string VmLibrary = "RouteVM/YNXBrowser.VM.dll";
-    const string VmCaption = "YNX Browser VM · Windows QA26";
-    const string VmRelease = "81.38.1.1";
+    const string VmCaption = "YNX Browser VM · Windows QA27";
+    const string VmRelease = "81.39.1.1";
     const string VmMediaChoice = VmRelease + " 可用原 .deb 或 .tar，二选一。";
-    const string VmDeb = "ynx-browser-vm-qa_81.38.1.1-1_all.deb";
-    const string VmTar = "YNX-Browser-Linux-Offline-81.38.1.1.tar";
+    const string VmDeb = "ynx-browser-vm-qa_81.39.1.1-1_all.deb";
+    const string VmTar = "YNX-Browser-Linux-Offline-81.39.1.1.tar";
     const string VmArchiveCaption = "选择 " + VmRelease + " 原始离线包（不要解压）";
     const string VmVerifyCaption = "仅核验 " + VmRelease + " 原始离线包（不要解压）";
     enum VmInteraction { ExitVersion, ImportPicker, VerifyPicker }
@@ -33,8 +33,8 @@ sealed partial class Probe
         _ => throw new Rejected("UnexpectedVmDialog")
     };
     const uint ClickTaskButton = 0x0400 + 102, ClickTaskRadio = 0x0400 + 110;
-    // QA26 keeps the original catalog indices even on the filtered first page.
-    const int VmCurrentRadio = 1018, VmContinue = 200, VmVerifyOnly = 203, VmExit = 2;
+    // QA27 keeps the original catalog indices even on the filtered first page.
+    const int VmCurrentRadio = 1019, VmContinue = 200, VmVerifyOnly = 203, VmExit = 2;
     static readonly string[] VmEntryFiles = { VmExecutable, VmLibrary,
         "RouteVM/YNXBrowser.VM.deps.json", "RouteVM/YNXBrowser.VM.runtimeconfig.json" };
 

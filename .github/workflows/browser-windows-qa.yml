@@ -60,7 +60,7 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'ynx-win'
           dotnet "$root/test/NativeUi.dll" --bundle "$root/extracted" --output "$root/observations" --timeout-seconds 360
           exit $LASTEXITCODE
-      - name: Verify QA44 installed launcher, media notices, foreground menu and private search settings
+      - name: Verify QA45 installed launcher, media notices, foreground menu and private search settings
         if: "!cancelled() && steps.windows_qa_build.outcome == 'success' && runner.environment == 'github-hosted'"
         timeout-minutes: 1
         env:
@@ -95,7 +95,7 @@ jobs:
             throw 'Window controller checks failed'
           }
           $report = Get-Content -Raw "$checks/RESULT.json" | ConvertFrom-Json
-          $qa44Cases = @(
+          $qa45Cases = @(
             'visible-host-while-awaiting-standard-completion',
             'failure-does-not-adopt-previous-site-title',
             'in-flight-tab-finder-labels-follow-only-live-public-sources',
@@ -117,10 +117,10 @@ jobs:
             'network-setup-no-late-activation-background',
             'network-guide-owner-lost-while-cancelling-check'
           )
-          foreach ($expected in $qa44Cases) {
+          foreach ($expected in $qa45Cases) {
             $observed = @($report.observations.checks | Where-Object { $_.name -ceq $expected })
             if ($observed.Count -ne 1 -or $observed[0].status -cne 'PASS') {
-              throw "Missing, repeated or unsuccessful QA44 controller case $expected"
+              throw "Missing, repeated or unsuccessful QA45 controller case $expected"
             }
             Write-Host ("{0} {1}" -f $expected, $observed[0].status)
           }
@@ -128,7 +128,7 @@ jobs:
             $_.name -like "local-docs-*" -or $_.name -eq "once-search-inactive-window-keeps-focus-and-local-query-boundary" -or
             $_.name -like "network-*" -or $_.name -like "engine-list-*" -or $_.name -eq "companion-withdrawal-and-owned-dialog-before-launch"
           } | ForEach-Object { Write-Host ("{0} {1}" -f $_.name,$_.status) }
-      - name: Check VM QA26 Debian and tar media, launcher and private pipe without booting a guest
+      - name: Check VM QA27 Debian and tar media, launcher and private pipe without booting a guest
         if: "!cancelled() && steps.windows_qa_build.outcome == 'success' && runner.environment == 'github-hosted'"
         timeout-minutes: 3
         env:
@@ -170,23 +170,23 @@ jobs:
               $browser.routeVM.launcher -cne $manifest.launcher -or $browser.routeVM.archive -cne $manifest.filename) {
             throw 'Browser and standalone launchers diverged'
           }
-          if ($manifest.launcher -cne '0.4.3-windows-vm-qa26' -or $manifest.guest -cne '81.38' -or
-              $manifest.requiredOfflineMedia.version -cne '81.38.1.1' -or
-              $manifest.requiredOfflineMedia.archive -cne 'YNX-Browser-Linux-Offline-81.38.1.1.tar' -or
-              $manifest.requiredOfflineMedia.archiveSHA256 -cne '6e48388700198ca3012fe15e5e913da59f6b1ea6b778e5f7c061a38a1840d803' -or
+          if ($manifest.launcher -cne '0.4.3-windows-vm-qa27' -or $manifest.guest -cne '81.39' -or
+              $manifest.requiredOfflineMedia.version -cne '81.39.1.1' -or
+              $manifest.requiredOfflineMedia.archive -cne 'YNX-Browser-Linux-Offline-81.39.1.1.tar' -or
+              $manifest.requiredOfflineMedia.archiveSHA256 -cne '2fedb397645cf3f33fa7f3de5beefccce063849dc907a77a8cac9110af198b7b' -or
               $manifest.requiredOfflineMedia.archiveSHA256 -cne $browser.routeVM.requiredOfflineMedia.archiveSHA256 -or
               $manifest.supportedGuestMedia.'81.32.1.1'.archiveSHA256 -cne 'ea91f23845cffc25b622b2896664fc64a5315d6022ca471cf76b1cd9969c71e1') {
             throw 'Missing or mismatched reviewed VM media'
           }
-          foreach ($entry in @($manifest.requiredOfflineMedia, $manifest.supportedGuestMedia.'81.38.1.1',
+          foreach ($entry in @($manifest.requiredOfflineMedia, $manifest.supportedGuestMedia.'81.39.1.1',
                                $browser.routeVM.requiredOfflineMedia)) {
             $deb = $entry.debianInstaller
-            if ($entry.version -cne '81.38.1.1' -or $entry.archive -cne 'YNX-Browser-Linux-Offline-81.38.1.1.tar' -or
+            if ($entry.version -cne '81.39.1.1' -or $entry.archive -cne 'YNX-Browser-Linux-Offline-81.39.1.1.tar' -or
                 $entry.archiveSHA256 -cne $manifest.requiredOfflineMedia.archiveSHA256 -or
-                $deb.name -cne 'ynx-browser-vm-qa_81.38.1.1-1_all.deb' -or $deb.bytes -ne 794634432 -or
+                $deb.name -cne 'ynx-browser-vm-qa_81.39.1.1-1_all.deb' -or $deb.bytes -ne 796928192 -or
                 $deb.dataTarOffset -ne 10432 -or
-                $deb.sha256 -cne '1a155726a53c7ee29dcc50226c9a8f010c2033550b1c20d93c82889a7af46ba5') {
-              throw 'Missing or mismatched 81.38.1.1 Linux media options'
+                $deb.sha256 -cne '5455249eb5eff5c6d3707357bd8e8d9649aac53152f6dfc1598beb7df1e59932') {
+              throw 'Missing or mismatched 81.39.1.1 Linux media options'
             }
           }
           $prior = $manifest.supportedGuestMedia.'81.33.1.1'
@@ -224,8 +224,15 @@ jobs:
               $prior37.debianInstaller.sha256 -cne '1fa793537b3d58535c02d255afc6ce46f0b10b26ceb81b9ed1c9986dfd46cc84') {
             throw 'The reviewed 81.37.1.1 pair must remain usable'
           }
+          $prior38 = $manifest.supportedGuestMedia.'81.38.1.1'
+          if ($prior38.archiveSHA256 -cne '6e48388700198ca3012fe15e5e913da59f6b1ea6b778e5f7c061a38a1840d803' -or
+              $prior38.debianInstaller.name -cne 'ynx-browser-vm-qa_81.38.1.1-1_all.deb' -or
+              $prior38.debianInstaller.bytes -ne 794634432 -or $prior38.debianInstaller.dataTarOffset -ne 10432 -or
+              $prior38.debianInstaller.sha256 -cne '1a155726a53c7ee29dcc50226c9a8f010c2033550b1c20d93c82889a7af46ba5') {
+            throw 'The reviewed 81.38.1.1 pair must remain usable'
+          }
           foreach ($release in $manifest.supportedGuestMedia.PSObject.Properties) {
-            if ($release.Name -cnotin @('81.33.1.1', '81.34.1.1', '81.35.1.1', '81.36.1.1', '81.37.1.1', '81.38.1.1') -and $release.Value.PSObject.Properties['debianInstaller']) {
+            if ($release.Name -cnotin @('81.33.1.1', '81.34.1.1', '81.35.1.1', '81.36.1.1', '81.37.1.1', '81.38.1.1', '81.39.1.1') -and $release.Value.PSObject.Properties['debianInstaller']) {
               throw 'Unexpected Debian source on a legacy release'
             }
           }
