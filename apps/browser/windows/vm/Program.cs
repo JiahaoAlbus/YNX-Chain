@@ -9,7 +9,7 @@ namespace YNXBrowser.VM;
 internal static class Program
 {
     const string Help = """
-        YNX Browser VM · Windows QA28 · Debian ARM64
+        YNX Browser VM · Windows QA29 · Debian ARM64
         Double-click or use gui for native file/folder dialogs. No automatic downloads.
         gui
         self-check
@@ -96,23 +96,30 @@ internal static class Program
     {
         RuntimeInputs.NativeArchitecture();
         var dialogs = new NativeSetupDialogs();
+        CompletedLaunch? requested = null;
         while (true)
         {
-            bool success = false;
+            CompletedLaunch? completed = null;
             string message;
             try
             {
                 phase = "local application data";
                 _ = Setup.LocalData;
                 phase = "graphical version selection";
-                var selected = SetupFlow.Prepare(dialogs, Setup.Present, (path, expected) =>
-                {
-                    Setup.Install(path, expected: expected);
-                }, step => phase = step);
+                var same = requested;
+                requested = null; // consume once, including cancellation and failure
+                var selected = same == null
+                    ? SetupFlow.Prepare(dialogs, Setup.Present, (path, expected) =>
+                      {
+                          Setup.Install(path, expected: expected);
+                      }, step => phase = step)
+                    : SetupFlow.ReviewSame(dialogs, same, Setup.Present, step => phase = step);
                 if (selected == null) return 0;
                 Console.WriteLine("已明确同意本次 TCG 启动。请保留本启动器窗口，在来宾按 Ctrl+Alt+0 返回选择页，再点“关闭虚拟机”并确认。");
-                Execute(selected);
-                success = true;
+                // Execute returns only after QEMU exit and the profile check.
+                // A failed, cancelled or unresolved session offers no shortcut.
+                int exit = Execute(selected);
+                completed = CompletedLaunch.AfterExit(selected, exit);
                 message = "虚拟机已退出，资料盘完整性检查通过。";
             }
             catch (Exception error)
@@ -142,7 +149,12 @@ internal static class Program
                 message = "阶段：" + phase + "\n" + detail +
                     "\n\n未自动重试或切换版本。固件配对、QEMU 来源及会话恢复说明见随包 SUPPLY.md / README.md。";
             }
-            if (!NativeSetupDialogs.Again(success, message)) return success ? 0 : 1;
+            switch (NativeSetupDialogs.Again(completed, message))
+            {
+                case SessionAction.ReviewSame when completed != null: requested = completed; break;
+                case SessionAction.Versions: requested = null; break;
+                default: return completed == null ? 1 : 0;
+            }
         }
     }
 
@@ -240,6 +252,7 @@ internal static class Program
         RuntimeInputs.NativeTool(img, RuntimeInformation.OSArchitecture);
         string firmware = RuntimeInputs.Firmware(bin, code.Name, variables.Name, code.Length, variables.Length);
         string codeHash = "", varsHash = "";
+        RuntimeReview? heldReview = null;
         void CheckRuntime()
         {
             phase = "local QEMU and EDK2 inputs";
@@ -248,7 +261,7 @@ internal static class Program
             Guest.Require(codeHash != varsHash, "EDK2 code and writable variables must differ.");
             // Recheck the GUI decision on the four streams held open through
             // use, before any QEMU or profile action.
-            options.ConfirmedRuntime?.Recheck(vm, img, codeHash, varsHash);
+            heldReview = options.ConfirmedRuntime?.Recheck(vm, img, codeHash, varsHash);
         }
         if (options.ConfirmedRuntime != null)
             NativeSetupDialogs.WaitForWork("正在复核启动文件",
@@ -323,7 +336,10 @@ internal static class Program
         {
             guest = release.Version, guestRelease = revision, imageSHA256 = release.Image, applicationDebSHA256 = release.Deb,
             templateSHA256 = release.Template, profileSchema = 1, systemBootIndex = 1, systemPciSlot = 7, recordSHA256 = Guest.Hash(receipt),
-            qemuVersion = version.ToString(), qemuSHA256 = Guest.Hash(vm), imageToolSHA256 = Guest.Hash(img),
+            // Graphical launches already measured these exact FileShare.Read
+            // streams after consent. They remain held throughout the session.
+            qemuVersion = version.ToString(), qemuSHA256 = heldReview?.SystemTool ?? Guest.Hash(vm),
+            imageToolSHA256 = heldReview?.DiskTool ?? Guest.Hash(img),
             firmware, firmwareCodeSHA256 = codeHash, firmwareVarsSHA256 = varsHash, acceleration = "tcg",
             networkProof = "local route observation only"
         });

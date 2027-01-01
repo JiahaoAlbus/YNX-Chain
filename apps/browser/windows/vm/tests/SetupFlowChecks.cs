@@ -13,7 +13,8 @@ static partial class Checks
         internal RuntimeRequest Next = RuntimeRequest.SelectInstallation;
         internal QemuSupply? ShownSource;
         internal bool? Fresh;
-        internal int InstallerChecks, InstalledChecks, InputChecks;
+        internal int InstallerChecks, InstalledChecks, InputChecks, Reviews;
+        internal Func<string, string, string, HostRuntime>? ReviewAgain;
         internal Action<GuestRelease>? OnInspect;
         internal Action<GuestRelease>? OnInstalled;
         internal bool BadInstaller;
@@ -87,6 +88,12 @@ static partial class Checks
             source.Check(invalid);
         }
         public HostRuntime? ChooseRuntime() { Folders++; return Qemu == null ? null : new(Qemu, Code, Variables, Review); }
+        public HostRuntime ReviewRuntime(string bin, string code, string variables)
+        {
+            Reviews++;
+            return ReviewAgain?.Invoke(bin, code, variables)
+                ?? throw new InvalidOperationException("unexpected previous selection");
+        }
         public bool ConfirmStart(GuestRelease release, HostRuntime runtime)
         {
             Consents++;
@@ -102,7 +109,9 @@ static partial class Checks
         using var code = Bytes("local code");
         using var vars = Bytes("local variables");
         var review = RuntimeReview.Read(system, disk, code, vars);
-        review.Recheck(system, disk, Guest.Hash(code), Guest.Hash(vars));
+        var observed = review.Recheck(system, disk, Guest.Hash(code), Guest.Hash(vars));
+        Assert(observed == review && !ReferenceEquals(observed, review),
+               "session records use a new observation on held streams, never the selection object");
         Assert(new[] { system, disk, code, vars }.All(file => file.Position == 0),
                "reading the decision leaves held streams available to the next check");
         return review;
@@ -119,6 +128,69 @@ static partial class Checks
         Refuse<InvalidDataException>(() => review.Recheck(system, changed, review.Code, review.Variables), "changed disk tool");
         Refuse<InvalidDataException>(() => review.Recheck(system, disk, Guest.Hash(changed), review.Variables), "changed CODE");
         Refuse<InvalidDataException>(() => review.Recheck(system, disk, review.Code, Guest.Hash(changed)), "changed VARS");
+    }
+
+    static void ReopenChecks(Options opened)
+    {
+        Refuse<InvalidDataException>(() => CompletedLaunch.AfterExit(opened, 1), "failed exit");
+        foreach (var invalid in new[] {
+            opened with { ConfirmedRuntime = null }, opened with { Bundle = "old bundle" },
+            opened with { Mode = Operation.Desktop }, opened with { GuestVersion = "81.40" },
+            opened with { GuestVersion = null }, opened with { Code = null }, opened with { Variables = null }
+        })
+            Refuse<InvalidDataException>(() => CompletedLaunch.AfterExit(invalid, 0),
+                                         "not a successful approved graphical open");
+        var previous = CompletedLaunch.AfterExit(opened, 0);
+        var chosen = previous.Runtime;
+        var fresh = chosen with { Review = SampleReview() };
+        bool Present(GuestRelease pin)
+        {
+            Assert(pin == previous.Release, "only this exact guest is probed");
+            return true;
+        }
+        var ui = new SetupDialogs { Release = opened.GuestVersion, ReviewAgain = (bin, code, vars) =>
+        {
+            Assert(bin == chosen.Bin && code == chosen.Code && vars == chosen.Variables,
+                   "only the explicitly chosen directory and files, including manual AAVMF");
+            return fresh;
+        }};
+        var phases = new List<string>();
+        var next = SetupFlow.ReviewSame(ui, previous, Present, phases.Add)!;
+        Assert(phases.SequenceEqual(new[] { "installed media availability",
+                   "local QEMU and firmware selection", "explicit TCG consent" }) &&
+               ui.InputChecks == 1 && ui.Reviews == 1 && ui.Consents == 1 &&
+               next == opened && !ReferenceEquals(next, opened) &&
+               ReferenceEquals(next.ConfirmedRuntime, fresh.Review) &&
+               ReferenceEquals(ui.ConsentedRuntime, fresh), "new consent and new observation for the same identity");
+        ui.StartAccepted = false;
+        Assert(SetupFlow.ReviewSame(ui, previous, Present) == null && ui.Consents == 2,
+               "cancel does not start or pick another tool");
+        ui.StartAccepted = true;
+        Refuse<InvalidDataException>(() => SetupFlow.ReviewSame(ui, previous, _ => false),
+                                     "absent installation never becomes an import");
+        Assert(ui.Reviews == 2, "missing media stops before reviewing tools");
+        int probes = 0;
+        Refuse<InvalidDataException>(() => SetupFlow.ReviewSame(ui, previous, _ => ++probes == 1),
+                                     "a vanished guest is not approved");
+        foreach (var mismatch in new[] {
+            chosen with { Bin = chosen.Bin + @"\bin" }, chosen with { Code = "different-code" },
+            chosen with { Variables = "different-vars" },
+            chosen with { Review = chosen.Review with { SystemTool = "different" } },
+            chosen with { Review = chosen.Review with { DiskTool = "different" } },
+            chosen with { Review = chosen.Review with { Code = "different" } },
+            chosen with { Review = chosen.Review with { Variables = "different" } }
+        })
+        {
+            ui.ReviewAgain = (_, _, _) => mismatch;
+            Refuse<InvalidDataException>(() => SetupFlow.ReviewSame(ui, previous, Present),
+                                         "any changed runtime path or digest stops before consent");
+        }
+        ui.ReviewAgain = (_, _, _) => throw new FileNotFoundException();
+        Refuse<FileNotFoundException>(() => SetupFlow.ReviewSame(ui, previous, Present),
+                                       "no firmware fallback after a missing file");
+        Assert(ui.Consents == 2 && ui.Selections == 0 && ui.Archives == 0 &&
+               ui.Imports == 0 && ui.Folders == 0 && ui.InstallerChecks == 0,
+               "no silent fallback, import, installer check or consent after a refused reopen");
     }
 
     static void ArchiveBackChecks()
@@ -752,6 +824,8 @@ static partial class Checks
                ReferenceEquals((first with { Record = "release.json" }).ConfirmedRuntime, ui.Review),
                "exact runtime including explicitly selected approved AAVMF paths is displayed and passed to Open");
         CheckRuntimeDecision(first.ConfirmedRuntime!);
+        ReopenChecks(first);
+        ReopenChecks(first with { GuestVersion = "81.19.1.3" });
         Assert(ui.Choices!.Select(choice => choice.Release).SequenceEqual(GuestRelease.All.Select(pin => pin.Release)) &&
                !ui.Choices!.Any(choice => choice.Installed), "only compiled approved exact releases enter chooser");
         var again = SetupFlow.Prepare(ui, Present, Install)!;

@@ -80,8 +80,8 @@ var payload = Read(raw, rid);
 foreach (string architecture in new[] { "win-arm64", "win-x64" })
 {
     var edition = Read(raw with { Rid = architecture }, architecture);
-    Check(edition.InstallName == "0.4.3-windows-qa47-" + architecture);
-    Check(edition.ShortcutName == "YNX Browser Windows QA 47 (" + architecture + ").lnk");
+    Check(edition.InstallName == "0.4.3-windows-qa48-" + architecture);
+    Check(edition.ShortcutName == "YNX Browser Windows QA 48 (" + architecture + ").lnk");
     // An entry with the wrong filesystem kind still occupies its name.
     // Reject it before the full payload is copied or a shortcut is saved.
     string menu = Directory.CreateDirectory(Path.Combine(parent, architecture, "menu")).FullName;
@@ -114,6 +114,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     string qa44Link = Path.Combine(menu, "YNX Browser Windows QA 44 (" + architecture + ").lnk");
     string qa45Link = Path.Combine(menu, "YNX Browser Windows QA 45 (" + architecture + ").lnk");
     string qa46Link = Path.Combine(menu, "YNX Browser Windows QA 46 (" + architecture + ").lnk");
+    string qa47Link = Path.Combine(menu, "YNX Browser Windows QA 47 (" + architecture + ").lnk");
     File.WriteAllText(qa37Link, "unchanged");
     File.WriteAllText(qa38Link, "unchanged");
     File.WriteAllText(qa39Link, "unchanged");
@@ -124,6 +125,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     File.WriteAllText(qa44Link, "unchanged");
     File.WriteAllText(qa45Link, "unchanged");
     File.WriteAllText(qa46Link, "unchanged");
+    File.WriteAllText(qa47Link, "unchanged");
     Refused(() => Payload.CheckNewInstallation(Path.Combine(menu, "new-install"), qa37Link));
     Refused(() => Payload.CheckNewInstallation(Path.Combine(menu, "new-install"), qa38Link));
     Refused(() => Payload.CheckNewInstallation(Path.Combine(menu, "new-install"), qa39Link));
@@ -134,6 +136,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     Refused(() => Payload.CheckNewInstallation(Path.Combine(menu, "new-install"), qa44Link));
     Refused(() => Payload.CheckNewInstallation(Path.Combine(menu, "new-install"), qa45Link));
     Refused(() => Payload.CheckNewInstallation(Path.Combine(menu, "new-install"), qa46Link));
+    Refused(() => Payload.CheckNewInstallation(Path.Combine(menu, "new-install"), qa47Link));
     Check(File.ReadAllText(qa37Link) == "unchanged");
     Check(File.ReadAllText(qa38Link) == "unchanged");
     Check(File.ReadAllText(qa39Link) == "unchanged");
@@ -144,6 +147,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     Check(File.ReadAllText(qa44Link) == "unchanged");
     Check(File.ReadAllText(qa45Link) == "unchanged");
     Check(File.ReadAllText(qa46Link) == "unchanged");
+    Check(File.ReadAllText(qa47Link) == "unchanged");
     var previous = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa29-" + architecture));
     var last = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa30-" + architecture));
     var prior = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa31-" + architecture));
@@ -162,6 +166,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     var qa44 = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa44-" + architecture));
     var qa45 = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa45-" + architecture));
     var qa46 = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa46-" + architecture));
+    var qa47 = Directory.CreateDirectory(Path.Combine(parent, "0.4.3-windows-qa47-" + architecture));
     string marker = Path.Combine(previous.FullName, "keep.txt");
     string lastMarker = Path.Combine(last.FullName, "keep.txt");
     string priorMarker = Path.Combine(prior.FullName, "keep.txt");
@@ -180,6 +185,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     string qa44Marker = Path.Combine(qa44.FullName, "keep.txt");
     string qa45Marker = Path.Combine(qa45.FullName, "keep.txt");
     string qa46Marker = Path.Combine(qa46.FullName, "keep.txt");
+    string qa47Marker = Path.Combine(qa47.FullName, "keep.txt");
     File.WriteAllText(marker, "previous edition");
     File.WriteAllText(lastMarker, "QA30");
     File.WriteAllText(priorMarker, "QA31");
@@ -198,6 +204,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     File.WriteAllText(qa44Marker, "QA44");
     File.WriteAllText(qa45Marker, "QA45");
     File.WriteAllText(qa46Marker, "QA46");
+    File.WriteAllText(qa47Marker, "QA47");
     string current = Path.Combine(parent, edition.InstallName);
     string cleanMenu = Directory.CreateDirectory(Path.Combine(parent, architecture, "upgrade")).FullName;
     string retained = Path.Combine(cleanMenu, Path.GetFileName(priorLink));
@@ -205,10 +212,12 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     string retained44 = Path.Combine(cleanMenu, Path.GetFileName(qa44Link));
     string retained45 = Path.Combine(cleanMenu, Path.GetFileName(qa45Link));
     string retained46 = Path.Combine(cleanMenu, Path.GetFileName(qa46Link));
+    string retained47 = Path.Combine(cleanMenu, Path.GetFileName(qa47Link));
     File.WriteAllText(retained43, "QA43 retained");
     File.WriteAllText(retained44, "QA44 retained");
     File.WriteAllText(retained45, "QA45 retained");
     File.WriteAllText(retained46, "QA46 retained");
+    File.WriteAllText(retained47, "QA47 retained");
     File.WriteAllText(retained, "prior edition");
     string fresh = Path.Combine(cleanMenu, edition.ShortcutName);
     Payload.CheckNewInstallation(current, fresh);
@@ -220,6 +229,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     Check(File.ReadAllText(retained44) == "QA44 retained");
     Check(File.ReadAllText(retained45) == "QA45 retained");
     Check(File.ReadAllText(retained46) == "QA46 retained");
+    Check(File.ReadAllText(retained47) == "QA47 retained");
     Refused(() => edition.InstallFiles(src, parent, current));
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa29", Rid = architecture }, architecture));
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa30", Rid = architecture }, architecture));
@@ -239,6 +249,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa44", Rid = architecture }, architecture));
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa45", Rid = architecture }, architecture));
     Refused(() => Read(raw with { Version = "0.4.3-windows-qa46", Rid = architecture }, architecture));
+    Refused(() => Read(raw with { Version = "0.4.3-windows-qa47", Rid = architecture }, architecture));
     Check(File.ReadAllText(marker) == "previous edition" && previous.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(lastMarker) == "QA30" && last.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(priorMarker) == "QA31" && prior.GetFileSystemInfos().Length == 1);
@@ -257,6 +268,7 @@ foreach (string architecture in new[] { "win-arm64", "win-x64" })
     Check(File.ReadAllText(qa44Marker) == "QA44" && qa44.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(qa45Marker) == "QA45" && qa45.GetFileSystemInfos().Length == 1);
     Check(File.ReadAllText(qa46Marker) == "QA46" && qa46.GetFileSystemInfos().Length == 1);
+    Check(File.ReadAllText(qa47Marker) == "QA47" && qa47.GetFileSystemInfos().Length == 1);
 }
 string good = Path.Combine(parent, "clean");
 payload.InstallFiles(src, parent, good);

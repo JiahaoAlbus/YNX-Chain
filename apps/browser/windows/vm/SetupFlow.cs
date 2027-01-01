@@ -13,15 +13,35 @@ internal sealed record RuntimeReview(string SystemTool, string DiskTool, string 
         return review;
     }
 
-    internal void Recheck(Stream system, Stream disk, string codeHash, string varsHash)
+    internal RuntimeReview Recheck(Stream system, Stream disk, string codeHash, string varsHash)
     {
-        Guest.Require(Code == codeHash && Variables == varsHash &&
-                      SystemTool == Guest.Hash(system) && DiskTool == Guest.Hash(disk),
-                      "QEMU 或固件在确认后发生变化。本次未启动，请重新核对来源和文件。");
+        // Publish only the new observation made under the launcher's held
+        // handles. Never issue a receipt from a selection-time digest alone.
+        var measured = new RuntimeReview(Guest.Hash(system), Guest.Hash(disk), codeHash, varsHash);
+        Guest.Require(this == measured, "QEMU 或固件在确认后发生变化。本次未启动，请重新核对来源和文件。");
+        return measured;
     }
 }
 
 internal sealed record HostRuntime(string Bin, string Code, string Variables, RuntimeReview Review);
+// One successful graphical session, scoped to the post-shutdown dialog.
+// Carry neither a runnable command nor any previous permission to start.
+internal sealed record CompletedLaunch(GuestRelease Release, HostRuntime Runtime)
+{
+    internal static CompletedLaunch AfterExit(Options opened, int exit)
+    {
+        if (exit != 0 || opened.Mode != Operation.Open || opened.GuestVersion == null ||
+            opened.QemuRoot == null || opened.Code == null || opened.Variables == null || opened.ConfirmedRuntime == null ||
+            opened.Record != null || opened.Image != null || opened.Template != null ||
+            opened.Bundle != null || opened.Output != null || opened.ExpectedRelease != null)
+            throw new InvalidDataException("本次会话未正常完成，不能复用启动选择。");
+        return new(GuestRelease.Exact(opened.GuestVersion)!,
+                   new HostRuntime(opened.QemuRoot, opened.Code, opened.Variables, opened.ConfirmedRuntime));
+    }
+}
+
+internal enum SessionAction { Exit, Versions, ReviewSame }
+
 internal sealed record SetupChoice(string Release, bool Installed)
 {
     // Discovery is advisory. A denied directory is never an empty slot.
@@ -100,6 +120,7 @@ internal interface ISetupDialogs
     void InspectInputs(GuestRelease release);
     void CheckInstaller(QemuSupply source);
     HostRuntime? ChooseRuntime();
+    HostRuntime ReviewRuntime(string bin, string code, string variables);
     bool ConfirmStart(GuestRelease release, HostRuntime runtime);
 }
 
@@ -203,10 +224,7 @@ internal static class SetupFlow
             case RuntimeRequest.SelectInstallation:
                 // A release directory is a hint in the picker, never proof that
                 // the three immutable files are present or even the right size.
-                phase?.Invoke("installed media availability");
-                Guest.Require(present(selected),
-                    "找不到已选版本的导入目录。请核对 Windows 账户和原目录，现有资料不会被覆盖。");
-                ui.InspectInputs(selected);
+                Inspect(ui, selected, present, phase);
                 break;
             case RuntimeRequest.Exit:
                 return null;
@@ -215,7 +233,35 @@ internal static class SetupFlow
         }
         phase?.Invoke("local QEMU and firmware selection");
         var runtime = ui.ChooseRuntime();
-        if (runtime == null) return null;
+        return runtime == null ? null : Confirm(ui, selected, runtime, phase);
+    }
+
+    static void Inspect(ISetupDialogs ui, GuestRelease selected, Func<GuestRelease, bool> present,
+                        Action<string>? phase)
+    {
+        phase?.Invoke("installed media availability");
+        Guest.Require(present(selected),
+            "找不到已选版本的导入目录。请核对 Windows 账户和原目录，现有资料不会被覆盖。");
+        ui.InspectInputs(selected);
+    }
+
+    // Called only by the explicit, non-default post-shutdown action. Missing
+    // inputs cannot turn a reopen into an import or a search for other tools.
+    internal static Options? ReviewSame(ISetupDialogs ui, CompletedLaunch previous,
+                                        Func<GuestRelease, bool> present, Action<string>? phase = null)
+    {
+        var selected = previous.Release;
+        Inspect(ui, selected, present, phase);
+        phase?.Invoke("local QEMU and firmware selection");
+        var prior = previous.Runtime;
+        var now = ui.ReviewRuntime(prior.Bin, prior.Code, prior.Variables);
+        Guest.Require(now == prior, "上次使用的 QEMU 或固件已变化。本次未启动，请返回版本选择并重新核对程序与固件。");
+        Guest.Require(present(selected), "上次打开的版本已不可用。未导入或启动其他版本。");
+        return Confirm(ui, selected, now, phase);
+    }
+
+    static Options? Confirm(ISetupDialogs ui, GuestRelease selected, HostRuntime runtime, Action<string>? phase)
+    {
         phase?.Invoke("explicit TCG consent");
         if (!ui.ConfirmStart(selected, runtime)) return null;
         // Same parser and exact release selection as the audited CLI. No shell.

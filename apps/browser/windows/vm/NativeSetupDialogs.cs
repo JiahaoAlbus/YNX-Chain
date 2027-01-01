@@ -36,7 +36,7 @@ internal struct NativeTaskConfig
 [SupportedOSPlatform("windows10.0.19041")]
 internal sealed class NativeSetupDialogs : ISetupDialogs
 {
-    const string Caption = "YNX Browser VM · Windows QA28";
+    const string Caption = "YNX Browser VM · Windows QA29";
     const int Continue = 200, Cancel = 2;
     const uint AllowCancel = 0x0008, Timer = 0x0800, Marquee = 0x0400, NoDefaultRadio = 0x4000;
     const uint ClickButton = 0x0400 + 102, ProgressMarquee = 0x0400 + 107, EnableButton = 0x0400 + 111;
@@ -326,7 +326,7 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
         Storage.RequireOrdinaryUser();
         return RuntimePicker.Select(
             () => Pick("选择已核实的 QEMU 安装目录或 bin 目录", true, "", "", null, "使用此 QEMU 目录"),
-            Setup.CheckedToolDirectory, SelectFirmware, ReviewTools, RecoverRuntime);
+            Setup.CheckedToolDirectory, SelectFirmware, ReviewRuntime, RecoverRuntime);
     }
 
     static RuntimeRecovery RecoverRuntime(Exception error, string? bin)
@@ -348,8 +348,9 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
         };
     }
 
-    static HostRuntime ReviewTools(string bin, string code, string variables)
+    public HostRuntime ReviewRuntime(string bin, string code, string variables)
     {
+        Storage.RequireOrdinaryUser();
         HostRuntime? review = null;
         WaitForWork("正在核对所选 QEMU 和固件", "正在读取两份程序及 CODE、VARS 的本机文件摘要。" +
             "\n不会执行程序。完成后仍需确认是否启动。",
@@ -435,10 +436,31 @@ internal sealed class NativeSetupDialogs : ISetupDialogs
     internal static void Notice(string title, string message) =>
         Dialog(title, message, [(Cancel, "确定")]);
 
-    internal static bool Again(bool success, string message) => Dialog(
-        success ? "虚拟机会话已结束" : "本次操作未完成",
-        message + "\n\n已导入文件和浏览资料会保留。再次启动前仍需选择版本并确认。",
-        [(Continue, "返回版本选择"), (Cancel, "退出")]).Button == Continue;
+    internal static SessionAction Again(CompletedLaunch? completed, string message)
+    {
+        const int same = 201;
+        List<(int, string)> actions = [];
+        string? details = null;
+        if (completed != null)
+        {
+            actions.Add((same, "再开 " + completed.Release.Release + "…"));
+            message += "\n\n再开同版可沿用本次选择的 QEMU 和固件。重新核对并经你确认后才会启动。";
+            var runtime = completed.Runtime;
+            details = "上次选择的程序目录\n" + runtime.Bin + "\n\n固件 CODE\n" + runtime.Code +
+                "\n\n固件 VARS\n" + runtime.Variables + "\n\n要更换版本、程序或固件，请返回版本选择。";
+        }
+        else message += "\n\n已导入文件和浏览资料会保留。再次启动前仍需选择版本并确认。";
+        actions.Add((Continue, "返回版本选择"));
+        actions.Add((Cancel, "退出"));
+        int pressed = Dialog(completed == null ? "本次操作未完成" : "虚拟机会话已结束",
+                             message, actions, details: details).Button;
+        return pressed switch
+        {
+            same when completed != null => SessionAction.ReviewSame,
+            Continue => SessionAction.Versions,
+            _ => SessionAction.Exit
+        };
+    }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct Filter
