@@ -102,7 +102,34 @@ func main() {
 	lifecycleWorkerInterval := flag.Duration("lifecycle-worker-interval", 2*time.Second, "interval for recovering persisted pending storage lifecycle transitions")
 	lifecycleWorkerBatch := flag.Int("lifecycle-worker-batch", 8, "maximum pending storage lifecycle transitions claimed per worker cycle")
 	exitMode := flag.Bool("user-exit-mode", false, "disable new writes while preserving authentication, read, export, revoke, cancel, trash and delete paths")
+	checkRegistrations := flag.String("check-ide-registrations", "", "only check compiled IDE V13 selections against a protected release pin and exit")
+	// Go flag parsing stops at the first positional argument. Never let a
+	// misplaced or repeated inspection switch fall through to serving.
+	checking := false
+	for i, arg := range os.Args[1:] {
+		name, _, inline := strings.Cut(arg, "=")
+		if name != "-check-ide-registrations" && name != "--check-ide-registrations" {
+			continue
+		}
+		if i != 0 || (inline && len(os.Args) != 2) || (!inline && len(os.Args) != 3) {
+			os.Exit(64)
+		}
+		checking = true
+	}
 	flag.Parse()
+	if checking {
+		if *checkRegistrations == "" {
+			os.Exit(64)
+		}
+		report := reviewIDERegistrationFile(*checkRegistrations)
+		if json.NewEncoder(os.Stdout).Encode(report) != nil {
+			os.Exit(74)
+		}
+		if report.Status != "STATIC_MATCH" {
+			os.Exit(78)
+		}
+		return
+	}
 	var preview *localPreviewBinding
 	if *previewPipe {
 		if !*devWallet || *addr != "127.0.0.1:0" || *requireIDEDeployment || originalIDEDeploymentStartup != nil ||

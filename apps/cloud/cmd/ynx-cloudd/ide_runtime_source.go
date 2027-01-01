@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -318,4 +319,43 @@ func prepareOriginalIDEDeploymentStartup(ctx context.Context, sourceFile, runtim
 		return nil, owner, errIDESourceStartup
 	}
 	return inputs, owner, nil
+}
+
+// This offline check accepts only the original release file pin, never the
+// commissioning or startup config. No database or listener is constructed.
+type ideRegistrationReview struct {
+	Status           string   `json:"status"`
+	Findings         []string `json:"findings"`
+	AuthorityGranted bool     `json:"authorityGranted"`
+}
+
+func reviewIDERegistrationFile(file string) ideRegistrationReview {
+	invalid := ideRegistrationReview{Status: "NOT_EVALUATED", Findings: []string{"INVALID_RELEASE_REFERENCE"}}
+	raw, err := readIDEProtectedBytes(file, 16384)
+	if err != nil || !utf8.Valid(raw) {
+		return invalid
+	}
+	var c developerauthority.OriginalIDEPublicationSourceConfig
+	p := &c.Release
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if decodeIDEConfigObject(d, map[string]func() error{
+		"path":   func() error { return d.Decode(&p.Path) },
+		"bytes":  func() error { return d.Decode(&p.Bytes) },
+		"sha256": func() error { return d.Decode(&p.SHA256) },
+	}) != nil {
+		return invalid
+	}
+	if _, err = d.Token(); err != io.EOF || p.Bytes < 1 || p.Bytes > 256<<20 ||
+		!filepath.IsAbs(p.Path) || filepath.Clean(p.Path) != p.Path || strings.ContainsAny(p.Path, "\x00\r\n") ||
+		!regexp.MustCompile("^[0-9a-f]{64}$").MatchString(p.SHA256) {
+		return invalid
+	}
+	info, err := os.Lstat(p.Path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != p.Bytes {
+		return ideRegistrationReview{Status: "NOT_EVALUATED", Findings: []string{"RELEASE_PIN_UNAVAILABLE"}}
+	}
+	if err = checkIDERegistrations(c); err != nil {
+		return ideRegistrationReview{Status: "UNCONFIRMED", Findings: registrationFindings(err)}
+	}
+	return ideRegistrationReview{Status: "STATIC_MATCH", Findings: []string{}}
 }

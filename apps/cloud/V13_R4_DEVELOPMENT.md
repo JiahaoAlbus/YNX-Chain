@@ -105,3 +105,38 @@ catalog. The PUBLIC harness supplies neither. Preserve both failures and
 the nonzero exit. Never use this harness to create a trusted owner or infer
 a live deployment. The host-side IDE adapter directory and V13 reviewed
 Source selections must be verified separately on the intended installation.
+
+## Checking the four registration selections before commissioning
+
+Use the opt-in successor to the TLS pair. The previous package and its
+installation manifest remain pinned to the earlier graph. Never replace
+a file in an existing package with this separate diagnostic build.
+
+    python3 apps/cloud/scripts/build-v13-reviewed-tls.py --registration-review "$V13_R1" "$LINK_TLS" "$OUTPUT"
+    "$OUTPUT/bin/ynx-cloudd" -check-ide-registrations "$PROTECTED_REFERENCE"
+
+Use the exact release reference from the independent custodian. The reference
+file contains only the three fields path, bytes and sha256 of the original
+publication Source v3 release. It must be a private 0600 regular file in
+a physical 0700 directory owned by the process user. Do not pass the full
+startup configuration, credentials, a candidate-generated reference or an
+approval to this command. It takes no other flags.
+
+Exit 64 indicates incorrect usage. Exit 78 indicates that the checks did
+not establish a match. Exit 74 indicates a report write failure. Exit 0
+means the compiled static checks matched the supplied reference. The report
+contains no source path or raw errors. An omitted finding does not establish
+that its selection passed. A release read or parsing failure may stop the
+check before it reaches any selection. The TLS pair depends on the original
+V4 receiver's identity. Recheck both when that receiver changes.
+
+The command never opens the SQL pool, starts a listener, contacts a principal
+service or invokes a signer. Even a static match confers no authority.
+Protected startup still requires the live owners and all existing checks.
+
+For the original unregistered development graph only, exercise the actual
+binary on isolated PUBLIC input under a physical private directory with
+non-writable-by-others ancestors. This expects all four findings and never
+supplies any registration.
+
+    python3 apps/cloud/tests/v13-registration-check.py "$OUTPUT/bin/ynx-cloudd" "$NEW_PUBLIC_DIRECTORY"

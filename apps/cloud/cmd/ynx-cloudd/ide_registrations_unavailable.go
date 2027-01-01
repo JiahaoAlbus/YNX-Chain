@@ -7,3 +7,5 @@ import "github.com/JiahaoAlbus/YNX-Chain/internal/developerauthority"
 func checkIDERegistrations(c developerauthority.OriginalIDEPublicationSourceConfig) error {
 	return errIDERegistrations
 }
+
+func registrationFindings(error) []string { return []string{"V13_BUILD_UNAVAILABLE"} }
