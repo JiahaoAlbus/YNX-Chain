@@ -1079,18 +1079,35 @@ static class Checks
             var w = new MainWindow(file);
             var ctrlShift = System.Windows.Input.ModifierKeys.Control | System.Windows.Input.ModifierKeys.Shift;
             void Find() => Assert(w.TestTabKey(System.Windows.Input.Key.A, ctrlShift) && w.TestFinderOpen, "finder shortcut did not open");
-            await w.TestOpen("https://first.invalid/a");
-            var first = w.TestCore(0);
-            first.DocumentTitle = "公开文档"; first.Complete(first.Latest);
-            await w.TestOpen("https://second.invalid/search?token=never-expose#fragment");
-            var second = w.TestCore(1);
-            second.DocumentTitle = "never-expose"; second.Complete(second.Latest);
-            await w.TestOpen("https://private.invalid/item", true);
-            var secret = w.TestCore(2);
-            secret.DocumentTitle = "PRIVATE TITLE"; secret.Complete(secret.Latest);
+            async Task<CoreWebView2> OpenTitled(string url, string title, bool privacy = false)
+            {
+                // TestOpen(url) completes synchronously with the URL as its title.
+                // Supply the document title before the one terminal callback.
+                await w.TestOpen(AddressPolicy.Blank, privacy);
+                int index = w.TestCount - 1;
+                var core = w.TestCore(index);
+                core.AutoComplete = false;
+                await w.TestAddress(index, url);
+                Assert(core.Latest != 0 && core.Source == url && core.Profile.IsInPrivateModeEnabled == privacy,
+                       "finder fixture did not navigate in the requested profile");
+                core.DocumentTitle = title;
+                core.Complete(core.Latest);
+                return core;
+            }
+            var first = await OpenTitled("https://first.invalid/a", "公开文档");
+            await OpenTitled("https://second.invalid/search?token=never-expose#fragment", "never-expose");
+            var secret = await OpenTitled("https://private.invalid/item", "PRIVATE TITLE", true);
+            Assert(TestHost.NavigatedUrls.Count == 3, "finder setup issued an extra navigation");
             w.TestDraft("UNSENT PRIVATE");
             Find();
+            Assert(!w.TestHits().SequenceEqual(new[] { "private.invalid" }), "the private result omitted its completed title");
             Assert(w.TestHits().SequenceEqual(new[] { "PRIVATE TITLE  ·  private.invalid" }), "private scope leaked a draft or ordinary tab");
+            // A late duplicate completion must not publish a new title or history entry.
+            first.DocumentTitle = secret.DocumentTitle = "STALE TITLE";
+            first.Complete(first.Latest);
+            secret.Complete(secret.Latest);
+            Assert(w.TestHits().SequenceEqual(new[] { "PRIVATE TITLE  ·  private.invalid" }),
+                   "a duplicate completion relabelled the open private finder");
             w.TestShow(0);
             Assert(!w.TestFinderOpen && w.TestHits().Length == 0 && w.TabFindInput.Text == "" &&
                    !w.TestTitle(2).Contains("PRIVATE"), "private tab text remained visible from Standard");
@@ -1122,6 +1139,12 @@ static class Checks
             Assert(w.TestAddressText == "UNSENT STANDARD", "switching via the finder clobbered the original draft");
             Find(); w.TestFindText("LOCAL FILTER ONLY"); w.TestClose(); await w.TestWrites();
             Assert(TabFinderWindow.Shown == TabFinderWindow.ClosedCount, "an owned finder survived its owner");
+            var history = File.ReadLines(Path.Combine(Path.GetDirectoryName(file)!, "history.jsonl"))
+                .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+            Assert(history.Length == 2 && history.All(row => !row.GetProperty("Private").GetBoolean()) &&
+                   history.Select(row => row.GetProperty("Url").GetString()).SequenceEqual(TestHost.NavigatedUrls.Take(2)) &&
+                   history.Select(row => row.GetProperty("Title").GetString()).SequenceEqual(new[] { "公开文档", "never-expose" }),
+                   "private, transient or duplicate navigation was saved to ordinary history");
             string saved = File.ReadAllText(file);
             Assert(!w.TestFinderOpen && w.TestHits().Length == 0 && !saved.Contains("PRIVATE TITLE") &&
                    !saved.Contains("private.invalid") && !saved.Contains("LOCAL FILTER ONLY") && !saved.Contains("UNSENT"), "private or transient data persisted");
