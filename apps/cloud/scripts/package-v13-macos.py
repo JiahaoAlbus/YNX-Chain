@@ -1,5 +1,6 @@
 """Build and inspect a non-activating macOS component package for Cloud V13 R4."""
 import argparse
+from contextlib import ExitStack
 from dataclasses import dataclass
 import hashlib
 import json
@@ -11,6 +12,7 @@ import xml.etree.ElementTree as ET
 
 LOCATION = Path('/Library/YNXCloud/Development/v13-r4')
 IDENTIFIER = 'com.ynxweb4.cloud.development.v13.r4'
+REGISTRATION_PACKAGE = 'd585cb121e69a59447eefe3c00955ce26291e046f808cf98dd65de3f2e75dec4'
 TLS_PACKAGE = '0d94d6ca36dec69fcf7285b3e46ae54e21eedd60481f4392f29d9cc4986bef3b'
 R4_PACKAGE = '34b625a2ec8b35b562025c8ec9944aa020a5fb0204ea52d0c9cd918c328f2087'
 PAYLOAD = '4c2cebbdf69e7aa4dd08b14a470a6e55227eb015bf9e871deb082671e119b489'
@@ -42,6 +44,12 @@ TLS = Profile(LOCATION.with_name('v13-r4-tls'), IDENTIFIER + '.tls', '13.4.1',
               '98e7694db68b1cc3ba247b0a93b7f06b1b2a92568eeeb9f47ee71c95e7cabe0d',
               '7e44ed3024917a3cb3f6bf6463e0c187afdce8d7a17895002d1c9bdbc6b211ca',
               355, R4.programs + ('bin/ynx-ide-tls-review',))
+
+REGISTRATION = Profile(LOCATION.with_name('v13-r4-registration'), IDENTIFIER + '.registration', '13.4.2',
+                       'YNX-Cloud-V13-R4-Registration-Development.pkg',
+                       '4323d583d142b08c3b3ed89f956ef6f2e45554babde0396896659cb9be52e214',
+                       'e6edc1dd67d91cb8f59792f69a2889d0736526cc84f98c114c3149b4210bb197',
+                       355, TLS.programs)
 
 
 def require(ok, reason):
@@ -126,6 +134,59 @@ def verify(root, rows, installed=False, profile=R4):
             'registered': False, 'activated': False}
 
 
+def public_runtime_files(root, inventory):
+    # Hold the measured Node, runner and original dependencies together.
+    # Never inspect profile, account, certificate or private-key paths.
+    specs = json.loads(read(inventory, PINS['tls']))
+    names = [('bin/node', '0f12fe7fbbaf1731081371967148b3de6e4bc585cabe23489599045e56954aea', 128 << 20)]
+    for item in [specs['runner'], *specs['runtime']]:
+        names.append(('tls/' + item['path'], item['sha256'], 16 << 20))
+    require(len(names) == len({n for n, _, _ in names}) == 111, 'unexpected TLS inventory')
+    require(root.resolve(strict=True) == root, 'physical directory required')
+    def identity(s):
+        return (s.st_dev, s.st_ino, s.st_uid, s.st_gid, s.st_mode, s.st_nlink,
+                s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+
+    held = []
+    with ExitStack() as stack:
+        for name, pin, limit in names:
+            path = root / name
+            require(path.resolve(strict=True) == path and path.is_relative_to(root), name)
+            fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+            stack.callback(os.close, fd)
+            before = os.fstat(fd)
+            require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1
+                    and 0 < before.st_size <= limit and not before.st_mode & 0o022, name)
+            h = hashlib.sha256()
+            remaining = before.st_size
+            while remaining:
+                block = os.read(fd, min(remaining, 1 << 20))
+                require(block, name)
+                remaining -= len(block)
+                h.update(block)
+            require(h.hexdigest() == pin, name)
+            held.append((path, fd, before, pin))
+        rows = []
+        for path, fd, before, pin in held:
+            for current in (os.fstat(fd), path.lstat()):
+                require(identity(current) == identity(before)
+                        and path.resolve(strict=True) == path, 'runtime changed during observation')
+            rows.append(dict(path=str(path), sha256=pin, device=before.st_dev, inode=before.st_ino,
+                             uid=before.st_uid, gid=before.st_gid, mode=before.st_mode,
+                             nlink=before.st_nlink, bytes=before.st_size))
+    return rows
+
+
+def installed_review(profile, inventory):
+    require(profile is REGISTRATION, 'registration profile required')
+    result = verify(profile.location, None, True, profile)
+    rows = public_runtime_files(profile.location, inventory)
+    require(all(row['uid'] == 0 for row in rows), 'unexpected runtime owner')
+    require(verify(profile.location, None, True, profile) == result, 'installation changed')
+    require(public_runtime_files(profile.location, inventory) == rows, 'runtime identities changed')
+    return dict(result, node=rows[0], runner=rows[1], runtime=rows[2:], authorityGranted=False)
+
+
 def command(*args):
     return subprocess.run(args, check=True, capture_output=True, text=True,
                           env={'PATH': '/usr/bin:/bin:/usr/sbin', 'LC_ALL': 'C'}).stdout
@@ -187,21 +248,27 @@ if __name__ == '__main__':
     for field in ('daemon', 'bundle', 'auth', 'tls_inventory', 'output'):
         assembler.add_argument(field, type=Path)
     checker = commands.add_parser('check-installed')
+    checker.add_argument('--public-runtime-inventory', type=Path)
     inspector = commands.add_parser('inspect-r4')
     for command_parser in (assembler, checker, inspector):
-        command_parser.add_argument('--tls-review', action='store_true')
+        variant = command_parser.add_mutually_exclusive_group()
+        variant.add_argument('--tls-review', action='store_true')
+        variant.add_argument('--registration-review', action='store_true')
     inspector.add_argument('package', type=Path)
     inspector.add_argument('output', type=Path)
     args = parser.parse_args()
-    profile = TLS if getattr(args,'tls_review',False) else R4
+    profile = REGISTRATION if args.registration_review else TLS if args.tls_review else R4
     if args.action == 'check-installed':
         if not os.path.lexists(profile.location):
             print(json.dumps({'status': 'NOT_INSTALLED', 'activated': False}))
             raise SystemExit(1)
-        print(json.dumps(verify(profile.location, None, True, profile)))
+        if args.public_runtime_inventory:
+            print(json.dumps(installed_review(profile, args.public_runtime_inventory)))
+        else:
+            print(json.dumps(verify(profile.location, None, True, profile)))
     elif args.action == 'inspect-r4':
         require(args.output.is_absolute() and args.output.resolve() == args.output, 'fresh physical output required')
-        archive_pin = TLS_PACKAGE if profile is TLS else R4_PACKAGE
+        archive_pin = {REGISTRATION: REGISTRATION_PACKAGE, TLS: TLS_PACKAGE, R4: R4_PACKAGE}[profile]
         data = read(args.package, archive_pin)
         args.output.mkdir(mode=0o700)
         package = args.output / 'package.pkg'

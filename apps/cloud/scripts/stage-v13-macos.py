@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 DAEMON = '2af718bdea6dce97f1a9423db0af7b708e56a91a9ec4bc77e35a9d2aca7c95c8'
+REGISTRATION_PAIR = 'c1761a00b4f676453fb89b08f92b500d38a757d228cfae0f28a1ea0370aa7628'
 TLS_PAIR = '527e81a1dbcb96e7c595524d86d84dbadfc350064c7a5224d4019214cc61c777'
 OBSERVATION = 'b77e4961d183688429a03742adb0cd11dd50cc4de805f52b9188a0a6ee1868a4'
 REVIEW = '1d2c3d31e2f426658af56a12c23ae3d207475f44adcf12508aad0abcdd33c917'
@@ -54,7 +55,10 @@ def stage(binary, observation_dir, review_file, out):
     pair = None
     daemon_pin = DAEMON
     if binary.is_dir():
-        pair = json.loads(original(binary / 'BUILD.json', TLS_PAIR))
+        manifest = binary / 'BUILD.json'
+        pair_pin = sha(manifest.read_bytes())
+        check(pair_pin in (TLS_PAIR, REGISTRATION_PAIR), 'unrecognized pair')
+        pair = json.loads(original(manifest, pair_pin))
         daemon_pin = pair['products']['ynx-cloudd']
         review_bytes = original(binary / 'bin/ynx-ide-tls-review', pair['products']['ynx-ide-tls-review'])
         binary = binary / 'bin/ynx-cloudd'
@@ -118,7 +122,7 @@ def stage(binary, observation_dir, review_file, out):
                   mode='development-ad-hoc', loaded=list(LIBS), minimumMacOS=minimum, componentMinima=minima,
                   serviceStarted=False, registered=False, deployed=False)
     if pair:
-        report.update(tlsPair=TLS_PAIR, tlsSource=pair['link'])
+        report.update(tlsPair=pair_pin, tlsSource=pair['link'])
     (out / 'BUILD.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report))
 

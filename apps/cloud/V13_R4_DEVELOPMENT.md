@@ -140,3 +140,33 @@ non-writable-by-others ancestors. This expects all four findings and never
 supplies any registration.
 
     python3 apps/cloud/tests/v13-registration-check.py "$OUTPUT/bin/ynx-cloudd" "$NEW_PUBLIC_DIRECTORY"
+
+## Offline macOS registration handoff
+
+The 13.4.2 development component uses the separate registration review
+pair. Keep the old 13.4 and 13.4.1 archives unchanged. This package has
+ad-hoc component signatures and no package signature or activation scripts.
+
+    python3 apps/cloud/scripts/stage-v13-macos.py "$OUTPUT" "$OBS" "$ROOT_REVIEW" "$NEW_STAGE"
+    python3 apps/cloud/scripts/package-v13-macos.py build --registration-review "$NEW_STAGE" "$BUNDLE" "$AUTH_STAGE" "$TLS_INVENTORY" "$NEW_PACKAGE"
+    python3 apps/cloud/scripts/package-v13-macos.py inspect-r4 --registration-review "$ORIGINAL_REGISTRATION_PKG" "$NEW_INSPECTION"
+    python3 apps/cloud/tests/v13-registration-payload.py "$NEW_INSPECTION/expanded/Payload" "$TLS_INVENTORY"
+
+The archive inspection requires the original package digest. Rebuilding
+the component may change the archive bytes. The payload check verifies
+the observation code on expanded files and rejects them as installed input.
+
+Only after separately authorized installation can the custodian obtain
+the public runtime file identities from the fixed host location.
+
+    python3 apps/cloud/scripts/package-v13-macos.py check-installed --registration-review --public-runtime-inventory "$TLS_INVENTORY"
+
+The command reads /Library/YNXCloud/Development/v13-r4-registration.
+It checks the entire installed payload and holds the 111 public files
+together during each observation. The report separates Node, the runner
+and 109 dependencies. Preserve integer precision for device and inode.
+Treat the observations as local review data only. They neither authorize
+a release nor establish live credential custody. The independent reviewer
+must select the installed originals, verify the Source and revoke stale
+decisions after any change. Never copy expanded package identities into
+registration rows.
