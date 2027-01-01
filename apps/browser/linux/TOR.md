@@ -88,6 +88,10 @@ One JSON object per line includes `state`, `progress` and `pid`. The PID is the 
 
 The monitor checks the control connection and process ID against the reported SOCKS listener and the kernel's listening UID and socket inode. It polls every 0.5 seconds with a two-second control deadline during browsing. Before admission, a standalone client with a verified listener can spend up to eight seconds reading one reply during bridge setup, handshake, directory acquisition or verification. Waits recheck cancellation, owner, process and listener. A delayed completion requires a second, fresh poll under the normal two-second limit. The overall bootstrap cutoff still applies. No traffic is admitted during that wait. The combined route retains its own stricter checks. The controller keeps Tor's anti-debugging policy and never reattaches a lost authenticated connection.
 
+If Tor and the kernel both report no listener before the first circuit, the controller can keep waiting for the first bind. For standalone Tor, the socket can appear between GETINFO and the kernel read after several starting observations. One status reread is allowed on that same control connection under the original deadline, only if all observations so far reported the exact initial state. A changed or lost listener, or an established circuit with no listener, stops the attempt.
+
+[Tor bootstrap problem reports](https://spec.torproject.org/control-spec/replies.html) can repeat a progress value and tag. A warning or error cannot grant or renew the route. Before admission the controller waits for a fresh normal completion within the same attempt. After admission a problem report revokes the route.
+
 ## Recovery
 
 After confirmed cleanup, an explicit reconnect starts a fresh controller and reads the selection again. Never replay a previous request automatically.
@@ -98,6 +102,7 @@ After confirmed cleanup, an explicit reconnect starts a fresh controller and rea
 | `bridge_selection_conflict` | Resolve the two administrator selections before a fresh activation. |
 | `bridge_plugin_missing`, `bridge_plugin`, `bridge_plugin_digest`, `bridge_supervision` | Check the reviewed executable, its digest, ownership and Linux child supervision support. |
 | `bridge_tls_trust` | Verify the guest's normal CA package and trust policy. Stop this method if its required trust is absent. |
+| `control_startup_timeout` | Check local startup. This includes time spent checking the transport and public directory before the Tor process exists. |
 | `bootstrap_timeout`, `bridge_bootstrap_timeout` | Check connectivity and the selected entry before requesting a new session. A timeout alone does not identify its cause. |
 | `listener_conflict`, `listener_changed`, `control_closed`, `circuit_lost` | Revoke access. Never attach to an existing port or process. Start a fresh session only after the old one is confirmed stopped. |
 | `cleanup_unconfirmed` | Preserve the session and let the service owner resolve process ownership before any retry. |

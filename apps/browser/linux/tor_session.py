@@ -1620,8 +1620,9 @@ class Bootstrap:
         if set(fields) != set(STATUS) or fields["process/pid"] != str(self.pid):
             raise Blocked("control_identity")
         endpoint = fields["net/listeners/socks"]
-        if not endpoint and self.inode is None and inode is None:
-            return None  # DisableNetwork has just been cleared.
+        if (not endpoint and self.inode is None and inode is None
+                and fields["status/circuit-established"] == "0"):
+            return None  # A local listener may still be starting before the first circuit.
         if endpoint not in (LISTENER, f'"{LISTENER}"') or not inode:
             raise Blocked("listener_lost")
         if self.inode is not None and self.inode != inode:
@@ -1638,7 +1639,10 @@ class Bootstrap:
         self.progress = int(match[1])
         self.phase = bootstrap_phase(match[2], self.bridged)
         self.problem = bootstrap_problem(fields["status/bootstrap-phase"])
-        complete = self.progress == 100 and match[2] == "done" and circuit == "1"
+        # A problem report can repeat the last progress and tag. It cannot
+        # establish or renew a lease, even if the circuit flag is still set.
+        complete = (self.progress == 100 and match[2] == "done" and circuit == "1"
+                    and self.problem is None)
         if self.ready:
             if not complete:
                 raise Blocked("circuit_lost")
@@ -1714,7 +1718,9 @@ class Session:
         if self.cancelled.is_set():
             raise Cancelled
         if not (self.bootstrap and self.bootstrap.ready) and time.monotonic() >= until:
-            if awaiting_control:
+            # A transport digest or local seed read may exhaust the budget
+            # before Tor even exists. No bridge has been contacted then.
+            if awaiting_control or self.child is None:
                 raise Blocked("control_startup_timeout")
             raise Blocked("bridge_bootstrap_timeout" if self.bridged else "bootstrap_timeout")
 
@@ -1886,7 +1892,7 @@ class Session:
         next_heartbeat = None
         last_public_checkpoint = None
         saved = False
-        first_status = True
+        awaiting_first_bind = not self.via_nym
         try:
             while True:
                 self.check(until)
@@ -1898,11 +1904,13 @@ class Session:
                 self.check(until)
                 inode = kernel_listener()
                 self.check(until)
-                if (first_status and not self.via_nym and inode is not None
-                        and self.bootstrap.starting_without_listener(fields)):
-                    # SETCONF can take effect between the initial GETINFO and
-                    # /proc sample. Re-read only that status on the same peer
-                    # within the original deadline. Never retry a lost listener.
+                # A slow start can produce several exact 0% samples while
+                # neither Tor nor the kernel has a listener. Only a first
+                # bind straddling GETINFO and /proc merits another status
+                # read, on the same peer within this poll's original deadline.
+                opening_sample = awaiting_first_bind and self.bootstrap.starting_without_listener(fields)
+                awaiting_first_bind = opening_sample and inode is None
+                if opening_sample and inode is not None:
                     opening = inode
                     if time.monotonic() >= deadline:
                         raise Blocked("control_timeout")
@@ -1915,7 +1923,6 @@ class Session:
                         raise Blocked("listener_changed")
                     if time.monotonic() >= deadline:
                         raise Blocked("control_timeout")
-                first_status = False
                 transition = self.bootstrap.observe(fields, inode, defer_ready=True)
                 ready_candidate = self.bootstrap.ready or transition == "ready"
                 if self.chain:

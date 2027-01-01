@@ -901,6 +901,39 @@ class LifecycleTests(unittest.TestCase):
                                   (5, "heartbeat", {}), (10, "heartbeat", {}),
                                   (12, "blocked", {"reason": "circuit_lost"})])
 
+    def test_problem_at_done_cannot_grant_or_renew_a_route(self):
+        for level in ("WARN", "ERR"):
+            for admitted in (False, True):
+                with self.subTest(level=level, admitted=admitted):
+                    session, child, launch, listener, control, events, _ = self.fixture()
+                    problem = observation()
+                    problem["status/bootstrap-phase"] = (
+                        f'{level} BOOTSTRAP PROGRESS=100 TAG=done SUMMARY="not public" '
+                        'WARNING="not public" REASON=TIMEOUT COUNT=2 RECOMMENDATION=warn')
+                    samples = [observation(), problem] if admitted else [problem, observation()]
+                    listener.side_effect = [None, 321, 321]
+                    clock = [0.]
+                    def wake(_):
+                        clock[0] += tor.HEARTBEAT_SECONDS
+                    session.cancelled.wait = wake
+                    control.command.side_effect = [*samples, tor.Cancelled()]
+                    session.notify = tor.Session.notify.__get__(session)
+                    def report(state, *args, **info):
+                        events.append((state, info))
+                    with patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]), \
+                         patch.object(tor, "emit", side_effect=report):
+                        self.assertEqual(session.supervise(), 1 if admitted else 0)
+                    if admitted:
+                        self.assertEqual([s for s, _ in events], ["starting", "ready", "blocked"])
+                        self.assertEqual(events[-1][1]["reason"], "circuit_lost")
+                    else:
+                        self.assertEqual([s for s, _ in events],
+                                         ["starting", "bootstrapping", "ready", "stopped"])
+                        self.assertEqual(events[1][1]["tor_bootstrap"]["problem"], "timeout")
+                    self.assertNotIn("not public", str(events))
+                    launch.assert_called_once()
+                    child.terminate.assert_called_once()
+
     def test_no_heartbeat_if_due_query_fails_or_listener_is_replaced(self):
         for reason in ("control_closed", "listener_changed"):
             session, _, _, _, control, events, _ = self.fixture()
@@ -1005,6 +1038,16 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(events, [("starting", {}), ("bootstrapping", {"tor_bootstrap": {"phase_seconds": 6}}),
                                   ("stopped", {"reason": "cancelled"})])
 
+    def test_reported_circuit_without_any_listener_is_not_pending_startup(self):
+        session, child, launch, listener, control, events, _ = self.fixture()
+        listener.side_effect = [None, None, 321]
+        control.command.side_effect = [observation(endpoint=""), observation(), tor.Cancelled()]
+        self.assertEqual(session.supervise(), 1)
+        self.assertEqual(events, [("starting", {}), ("blocked", {"reason": "listener_lost"})])
+        control.command.assert_called_once()
+        launch.assert_called_once()
+        child.terminate.assert_called_once()
+
     def test_first_listener_appears_between_status_and_kernel_read(self):
         session, child, launch, listener, control, events, _ = self.fixture()
         # The first authenticated status still has no SOCKS endpoint when
@@ -1023,6 +1066,52 @@ class LifecycleTests(unittest.TestCase):
         session.connect.assert_called_once()
         launch.assert_called_once()
         child.terminate.assert_called_once()
+
+    def test_slow_start_keeps_one_first_listener_check_until_the_socket_appears(self):
+        empty = observation(0, "starting", "0", "")
+        for absent in (1, 3):
+            with self.subTest(absent=absent):
+                session, child, launch, listener, control, events, _ = self.fixture()
+                # Status and kernel both show no listener for several polls.
+                # Only the first actual bind straddles GETINFO and /proc.
+                listener.side_effect = [None] * (absent + 1) + [321, 321, 321]
+                control.command.side_effect = ([empty] * (absent + 1)
+                                               + [observation(0, "starting", "0"),
+                                                  observation(), tor.Cancelled()])
+                clock = [0.]
+                def sleep(seconds):
+                    clock[0] += seconds
+                with patch.object(tor, "POLL_SECONDS", .5), \
+                     patch.object(tor.time, "sleep", side_effect=sleep), \
+                     patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]):
+                    self.assertEqual(session.supervise(), 0)
+                self.assertEqual([s for s, _ in events], ["starting", "bootstrapping", "ready", "stopped"])
+                self.assertEqual(control.command.call_count, absent + 4)
+                queries = control.command.call_args_list
+                self.assertEqual(queries[absent].args, (tor.QUERY, absent * .5 + tor.CONTROL_SECONDS))
+                self.assertEqual(queries[absent + 1].args, queries[absent].args)
+                session.connect.assert_called_once()
+                launch.assert_called_once()
+                child.terminate.assert_called_once()
+
+    def test_first_bind_recheck_requires_an_uninterrupted_initial_state(self):
+        empty = observation(0, "starting", "0", "")
+        warning = dict(empty, **{"status/bootstrap-phase": "WARN BOOTSTRAP PROGRESS=0 TAG=starting"})
+        for before, second, inode, outcome in (
+                (warning, observation(), 321, "listener_lost"),
+                (observation(1, "conn_pt", "0", ""), observation(), 321, "listener_lost"),
+                (empty, empty, 321, "listener_lost"),
+                (empty, observation(), None, "listener_changed"),
+                (empty, observation(), 322, "listener_changed")):
+            with self.subTest(previous=before, inode=inode):
+                session, _, launch, listener, control, events, _ = self.fixture()
+                listener.side_effect = [None, None, 321, inode]
+                control.command.side_effect = [before, empty, second, observation()]
+                self.assertEqual(session.supervise(), 1)
+                self.assertEqual(events, [("starting", {}), ("blocked", {"reason": outcome})])
+                self.assertEqual(control.command.call_count, 3 if before == empty else 2)
+                session.connect.assert_called_once()
+                launch.assert_called_once()
 
     def test_listener_recheck_never_reopens_a_loss_or_accepts_an_ambiguous_initial_record(self):
         empty = observation(0, "starting", "0", "")
@@ -1255,6 +1344,28 @@ class LifecycleTests(unittest.TestCase):
                 self.assertNotIn("ready", repr(events))
                 self.assertNotIn("site.invalid", repr(events))
                 control.command.assert_not_called()
+
+    def test_public_seed_timeout_before_launch_is_a_local_startup_failure(self):
+        for bridged in (True, False):
+            with self.subTest(bridged=bridged):
+                session, _, launch, _, _, events, untouched = self.fixture()
+                session.reuse_public_directory = True
+                choice = tor.BridgeSelection("webtunnel", b"test") if bridged else None
+                clock = [0.]
+                def late(*args, check):
+                    clock[0] = float(session.timeout)
+                    check()
+                with patch.object(tor, "read_bridge_settings", return_value=choice), \
+                     patch.object(tor, "prepare_transport"), \
+                     patch.object(tor, "private_tmpfs", return_value=True), \
+                     patch.object(tor.PublicDirectory, "install", side_effect=late), \
+                     patch.object(tor.time, "monotonic", side_effect=lambda: clock[0]):
+                    self.assertEqual(session.supervise(), 1)
+                self.assertEqual(events, [("blocked", {"reason": "control_startup_timeout"})])
+                launch.assert_not_called()
+                session.connect.assert_not_called()
+                self.assertFalse(session.directory.exists())
+                self.assertEqual(untouched.read_text(), "retain")
 
     def test_absent_local_control_and_cookie_do_not_open_sockets_or_blame_the_bridge(self):
         session, child, _, _, _, _, _ = self.fixture()

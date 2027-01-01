@@ -474,7 +474,8 @@ runpy.run_path(script, run_name='__main__')
         self.guarded_digest("owner_closed", 4)
 
     def test_last_lyrebird_block_still_observes_bootstrap_deadline(self):
-        self.guarded_digest("bridge_bootstrap_timeout", 1)
+        # The same deadline is binding, but Tor has not started the bridge.
+        self.guarded_digest("control_startup_timeout", 1)
 
     def guarded_digest(self, reason, blocks):
         session, _, launch, _, _, events, previous = self.fixture()
