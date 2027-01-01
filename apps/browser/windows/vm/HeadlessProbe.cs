@@ -204,8 +204,12 @@ internal static class HeadlessProbe
     [SupportedOSPlatform("windows10.0.19041")]
     internal static void Execute(string vm, string img, string output, SortedDictionary<string, string> env,
                                  string code, FileStream variables, string varsHash, DiskLease diskLease,
-                                 FileStream? image, FileStream? template, GuestRelease? release, string? revision, bool desktop)
+                                 FileStream? image, FileStream? template, GuestRelease? release, string? revision, bool desktop,
+                                 bool checkReopen = false)
     {
+        if (checkReopen)
+            Guest.Require(desktop && release != null && revision == release.Release && image != null && template != null,
+                          "The two-boot check requires an exact installed release.");
         string Name(string file) => DiskNames.Argument(output, file);
         if (!desktop)
         {
@@ -232,25 +236,71 @@ internal static class HeadlessProbe
         Storage.Resources(output, checked(variables.Length + template.Length));
         Qemu.VerifyDisk(img, system, true, env);
         Qemu.VerifyDisk(img, blank, false, env);
-        string second = Path.Combine(output, "SealedProbe.fd");
-        string overlay = Path.Combine(output, "TestSystem.qcow2");
         string profile = Path.Combine(output, "TestEmpty.qcow2");
-        Copies.New(variables, second, varsHash);
         Copies.New(template, profile, release.Template);
-        Qemu.CreateOverlay(img, system, overlay, env);
-        Storage.Resources(output, 0);
-        var args = Arguments(Name(code), Name(second), Name(overlay), Name(profile), release);
+
+        string[] FreshBoot(string folder, SortedDictionary<string, string> environment)
+        {
+            string NameAt(string file) => DiskNames.Argument(folder, file);
+            string vars = Path.Combine(folder, "SealedProbe.fd");
+            string overlay = Path.Combine(folder, "TestSystem.qcow2");
+            Storage.Resources(folder, variables.Length);
+            Copies.New(variables, vars, varsHash);
+            Qemu.CreateOverlay(img, system, overlay, environment);
+            Storage.Resources(folder, 0);
+            return Arguments(NameAt(code), NameAt(vars), NameAt(overlay), NameAt(profile), release);
+        }
+
         if (desktop)
         {
-            var result = DesktopProbe.Run(vm, args, env, output, release, revision).GetAwaiter().GetResult();
-            using var file = Storage.Input(profile, privateFile: true);
-            Guest.Require(Guest.ValidateHeader(file, false) == Guest.ValidateHeader(template, false),
-                          "Unexpected diagnostic disk geometry after guest shutdown.");
-            Qemu.VerifyDisk(img, profile, false, env);
-            Session.Receipt(Path.Combine(output, "desktop.json"), result);
-            Console.WriteLine("断网来宾已显示普通窗口，完成窗口切换和正常关机。未测试隐私连接。");
+            string Visit(string folder, string? previous)
+            {
+                var environment = folder == output ? env :
+                    Qemu.EnvironmentFor(Path.GetDirectoryName(vm)!, env["SystemRoot"], folder);
+                var boot = FreshBoot(folder, environment);
+                if (previous != null)
+                {
+                    using var held = Storage.Input(profile, privateFile: true);
+                    Guest.Require(Guest.Hash(held) == previous, "Diagnostic profile changed between boots.");
+                }
+                var result = DesktopProbe.Run(vm, boot, environment, folder, release, revision).GetAwaiter().GetResult();
+                using var file = Storage.Input(profile, privateFile: true);
+                Guest.Require(Guest.ValidateHeader(file, false) == Guest.ValidateHeader(template, false),
+                              "Unexpected diagnostic disk geometry after guest shutdown.");
+                Qemu.VerifyDisk(img, profile, false, environment);
+                Session.Receipt(Path.Combine(folder, "desktop.json"), result);
+                return checkReopen && previous == null ? Guest.Hash(file) : "";
+            }
+
+            if (checkReopen)
+            {
+                // Each invocation starts a distinct disconnected process. The
+                // only writable disk carried forward is this new test copy.
+                string first = Storage.Folder(output, "first", fresh: true);
+                Console.WriteLine("第 1 次断网启动。将核对画面、正常关机和测试资料盘。");
+                string previous = Visit(first, null);
+                using var one = Storage.Input(Path.Combine(first, "desktop.json"), true);
+                string next = Storage.Folder(output, "reopened", fresh: true);
+                Console.WriteLine("第 2 次断网启动。沿用刚核对的测试资料盘，使用全新系统写入层和固件变量。");
+                Visit(next, previous);
+                using var two = Storage.Input(Path.Combine(next, "desktop.json"), true);
+                Session.Receipt(Path.Combine(output, "desktop-reopen.json"), new
+                {
+                    schema = "ynx-windows-vm-desktop-reopen-v1", guestRelease = revision,
+                    imageSHA256 = release.Image, firstSHA256 = Guest.Hash(one), reopenedSHA256 = Guest.Hash(two),
+                    bootCount = 2, shutdownCount = 2, diagnosticProfileReused = true,
+                    hostDisplay = false, guestNetwork = false, productionProfile = false, torTested = false, nymTested = false
+                });
+                Console.WriteLine("两次断网开机、普通窗口显示、正常关机和测试资料盘复核完成。未测试 Windows 显示窗口或隐私连接。");
+            }
+            else
+            {
+                Visit(output, null);
+                Console.WriteLine("断网来宾已显示普通窗口，完成窗口切换和正常关机。未测试隐私连接。");
+            }
             return;
         }
+        var args = FreshBoot(output, env);
         Inspect(vm, args, env, true).GetAwaiter().GetResult();
         using var check = Storage.Input(profile, privateFile: true);
         Guest.Require(Guest.Hash(check) == release.Template, "Unexpected change to the empty test copy.");

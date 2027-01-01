@@ -564,7 +564,8 @@ namespace YNXBrowser.Windows
         // No executable, real process or GUI. Keep the launcher's actual click,
         // cancellation and foreground checks on the serial controller context.
         public Task TestVerification = Task.CompletedTask, TestChildExit = Task.CompletedTask;
-        public bool TestChildEnded, TestExitUnavailable;
+        public bool TestChildEnded, TestExitUnavailable, TestExitCodeUnavailable;
+        public int TestChildCode, TestCodeReads;
         public int TestExitReads, TestChildDisposals, TestPinDisposals;
         public int TestVerifications, TestLaunches;
         public Action? TestBeforeStart;
@@ -586,6 +587,15 @@ namespace YNXBrowser.Windows
                 return new CompanionDouble(owner, true);
             }
             internal Task WaitForExitAsync() => owner.TestChildExit;
+            internal int ExitCode
+            {
+                get
+                {
+                    owner.TestCodeReads++;
+                    if (owner.TestExitCodeUnavailable) throw new InvalidOperationException("private detail");
+                    return owner.TestChildCode;
+                }
+            }
             internal bool HasExited
             {
                 get

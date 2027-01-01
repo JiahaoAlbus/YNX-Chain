@@ -12,6 +12,30 @@ static partial class Checks
         Assert(Options.Parse(desktop).Mode == Operation.Desktop, "explicit guest desktop check");
         Refuse<ArgumentException>(() => Options.Parse(desktop[..^6]), "no desktop without sealed disks");
         Refuse<ArgumentException>(() => Options.Parse([..desktop, "--profile", "user"]), "no user profile option");
+        string[] options = ["--qemu-dir", "qemu", "--allow-tcg", "--output", "private"];
+        string[] roundTrip = ["--guest", GuestRelease.Default.Release, "--check-reopen"];
+        var twice = Options.Parse(["desktop", ..roundTrip, ..options]);
+        Assert(twice.Mode == Operation.Desktop && twice.GuestVersion == GuestRelease.Default.Release &&
+               twice.Bundle == null && twice.Record == null && twice.Template == null &&
+               twice.Image == null && !twice.Run && twice.ConfirmedRuntime == null,
+               "only the explicit disconnected check selects already installed media");
+        Assert(Options.Parse(desktop).GuestVersion == null &&
+               Options.Parse(["desktop", "--bundle", "original.deb", ..options]).GuestVersion == null,
+               "single desktop and detached media do not request a second boot");
+        foreach (string[] invalid in new string[][] {
+            ["desktop", ..roundTrip, "--qemu-dir", "qemu", "--output", "private"],
+            ["desktop", ..roundTrip, "--qemu-dir", "qemu", "--allow-tcg"],
+            ["desktop", ..options, "--guest", GuestRelease.Default.Release],
+            ["desktop", ..options, "--check-reopen"],
+            ["desktop", ..options, ..roundTrip, "--check-reopen"],
+            ["desktop", ..options, ..roundTrip, "--bundle", "original.deb"],
+            [..desktop, ..roundTrip], ["desktop", ..options, ..roundTrip, "--profile", "user"],
+            ["open", ..roundTrip, "--qemu-dir", "qemu", "--allow-tcg"],
+            ["probe", ..roundTrip, ..options]
+        })
+            Refuse<ArgumentException>(() => Options.Parse(invalid), "no ambiguous or automatic second boot");
+        Refuse<InvalidDataException>(() => Options.Parse(["desktop", ..options, "--guest", GuestRelease.Default.Version,
+                                                         "--check-reopen"]), "reopening requires a full installed revision");
         var args = Qemu.Arguments("code", "vars", "disk", "profile", GuestRelease.Default);
         Assert(args.Contains("virtio-net-pci,netdev=usernet,addr=0x04,romfile="), "disk-only boot keeps NIC without PXE ROM");
         Assert(args.Contains("sdl,gl=off,window-close=off,grab-mod=rctrl"), "guest left Ctrl+Alt keys stay available");

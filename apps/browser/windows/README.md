@@ -39,7 +39,7 @@ Only a selection with a current catalog URL, still owned by the original tab, ca
 Closing it consumes a one-off query. Entering an ordinary URL opens it as usual. InPrivate
 isolates local browser data and still uses the ordinary network for clicked links.
 
-## Windows QA 48
+## Windows QA 49
 
 Network menu actions require the active, enabled browser window. If focus has moved to another app or dialog, return to YNX and choose the command again. Closing the connection guide leaves the new foreground window in control.
 
@@ -61,7 +61,7 @@ Ctrl+D saves the successfully opened ordinary page once. Ctrl+Shift+O opens the 
 
 The ordinary library is unavailable in private tabs. Removing a bookmark requires inline confirmation and a byte-for-byte match with the file the user reviewed. An edit keeps unrecognised and malformed rows intact. Lists show 30 matches at a time. History and download views use up to 500 recent entries from the last 4 MiB of each log. The editor refuses to rewrite a bookmark file above 16 MiB.
 
-## QA48 native interface and upgrade
+## QA49 native interface and upgrade
 
 Press Ctrl+Shift+M to focus the network button, then Ctrl+Shift+P for the read-only guide. Press Esc while reading to return to the button. If you move to the address bar or a different tab, that later choice takes priority. Opening the guide leaves your draft and network mode unchanged.
 
@@ -91,7 +91,7 @@ The native WPF interface uses a light tab strip, a horizontal toolbar and a loca
 
 `Tabs` remains the native all-tabs ComboBox for accessibility, keyboard selection and the existing prepared-controller path. Its collapsed face shows only an icon and the actual tab count; opening it reveals every full tab title. `TabStrip` exposes the single horizontal selection, with a close button inside each tab. The active close keeps the `CloseTab` automation ID and Ctrl+W action. Closing a background tab preserves the selected controller, draft and scroll position. The new-tab and all-tabs buttons stay visible when the strip overflows. A newly activated tab is requested into view; background navigation and title updates do not request a scroll. Local labels are Chinese. The existing `Standard`/`InPrivate` site identity markers remain explicit, while the mode button explains the current network capability in Chinese. InPrivate is not Tor or Nym.
 
-QA48 installs into its own `0.4.3-windows-qa48-<rid>` folder and creates `YNX Browser Windows QA 48 (<rid>)` in the Start menu. Existing QA47 and earlier files and shortcuts are kept. All QA editions share the existing `WindowsQA` test profile. Exit the previous QA browser before opening QA48. No migration, profile clearing, automatic launch or background update occurs. Unknown recovery records retain the existing fail-closed behavior.
+QA49 installs into its own `0.4.3-windows-qa49-<rid>` folder and creates `YNX Browser Windows QA 49 (<rid>)` in the Start menu. Existing QA48 and earlier files and shortcuts are kept. All QA editions share the existing `WindowsQA` test profile. Exit the previous QA browser before opening QA49. No migration, profile clearing, automatic launch or background update occurs. Unknown recovery records retain the existing fail-closed behavior.
 
 The existing native UI probe also verifies the actual count, selected close-button bounds and background-close draft preservation on owned blank tabs, then exercises the home search button for the same bounded Bing stage and captures `observations/new-tab.png` after opening a new, owned local tab. Capture requires a Standard identity, an empty address and an empty visible home input before and after the capture. It never captures a real browsing page or a personal profile. This source change does not claim that the Windows screenshot or actual installation has run on macOS.
 
@@ -115,7 +115,9 @@ The Windows Wallet boundary now constructs the reviewed `ynx-browser-windows` au
 Updates are deliberately outside the app process: only a future signed MSIX/App Installer feed may update the app. Web content and AI responses cannot replace binaries.
 
 
-## QA48 独立窗口
+## QA49 独立窗口
+
+启动器退出时，浏览器会保留未完成操作或结果未知的提示。关闭启动器不会把地址交给普通网络。要重试，请从网络菜单重新打开独立窗口，确认对应的连接状态后再提交。
 
 来宾完成正常关机，且启动器确认资料盘完整后，点“再开 81.40.1.1…”可沿用这次选择的版本和工具路径。程序会重新核对工具、固件和系统盘，再请你确认。退出启动器后不会记住选择。
 
@@ -123,7 +125,7 @@ Updates are deliberately outside the app process: only a future signed MSIX/App 
 
 普通和本机无痕标签在直接提交符合 v3 格式的 .onion 地址后提供独立启动器入口。取消保留草稿，编辑、切换标签或离开窗口撤销操作。启动器不接收原地址。请在独立窗口选择 Tor，待连接验证后手动输入。此提示仅判断地址格式。
 
-请从开始菜单启动已安装的 Windows QA48。浏览器随附 VM-QA29，无需另下启动器。请使用同一安装目录的完整组件。不要从旧目录复制文件。
+请从开始菜单启动已安装的 Windows QA49。浏览器随附 VM-QA30，无需另下启动器。请使用同一安装目录的完整组件。不要从旧目录复制文件。
 
 **81.40.1.1 可用原 .deb 或 .tar，二选一。** 已有 Linux 安装包时直接选用即可。请保留原包，不要解压，也不要在 Windows 上执行 Debian 安装。启动器仅核验并导入所需的来宾数据。
 
@@ -144,14 +146,14 @@ Updates are deliberately outside the app process: only a future signed MSIX/App 
 
 在菜单中选择 **Tor / Nym 独立虚拟机说明…** 或按 **Ctrl+Shift+P**。说明只读取 `RuntimeInformation.OSArchitecture`，即使应用处于模拟环境，也按 Windows 系统架构给出首选包。说明不会查找、下载或启动程序，不读取或传送当前网址、查询和个人资料，也不会切换代理。**Ctrl+Shift+N** 继续新建使用普通网络的本机无痕标签。
 
-| Windows 系统 | 首选 VM-QA29 压缩包 |
+| Windows 系统 | 首选 VM-QA30 压缩包 |
 | --- | --- |
-| x64 | `YNX-Browser-VM-0.4.3-windows-vm-qa29-win-x64.zip` |
-| ARM64 | `YNX-Browser-VM-0.4.3-windows-vm-qa29-win-arm64.zip` |
+| x64 | `YNX-Browser-VM-0.4.3-windows-vm-qa30-win-x64.zip` |
+| ARM64 | `YNX-Browser-VM-0.4.3-windows-vm-qa30-win-arm64.zip` |
 
 Windows ARM64 主机上的虚拟机仍处于实验阶段。其他系统架构不受支持。请勿混用安装包。缺包、身份无法核实或系统拒绝时请停止并联系发行方，保留系统保护。
 
-1. 用发行方单独提供的 SHA-256 核验同次交付的 VM-QA29 完整 ZIP 和来宾原包。包内 `PACKAGE.json` 是文件清单，不能独立证明发布者身份。
+1. 用发行方单独提供的 SHA-256 核验同次交付的 VM-QA30 完整 ZIP 和来宾原包。包内 `PACKAGE.json` 是文件清单，不能独立证明发布者身份。
 2. 将对应 ZIP 完整解压到新目录，在已核验的目录内双击 `YNXBrowser.VM.exe`。原生应用不会通过环境变量、目录搜索、文件选择器或同名程序启动 VM。
 3. 首次选择 `81.40.1.1`，点“继续”，选择上表中的一份原包，确认版本后导入。81.39.1.1、81.38.1.1、81.37.1.1、81.36.1.1、81.35.1.1、81.34.1.1、81.33.1.1 也允许二选一，更早版本首次导入仅接受对应的原 `.tar`。已安装的旧版可在“所有版本…”中按完整版本号明确选择复用，不隐式升级。切换版本前请先在来宾内正常关机，各版本共用当前用户的资料盘。
 4. 另备并核验适用的 QEMU 和固件。TCG 软件模拟较慢，明确同意后再启动。

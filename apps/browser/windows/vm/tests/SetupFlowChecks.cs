@@ -130,6 +130,72 @@ static partial class Checks
         Refuse<InvalidDataException>(() => review.Recheck(system, disk, review.Code, Guest.Hash(changed)), "changed VARS");
     }
 
+    static void GraphicalExitChecks(Options opened)
+    {
+        static string Explain(Exception error) => error is IOException or InvalidDataException
+            ? "failed" : throw new InvalidOperationException("unexpected controller failure", error);
+
+        int calls = 0;
+        Assert(SetupFlow.RunDialogs(_ => null, _ => ++calls, Explain, (_, _) => throw new InvalidOperationException())
+            == 0 && calls == 0, "ordinary dismissal or read-only return never launches the VM");
+
+        foreach (var stage in new[] { "choose", "run", "profile" })
+        {
+            int choices = 0, starts = 0, reports = 0;
+            int result = SetupFlow.RunDialogs(previous =>
+            {
+                Assert(previous == null, "no reopen request from a failed run");
+                if (++choices != 1) return null; // explicit return to version chooser, then cancel
+                if (stage == "choose") throw new IOException("selection");
+                return opened;
+            }, _ =>
+            {
+                starts++;
+                if (stage == "profile") throw new InvalidDataException("profile");
+                return 1;
+            }, Explain, (previous, text) =>
+            {
+                reports++;
+                Assert(previous == null && text == "failed", "failed session cannot offer same-version launch");
+                return SessionAction.Versions;
+            });
+            Assert(result == 1 && choices == 2 && starts == (stage == "choose" ? 0 : 1) && reports == 1,
+                "returning to the picker and cancelling must not erase " + stage + " failure");
+        }
+
+        int chosen = 0, launched = 0;
+        var ui = new SetupDialogs { Release = opened.GuestVersion,
+            ReviewAgain = (bin, code, vars) => new HostRuntime(bin, code, vars, SampleReview()) };
+        int reopened = SetupFlow.RunDialogs(previous =>
+        {
+            if (++chosen == 1) return opened;
+            Assert(chosen == 2 && previous != null, "only one explicit same-version restart");
+            return SetupFlow.ReviewSame(ui, previous!, _ => true);
+        }, current =>
+        {
+            Assert(current == opened && (launched == 0 || !ReferenceEquals(current, opened)),
+                "same release with a fresh confirmed selection");
+            launched++;
+            return 0;
+        }, Explain, (previous, _) =>
+        {
+            Assert(previous != null, "clean session should offer an explicit reopen");
+            return launched == 1 ? SessionAction.ReviewSame : SessionAction.Exit;
+        });
+        Assert(reopened == 0 && launched == 2 && chosen == 2 && ui.Consents == 1 && ui.Reviews == 1,
+            "no extra run or stale approval on a clean reopen");
+
+        int attempts = 0;
+        int recovered = SetupFlow.RunDialogs(_ => opened, _ => ++attempts == 1 ? 1 : 0,
+            Explain, (previous, message) =>
+            {
+                if (previous == null) return SessionAction.Versions;
+                Assert(message.Contains("此前"), "show the earlier failure separately from this clean exit");
+                return SessionAction.Exit;
+            });
+        Assert(recovered == 1 && attempts == 2, "a later user-authorized success preserves the original failure");
+    }
+
     static void ReopenChecks(Options opened)
     {
         Refuse<InvalidDataException>(() => CompletedLaunch.AfterExit(opened, 1), "failed exit");
@@ -824,6 +890,7 @@ static partial class Checks
                ReferenceEquals((first with { Record = "release.json" }).ConfirmedRuntime, ui.Review),
                "exact runtime including explicitly selected approved AAVMF paths is displayed and passed to Open");
         CheckRuntimeDecision(first.ConfirmedRuntime!);
+        GraphicalExitChecks(first);
         ReopenChecks(first);
         ReopenChecks(first with { GuestVersion = "81.19.1.3" });
         Assert(ui.Choices!.Select(choice => choice.Release).SequenceEqual(GuestRelease.All.Select(pin => pin.Release)) &&

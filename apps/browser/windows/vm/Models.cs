@@ -24,14 +24,19 @@ internal sealed record Options(Operation Mode, string? Record, string? Image, st
         bool diagnostic = mode is Operation.Probe or Operation.Desktop;
         bool runtime = mode is not (Operation.Verify or Operation.Install);
         Dictionary<string, string> paths = new(StringComparer.Ordinal);
-        bool emulate = false;
+        bool emulate = false, checkReopen = false;
         for (int i = 1; i < args.Length; i++)
         {
             string key = args[i];
             if (key == "--allow-tcg" && runtime && !emulate) { emulate = true; continue; }
+            if (key == "--check-reopen" && mode == Operation.Desktop && !checkReopen)
+            {
+                checkReopen = true;
+                continue;
+            }
             bool valid = key switch
             {
-                "--guest" => mode == Operation.Open,
+                "--guest" => mode is Operation.Open or Operation.Desktop,
                 "--bundle" or "--expect-release" => mode is Operation.Verify or Operation.Install || diagnostic,
                 "--record" or "--image" or "--template" => mode is not (Operation.Open or Operation.Install),
                 "--qemu-dir" or "--firmware-code" or "--firmware-vars" => runtime,
@@ -46,8 +51,11 @@ internal sealed record Options(Operation Mode, string? Record, string? Image, st
         if (paths.ContainsKey("--expect-release") && !bundle)
             throw new ArgumentException("An expected release requires the original archive.");
         int images = new[] { "--record", "--image", "--template" }.Count(paths.ContainsKey);
+        if (mode == Operation.Desktop && (paths.ContainsKey("--guest") != checkReopen ||
+            checkReopen && (images != 0 || bundle)))
+            throw new ArgumentException("Use --check-reopen only with one exact installed --guest and no other media.");
         if ((images != 0 && (images != 3 || bundle)) ||
-            (images == 0 && !bundle && mode is not (Operation.Probe or Operation.Open)))
+            (images == 0 && !bundle && !checkReopen && mode is not (Operation.Probe or Operation.Open)))
             throw new ArgumentException("Supply a single complete sealed input set.");
         if (runtime && !emulate)
             throw new ArgumentException("This QA release requires explicit --allow-tcg for slow ARM64 software emulation.");
@@ -55,6 +63,7 @@ internal sealed record Options(Operation Mode, string? Record, string? Image, st
             (diagnostic && !paths.ContainsKey("--output")) ||
             paths.ContainsKey("--firmware-code") != paths.ContainsKey("--firmware-vars"))
             throw new ArgumentException("Supply the runtime directory, both or neither firmware files and any required output.");
+        if (checkReopen) _ = GuestRelease.Exact(paths["--guest"]);
         return new(mode, paths.GetValueOrDefault("--record"), paths.GetValueOrDefault("--image"),
                    paths.GetValueOrDefault("--template"), paths.GetValueOrDefault("--qemu-dir"),
                    paths.GetValueOrDefault("--firmware-code"), paths.GetValueOrDefault("--firmware-vars"),

@@ -7,9 +7,9 @@ import re
 import stat
 
 
-VERSION = "0.4.3-windows-qa48"
-PROBE = "qa48-live-source-1"
-LAUNCHER = "0.4.3-windows-vm-qa29"
+VERSION = "0.4.3-windows-qa49"
+PROBE = "qa49-live-source-1"
+LAUNCHER = "0.4.3-windows-vm-qa30"
 GUEST = "81.40.1.1"
 DEBIAN_INSTALLER = {
   "name": "ynx-browser-vm-qa_81.40.1.1-1_all.deb",
@@ -361,6 +361,7 @@ def check(report):
                 m.get("modeFirstKeyboardRequest") == "notSentExternalForeground",
                 "unverified control-only tab observation")
     if report["state"] == "PASSED":
+        require(m.get("shortcutShowCommand") == "normal", "unexpected shortcut show command")
         require(m.get("coldInitialEditor") in {"address", "notAddress", "changed", "notForeground"},
                 "first editor not observed")
     if statuses.get("nativeModeMenu") == "PASSED":

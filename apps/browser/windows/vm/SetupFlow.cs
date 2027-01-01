@@ -126,6 +126,44 @@ internal interface ISetupDialogs
 
 internal static class SetupFlow
 {
+    // One launcher process can show several independent decisions. Zero also
+    // means an ordinary cancellation or a read-only check, never proof of boot.
+    // Keep any earlier failure even when a later chooser returns null.
+    internal static int RunDialogs(Func<CompletedLaunch?, Options?> choose, Func<Options, int> start,
+                                   Func<Exception, string> explain,
+                                   Func<CompletedLaunch?, string, SessionAction> again)
+    {
+        int status = 0;
+        CompletedLaunch? requested = null;
+        while (true)
+        {
+            CompletedLaunch? completed = null;
+            string message;
+            try
+            {
+                var previous = requested;
+                requested = null; // consume the explicit reopen, including failure or cancellation
+                var selected = choose(previous);
+                if (selected == null) return status;
+                // Start returns only after QEMU exit and profile verification.
+                completed = CompletedLaunch.AfterExit(selected, start(selected));
+                message = "虚拟机已退出，资料盘完整性检查通过。";
+                if (status != 0) message += "\n本次会话已结束。启动器会保留此前未完成操作的错误状态。";
+            }
+            catch (Exception error)
+            {
+                status = 1;
+                message = explain(error);
+            }
+            switch (again(completed, message))
+            {
+                case SessionAction.ReviewSame when completed != null: requested = completed; break;
+                case SessionAction.Versions: break;
+                default: return status;
+            }
+        }
+    }
+
     internal static Options? Prepare(ISetupDialogs ui, Func<GuestRelease, bool> present,
                                      Action<string, GuestRelease> install, Action<string>? phase = null)
     {

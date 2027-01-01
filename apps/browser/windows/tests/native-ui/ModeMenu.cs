@@ -19,7 +19,7 @@ sealed partial class Probe
     // Leave this set on an unresolved focus handoff. The outer stage
     // records the failure but must not continue interacting with the UI.
     bool vmFocusUnresolved;
-    const string ModeDraft = "QA48 本地菜单草稿";
+    const string ModeDraft = "QA49 本地菜单草稿";
     sealed record UnsentEscape(string Original, string? Ordinary, string? Private, ForegroundSample Foreground);
     UnsentEscape? unsentEscape;
     ForegroundSample? blockedBeforeFirstKey;
@@ -368,10 +368,9 @@ sealed partial class Probe
     // For a failed input prerequisite, distinguish the hosting environment
     // from our own control state. Never return a window name, PID or raw
     // class, and never feed these observations into the permission check.
-    string ExternalForegroundCategory()
+    string ExternalForegroundCategory(IntPtr window)
     {
-        IntPtr window = GetForegroundWindow();
-        if (ForegroundKind(window) != "external") return "changed";
+        if (GetForegroundWindow() != window || ForegroundKind(window) != "external") return "changed";
         var cls = new StringBuilder(128);
         if (GetClassName(window, cls, cls.Capacity) == 0 ||
             GetWindowThreadProcessId(window, out uint pid) == 0 || pid == 0) return "unknown";
@@ -498,7 +497,7 @@ sealed partial class Probe
             pid == Environment.ProcessId ? ModeHit.ProbeWindow :
             console != IntPtr.Zero && (console == hit || IsChild(console, hit)) ? ModeHit.Console :
             active == IntPtr.Zero || (hit != active && !IsChild(active, hit)) ? ModeHit.OtherWindow :
-            beforeInstall.StillForeground() ? ModeHit.PreInstallForeground : ModeHit.OtherForeground;
+            beforeInstall.StillForeground(active) ? ModeHit.PreInstallForeground : ModeHit.OtherForeground;
         return GetForegroundWindow() == active && WindowFromPhysicalPoint(point) == hit &&
             GetWindowThreadProcessId(hit, out uint same) == thread && same == pid ? sample : ModeHit.Changed;
     }
@@ -539,8 +538,17 @@ sealed partial class Probe
     static string BlockedButtonState(bool focused, bool sameButton, bool clearSurface) =>
         !sameButton || !clearSurface ? "surfaceChanged" : focused ? "focusConflict" : "readyWithoutFocus";
 
+    static bool SameIdleSource(string initial, string current, bool sameOwner) =>
+        sameOwner && BackgroundPermitted(initial) && current == initial;
+
     static void CheckBlockedButtonState()
     {
+        foreach (string source in new[] { "desktop", "desktopShell", "probeConsole" })
+            Require(SameIdleSource(source, source, true) && !SameIdleSource(source, source, false) &&
+                !SameIdleSource("external", source, true) && !SameIdleSource("noForeground", source, true) &&
+                !SameIdleSource("main", source, true) && !SameIdleSource(source, "foregroundChanged", true) &&
+                !SameIdleSource(source, source == "desktop" ? "desktopShell" : "desktop", true),
+                "ModeIdleOwnerChanged");
         foreach (bool focused in new[] { true, false })
             Require(BlockedButtonState(focused, false, true) == "surfaceChanged" &&
                 BlockedButtonState(focused, true, false) == "surfaceChanged" &&
@@ -742,12 +750,14 @@ sealed partial class Probe
         var waitingOwner = new ForegroundSample(waitingWindow);
         string initial = ModeFocusState();
         Metric(key + "Initial", initial);
-        if (initial == "external") Metric(key + "ExternalCategory", ExternalForegroundCategory());
+        if (initial == "external") Metric(key + "ExternalCategory", ExternalForegroundCategory(waitingWindow));
         static bool Unowned(string value) => value is "unknown" or "external" or "sharedConsole" or
             "unverifiedConsole" or "probeWindow" or "browserWindow";
         // The additional read-only picker never requests a focus transfer
         // from any background state, including an idle host desktop.
-        bool waitForOwner = foregroundOnly || Unowned(initial);
+        // An idle host is eligible only while its ORIGINAL identity stays
+        // stable. Losing browser focus is never permission to take it back.
+        bool waitForOwner = foregroundOnly || !SameIdleSource(initial, initial, waitingOwner.StillForeground());
         // Only a stable external window before any focus request can leave
         // the original tab eligible for independent readback, or the two
         // known draft tabs eligible for independent retirement.
@@ -784,6 +794,8 @@ sealed partial class Probe
             string state = ModeFocusState();
             Metric(key + "Last", state);
             sameExternal = sameExternal && state == "external" && waitingOwner.StillForeground();
+            if (!waitForOwner && !SameIdleSource(initial, state, waitingOwner.StillForeground()))
+                waitForOwner = true;
             observations++;
             if (Unowned(state))
             {
@@ -807,13 +819,27 @@ sealed partial class Probe
                 return false;
             if (peer.HasKeyboardFocus && VerifyFocused(button)) return true;
             Metric(key + "Guard", requested ? "awaitingKeyboardFocus" : "checkingFocusTarget");
+            bool SameSource()
+            {
+                if (state is "main" or "noKeyboardFocus") return ModeFocusState() == state;
+                // An idle host does not prove that this WPF button is exposed.
+                // Check its screen point without inspecting any foreign UIA tree.
+                var b = peer.BoundingRectangle;
+                if (!waitForOwner && SameIdleSource(initial, state, waitingOwner.StillForeground()) &&
+                    ModePoint(b.X, b.Y, b.Width, b.Height, out var point) &&
+                    A.Equals(button, Field("Mode")) && button.Current.BoundingRectangle == b &&
+                    ClassifyHit(point, WindowFromPhysicalPoint(point)) == ModeHit.BrowserMain &&
+                    ModeFocusState() == state && waitingOwner.StillForeground()) return true;
+                waitForOwner = true;
+                return false;
+            }
             if (!requested && !expired && watch.ElapsedMilliseconds < phaseEnd &&
-                Matches(app!, Path.Combine(target, "YNXBrowser.exe")) && ModeFocusState() == state)
+                Matches(app!, Path.Combine(target, "YNXBrowser.exe")) && SameSource())
             {
                 requested = true;
                 Metric(key + "Requested", true);
                 Metric(key + "Source", state);
-                Require(ModeFocusState() == state && !expired && watch.ElapsedMilliseconds < phaseEnd,
+                Require(SameSource() && !expired && watch.ElapsedMilliseconds < phaseEnd,
                     "VmForegroundChangedBeforeFocus");
                 long sent = watch.ElapsedMilliseconds;
                 Metric(key + "RequestedAtMs", sent - start);

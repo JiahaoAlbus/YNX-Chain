@@ -59,25 +59,34 @@ public partial class MainWindow
 
     const string VmExitUnknown = "退出未确认 · 从网络菜单复查";
 
+    // Only read this after observing the exact child exit, while its handle
+    // is still held. A zero exit also covers cancellation and inspection.
+    static string CompanionOutcome(Func<int> readExitCode)
+    {
+        try { return readExitCode() == 0 ? "" : "独立启动器有操作未完成"; }
+        catch (Exception error) when (error is Win32Exception or InvalidOperationException or NotSupportedException)
+        { return "独立启动器已关闭 · 结果未知"; }
+    }
+
     // A failed wait does not establish either a bad installation or an exit.
     // Only the existing process is checked. Even a confirmed result consumes
     // this click, so opening a new selector always requires another choice.
     void RecheckCompanionExit()
     {
         if (unconfirmedPicker is not { } pending || !OwnsInput()) return;
-        bool ended;
-        try { ended = pending.Exited(); }
+        string? status;
+        try { status = pending.ExitStatus(); }
         catch (Exception error) when (error is Win32Exception or InvalidOperationException or NotSupportedException)
-        { ended = false; }
-        if (!ended)
+        { status = null; }
+        if (status == null)
         {
             SetCompanionStatus(VmExitUnknown);
             return;
         }
         ReleasePickerObservation();
-        SetCompanionStatus("");
+        SetCompanionStatus(status);
         if (onionOrigin != null) OnionLauncher.IsEnabled = true;
-        else Security.Text = "已确认启动器关闭。需要时请重新选择。";
+        else if (status.Length == 0) Security.Text = "已确认启动器关闭。需要时请重新选择。";
     }
 
     // This is an explicit companion launch. Never navigate, copy a tab or
@@ -173,7 +182,8 @@ public partial class MainWindow
                 if (fromNotice) HideOnionOffer();
                 SetCompanionStatus("独立启动器运行中");
                 await child.WaitForExitAsync();
-                exited = true; // cancellation and a normal guest exit can both return zero
+                exited = true;
+                finalStatus = CompanionOutcome(() => child.ExitCode);
             }
             finally
             {
@@ -182,7 +192,8 @@ public partial class MainWindow
                 {
                     // Keep the original verified files pinned while this exact
                     // launcher could still be running. No PID-based lookup.
-                    unconfirmedPicker = (child, kit, () => child.HasExited);
+                    unconfirmedPicker = (child, kit, () => child.HasExited
+                        ? CompanionOutcome(() => child.ExitCode) : null);
                     files = null;
                 }
             }
@@ -233,8 +244,8 @@ public partial class MainWindow
 // command line, search text, profile, or URL is an input to this launch.
 internal sealed class InstalledRouteVM : IDisposable
 {
-    const string BrowserVersion = "0.4.3-windows-qa48";
-    const string Launcher = "0.4.3-windows-vm-qa29";
+    const string BrowserVersion = "0.4.3-windows-qa49";
+    const string Launcher = "0.4.3-windows-vm-qa30";
     const string Exe = "YNXBrowser.VM.exe";
     const string Resource = "YNXBrowser.Windows.RouteVM.Pins.json";
     const int Count = 191;

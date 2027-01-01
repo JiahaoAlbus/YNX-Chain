@@ -222,8 +222,8 @@ sealed partial class Probe
         Require(!page.IsEmpty && page.Width > 0 && page.Height > 0 &&
             (page.Right <= area.Left || page.Bottom <= area.Top), "VmGuideOverlapsPage");
         string text = Name(body).Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
-        const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa29-win-x64.zip";
-        const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa29-win-arm64.zip";
+        const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa30-win-x64.zip";
+        const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa30-win-arm64.zip";
         // Preflight resolves rid from the system, even if a process runs under emulation.
         var (local, recommended, other, alternate) = rid switch
         {
@@ -236,8 +236,8 @@ sealed partial class Probe
                                 "无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n";
         Require(text.StartsWith(included + $"本机 Windows {local}，请选择\n{recommended}\n以下仅供 {other} 系统使用，不能混用\n{alternate}\n",
             StringComparison.Ordinal), "VmGuideWrongSystemArchive");
-        Require(text.Contains("VM-QA29", StringComparison.Ordinal) &&
-            text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa29", StringComparison.Ordinal) &&
+        Require(text.Contains("VM-QA30", StringComparison.Ordinal) &&
+            text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa30", StringComparison.Ordinal) &&
             text.Contains("新系统明确选择 " + VmRelease, StringComparison.Ordinal) &&
             text.Contains("首次导入任选一份，不要解压", StringComparison.Ordinal) &&
             text.Contains(VmDeb + "\n或原离线包\n" + VmTar, StringComparison.Ordinal) &&
@@ -308,7 +308,6 @@ sealed partial class Probe
         setupWindow = IntPtr.Zero;
         RecordLaunchForeground("afterInstaller");
         VerifyPayload(target, false);
-        Regular(shortcut, false);
         VerifyShortcut();
     }
 
@@ -332,6 +331,7 @@ sealed partial class Probe
 
     void VerifyShortcut()
     {
+        Regular(shortcut, false);
         var link = new ShellLink();
         try
         {
@@ -345,6 +345,9 @@ sealed partial class Probe
             shell.GetArguments(arguments, arguments.Capacity);
             shell.GetShowCmd(out int show);
             Metric("shortcutShowCommand", show switch { 1 => "normal", 3 => "maximized", 2 or 7 => "minimized", _ => "other" });
+            // Match the desktop observer. Hidden, minimized and non-activating
+            // shortcuts are not an equivalent cold launch or restart.
+            Require(show == 1, "UnexpectedShortcutShowCommand");
             Require(path.ToString().Equals(Path.Combine(target, "YNXBrowser.exe"), StringComparison.OrdinalIgnoreCase) &&
                 working.ToString().Equals(target, StringComparison.OrdinalIgnoreCase) && arguments.Length == 0, "UnsafeShortcut");
         }
@@ -439,6 +442,8 @@ sealed partial class Probe
             process = pid;
         }
 
+        public bool StillForeground(IntPtr expectedWindow) => expectedWindow == window && StillForeground();
+
         public bool StillForeground() =>
             window != IntPtr.Zero && thread != 0 && process != 0 && GetForegroundWindow() == window &&
             GetWindowThreadProcessId(window, out uint pid) == thread && pid == process && GetForegroundWindow() == window;
@@ -448,26 +453,35 @@ sealed partial class Probe
 
     void RecordLaunchForeground(string point)
     {
+        // Attribute this observation to ONE HWND/thread/process tuple. A
+        // switch back to the old owner during sampling is not continuity.
         var window = GetForegroundWindow();
+        var sample = new ForegroundSample(window);
         string kind = ForegroundKind(window);
+        string category = kind == "external" ? ExternalForegroundCategory(window) : "unknown";
+        if (window != IntPtr.Zero && (!sample.StillForeground() || category == "changed"))
+        {
+            sample = default;
+            kind = "unknown";
+        }
         Metric(point + "Foreground", kind);
-        if (point == "beforeInstaller") beforeInstall = new(window);
-        if (point is "coldBeforeShortcut" or "restartBeforeShortcut") beforeLaunch = new(window);
+        if (point == "beforeInstaller") beforeInstall = sample;
+        if (point is "coldBeforeShortcut" or "restartBeforeShortcut") beforeLaunch = sample;
         if (kind != "external") return;
-        Metric(point + "ExternalCategory", ExternalForegroundCategory());
-        if (point != "beforeInstaller") Metric(point + "SameAsBeforeInstall", beforeInstall.StillForeground());
+        Metric(point + "ExternalCategory", category);
+        if (point != "beforeInstaller") Metric(point + "SameAsBeforeInstall", sample.Equals(beforeInstall));
         if (app == null || main == IntPtr.Zero || !Owns(main, app.Id, MainTitle)) return;
-        Metric(point + "SameAsBeforeShortcut", beforeLaunch.StillForeground());
+        Metric(point + "SameAsBeforeShortcut", sample.Equals(beforeLaunch));
         Metric(point + "BrowserSurface", IsIconic(main) ? "minimized" : !IsWindowEnabled(main) ? "disabled" :
             GetLastActivePopup(main) != main ? "popup" : "visible");
     }
 
     void Launch(bool restart)
     {
-        VerifyShortcut();
         _ = SnapshotBrowser(afterShortcut: false);
         string expected = Path.Combine(target, "YNXBrowser.exe");
         Require(Hash(expected).Equals(manifest["YNXBrowser.exe"], StringComparison.OrdinalIgnoreCase), "InstalledExecutableChanged");
+        VerifyShortcut();
         RecordLaunchForeground(restart ? "restartBeforeShortcut" : "coldBeforeShortcut");
         var timestamp = DateTime.UtcNow;
         var start = watch.ElapsedMilliseconds;

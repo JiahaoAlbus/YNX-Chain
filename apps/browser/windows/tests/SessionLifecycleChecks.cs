@@ -861,6 +861,34 @@ static class Checks
             Assert(w.TestLaunches == 1 && w.TestChildDisposals == 1 && w.TestPinDisposals == 1,
                 "window close lost the original handles");
         });
+        foreach (bool delayed in new[] { false, true })
+        foreach (bool unknownCode in new[] { false, true })
+        await Case($"selector-exit-result-delayed-{delayed}-unknown-{unknownCode}", async file =>
+        {
+            var w = new MainWindow(file);
+            await w.TestRestore();
+            w.TestDraft(host);
+            await w.TestSubmit();
+            w.TestChildCode = 1;
+            w.TestExitCodeUnavailable = unknownCode;
+            if (delayed) w.TestChildExit = Task.FromException(new InvalidOperationException("private detail"));
+            await w.TestOnionClick();
+            if (delayed)
+            {
+                await w.TestMenuClick();
+                Assert(w.TestCodeReads == 0 && w.TestChildDisposals == 0 && w.TestPinDisposals == 0 &&
+                    w.CompanionStatus.Text.Contains("退出未确认"), "an unobserved launcher was treated as closed");
+                w.TestChildEnded = true;
+                await w.TestMenuClick();
+            }
+            Assert(w.TestLaunches == 1 && w.TestCodeReads == 1 && w.TestChildDisposals == 1 &&
+                w.TestPinDisposals == 1 && w.CompanionStatus.Text.Contains(unknownCode ? "结果未知" : "未完成") &&
+                !w.CompanionStatus.Text.Contains("private detail") && ReturnVisible(w) == !delayed &&
+                w.TestAddressText == host && TestHost.NavigatedUrls.Count == 0,
+                "nonzero or unknown exit was lost, replayed, disclosed or misreported");
+            w.TestClose();
+        });
+
         await Case("selector-unobserved-exit-never-relaunches", async file =>
         {
             var w = new MainWindow(file);
@@ -1270,8 +1298,8 @@ static class Checks
         });
         await Case("qa11-vm-guide-uses-the-system-architecture-and-rejects-unsupported-hosts", file =>
         {
-            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa29-win-x64.zip";
-            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa29-win-arm64.zip";
+            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa30-win-x64.zip";
+            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa30-win-arm64.zip";
             string x64 = MainWindow.TestVmGuideFor(Architecture.X64);
             string arm64 = MainWindow.TestVmGuideFor(Architecture.Arm64);
             const string intro = "本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n"
@@ -1290,7 +1318,7 @@ static class Checks
             foreach (var architecture in new[] { Architecture.X86, Architecture.Arm, (Architecture)999 })
             {
                 string unavailable = MainWindow.TestVmGuideFor(architecture);
-                Assert(unavailable.Contains("不受 VM-QA29 支持") && unavailable.Contains("请停止操作") &&
+                Assert(unavailable.Contains("不受 VM-QA30 支持") && unavailable.Contains("请停止操作") &&
                     unavailable.Contains("不会启动虚拟机") && !unavailable.Contains(".zip") &&
                     !unavailable.Contains(".exe") && !unavailable.Contains(".tar") && !unavailable.Contains(".deb"),
                     "unsupported host offers an executable or fallback");
@@ -1313,9 +1341,9 @@ static class Checks
                 "the read-only guide must be part of this window, without a blocking dialog");
             string text = w.VmHelpText.Text;
             Assert(text == MainWindow.TestVmGuideFor(RuntimeInformation.OSArchitecture) &&
-                text.Contains("0.4.3-windows-vm-qa29-win-x64.zip") &&
-                text.Contains("0.4.3-windows-vm-qa29-win-arm64.zip") &&
-                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa29") &&
+                text.Contains("0.4.3-windows-vm-qa30-win-x64.zip") &&
+                text.Contains("0.4.3-windows-vm-qa30-win-arm64.zip") &&
+                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa30") &&
                 text.Contains("81.23.1.1") && text.Contains("81.21.1.1") && text.Contains("81.20.1.1") && text.Contains("不会启动虚拟机") &&
                 text.Contains("不能单独证明发布者身份") && !text.Contains(w.TestHomeText),
                 "guide misrepresents identity/launch authority or includes the active query");

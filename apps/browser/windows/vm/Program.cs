@@ -9,7 +9,7 @@ namespace YNXBrowser.VM;
 internal static class Program
 {
     const string Help = """
-        YNX Browser VM · Windows QA29 · Debian ARM64
+        YNX Browser VM · Windows QA30 · Debian ARM64
         Double-click or use gui for native file/folder dialogs. No automatic downloads.
         gui
         self-check
@@ -20,6 +20,9 @@ internal static class Program
         open [--guest VERSION] --qemu-dir DIR --allow-tcg [--firmware-code FILE --firmware-vars FILE]
         desktop|probe --bundle ORIGINAL_MEDIA [--expect-release FULL_VERSION] --output NEW_DIR --qemu-dir DIR --allow-tcg
             [--firmware-code FILE --firmware-vars FILE]
+        desktop --guest FULL_VERSION --check-reopen --output NEW_DIR --qemu-dir DIR --allow-tcg
+            [--firmware-code FILE --firmware-vars FILE]
+            Two disconnected diagnostic boots from this installed release. No real profile, display or network.
         verify --record FILE --image QCOW2 --template QCOW2
         probe --output NEW_DIR --allow-tcg --qemu-dir DIR --firmware-code FILE --firmware-vars FILE
             [--record FILE --image QCOW2 --template QCOW2]
@@ -96,65 +99,53 @@ internal static class Program
     {
         RuntimeInputs.NativeArchitecture();
         var dialogs = new NativeSetupDialogs();
-        CompletedLaunch? requested = null;
-        while (true)
+        return SetupFlow.RunDialogs(Choose, Start, Explain, NativeSetupDialogs.Again);
+
+        Options? Choose(CompletedLaunch? same)
         {
-            CompletedLaunch? completed = null;
-            string message;
-            try
+            phase = "local application data";
+            _ = Setup.LocalData;
+            phase = "graphical version selection";
+            return same == null
+                ? SetupFlow.Prepare(dialogs, Setup.Present, (path, expected) =>
+                  {
+                      Setup.Install(path, expected: expected);
+                  }, step => phase = step)
+                : SetupFlow.ReviewSame(dialogs, same, Setup.Present, step => phase = step);
+        }
+
+        int Start(Options selected)
+        {
+            Console.WriteLine("已明确同意本次 TCG 启动。请保留本启动器窗口，在来宾按 Ctrl+Alt+0 返回选择页，再点“关闭虚拟机”并确认。");
+            return Execute(selected);
+        }
+
+        string Explain(Exception error)
+        {
+            Console.Error.WriteLine($"YNX VM stopped during {phase}. {error.GetType().Name}");
+            string detail = error switch
             {
-                phase = "local application data";
-                _ = Setup.LocalData;
-                phase = "graphical version selection";
-                var same = requested;
-                requested = null; // consume once, including cancellation and failure
-                var selected = same == null
-                    ? SetupFlow.Prepare(dialogs, Setup.Present, (path, expected) =>
-                      {
-                          Setup.Install(path, expected: expected);
-                      }, step => phase = step)
-                    : SetupFlow.ReviewSame(dialogs, same, Setup.Present, step => phase = step);
-                if (selected == null) return 0;
-                Console.WriteLine("已明确同意本次 TCG 启动。请保留本启动器窗口，在来宾按 Ctrl+Alt+0 返回选择页，再点“关闭虚拟机”并确认。");
-                // Execute returns only after QEMU exit and the profile check.
-                // A failed, cancelled or unresolved session offers no shortcut.
-                int exit = Execute(selected);
-                completed = CompletedLaunch.AfterExit(selected, exit);
-                message = "虚拟机已退出，资料盘完整性检查通过。";
-            }
-            catch (Exception error)
-            {
-                Console.Error.WriteLine($"YNX VM stopped during {phase}. {error.GetType().Name}");
-                string detail = error switch
-                {
-                    InvalidDataException or TimeoutException => error.Message,
-                    UnauthorizedAccessException when phase is "original archive selection" or
-                        "read-only archive selection" or "read-only archive verification" =>
-                        "当前无法读取所选离线包。请保留原件，以未提权的普通 Windows 账户核对文件与目录的读取权限。",
-                    UnauthorizedAccessException when phase == "local QEMU and firmware selection" =>
-                        "请以未提权的普通 Windows 账户核对 QEMU 和固件的读取权限。已导入的系统会保留。",
-                    IOException when phase == "read-only archive verification" && SelectionIssue.Busy(error) =>
-                        "原包正被占用或锁定，只读核验未完成。本次未导入或启动，请等待写入结束后重新选择。",
-                    IOException when phase is "original archive selection" or "read-only archive selection" or
-                        "read-only archive verification" =>
-                        "未能读取原包，请保留文件并检查本机磁盘和原件。本次未导入或启动。",
-                    IOException when phase == "local QEMU and firmware selection" =>
-                        "未能读取 QEMU 或固件，请检查本机磁盘和原件。已导入的系统会保留。",
-                    UnauthorizedAccessException => "请使用未提权的普通 Windows 用户，核对本机目录权限，不要改用管理员启动。",
-                    Win32Exception native => "Windows 错误 " + native.NativeErrorCode,
-                    COMException native => "Windows 界面对话框错误 0x" + native.HResult.ToString("X8"),
-                    IOException => "本地文件、磁盘或会话不可用。请保留现场，确认旧会话已正常退出。",
-                    _ => error.GetType().Name
-                };
-                message = "阶段：" + phase + "\n" + detail +
-                    "\n\n未自动重试或切换版本。固件配对、QEMU 来源及会话恢复说明见随包 SUPPLY.md / README.md。";
-            }
-            switch (NativeSetupDialogs.Again(completed, message))
-            {
-                case SessionAction.ReviewSame when completed != null: requested = completed; break;
-                case SessionAction.Versions: requested = null; break;
-                default: return completed == null ? 1 : 0;
-            }
+                InvalidDataException or TimeoutException => error.Message,
+                UnauthorizedAccessException when phase is "original archive selection" or
+                    "read-only archive selection" or "read-only archive verification" =>
+                    "当前无法读取所选离线包。请保留原件，以未提权的普通 Windows 账户核对文件与目录的读取权限。",
+                UnauthorizedAccessException when phase == "local QEMU and firmware selection" =>
+                    "请以未提权的普通 Windows 账户核对 QEMU 和固件的读取权限。已导入的系统会保留。",
+                IOException when phase == "read-only archive verification" && SelectionIssue.Busy(error) =>
+                    "原包正被占用或锁定，只读核验未完成。本次未导入或启动，请等待写入结束后重新选择。",
+                IOException when phase is "original archive selection" or "read-only archive selection" or
+                    "read-only archive verification" =>
+                    "未能读取原包，请保留文件并检查本机磁盘和原件。本次未导入或启动。",
+                IOException when phase == "local QEMU and firmware selection" =>
+                    "未能读取 QEMU 或固件，请检查本机磁盘和原件。已导入的系统会保留。",
+                UnauthorizedAccessException => "请使用未提权的普通 Windows 用户，核对本机目录权限，不要改用管理员启动。",
+                Win32Exception native => "Windows 错误 " + native.NativeErrorCode,
+                COMException native => "Windows 界面对话框错误 0x" + native.HResult.ToString("X8"),
+                IOException => "本地文件、磁盘或会话不可用。请保留现场，确认旧会话已正常退出。",
+                _ => error.GetType().Name
+            };
+            return "阶段：" + phase + "\n" + detail +
+                "\n\n未自动重试或切换版本。固件配对、QEMU 来源及会话恢复说明见随包 SUPPLY.md / README.md。";
         }
     }
 
@@ -185,9 +176,12 @@ internal static class Program
     {
         // Refuse elevation before reading a large guest or invoking any tools.
         // The same check remains in place on private directories and files.
-        if (options.Run) Storage.RequireOrdinaryUser();
+        // Capture intent before Setup.Installed fills in GuestVersion for a
+        // diagnostic import. A normal desktop probe never opts into reopening.
+        bool checkReopen = options.Mode == Operation.Desktop && options.GuestVersion != null;
+        if (options.Run || checkReopen) Storage.RequireOrdinaryUser();
         string? diagnostic = null;
-        bool installed = options.Mode == Operation.Open || options.Bundle != null;
+        bool installed = options.Mode == Operation.Open || options.Bundle != null || checkReopen;
         if (options.Bundle != null)
         {
             phase = "offline archive verification";
@@ -210,7 +204,7 @@ internal static class Program
             diagnostic = Setup.DiagnosticOutput(options.Output!);
             options = Setup.Installed(options, Setup.Install(options.Bundle, diagnostic, expected));
         }
-        else if (options.Mode == Operation.Open)
+        else if (options.Mode == Operation.Open || checkReopen)
         {
             phase = "installed media";
             options = Setup.Installed(options);
@@ -283,7 +277,8 @@ internal static class Program
             Session.Receipt(Path.Combine(test, "tools.json"), tools);
             using var checkedInputs = new DiskLease(test, test);
             HeadlessProbe.Execute(vm.Name, img.Name, test, minimal, checkedInputs.Resolve(code, codeHash, ".fd"),
-                                  variables, varsHash, checkedInputs, image, template, release, revision, options.Mode == Operation.Desktop);
+                                  variables, varsHash, checkedInputs, image, template, release, revision,
+                                  options.Mode == Operation.Desktop, checkReopen);
             return 0;
         }
         if (image == null || template == null || receipt == null || release == null)
