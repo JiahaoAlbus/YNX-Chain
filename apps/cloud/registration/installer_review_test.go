@@ -9,8 +9,10 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -56,7 +58,7 @@ func TestInstallDecisionsPG(t *testing.T) {
 	exerciseInstallDecisions(t, nil)
 }
 
-func exerciseInstallDecisions(t *testing.T, exercise func(context.Context, installerOriginals, func() *installReview)) {
+func exerciseInstallDecisions(t *testing.T, exercise func(context.Context, installerOriginals, func() *installReview, *sql.DB, [2]installDecision)) {
 	id := os.Getenv("YNX_REVIEW_QA_CONTAINER")
 	if id == "" {
 		t.Skip("needs isolated review database")
@@ -118,7 +120,11 @@ func exerciseInstallDecisions(t *testing.T, exercise func(context.Context, insta
 	}
 	keys := [2]authorityChoice{{decisions[0].anchor, 9}, {decisions[1].anchor, 9}}
 	originals := [2]string{decisions[0].raw, decisions[1].raw}
-	pins := [2]OriginalVerifierFile{testDecisionFile(t, originals[0]), testDecisionFile(t, originals[1])}
+	makePin := testDecisionFile
+	if os.Getenv("YNX_REVIEW_QA_PHASE") == "retain-pair" {
+		makePin = persistPublicDecision
+	}
+	pins := [2]OriginalVerifierFile{makePin(t, originals[0]), makePin(t, originals[1])}
 	changed := selected
 	changed[0].Submitter = changed[0].Authority
 	if intake().installation(ctx, o, changed, keys, pins) == nil {
@@ -194,7 +200,7 @@ func exerciseInstallDecisions(t *testing.T, exercise func(context.Context, insta
 		return h
 	}
 	if exercise != nil {
-		exercise(ctx, o, func() *installReview { return acquire(decisions, o, true) })
+		exercise(ctx, o, func() *installReview { return acquire(decisions, o, true) }, reader, decisions)
 		return
 	}
 	acquire([2]installDecision{decisions[1], decisions[0]}, o, false)
@@ -218,9 +224,144 @@ func exerciseInstallDecisions(t *testing.T, exercise func(context.Context, insta
 	if e = h.tx.Rollback(); e != nil {
 		t.Fatal(e)
 	}
+	if os.Getenv("YNX_REVIEW_QA_PHASE") == "retain-pair" {
+		snapshot := publicPairSelection{Expected: selected, Anchors: [2]string{keys[0].pin, keys[1].pin}}
+		snapshot.Pins = pins
+		data, e := json.Marshal(snapshot)
+		if e != nil {
+			t.Fatal(e)
+		}
+		persistPublicSelection(t, data)
+		t.Log("retained original PUBLIC decision pair for a separate process")
+		return
+	}
 	if _, e = admin.ExecContext(ctx, "INSERT INTO ynx_review.withdrawn_decision VALUES($1)", revoke); e != nil {
 		t.Fatal(e)
 	}
 	acquire(decisions, o, false)
 	t.Log("two independently signed test decisions, reversed purposes, wrong anchor, changed image, invalidation and withdrawal checked")
+}
+
+// Only public expectations and decision bytes cross the restart. No keys,
+// write login, live lease or cached decision result is passed to the reader.
+type publicPairSelection struct {
+	Expected [2]installStatement
+	Anchors  [2]string
+	Pins     [2]OriginalVerifierFile
+}
+
+func persistPublicDecision(t *testing.T, raw string) OriginalVerifierFile {
+	t.Helper()
+	dir := os.Getenv("YNX_REVIEW_QA_DIR")
+	if !originalVerifierPath(dir) {
+		t.Fatal("expected private output")
+	}
+	f, err := os.CreateTemp(dir, "PUBLIC-retained-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err = f.WriteString(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	return OriginalVerifierFile{Path: f.Name(), SHA256: hash([]byte(raw)), Bytes: int64(len(raw))}
+}
+
+func persistPublicSelection(t *testing.T, raw []byte) {
+	t.Helper()
+	f, err := os.OpenFile(filepath.Join(os.Getenv("YNX_REVIEW_QA_DIR"), "PUBLIC-selection.json"), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err = f.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.Sync(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestColdInstallPairPG(t *testing.T) {
+	phase := os.Getenv("YNX_REVIEW_QA_PHASE")
+	id := os.Getenv("YNX_REVIEW_QA_CONTAINER")
+	if id == "" {
+		t.Skip("isolated QA only")
+	}
+	if phase != "observe" && phase != "changed" && phase != "revoked" {
+		t.Fatal("invalid phase")
+	}
+	dir := os.Getenv("YNX_REVIEW_QA_DIR")
+	if !originalVerifierPath(dir) {
+		t.Fatal("expected private output")
+	}
+	data, e := os.ReadFile(filepath.Join(dir, "PUBLIC-selection.json"))
+	var saved publicPairSelection
+	if e != nil || json.Unmarshal(data, &saved) != nil {
+		t.Fatal("missing PUBLIC expected selection")
+	}
+	for _, p := range saved.Pins {
+		if filepath.Dir(p.Path) != dir {
+			t.Fatal("unexpected pin path")
+		}
+	}
+	o := installInputs()
+	o.Review[0] = sha256.Sum256([]byte("PUBLIC-operation"))
+	keys := [2]authorityChoice{{saved.Anchors[0], 9}, {saved.Anchors[1], 9}}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c, e := pq.NewConnector("host=127.0.0.1 port=5432 sslmode=disable dbname=public_review user=public_observer")
+	if e != nil {
+		t.Fatal(e)
+	}
+	c.Dialer(reviewPipe{id})
+	db := sql.OpenDB(c)
+	defer db.Close()
+	desk := reviewDesk{pool: db, database: "public_review", login: "public_observer", observeOnly: true}
+	err := desk.installation(ctx, o, saved.Expected, keys, saved.Pins)
+	if phase == "observe" {
+		if err != nil {
+			t.Fatal("failed cold observation", err)
+		}
+	} else if phase == "changed" && !errors.Is(err, ErrDenied) || phase == "revoked" && !errors.Is(err, ErrUnknown) {
+		t.Fatal("unexpected cold result", phase, err)
+	}
+	// Independently run the installer consumer on its own restricted role.
+	// A successful intake observation alone cannot authorize installation.
+	rc, e := pq.NewConnector("host=127.0.0.1 port=5432 sslmode=disable dbname=public_review user=public_reader")
+	if e != nil {
+		t.Fatal(e)
+	}
+	rc.Dialer(reviewPipe{id})
+	reader := sql.OpenDB(rc)
+	defer reader.Close()
+	var originals [2]installDecision
+	for i, p := range saved.Pins {
+		raw, e := os.ReadFile(p.Path)
+		if e != nil || int64(len(raw)) != p.Bytes || hash(raw) != p.SHA256 {
+			t.Fatal("lost original bytes")
+		}
+		originals[i] = installDecision{string(raw), saved.Anchors[i], 9}
+	}
+	tx, e := reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelReadCommitted})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer tx.Rollback()
+	held, e := acquireInstallReview(ctx, tx, "public_review", "public_reader", o, originals)
+	if phase == "observe" {
+		if e != nil {
+			t.Fatal("consumer acquisition", e)
+		}
+		pair, e := held.current(ctx, o)
+		if e != nil || pair != saved.Expected {
+			t.Fatal("consumer did not regain exact pair", e)
+		}
+	} else if e == nil || held != nil {
+		t.Fatal("consumer accepted invalidated decisions")
+	}
+	t.Log("cold read-only original pair and independent installer consumer", phase)
 }

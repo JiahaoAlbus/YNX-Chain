@@ -40,6 +40,24 @@ For offline signature, SDK frame and publisher lifecycle checks append `--offlin
 
     python3 -u qa.py "$V13" "$AUTH_R4" "$AUTH_R2_PUBLIC_SCHEMA" "$NEW_OUTPUT" "$SDK_R3"
 
+On macOS an unprivileged operator may instead use a reviewed local PostgreSQL
+16 build. Pass the physical directory containing postgres, initdb and psql.
+This mode uses no Docker, existing DB, data directory, credentials or TCP.
+The runner creates an ephemeral cluster under a new owner-only directory
+in /private/tmp. Only local socket access inside that directory is trusted.
+The Go test dialer checks the directory owner, mode and the current
+postmaster socket lock before connecting. It cannot select a supplied DSN.
+The runner shuts down only its own child process and removes only its own
+cluster after a clean shutdown. Server logs stay in the private QA output.
+
+    python3 -B -u qa.py --local-pg-bin "$PG16_BIN" "$V13" "$AUTH_R4" "$AUTH_R2_PUBLIC_SCHEMA" "$NEW_OUTPUT" "$SDK_R3"
+
+Both database modes preserve the selected public test pins and decision
+files across a restart. A fresh process reads the two installation decisions
+through separate observer and consumer roles with writes disabled. It
+checks matching views, changed authority keys, restoration and withdrawal,
+and compares all three receipt bindings before and after recovery.
+
 The runner pins the Auth R4 and SDK R3 inputs, compares the native C++ and Go subject bytes, overlays source without modifying it, builds a race-enabled test executable and uses one disposable PostgreSQL 16 container with two databases and no network or mapped ports. It uses a transient test signing key, public fixture role and isolated operations only. The original decision remains local to the test output. It pauses an actual deferred ledger commit to check concurrent decision withdrawal, authority withdrawal and policy changes. A separate authority can still be registered during this interval. It checks the signature pair, first insertion, denial of re-entry, restart with write access removed, same-operation recovery, height advance, key change and withdrawal. A successful run must end with one committed row. It removes only its own temporary container and anonymous volume.
 
 ## Independent signed decision intake

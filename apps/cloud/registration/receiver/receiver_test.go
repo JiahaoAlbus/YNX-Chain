@@ -5,6 +5,7 @@ package developerauthority
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -55,15 +56,62 @@ func publicRecord(t *testing.T, o installerOriginals, h *installReview) [32]byte
 	return [32]byte(sum.Sum(nil))
 }
 
+// The same PUBLIC pair travels from PostgreSQL through the protected
+// operator and native binding. No privileged installation is possible.
+type publicOperatorAdmission struct {
+	selected        operatorSelection
+	reads, releases int
+}
+
+func (p *publicOperatorAdmission) currentSelection(ctx context.Context) (operatorSelection, error) {
+	p.reads++
+	return p.selected, ctx.Err()
+}
+func (p *publicOperatorAdmission) releaseSelection() error { p.releases++; return nil }
+
 func TestHeldInstallerPG(t *testing.T) {
 	if os.Geteuid() == 0 || os.Getenv("YNX_REVIEW_QA_CONTAINER") == "" {
 		t.Fatal("only unprivileged isolated QA")
 	}
 	t.Run("MacPeer", exercisePeer)
-	exerciseInstallDecisions(t, func(ctx context.Context, o installerOriginals, acquire func() *installReview) {
+	exerciseInstallDecisions(t, func(ctx context.Context, o installerOriginals, acquire func() *installReview, reader *sql.DB, decisions [2]installDecision) {
 		review := o.reviewHash()
 		req := hex.EncodeToString(o.Review[0][:])
 		digest := hex.EncodeToString(review[:])
+		for _, mode := range []string{"operator", "read"} {
+			t.Run("reviewed-host-"+mode, func(t *testing.T) {
+				frame := append([]byte("E11READ1"), o.Review[0][:]...)
+				frame = append(frame, review[:]...)
+				peerCase(t, mode, frame, func(c *net.UnixConn, pin macPeerFacts) {
+					a := heldInstallerOriginals{inputs: o, requestID: "PUBLIC-operation", absolute: "/PUBLIC-unused", directory: [32]byte{2}, generation: 1, initial: mode == "operator"}
+					a.record = publicRecord(t, o, &installReview{decisions: decisions})
+					slot, e := (&receiverCall{original: a}).fenceKey()
+					if e != nil {
+						t.Fatal(e)
+					}
+					// Deliberately unconnected store handles. Neither role may reach the
+					// spend store before the actual process privilege check.
+					s := operatorSelection{original: a, expected: pin, operatorChannel: a.initial, slot: slot, decisions: decisions, review: reader, read: new(sql.DB), reviewDB: "public_review", reviewer: "public_reader", fenceDB: "PUBLIC-unused"}
+					if a.initial {
+						s.spend = new(sql.DB)
+					}
+					admission := &publicOperatorAdmission{selected: s}
+					op := installerOperator{selected: s, admission: admission, stream: c}
+					run := op.observeSelected
+					if a.initial {
+						run = op.installSelected
+					}
+					err := run(ctx)
+					if !errors.Is(err, ErrDenied) || errors.Is(err, ErrUnknown) || admission.reads != 7 || admission.releases != 1 || reader.Stats().InUse != 0 {
+						t.Fatal(mode, err, admission.reads, admission.releases, reader.Stats().InUse)
+					}
+					if !errors.Is(run(ctx), ErrUnknown) || admission.releases != 1 {
+						t.Fatal("second dispatch")
+					}
+					t.Log("reviewed pair reached native binding and unprivileged stop", mode, admission.reads)
+				})
+			})
+		}
 		for _, mode := range []string{"read", "wrongID", "wrongReview", "writeCommand", "duplex", "withdraw", "changedPeer", "unprivileged"} {
 			t.Run("wire-"+mode, func(t *testing.T) {
 				frame := append([]byte("E11READ1"), o.Review[0][:]...)
@@ -186,6 +234,13 @@ func TestPeerChild(t *testing.T) {
 		frame := make([]byte, 72)
 		if _, err = io.ReadFull(os.Stdin, frame); err != nil {
 			t.Fatal(err)
+		}
+		if mode == "operator" {
+			var single [1]byte
+			if n, e := c.Read(single[:]); n != 0 || e != io.EOF {
+				t.Fatal("unexpected operator traffic")
+			}
+			return
 		}
 		if mode == "duplex" || mode == "withdraw" || mode == "changedPeer" || mode == "unprivileged" {
 			conn := c.(*net.UnixConn)

@@ -1,4 +1,4 @@
-"""Run only on a local isolated Docker engine with preloaded Postgres 16 Alpine."""
+"""Isolated PostgreSQL 16 with Docker by default or an explicit private macOS build."""
 from pathlib import Path
 from hashlib import sha256
 import json
@@ -7,6 +7,10 @@ import subprocess
 import sys
 import time
 
+local_bin = None
+if sys.argv[1:2] == ['--local-pg-bin']:
+    local_bin = Path(sys.argv[2])
+    del sys.argv[1:3]
 fresh = sys.argv[-1]=='--fresh-processes'
 offline = sys.argv[-1]=='--offline'
 receiver = sys.argv[-1]=='--receiver'
@@ -53,22 +57,39 @@ os.environ['YNX_REVIEW_QA_DIR']=str(out)
 if not receiver: run(exe,'-test.v','-test.run','^(TestFirstDecisionSignatures|TestSDKFrame|TestPublisherHost|TestHeldDecisions)$')
 
 if offline: sys.exit(0)
-if not output('docker','context','inspect','--format','{{.Endpoints.docker.Host}}').startswith('unix://') or any(os.getenv(k) for k in ['DOCKER_HOST','DOCKER_CONTEXT']):
-    raise RuntimeError('local Docker context required')
-cid = output('docker','run','--pull=never','--network','none','--label','ynx.cloud.review=isolated-public-r3',
-             '-d','-e','POSTGRES_HOST_AUTH_METHOD=trust','postgres:16-alpine')
-def sql(db,stmt):
-    return output('docker','exec',cid,'psql','-XAtq','-v','ON_ERROR_STOP=1','-U','postgres','-d',db,'-c',stmt)
-def ready():
-    for _ in range(60):
-        if not run('docker','exec',cid,'pg_isready','-h','127.0.0.1','-U','postgres',stdout=subprocess.DEVNULL,check=False).returncode:
-            return
-        time.sleep(0.5)
-    raise RuntimeError('isolated postgres not ready')
+local = None
+if local_bin is not None:
+    from qa_local_pg import LocalReviewPG
+    local = LocalReviewPG(local_bin, out)
+    cid = local.id
+    sql = local.sql
+    ready = local.initialize
+else:
+    if not output('docker','context','inspect','--format','{{.Endpoints.docker.Host}}').startswith('unix://') or any(os.getenv(k) for k in ['DOCKER_HOST','DOCKER_CONTEXT']):
+        raise RuntimeError('local Docker context required')
+    cid = output('docker','run','--pull=never','--network','none','--label','ynx.cloud.review=isolated-public-r3',
+                 '-d','-e','POSTGRES_HOST_AUTH_METHOD=trust','postgres:16-alpine')
+    def sql(db,stmt):
+        return output('docker','exec',cid,'psql','-XAtq','-v','ON_ERROR_STOP=1','-U','postgres','-d',db,'-c',stmt)
+    def ready():
+        for _ in range(60):
+            if not run('docker','exec',cid,'pg_isready','-h','127.0.0.1','-U','postgres',stdout=subprocess.DEVNULL,check=False).returncode:
+                return
+            time.sleep(0.5)
+        raise RuntimeError('isolated postgres not ready')
+def qa_env():
+    env = {**os.environ, 'YNX_REVIEW_QA_CONTAINER': cid}
+    if local:
+        env['YNX_REVIEW_QA_NATIVE_PID'] = str(local.server.pid)
+    return env
+
 def exercise(phase):
     print(phase,flush=True)
+    if phase != 'insert':
+        run(exe,'-test.v','-test.run','^TestColdInstallPairPG$','-test.timeout','45s',
+            env={**qa_env(), 'YNX_REVIEW_QA_PHASE':phase})
     run(exe,'-test.v','-test.run','^TestFirstDecisionPG$','-test.timeout','60s',env={
-        **os.environ,'YNX_REVIEW_QA_PHASE':phase,'YNX_REVIEW_QA_DIR':str(out),'YNX_REVIEW_QA_CONTAINER':cid})
+        **qa_env(),'YNX_REVIEW_QA_PHASE':phase})
 try:
     ready()
     print(sql('postgres','SHOW server_version'))
@@ -88,21 +109,26 @@ try:
         GRANT INSERT ON ynx_review.decision,ynx_review.received TO public_intake;
         GRANT SELECT ON ynx_review.first_publisher_current,ynx_review.first_publisher_lease,ynx_review.received TO public_reader;""")
     if receiver:
-        run(exe,'-test.v','-test.run','^TestHeldInstallerPG$','-test.timeout','60s',env={**os.environ,'YNX_REVIEW_QA_CONTAINER':cid})
+        run(exe,'-test.v','-test.run','^TestHeldInstallerPG$','-test.timeout','60s',env=qa_env())
         if sql('public_ledger','SELECT count(*) FROM public.auth_ide_publisher_attempts')!='0':
             raise RuntimeError('unexpected ledger attempt')
         sys.exit(0)
-    run(exe,'-test.v','-test.run','^TestInstallDecisionsPG$',env={**os.environ,'YNX_REVIEW_QA_CONTAINER':cid})
+    run(exe,'-test.v','-test.run','^TestInstallDecisionsPG$',env={**qa_env(), 'YNX_REVIEW_QA_PHASE':'retain-pair'})
     exercise('insert')
-    if sql('public_review','SELECT count(*) FROM ynx_review.received')!='3':
+    receipts = 'SELECT operation_sha256,purpose,decision_sha256 FROM ynx_review.received ORDER BY purpose'
+    original_receipts = sql('public_review',receipts)
+    if len(original_receipts.splitlines()) != 3:
         raise RuntimeError('review receipts')
     sql('public_review','REVOKE INSERT ON ynx_review.decision,ynx_review.received FROM public_intake')
     sql('public_ledger',"""REVOKE INSERT ON public.auth_ide_deployment_v2_registered_currents FROM public_writer;
       REVOKE INSERT,UPDATE(phase) ON public.auth_ide_publisher_attempts FROM public_writer;
       ALTER ROLE public_writer SET default_transaction_read_only=on;""")
     if not fresh:
-        run('docker','restart',cid)
-        ready()
+        if local:
+            local.restart()
+        else:
+            run('docker','restart',cid)
+            ready()
     else:
         print('Fresh clients only, database process retained',flush=True)
     exercise('observe')
@@ -119,7 +145,13 @@ try:
         FROM public.auth_ide_publisher_attempts""")
     if observed!='committed|1':
         raise RuntimeError(observed)
+    if sql('public_review',receipts) != original_receipts:
+        raise RuntimeError('original receipt set changed')
+    print('All three original operation and decision bindings unchanged',flush=True)
     print('isolated PUBLIC only',observed)
 finally:
-    run('docker','stop',cid)
-    run('docker','rm','-v',cid)
+    if local:
+        local.close()
+    else:
+        run('docker','stop',cid)
+        run('docker','rm','-v',cid)

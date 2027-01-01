@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -119,6 +121,35 @@ type reviewPipe struct{ id string }
 
 func (d reviewPipe) DialTimeout(n, a string, _ time.Duration) (net.Conn, error) { return d.Dial(n, a) }
 func (d reviewPipe) Dial(_, _ string) (net.Conn, error) {
+	if strings.HasPrefix(d.id, "ynx-review-") {
+		// Only the private macOS runner may select this branch. Never
+		// accept a DSN, absolute path or TCP address from the environment.
+		const prefix = "ynx-review-"
+		suffix := strings.TrimPrefix(d.id, prefix)
+		if len(suffix) != 8 || strings.Trim(suffix, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
+			return nil, ErrDenied
+		}
+		root := filepath.Join("/private/tmp", d.id)
+		dir, e := os.Lstat(root)
+		if e != nil || !dir.IsDir() || dir.Mode().Perm() != 0700 {
+			return nil, ErrDenied
+		}
+		st, ok := dir.Sys().(*syscall.Stat_t)
+		if !ok || st.Uid != uint32(os.Geteuid()) || st.Uid == 0 {
+			return nil, ErrDenied
+		}
+		pid := os.Getenv("YNX_REVIEW_QA_NATIVE_PID")
+		if pid == "" || strings.Trim(pid, "0123456789") != "" {
+			return nil, ErrDenied
+		}
+		socket := filepath.Join(root, ".s.PGSQL.5432")
+		lock, e := os.ReadFile(socket + ".lock")
+		if e != nil || !strings.HasPrefix(string(lock), pid+"\n"+filepath.Join(root, "data")+"\n") {
+			return nil, ErrDenied
+		}
+		addr := &net.UnixAddr{Name: socket, Net: "unix"}
+		return net.DialUnix("unix", nil, addr)
+	}
 	if len(d.id) != 64 || strings.Trim(d.id, "0123456789abcdef") != "" {
 		return nil, ErrDenied
 	}
@@ -215,16 +246,12 @@ func TestFirstDecisionPG(t *testing.T) {
 				t.Fatal(err)
 			}
 		} else {
-			var err error
-			b, err = os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			t.Fatal("only initial selection can create pins")
 		}
 		return OriginalVerifierFile{Path: path, Bytes: int64(len(b)), SHA256: hash(b)}
 	}
 	var role, raw []byte
-	var decisionPin OriginalVerifierFile
+	var decisionPin, rolePin OriginalVerifierFile
 	if phase == "insert" {
 		var c firstCurrent
 		role, raw, c = publicDecision(t)
@@ -241,6 +268,12 @@ func TestFirstDecisionPG(t *testing.T) {
 		}
 		pin("public-independent-selection", mustIDEJSON(t, env.Statement))
 		decisionPin = pin("public-decision", raw)
+		rolePin = pin("public-role", role)
+		rawPins, e := json.Marshal([2]OriginalVerifierFile{rolePin, decisionPin})
+		if e != nil {
+			t.Fatal(e)
+		}
+		pin("public-pins", rawPins)
 		desk := reviewDesk{pool: open(o.reviewDB, "public_intake"), database: o.reviewDB, login: "public_intake"}
 		if err = desk.publisher(ctx, env.Statement, authorityChoice{o.authorityPin, 7}, decisionPin); err != nil {
 			t.Fatal("review intake", err)
@@ -254,9 +287,16 @@ func TestFirstDecisionPG(t *testing.T) {
 		o.authorityPin = string(stored)
 	}
 	o.minimumHeight = 7
-	rolePin := pin("public-role", role)
 	if phase != "insert" {
-		decisionPin = pin("public-decision", nil)
+		var saved [2]OriginalVerifierFile
+		data, e := os.ReadFile(filepath.Join(dir, "public-pins"))
+		if e != nil || json.Unmarshal(data, &saved) != nil {
+			t.Fatal("missing original pins")
+		}
+		rolePin, decisionPin = saved[0], saved[1]
+		if rolePin.Path != filepath.Join(dir, "public-role") || decisionPin.Path != filepath.Join(dir, "public-decision") {
+			t.Fatal("changed original path")
+		}
 	}
 	selectedRole, err := os.ReadFile(rolePin.Path)
 	if err != nil {
