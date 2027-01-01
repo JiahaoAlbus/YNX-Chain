@@ -31,6 +31,9 @@ for name, digest in [
 for name in ['review_intake.go','review_files.go','review_files_test.go','review_common.go','publisher_host.go','publisher_host_test.go','publisher_review.go','publisher_review_test.go','installer_review.go','installer_review_test.go']:
     files[str(src/package/name)] = str(here/name)
 if receiver:
+    fence_sql = sdk.parent/'r5-store/installer_fence.sql'
+    pin(fence_sql,'c5bc38a767240abbf1c37245619a5a012ad504ef587f5b407a31ab7e17f10ecd')
+    files[str(src/package/'fence_recovery_test.go')]=str(here/'receiver/fence_recovery_test.go')
     files[str(src/package/'receiver_test.go')]=str(here/'receiver/receiver_test.go')
 overlay = out/'overlay.json'
 overlay.write_text(json.dumps({'Replace':files},indent=2))
@@ -109,7 +112,33 @@ try:
         GRANT INSERT ON ynx_review.decision,ynx_review.received TO public_intake;
         GRANT SELECT ON ynx_review.first_publisher_current,ynx_review.first_publisher_lease,ynx_review.received TO public_reader;""")
     if receiver:
-        run(exe,'-test.v','-test.run','^TestHeldInstallerPG$','-test.timeout','60s',env=qa_env())
+        sql('postgres','CREATE DATABASE public_fence')
+        sql('public_fence','CREATE ROLE ynx_e11_spend LOGIN; CREATE ROLE ynx_e11_read LOGIN; ALTER ROLE ynx_e11_read SET default_transaction_read_only=on')
+        sql('public_fence',fence_sql.read_text())
+        run(exe,'-test.v','-test.run','^TestHeldInstallerPG$','-test.timeout','60s',
+            env={**qa_env(), 'YNX_REVIEW_QA_PHASE':'retain-pair'})
+        def fence_phase(phase, expected):
+            proc = run(exe,'-test.v','-test.run','^TestSpendCrashPG$','-test.timeout','45s',
+                       env={**qa_env(),'YNX_REVIEW_QA_PHASE':phase},check=False)
+            if proc.returncode != expected:
+                raise RuntimeError((phase,proc.returncode))
+        fence_phase('spend-exit',71)
+        query = 'SELECT count(*), count(*) FILTER (WHERE spent) FROM ONLY ynx_e11.original_slot'
+        if sql('public_fence',query) != '1|1':
+            raise RuntimeError('missing committed spend')
+        sql('public_fence','REVOKE UPDATE(spent) ON ynx_e11.original_slot FROM ynx_e11_spend; ALTER ROLE ynx_e11_spend NOLOGIN')
+        sql('public_review','REVOKE INSERT ON ynx_review.decision,ynx_review.received FROM public_intake')
+        if local:
+            local.restart()
+        else:
+            run('docker','restart',cid)
+            ready()
+        run(exe,'-test.v','-test.run','^TestColdInstallPairPG$','-test.timeout','45s',
+            env={**qa_env(),'YNX_REVIEW_QA_PHASE':'observe'})
+        fence_phase('recover',0)
+        if sql('public_fence',query) != '1|1':
+            raise RuntimeError('unexpected spend after recovery')
+        print('R5 single committed spend after exit 71 and restart, recovery UNKNOWN, writer disabled')
         if sql('public_ledger','SELECT count(*) FROM public.auth_ide_publisher_attempts')!='0':
             raise RuntimeError('unexpected ledger attempt')
         sys.exit(0)

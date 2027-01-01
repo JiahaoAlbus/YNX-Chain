@@ -11,7 +11,7 @@ def verify(path,digest):
     if path.resolve()!=path or hashlib.sha256(path.read_bytes()).hexdigest()!=digest:
         raise ValueError(path)
 def check():
-    verify(go/'inputs.json','dfc510074d4e3e453c6d470647d39d5870a23f573862d424e3e27bf1e7c9388e')
+    verify(go/'inputs.json','a21cc6a44ba5b03263605c8b0af81f26c268317704f4d166d1d730abbdd61996')
     verify(node/'BUILD.json','df819cfb9a8bac2b823d641932b55410b3ae8d1a3b1036977867f498058053d5')
     for name,h in json.loads((go/'inputs.json').read_text()).items():
         verify(src/name,h)

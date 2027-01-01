@@ -42,14 +42,15 @@ type heldInstallerOriginals struct {
 }
 
 type receiverCall struct {
-	ctx      context.Context
-	custody  originalInstallCustody
-	original heldInstallerOriginals
-	reviews  *installReview
-	failure  error
-	last     int64
-	fence    *installerFenceStore
-	entered  bool
+	ctx           context.Context
+	custody       originalInstallCustody
+	original      heldInstallerOriginals
+	reviews       *installReview
+	failure       error
+	last          int64
+	fence         *installerFenceStore
+	entered       bool
+	observedSpend bool
 }
 
 func (h *receiverCall) live() error {
@@ -186,6 +187,32 @@ func (h *receiverCall) checkStore() error {
 	return nil
 }
 
+// Local publication and a committed independent spend are different facts.
+// Recheck the original slot after native cleanup, while the operator still
+// holds the selection. This path never spends, repairs or retries a slot.
+var errSpendWithoutResult = errors.New("E11 spend observed without a conclusive local result")
+
+func (h *receiverCall) reconcileFence(outcome int) error {
+	if err := h.checkStore(); err != nil {
+		return errors.Join(ErrUnknown, err)
+	}
+	key, err := h.fenceKey()
+	if err != nil {
+		return errors.Join(ErrUnknown, err)
+	}
+	if err = h.fence.current(h.ctx, key); err != nil {
+		return errors.Join(ErrUnknown, err)
+	}
+	if outcome == 0 {
+		return errors.Join(ErrUnknown, errSpendWithoutResult)
+	}
+	if !h.observedSpend || h.entered != h.original.initial ||
+		(h.original.initial && outcome != 1) || (!h.original.initial && outcome != 2 && outcome != 3) {
+		return ErrUnknown
+	}
+	return nil
+}
+
 //export ynx_cloud_held_fence
 func ynx_cloud_held_fence(id C.uintptr_t, initial C.int, raw *C.uint8_t) (ok C.int) {
 	if id == 0 || raw == nil || os.Geteuid() != 0 || initial < 0 || initial > 1 {
@@ -223,6 +250,9 @@ func ynx_cloud_held_fence(id C.uintptr_t, initial C.int, raw *C.uint8_t) (ok C.i
 	}
 	if h.live() != nil || h.checkWindow(time.Now().UnixMilli()) != nil {
 		return 0
+	}
+	if initial == 0 {
+		h.observedSpend = true
 	}
 	h.failure = nil
 	return 1
@@ -332,8 +362,8 @@ func (r *originalInstaller) dispatchOwned(ctx context.Context, request, requestS
 	if result.finished == 0 || result.attempted == 0 || h.failure != nil || ctx.Err() != nil {
 		return out, errors.Join(ErrUnknown, h.failure, ctx.Err(), &installerFault{int(result.fault), int(result.first_error), int(result.cleanup_error)})
 	}
-	if e := h.checkStore(); e != nil {
-		return out, errors.Join(ErrUnknown, e)
+	if e := h.reconcileFence(int(result.outcome)); e != nil {
+		return out, errors.Join(e, &installerFault{int(result.fault), int(result.first_error), int(result.cleanup_error)})
 	}
 	var final C.ynx_install_snapshot
 	if e := h.snapshot(&final); e != nil {

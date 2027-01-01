@@ -199,6 +199,16 @@ func exerciseInstallDecisions(t *testing.T, exercise func(context.Context, insta
 		t.Cleanup(func() { tx.Rollback() })
 		return h
 	}
+	if os.Getenv("YNX_REVIEW_QA_PHASE") == "retain-pair" {
+		snapshot := publicPairSelection{Expected: selected, Anchors: [2]string{keys[0].pin, keys[1].pin}}
+		snapshot.Pins = pins
+		data, e := json.Marshal(snapshot)
+		if e != nil {
+			t.Fatal(e)
+		}
+		persistPublicSelection(t, data)
+		t.Log("retained original PUBLIC decision pair for a separate process")
+	}
 	if exercise != nil {
 		exercise(ctx, o, func() *installReview { return acquire(decisions, o, true) }, reader, decisions, pins)
 		return
@@ -225,14 +235,6 @@ func exerciseInstallDecisions(t *testing.T, exercise func(context.Context, insta
 		t.Fatal(e)
 	}
 	if os.Getenv("YNX_REVIEW_QA_PHASE") == "retain-pair" {
-		snapshot := publicPairSelection{Expected: selected, Anchors: [2]string{keys[0].pin, keys[1].pin}}
-		snapshot.Pins = pins
-		data, e := json.Marshal(snapshot)
-		if e != nil {
-			t.Fatal(e)
-		}
-		persistPublicSelection(t, data)
-		t.Log("retained original PUBLIC decision pair for a separate process")
 		return
 	}
 	if _, e = admin.ExecContext(ctx, "INSERT INTO ynx_review.withdrawn_decision VALUES($1)", revoke); e != nil {

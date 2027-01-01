@@ -77,9 +77,19 @@ separate macOS processes. Their observed identities and in-memory application
 selection are test inputs only. Both installation and read entry points
 reach native binding and stop before privileged access. Additional cases
 replace a selected file with identical bytes, edit it during native callbacks,
-and remove it on release. The store handles have no connection to an active
-spend service. No enrollment, installation, live account or deployment is
-tested. Do not run as root.
+and remove it on release. These peer checks use disconnected store handles. Do not run as root.
+
+The same run separately exercises the SDK R5 store against a disposable
+PostgreSQL database. The test creates a PUBLIC slot for the same two decision
+files, commits its one permitted spend and exits with code 71 before writing
+any local marker. The runner disables the spender, restarts the database and
+opens the pinned decisions and original slot in fresh read-only processes.
+All seven slot fields must match. A spent slot alone leaves the result unknown.
+A private diagnostic distinguishes this case from an unavailable slot without
+exposing database state on the IDE wire. The receiver checks the slot after
+native cleanup before returning any positive observation. It never repairs
+a marker or retries installation on read. This test does not exercise a
+privileged install, account enrollment, human signing or deployment.
 
 For the temporary PostgreSQL 16 socket runner documented in the parent
 directory, pass --local-pg-bin and the physical bin directory immediately
@@ -207,7 +217,7 @@ environment used by assemble.py.
 
     python3 node/check-wire.py "$RECEIVER_BUILD" "$NODE_BUILD" "$NEW_OUTPUT"
 
-This check targets Go inputs dfc51007 and Node BUILD.json df819cfb. It checks
+This check targets Go inputs a21cc6a4 and Node BUILD.json df819cfb. It checks
 their hashes before and after the run, and overlays only the Go test files.
 The unprivileged child uses the actual Node addon for macOS peer observations.
 Four cases exercise wire framing on an isolated connection. The Go receiver
