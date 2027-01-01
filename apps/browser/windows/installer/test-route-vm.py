@@ -60,8 +60,8 @@ class RouteVM(unittest.TestCase):
             package.write(manifest, body)
             info, archive = vm.receipt(root, rid, sha(raw))
             self.assertEqual(archive, folder / name)
-            self.assertEqual(info["requiredOfflineMedia"]["version"], "81.39.1.1")
-            self.assertEqual(name, f"YNX-Browser-VM-0.4.3-windows-vm-qa27-{rid}.zip")
+            self.assertEqual(info["requiredOfflineMedia"]["version"], "81.40.1.1")
+            self.assertEqual(name, f"YNX-Browser-VM-0.4.3-windows-vm-qa28-{rid}.zip")
             self.assertEqual(info["supportedGuestMedia"]["81.31.1.1"], releases["81.31.1.1"])
             self.assertEqual(info["supportedGuestMedia"]["81.32.1.1"], releases["81.32.1.1"])
             self.assertEqual(info["supportedGuestMedia"]["81.33.1.1"], releases["81.33.1.1"])
@@ -70,17 +70,18 @@ class RouteVM(unittest.TestCase):
             self.assertEqual(info["supportedGuestMedia"]["81.36.1.1"], releases["81.36.1.1"])
             self.assertEqual(info["supportedGuestMedia"]["81.37.1.1"], releases["81.37.1.1"])
             self.assertEqual(info["supportedGuestMedia"]["81.38.1.1"], releases["81.38.1.1"])
+            self.assertEqual(info["supportedGuestMedia"]["81.39.1.1"], releases["81.39.1.1"])
             pin = root / "browser" / vm.PINS
             package.write(pin, vm.pins(info))
             self.assertEqual(json.loads(pin.read_bytes()), dict(launcher=vm.VERSION, rid=rid, files=entries))
             marker = b"YNXBrowser.Windows.RouteVM.Pins.json"
             binding = vm.binding(root, marker + pin.read_bytes(), info)
             self.assertEqual(binding["pinsSHA256"], kit.sha(pin))
-            self.assertEqual(binding["requiredOfflineMedia"], releases["81.39.1.1"])
+            self.assertEqual(binding["requiredOfflineMedia"], releases["81.40.1.1"])
             installed_catalog = {"RouteVM/supply.json": entries["supply.json"]}
             reader.check_media(rid, binding, installed_catalog, info)
             old = releases["81.32.1.1"]
-            current = releases["81.39.1.1"]
+            current = releases["81.40.1.1"]
             deb = current["debianInstaller"]
             labels = [deb["name"], current["archive"]]
             notice = (here / "Readme-Windows.txt").read_text(encoding="utf-8")
@@ -90,7 +91,7 @@ class RouteVM(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     package.check_media_notice(notice.replace(label, "").encode("utf-16le"), current)
             self.assertEqual(deb, reader.DEBIAN_INSTALLER)
-            self.assertEqual([v for v, row in releases.items() if "debianInstaller" in row], ["81.33.1.1", "81.34.1.1", "81.35.1.1", "81.36.1.1", "81.37.1.1", "81.38.1.1", "81.39.1.1"])
+            self.assertEqual([v for v, row in releases.items() if "debianInstaller" in row], ["81.33.1.1", "81.34.1.1", "81.35.1.1", "81.36.1.1", "81.37.1.1", "81.38.1.1", "81.39.1.1", "81.40.1.1"])
             # A stale kit cannot remove the tar, advertise the Debian file
             # on another release or change the identity of either container.
             modified = [{k: v for k, v in current.items() if k != "debianInstaller"},
@@ -110,6 +111,7 @@ class RouteVM(unittest.TestCase):
                 {"supportedGuestMedia": {k: v for k, v in releases.items() if k != "81.33.1.1"}},
             ])
             changes.extend([
+                {"launcher": "0.4.3-windows-vm-qa27"},
                 {"launcher": "0.4.3-windows-vm-qa26"},
                 {"launcher": "0.4.3-windows-vm-qa25"},
                 {"launcher": "0.4.3-windows-vm-qa24"},
@@ -141,6 +143,11 @@ class RouteVM(unittest.TestCase):
                 {"supportedGuestMedia": {**releases, "81.38.1.1": dict(releases["81.38.1.1"], debianInstaller=deb)}},
                 {"supportedGuestMedia": {k: v for k, v in releases.items() if k != "81.38.1.1"}},
             ])
+            changes.extend([
+                {"requiredOfflineMedia": releases["81.39.1.1"]},
+                {"supportedGuestMedia": {**releases, "81.39.1.1": dict(releases["81.39.1.1"], debianInstaller=deb)}},
+                {"supportedGuestMedia": {k: v for k, v in releases.items() if k != "81.39.1.1"}},
+            ])
             for other in modified:
                 changes.append({"requiredOfflineMedia": other})
                 changes.append({"supportedGuestMedia": {**releases, current["version"]: other}})
@@ -154,7 +161,7 @@ class RouteVM(unittest.TestCase):
                     reader.check_media(rid, binding, installed_catalog, {**info, **change})
             manifest.write_bytes(json.dumps(body).encode())
             for change in ({"requiredOfflineMedia": old}, {"guest": "81.32"},
-                           {"requiredOfflineMedia": dict(releases["81.39.1.1"], profileSchema=True)},
+                           {"requiredOfflineMedia": dict(releases["81.40.1.1"], profileSchema=True)},
                            {"supportedGuestMedia": {k: v for k, v in releases.items() if k != old["version"]}},
                            {"sealedGuestIncluded": True}, {"windowsGuestBootVerified": True},
                            {"privacyRoutesVerified": True}):

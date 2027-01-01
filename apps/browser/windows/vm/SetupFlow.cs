@@ -171,6 +171,14 @@ internal static class SetupFlow
             }
             phase?.Invoke("original archive import consent");
             if (!ui.ConfirmImport(selected, archive)) return null;
+            // A second launcher may have published this release while the file
+            // picker or consent dialog was open. Don't turn that into an open
+            // request or hash the whole package again. Publication still uses
+            // the no-replace check and directory move after authentication.
+            if (present(selected))
+                throw new InvalidDataException(
+                    $"{selected.Release} 已出现本机目录，未重复导入或启动。\n" +
+                    "请保留原包。返回版本选择后，选中该版本并点「继续」可核验已导入版本。");
             phase?.Invoke("offline archive verification and import");
             ui.Import(selected, () => install(archive, selected));
             Guest.Require(present(selected), "Import did not publish the selected media. Nothing was started.");

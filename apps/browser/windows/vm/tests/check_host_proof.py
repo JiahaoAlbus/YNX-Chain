@@ -180,7 +180,7 @@ class ProofChecks(unittest.TestCase):
 
     def test_selected_debian_wrapper_only(self):
         catalog = kit.reviewed_guests(kit.manifest(kit.HERE / "supply.json", kit.SUPPLY_SHA))
-        for release in ("81.33.1.1", "81.34.1.1", "81.35.1.1", "81.36.1.1", "81.37.1.1", "81.38.1.1", "81.39.1.1"):
+        for release in ("81.33.1.1", "81.34.1.1", "81.35.1.1", "81.36.1.1", "81.37.1.1", "81.38.1.1", "81.39.1.1", "81.40.1.1"):
             self.pin = catalog[release]
             self.args.expect_guest = self.release = release
             package = self.pin["debianInstaller"]
@@ -227,7 +227,7 @@ class ProofChecks(unittest.TestCase):
 
     def test_failure_observations_are_specific_to_the_selected_guest(self):
         catalog = kit.reviewed_guests(kit.manifest(kit.HERE / "supply.json", kit.SUPPLY_SHA))
-        for version in ("81.25.1.1", "81.29.1.1", "81.30.1.1", "81.31.1.1", "81.32.1.1", "81.33.1.1", "81.34.1.1", "81.35.1.1", "81.36.1.1", "81.37.1.1", "81.38.1.1", "81.39.1.1"):
+        for version in ("81.25.1.1", "81.29.1.1", "81.30.1.1", "81.31.1.1", "81.32.1.1", "81.33.1.1", "81.34.1.1", "81.35.1.1", "81.36.1.1", "81.37.1.1", "81.38.1.1", "81.39.1.1", "81.40.1.1"):
             with self.subTest(release=version):
                 folder = self.root / version
                 folder.mkdir()

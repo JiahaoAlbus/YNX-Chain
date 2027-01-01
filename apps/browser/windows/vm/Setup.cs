@@ -41,13 +41,20 @@ internal static class Setup
         // Do not read a full package or create a directory when elevated.
         OfflineMedia.CheckLength(archive, expected);
         Storage.RequireOrdinaryUser();
+        // On an explicit normal import the destination volume and required
+        // space are already known. Check before hashing the entire medium,
+        // without creating a folder or trusting the selected file.
+        if (expected != null && diagnostic == null)
+            Storage.Resources(LocalData, expected.Bytes, importing: true);
         string? stage = null, target = null;
         var release = OfflineMedia.Install(archive, selected =>
         {
             var root = diagnostic ?? Storage.Folder(LocalData, "YNXBrowserVM");
             target = Path.Combine(root, selected.FolderName);
             Guest.Require(!Path.Exists(target), "This media already exists. Use open to verify and start it. Nothing was replaced.");
-            Storage.Resources(root, selected.Bytes);
+            // Space can change during verification. Always check again on
+            // the actual target before creating a staging directory.
+            Storage.Resources(root, selected.Bytes, importing: diagnostic == null);
             stage = Storage.Folder(root, "import-" + Guid.NewGuid().ToString("N"), fresh: true);
             return stage;
         }, expected);
@@ -146,7 +153,7 @@ internal static class Setup
     internal static Options? Interactive()
     {
         RuntimeInputs.NativeArchitecture();
-        Console.WriteLine("YNX Browser VM · Windows QA27 · Debian ARM64");
+        Console.WriteLine("YNX Browser VM · Windows QA28 · Debian ARM64");
         if (RuntimeInformation.OSArchitecture == Architecture.Arm64)
             Console.WriteLine("Windows 11 ARM64 为实验性支持，需要原生 ARM64 工具。");
         Console.WriteLine("本窗口可安装本地离线包或启动虚拟机。输入 0 退出。");

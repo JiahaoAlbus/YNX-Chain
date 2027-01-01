@@ -7,7 +7,7 @@ static partial class Checks
     {
         internal static readonly RuntimeReview Files = SampleReview();
         internal RuntimeReview Review => Files;
-        internal string? Release = "81.39.1.1", Archive = @"D:\资料, 原包\81.39.1.1.tar", Qemu = @"C:\Program Files\QEMU, 本机";
+        internal string? Release = "81.40.1.1", Archive = @"D:\资料, 原包\81.40.1.1.tar", Qemu = @"C:\Program Files\QEMU, 本机";
         internal string Code = @"D:\审核的固件\AAVMF_CODE.fd", Variables = @"D:\审核的固件\AAVMF_VARS.fd";
         internal HostRuntime? ConsentedRuntime;
         internal RuntimeRequest Next = RuntimeRequest.SelectInstallation;
@@ -244,6 +244,74 @@ static partial class Checks
                    reads == 1 && verify.VerificationRequests == 1 && verify.Imports == 0 && verify.ShownSource == null,
                    "only verify the explicitly selected original");
         }
+    }
+
+    static void ConcurrentImportChecks()
+    {
+        // The user can leave the confirmation visible while a different
+        // launcher publishes a verified copy of this exact version.
+        foreach (var pin in GuestRelease.All)
+        foreach (var path in pin.Installer is { } deb ? new[] { deb.Name, pin.Name } : new[] { pin.Name })
+        {
+            var ui = new SetupDialogs { Release = pin.Release, Archive = path, Next = RuntimeRequest.Exit };
+            int requests = 0;
+            bool Published(GuestRelease tested) => tested == pin && ui.ImportPrompts != 0;
+            InvalidDataException? conflict = null;
+            try { SetupFlow.Prepare(ui, Published, (_, _) => requests++); }
+            catch (InvalidDataException error) { conflict = error; }
+            Assert(conflict != null && conflict.Message.Contains(pin.Release) &&
+                   ui.ImportPrompts == 1 && ui.Imports == 0 && requests == 0 && ui.ShownSource == null &&
+                   ui.Consents == 0, "another launcher published before " + path + " could be imported");
+        }
+    }
+
+    static void ImportCapacityChecks()
+    {
+        const long margin = 3L << 30;
+        static long UnexpectedDiskRead() => throw new InvalidOperationException("unexpected disk query");
+        foreach (var pin in GuestRelease.All)
+        {
+            long total = checked(margin + pin.Bytes);
+            int reads = 0;
+            long AtLimit() { reads++; return total; }
+            string expectedMiB = ((total + (1L << 20) - 1) >> 20).ToString("N0");
+            string notice = StorageBudget.ImportNotice(pin);
+            Assert(notice.Contains(pin.FolderName) && notice.Contains(expectedMiB + " MiB") &&
+                   notice.Contains("%LOCALAPPDATA%") && notice.Contains("3 GiB"),
+                   "show destination and rounded-up import space for " + pin.Release);
+            StorageBudget.Check(margin, AtLimit, pin.Bytes, importing: true);
+            Assert(reads == 1, "exact import threshold accepted");
+            try
+            {
+                StorageBudget.Check(margin - 1, UnexpectedDiskRead, pin.Bytes, importing: true);
+                throw new InvalidOperationException("insufficient RAM accepted");
+            }
+            catch (InvalidDataException error)
+            {
+                Assert(error.Message.Contains("内存") && error.Message.Contains("1 MiB"), "RAM shortfall");
+            }
+            // A successful first check cannot authorize a later write after
+            // available space changes, even if the wrapper itself was smaller.
+            try
+            {
+                StorageBudget.Check(margin, () => total - 1, pin.Bytes, importing: true);
+                throw new InvalidOperationException("insufficient import space accepted");
+            }
+            catch (InvalidDataException error)
+            {
+                Assert(error.Message.Contains("%LOCALAPPDATA%") && error.Message.Contains("1 MiB") &&
+                       error.Message.Contains(expectedMiB + " MiB"), "target volume shortfall");
+            }
+        }
+        Refuse<IOException>(() => StorageBudget.Check(margin, () => throw new IOException(), 0, true),
+                            "unknown capacity fails closed");
+        Refuse<OverflowException>(() => StorageBudget.Check(margin, UnexpectedDiskRead, long.MaxValue, true),
+                                  "overflow cannot lower the storage threshold");
+        StorageBudget.Check(margin, () => margin, 0, importing: false);
+        Refuse<InvalidDataException>(() => StorageBudget.Check(margin - 1, UnexpectedDiskRead, 0, false),
+                                     "existing unmodified runtime memory floor");
+        Refuse<InvalidDataException>(() => StorageBudget.Check(margin, () => margin - 1, 0, false),
+                                     "existing unmodified runtime disk floor");
     }
 
     static void InstalledCheckFlow()
@@ -592,10 +660,13 @@ static partial class Checks
         UnavailableDirectoryChecks(GuestRelease.Named("81.33.1.1"));
         UnavailableDirectoryChecks(GuestRelease.Named("81.37.1.1"));
         UnavailableDirectoryChecks(GuestRelease.Named("81.38.1.1"));
+        UnavailableDirectoryChecks(GuestRelease.Named("81.39.1.1"));
         ArchiveBackChecks();
         VerifyOnlyChecks();
         InstalledCheckFlow();
         ChangedDirectoryChecks();
+        ConcurrentImportChecks();
+        ImportCapacityChecks();
         InstalledInputsChecks();
         SelectionRecoveryChecks();
         RuntimePickerChecks();
@@ -603,19 +674,19 @@ static partial class Checks
                Marshal.OffsetOf<NativeTaskConfig>(nameof(NativeTaskConfig.Callback)).ToInt32() == 140 &&
                Marshal.OffsetOf<NativeTaskButton>(nameof(NativeTaskButton.Text)).ToInt32() == 4,
                "official 64-bit TaskDialog packed ABI, no native call");
-        var latest = GuestRelease.Exact("81.39.1.1")!;
+        var latest = GuestRelease.Exact("81.40.1.1")!;
         var clean = GuestRelease.All.Select(pin => new SetupChoice(pin.Release, false)).ToArray();
         var quick = ReleaseRow.ForPage(clean, false);
         Assert(quick.Length == 1 && quick[0].Choice.Release == latest.Release &&
                quick[0].Id == 999 + clean.Length, "first launch shows latest, keeping the reviewed ID");
         Assert(ReleaseRow.Selected(quick, 0) == null && ReleaseRow.Selected(quick, 1000) == null,
                "neither a missing nor a hidden selection advances");
-        foreach (var (previous, id) in new[] { ("81.29.1.1", 1009), ("81.30.1.1", 1010), ("81.31.1.1", 1011), ("81.32.1.1", 1012), ("81.33.1.1", 1013), ("81.34.1.1", 1014), ("81.35.1.1", 1015), ("81.36.1.1", 1016), ("81.37.1.1", 1017), ("81.38.1.1", 1018) })
+        foreach (var (previous, id) in new[] { ("81.29.1.1", 1009), ("81.30.1.1", 1010), ("81.31.1.1", 1011), ("81.32.1.1", 1012), ("81.33.1.1", 1013), ("81.34.1.1", 1014), ("81.35.1.1", 1015), ("81.36.1.1", 1016), ("81.37.1.1", 1017), ("81.38.1.1", 1018), ("81.39.1.1", 1019) })
         {
             var installedBefore = clean.Select(c => c with { Installed = c.Release == previous }).ToArray();
             var upgrade = ReleaseRow.ForPage(installedBefore, false);
             Assert(upgrade.Length == 2 && ReleaseRow.Selected(upgrade, id) == previous &&
-                   upgrade[0].Id == id && ReleaseRow.Selected(upgrade, 1019) == latest.Release,
+                   upgrade[0].Id == id && ReleaseRow.Selected(upgrade, 1020) == latest.Release,
                    "existing guest stays first and the new medium requires explicit selection: " + previous);
             Assert(ReleaseRow.Selected(quick, id) == null, "a stale row cannot select the new import");
         }
@@ -628,11 +699,13 @@ static partial class Checks
                "new package remains visible with several older installations");
         int pages = ReleaseRow.Pages(some);
         var lastPage = ReleaseRow.ForPage(some, true, pages - 1);
-        Assert(pages == 4 && lastPage.Length == 2 && ReleaseRow.Selected(lastPage, 1001) == "81.19.1.3" &&
+        Assert(pages == 4 && lastPage.Length == 3 && ReleaseRow.Selected(lastPage, 1002) == "81.20.1.1" &&
+               ReleaseRow.Selected(lastPage, 1001) == "81.19.1.3" &&
                ReleaseRow.Selected(lastPage, 1000) == "81.19.1.1" &&
                ReleaseRow.Selected(lastPage, 1017) == null && ReleaseRow.Selected(lastPage, 1018) == null &&
-               ReleaseRow.Selected(lastPage, 1019) == null,
-               "page four retains both oldest releases without accepting stale radio IDs");
+               ReleaseRow.Selected(lastPage, 1019) == null &&
+               ReleaseRow.Selected(lastPage, 1020) == null,
+               "page four retains the three oldest releases without accepting stale radio IDs");
         var full = Enumerable.Range(0, pages).SelectMany(i =>
         {
             var page = ReleaseRow.ForPage(some, true, i);
@@ -724,30 +797,31 @@ static partial class Checks
         var reviewed36 = GuestRelease.Named("81.36.1.1");
         var reviewed37 = GuestRelease.Named("81.37.1.1");
         var reviewed38 = GuestRelease.Named("81.38.1.1");
-        var media = new HashSet<string> { olderMedia.Release, alsoInstalled.Release, prior.Release, paired.Release, previousMedia.Release, reviewed35.Release, reviewed36.Release, reviewed37.Release, reviewed38.Release };
+        var reviewed39 = GuestRelease.Named("81.39.1.1");
+        var media = new HashSet<string> { olderMedia.Release, alsoInstalled.Release, prior.Release, paired.Release, previousMedia.Release, reviewed35.Release, reviewed36.Release, reviewed37.Release, reviewed38.Release, reviewed39.Release };
         bool Available(GuestRelease pin) => media.Contains(pin.Release);
         void ImportUpgrade(string archive, GuestRelease pin)
         {
-            Assert(pin == latest && media.Add(pin.Release), "upgrade imports only the explicitly selected 81.39 media once");
+            Assert(pin == latest && media.Add(pin.Release), "upgrade imports only the explicitly selected 81.40 media once");
         }
         var upgradeUi = new SetupDialogs { ImportAccepted = false };
         Assert(SetupFlow.Prepare(upgradeUi, Available, ImportUpgrade) == null &&
-               media.SetEquals([olderMedia.Release, alsoInstalled.Release, prior.Release, paired.Release, previousMedia.Release, reviewed35.Release, reviewed36.Release, reviewed37.Release, reviewed38.Release]) && upgradeUi.Folders == 0 && upgradeUi.Consents == 0,
-               "cancelling import retains 81.30, 81.31, 81.32, 81.33, 81.34, 81.35, 81.36, 81.37 and 81.38 without switching or prompting for an older system");
+               media.SetEquals([olderMedia.Release, alsoInstalled.Release, prior.Release, paired.Release, previousMedia.Release, reviewed35.Release, reviewed36.Release, reviewed37.Release, reviewed38.Release, reviewed39.Release]) && upgradeUi.Folders == 0 && upgradeUi.Consents == 0,
+               "cancelling import retains 81.30, 81.31, 81.32, 81.33, 81.34, 81.35, 81.36, 81.37, 81.38 and 81.39 without switching or prompting for an older system");
         upgradeUi.ImportAccepted = true;
         upgradeUi.StartAccepted = false;
         Assert(SetupFlow.Prepare(upgradeUi, Available, ImportUpgrade) == null &&
-               media.SetEquals([olderMedia.Release, alsoInstalled.Release, prior.Release, paired.Release, previousMedia.Release, reviewed35.Release, reviewed36.Release, reviewed37.Release, reviewed38.Release, latest.Release]) && upgradeUi.Imports == 1 && upgradeUi.Consents == 1,
+               media.SetEquals([olderMedia.Release, alsoInstalled.Release, prior.Release, paired.Release, previousMedia.Release, reviewed35.Release, reviewed36.Release, reviewed37.Release, reviewed38.Release, reviewed39.Release, latest.Release]) && upgradeUi.Imports == 1 && upgradeUi.Consents == 1,
                "cancelling emulation keeps all verified installations and launches none");
         upgradeUi.StartAccepted = true;
-        foreach (var explicitMedia in new[] { latest, reviewed38, reviewed37, reviewed36, reviewed35, previousMedia, paired, prior, alsoInstalled, olderMedia })
+        foreach (var explicitMedia in new[] { latest, reviewed39, reviewed38, reviewed37, reviewed36, reviewed35, previousMedia, paired, prior, alsoInstalled, olderMedia })
         {
             upgradeUi.Release = explicitMedia.Release;
             var reopened = SetupFlow.Prepare(upgradeUi, Available, ImportUpgrade);
             Assert(reopened?.GuestVersion == explicitMedia.Release && upgradeUi.Imports == 1 && upgradeUi.Archives == 2,
                    "each coinstalled version can be selected explicitly without reading another tar");
         }
-        Assert(upgradeUi.Consents == 11, "each reopen needs its own TCG consent after cancellation");
+        Assert(upgradeUi.Consents == 12, "each reopen needs its own TCG consent after cancellation");
 
         foreach (string stage in new[] { "version", "archive", "import", "folder", "tcg" })
         {
@@ -765,6 +839,7 @@ static partial class Checks
             Assert(writes == (stage is "folder" or "tcg" ? 1 : 0), "cancel preserves already authorized import only at " + stage);
         }
         foreach (string unknown in new[] {
+            "81.40", "81.40.1.2", "../81.40.1.1",
             "81.39", "81.39.1.2", "../81.39.1.1",
             "81.38", "81.38.1.2", "../81.38.1.1",
             "81.37", "81.37.1.2", "../81.37.1.1",

@@ -1270,27 +1270,27 @@ static class Checks
         });
         await Case("qa11-vm-guide-uses-the-system-architecture-and-rejects-unsupported-hosts", file =>
         {
-            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa27-win-x64.zip";
-            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa27-win-arm64.zip";
+            const string x64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa28-win-x64.zip";
+            const string arm64Zip = "YNX-Browser-VM-0.4.3-windows-vm-qa28-win-arm64.zip";
             string x64 = MainWindow.TestVmGuideFor(Architecture.X64);
             string arm64 = MainWindow.TestVmGuideFor(Architecture.Arm64);
             const string intro = "本版包含启动器。请在网络菜单选择“打开 Tor / Nym 独立窗口…”。\n"
-                + "81.39.1.1 可用原 .deb 或 .tar，二选一。已有 Linux 安装包可直接选用，无需再找另一份。\n\n"
+                + "81.40.1.1 可用原 .deb 或 .tar，二选一。已有 Linux 安装包可直接选用，无需再找另一份。\n\n"
                 + "无需另下启动器。以下为可选独立 ZIP 的核对信息。\n\n";
             Assert(x64.StartsWith(intro + "本机 Windows x64，请选择\n" + x64Zip + "\n以下仅供 ARM64 系统使用，不能混用\n" + arm64Zip + "\n", StringComparison.Ordinal)
                 && arm64.StartsWith(intro + "本机 Windows ARM64，请选择\n" + arm64Zip + "\n以下仅供 x64 系统使用，不能混用\n" + x64Zip + "\n", StringComparison.Ordinal),
                 "guide recommends an incompatible archive or omits the cross-architecture warning");
             foreach (string guide in new[] { x64, arm64 })
-                Assert(guide.Contains("ynx-browser-vm-qa_81.39.1.1-1_all.deb\n或原离线包\nYNX-Browser-Linux-Offline-81.39.1.1.tar") &&
+                Assert(guide.Contains("ynx-browser-vm-qa_81.40.1.1-1_all.deb\n或原离线包\nYNX-Browser-Linux-Offline-81.40.1.1.tar") &&
                     guide.Contains("首次导入任选一份，不要解压") && guide.Contains("不执行 Debian 安装脚本") &&
-                    guide.Contains("81.38.1.1、81.37.1.1、81.36.1.1、81.35.1.1、81.34.1.1、81.33.1.1 仍可二选一，更早版本首次导入只接受对应的原 .tar") &&
-                    guide.Contains("已有 81.38.1.1、81.37.1.1、81.36.1.1、81.35.1.1、81.34.1.1、81.33.1.1、81.32.1.1、81.31.1.1、81.30.1.1、81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1") && guide.Contains("明确选择复用，不必重导入或自动升级") &&
+                    guide.Contains("81.39.1.1、81.38.1.1、81.37.1.1、81.36.1.1、81.35.1.1、81.34.1.1、81.33.1.1 仍可二选一，更早版本首次导入只接受对应的原 .tar") &&
+                    guide.Contains("已有 81.39.1.1、81.38.1.1、81.37.1.1、81.36.1.1、81.35.1.1、81.34.1.1、81.33.1.1、81.32.1.1、81.31.1.1、81.30.1.1、81.29.1.1、81.28.1.1、81.27.1.1、81.25.1.1、81.24.1.1、81.23.1.1、81.21.1.1 或 81.20.1.1") && guide.Contains("明确选择复用，不必重导入或自动升级") &&
                     guide.Contains("另备并核验 QEMU 和固件") && guide.Contains("TCG 软件模拟较慢，明确同意后再启动") &&
                     guide.Contains("等待来宾实际验证") && guide.Contains("遇到系统拒绝时停止"), "guide omits a VM prerequisite");
             foreach (var architecture in new[] { Architecture.X86, Architecture.Arm, (Architecture)999 })
             {
                 string unavailable = MainWindow.TestVmGuideFor(architecture);
-                Assert(unavailable.Contains("不受 VM-QA27 支持") && unavailable.Contains("请停止操作") &&
+                Assert(unavailable.Contains("不受 VM-QA28 支持") && unavailable.Contains("请停止操作") &&
                     unavailable.Contains("不会启动虚拟机") && !unavailable.Contains(".zip") &&
                     !unavailable.Contains(".exe") && !unavailable.Contains(".tar") && !unavailable.Contains(".deb"),
                     "unsupported host offers an executable or fallback");
@@ -1313,9 +1313,9 @@ static class Checks
                 "the read-only guide must be part of this window, without a blocking dialog");
             string text = w.VmHelpText.Text;
             Assert(text == MainWindow.TestVmGuideFor(RuntimeInformation.OSArchitecture) &&
-                text.Contains("0.4.3-windows-vm-qa27-win-x64.zip") &&
-                text.Contains("0.4.3-windows-vm-qa27-win-arm64.zip") &&
-                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa27") &&
+                text.Contains("0.4.3-windows-vm-qa28-win-x64.zip") &&
+                text.Contains("0.4.3-windows-vm-qa28-win-arm64.zip") &&
+                text.Contains("YNXBrowser.VM.exe · 0.4.3-windows-vm-qa28") &&
                 text.Contains("81.23.1.1") && text.Contains("81.21.1.1") && text.Contains("81.20.1.1") && text.Contains("不会启动虚拟机") &&
                 text.Contains("不能单独证明发布者身份") && !text.Contains(w.TestHomeText),
                 "guide misrepresents identity/launch authority or includes the active query");
@@ -1660,6 +1660,73 @@ static class Checks
             }
             finally { w.TestClose(); }
         });
+        foreach (bool privacy in new[] { false, true })
+            await Case("network-key-guide-return-" + (privacy ? "private" : "standard"), async file =>
+            {
+                var w = new MainWindow(file);
+                try
+                {
+                    await w.TestOpen(AddressPolicy.Blank, privacy);
+                    w.TestHomeDraft("本页未提交的草稿");
+                    w.TestOnceOpen();
+                    w.OnceOptions.Children.Single(button => Equals(button.Tag, "Google")).Press();
+                    var original = w.TestTabId(0);
+                    var controllers = TestHost.ControllerCalls;
+                    Assert(w.TestTabKey(Key.M, ModifierKeys.Control | ModifierKeys.Shift) &&
+                           w.NetworkModeButton.IsKeyboardFocused, "network key could not reach the button");
+                    Assert(w.TestVmGuideKey() && w.TestVmGuideKey() &&
+                           ReferenceEquals(Keyboard.FocusedElement, w.VmHelpScroll),
+                           "guide did not retain keyboard focus");
+                    w.TestChromeWidth(640);
+                    Assert(w.TestTabKey(Key.Escape, ModifierKeys.None) && w.NetworkModeButton.IsKeyboardFocused,
+                           "the guide shortcut sent focus into the page instead of the invoking network button");
+                    Assert(w.TestCount == 1 && w.TestTabId(0) == original && w.TestPrivateCount == (privacy ? 1 : 0) &&
+                           w.TestHomeText == "本页未提交的草稿" && w.TestOnceEngine == "Google" &&
+                           TestHost.ControllerCalls == controllers && TestHost.NavigatedUrls.Count == 0 &&
+                           w.TestLaunches == 0 && w.TestVerifications == 0,
+                           "closing the keyboard guide consumed the draft or requested a route");
+                    Assert(w.TestVmGuideKey(), "guide unavailable on a second invocation");
+                    w.TestGuideAddressFocus();
+                    w.TestCloseGuideButton();
+                    Assert(ReferenceEquals(Keyboard.FocusedElement, w.Address),
+                           "a newer editor choice must supersede the guide's original button");
+                }
+                finally { w.TestClose(); }
+            });
+        await Case("network-key-guide-latest-choice", async file =>
+        {
+            var w = new MainWindow(file);
+            try
+            {
+                await w.TestOpen(AddressPolicy.Blank);
+                w.TestDraft("保留的输入");
+                w.Address.Focus();
+                Assert(w.TestVmGuideKey() && w.TestTabKey(Key.M, ModifierKeys.Control | ModifierKeys.Shift) &&
+                       w.NetworkModeButton.IsKeyboardFocused, "could not move from the guide to the network button");
+                w.TestCloseGuideButton();
+                Assert(w.NetworkModeButton.IsKeyboardFocused && w.TestAddressText == "保留的输入" &&
+                       TestHost.NavigatedUrls.Count == 0 && w.TestLaunches == 0,
+                       "close returned to the older address focus instead of the user's later network shortcut");
+            }
+            finally { w.TestClose(); }
+        });
+        await Case("network-key-guide-foreground-lost", async file =>
+        {
+            var w = new MainWindow(file);
+            try
+            {
+                await w.TestOpen(AddressPolicy.Blank, true);
+                Assert(w.TestTabKey(Key.M, ModifierKeys.Control | ModifierKeys.Shift) &&
+                       w.TestVmGuideKey() && ReferenceEquals(Keyboard.FocusedElement, w.VmHelpScroll),
+                       "keyboard guide failed to open");
+                w.TestForeground = false;
+                w.TestCloseInactiveGuide();
+                Assert(!w.NetworkModeButton.IsKeyboardFocused && w.TestLaunches == 0 &&
+                       TestHost.NavigatedUrls.Count == 0, "a background guide reclaimed the network button");
+            }
+            finally { w.TestClose(); }
+        });
+
         await Case("network-shortcut-requires-live-foreground", async file =>
         {
             const ModifierKeys combo = ModifierKeys.Control | ModifierKeys.Shift;
@@ -1791,7 +1858,7 @@ static class Checks
                 w.TestModeInformation();
                 Assert(ReferenceEquals(System.Windows.MessageBox.LastOwner, w) &&
                     System.Windows.MessageBox.LastText.Contains("Ctrl+Shift+M") &&
-                    System.Windows.MessageBox.LastText.Contains("81.39.1.1 可用原 .deb 或 .tar，二选一。") &&
+                    System.Windows.MessageBox.LastText.Contains("81.40.1.1 可用原 .deb 或 .tar，二选一。") &&
                     System.Windows.MessageBox.LastText.Contains("Ctrl+Shift+P") &&
                     !System.Windows.MessageBox.LastText.Contains("保留这个草稿"), "network explanation lost its owner or exposed a draft");
             }

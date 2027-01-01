@@ -8,6 +8,35 @@ using System.Text.Json;
 
 namespace YNXBrowser.VM;
 
+// The import guard uses the reviewed release size for either wrapper, never
+// a size from an unverified file. Round up for display only.
+internal static class StorageBudget
+{
+    const long Reserve = 3L << 30;
+    static long MiB(long bytes) => 1 + (bytes - 1) / (1L << 20);
+    static long Required(long initialBytes) => checked(Reserve + initialBytes);
+
+    internal static string ImportNotice(GuestRelease pin) =>
+        $"目标：%LOCALAPPDATA%\\YNXBrowserVM\\{pin.FolderName}\n" +
+        $"需 3 GiB 可用内存，目标盘约需 {MiB(Required(pin.Bytes)):N0} MiB 可用空间（含 3 GiB 预留）。";
+
+    internal static void Check(ulong memory, Func<long> availableDisk, long initialBytes, bool importing)
+    {
+        if (memory < Reserve)
+            throw new InvalidDataException(importing
+                ? $"导入需 3 GiB 可用内存，还差约 {MiB(Reserve - (long)memory):N0} MiB。\n" +
+                  "请保留原包，待可用内存充足后重新选择。仅核验原包不需要导入。"
+                : "At least 3 GiB free RAM is required.");
+        long required = Required(initialBytes);
+        long available = availableDisk();
+        if (available < required)
+            throw new InvalidDataException(importing
+                ? $"%LOCALAPPDATA% 所在磁盘还差约 {MiB(checked(required - available)):N0} MiB。\n" +
+                  $"导入共需约 {MiB(required):N0} MiB 可用空间（含 3 GiB 预留）。请保留原包与资料，空间充足后重新选择。"
+                : "Keep at least 3 GiB free beyond the initial profile and firmware copy.");
+    }
+}
+
 [SupportedOSPlatform("windows10.0.19041")]
 internal static class Storage
 {
@@ -31,14 +60,12 @@ internal static class Storage
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool GlobalMemoryStatusEx(ref Memory info);
 
-    internal static void Resources(string local, long initialBytes)
+    internal static void Resources(string local, long initialBytes, bool importing = false)
     {
-        const long margin = 3L << 30;
         var memory = new Memory { Length = checked((uint)Marshal.SizeOf<Memory>()) };
         if (!GlobalMemoryStatusEx(ref memory)) throw new Win32Exception(Marshal.GetLastWin32Error());
-        Guest.Require(memory.Available >= margin, "At least 3 GiB free RAM is required.");
-        Guest.Require(new DriveInfo(Path.GetPathRoot(local)!).AvailableFreeSpace >= checked(margin + initialBytes),
-                      "Keep at least 3 GiB free beyond the initial profile and firmware copy.");
+        StorageBudget.Check(memory.Available, () => new DriveInfo(Path.GetPathRoot(local)!).AvailableFreeSpace,
+                            initialBytes, importing);
     }
 
     internal static string Local(string value, bool directory = false)
