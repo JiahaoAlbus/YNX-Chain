@@ -231,6 +231,10 @@ def run(mode, timeout, wait_limit=False):
             assert browser.current() is tab
             tab.error_return.clicked()
             until(lambda: tab.home and not tab.failed)
+            assert tab.stack.get_visible_child_name() == 'home'
+            assert not tab.message and not tab.pending_method and not tab.pending_url
+            assert not tab.retry_button.get_visible() and not tab.retry_button.get_sensitive()
+            assert not browser.back.get_sensitive()
             assert observed('request', '/truncated') == observed('request', '/truncated.css') == 1
             note('failed_first_returned', mode=mode, home=True, automaticRetries=0)
         finally:

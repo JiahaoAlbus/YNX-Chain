@@ -307,6 +307,59 @@ class LinkPreviewTests(unittest.TestCase):
                 self.v.stop_loading.assert_not_called()
                 self.no_replay()
 
+    def test_return_home_discards_abandoned_request_without_losing_draft(self):
+        for mode in ('nym', 'tor', 'standard'):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.b.route, self.b.private = mode, mode != 'standard'
+                tab = self.tab
+                tab.committed, tab.view, tab.url = False, None, ''
+                tab.pending_url, tab.pending_method = self.target, 'GET'
+                tab.draft, tab.editing = '未发送的草稿', True
+                self.b._error(tab, '响应已中断')
+                self.b.notice_tab, self.b.notice_until = tab, 9999
+                self.b._leave_error(tab)
+                self.assertTrue(tab.home)
+                self.assertFalse(tab.failed or tab.stopped or tab.message or tab.route_message)
+                self.assertEqual((tab.pending_url, tab.pending_method), ('', ''))
+                self.assertEqual((tab.draft, tab.editing), ('未发送的草稿', True))
+                self.assertEqual(self.b.notice_until, 0)
+                self.b._leave_error(tab)
+                self.b.retry(tab)
+                self.no_replay()
+
+    def test_home_after_unconfirmed_document_must_not_redisplay_it(self):
+        self.commit()
+        self.v.can_go_back.return_value = False
+        self.b._error(self.tab, '加载失败')
+        self.b._leave_error(self.tab)
+        self.assertTrue(self.tab.home)
+        self.assertFalse(self.tab.failed or self.tab.committed or self.tab.safe_restore)
+        self.b.go_back()
+        self.assertTrue(self.tab.home)
+        self.assertIsNone(self.tab.view)
+        self.no_replay()
+
+    def test_home_keeps_real_history_when_previous_entry_can_be_revisited(self):
+        self.commit()
+        self.v.can_go_back.return_value = True
+        self.v.get_back_forward_list().get_back_item().get_uri.return_value = self.source
+        self.b._error(self.tab, '加载失败')
+        self.b.show_home()
+        self.assertTrue(self.tab.home)
+        self.assertFalse(self.tab.failed or self.tab.committed or self.tab.safe_restore)
+        self.assertIs(self.tab.view, self.v)
+        self.no_replay()
+        self.b.go_back()
+        self.v.go_back.assert_called_once_with()
+        self.assertTrue(self.tab.home)
+        self.tab.spinner = Mock()
+        self.b._load_changed(self.v, self.b.W.LoadEvent.STARTED, self.tab)
+        self.assertFalse(self.tab.home or self.tab.failed or self.tab.committed)
+        self.assertIs(self.tab.view, self.v)
+        self.v.load_uri.assert_not_called()
+        self.v.reload.assert_not_called()
+
     def test_committed_preview_failure_back_uses_native_history_instead_of_failed_view(self):
         for mode in ('nym', 'tor', 'standard'):
             with self.subTest(mode=mode):

@@ -76,7 +76,7 @@ jobs:
             /usr/bin/python3 -IB -m unittest discover -s tests -p "$test.py" -v
           done
           /usr/bin/python3 -IB tests/test_nym_kernel_terminal.py --require-linux -v
-          /usr/bin/python3 -IB -m unittest discover -s tests -p test_nym_session.py -k test_guest_packer_and_controller -k test_new_controller_requires_complete -k GatewayPreflight -k GatewayHandshakeControls -k FinalPrelaunchDeadlineControls -k PrelaunchRevocationControls -k DirectoryDeadlineControls -k GatewayDeadlineControls -k RuntimeLeaseControls -k RuntimeSummaryControls -k DirectoryWindowControls -k Rollover -v
+          /usr/bin/python3 -IB -m unittest discover -s tests -p test_nym_session.py -k test_guest_packer_and_controller -k test_new_controller_requires_complete -k GatewayPreflight -k GatewayHandshakeControls -k OwnedLaunchBoundaryControls -k FinalPrelaunchDeadlineControls -k PrelaunchRevocationControls -k DirectoryDeadlineControls -k GatewayDeadlineControls -k RuntimeLeaseControls -k RuntimeSummaryControls -k DirectoryWindowControls -k Rollover -v
       - name: Check browser and network controls before desktop dependencies
         working-directory: apps/browser/linux
         env:

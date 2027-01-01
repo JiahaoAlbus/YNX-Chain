@@ -3308,5 +3308,88 @@ class FinalPrelaunchDeadlineControls(unittest.TestCase):
                 self.assertIsNone(session.child)
 
 
+class OwnedLaunchBoundaryControls(unittest.TestCase):
+    temporary = ControllerControls.temporary
+
+    def exercise(self, boundary, change, runtime=False):
+        session = nym.Session(self.temporary(), 60)
+        session.environment = {}
+        session.owner = SimpleNamespace(poll=lambda _: [])
+        session.supply = mock.Mock(fd=99, stat=SimpleNamespace(st_dev=1, st_ino=2))
+        session.last_resource = 100.
+        clock = [100.]
+        original = nym.Diagnostics
+        process = SimpleNamespace(pid=1234, stdout=io.BytesIO(), stderr=io.BytesIO(), returncode=0)
+        def transition():
+            if change == 'cancel':
+                session.cancelled.set()
+            elif change == 'deadline':
+                clock[0] = 160.
+        def prepare():
+            result = original()
+            if boundary == 'metadata':
+                transition()
+            return result
+        def popen(*args, **kwargs):
+            if boundary == 'popen_return':
+                transition()
+            return process
+        def current():
+            session.check(160.)
+        returned = None
+        failure = None
+        with (mock.patch.object(nym.time, 'monotonic', side_effect=lambda: clock[0]),
+              mock.patch.object(nym, 'Diagnostics', side_effect=prepare),
+              mock.patch.object(nym.subprocess, 'Popen', side_effect=popen) as launch,
+              mock.patch.object(nym, 'process_birth', return_value=(os.getpid(), os.getpgrp(), 1)),
+              mock.patch.object(nym.Path, 'stat', return_value=session.supply.stat)):
+            current()  # The normal caller's original pre-Child check.
+            try:
+                startup = nym.Startup(selection(), nym.digest(ADDRESS.encode())) if runtime else None
+                returned = nym.Child(session, ['DATA-client', '--no-banner', 'run' if runtime else 'list-gateways'],
+                                     4096, startup, identity_check=current)
+            except (nym.Cancelled, nym.Blocked) as exc:
+                failure = exc
+            child = session.child
+            if child is not None:
+                for worker in child.threads:
+                    worker.join(1)
+                    self.assertFalse(worker.is_alive())
+            if change == 'valid':
+                self.assertIsNotNone(returned)
+                self.assertIsNone(failure)
+                launch.assert_called_once()
+            else:
+                self.assertIsNone(returned, 'Child returned after its original boundary was lost')
+                if change == 'cancel':
+                    self.assertIsInstance(failure, nym.Cancelled)
+                else:
+                    self.assertEqual(str(failure), 'bootstrap_timeout')
+                if boundary == 'metadata':
+                    launch.assert_not_called()
+                    self.assertIsNone(session.child)
+                else:
+                    launch.assert_called_once()
+                    self.assertIsNotNone(session.child)  # Still owned for normal cleanup.
+                    self.assertTrue(all(session.child.eof))
+            self.assertFalse(session.ready)
+
+    def test_no_popen_after_last_metadata_preparation_loses_original_boundary(self):
+        for change in ('cancel', 'deadline', 'valid'):
+            with self.subTest(change=change):
+                self.exercise('metadata', change)
+
+    def test_normal_matched_exec_return_rechecks_original_boundary_before_handoff(self):
+        for change in ('cancel', 'deadline', 'valid'):
+            with self.subTest(change=change):
+                self.exercise('popen_return', change)
+
+    def test_runtime_metadata_and_matched_return_use_the_same_original_guard(self):
+        for boundary in ('metadata', 'popen_return'):
+            for change in ('cancel', 'deadline', 'valid'):
+                with self.subTest(boundary=boundary, change=change):
+                    self.exercise(boundary, change, runtime=True)
+
+
 if __name__ == '__main__':
     unittest.main()

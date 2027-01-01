@@ -1187,6 +1187,10 @@ class Child:
         self.lock = threading.Lock()
         self.threads = []
         self.exec_identity = None
+        # Metadata preparation can cross the caller's original stop/deadline.
+        # Reuse that guard immediately before the one owned launch.
+        if identity_check is not None:
+            identity_check()
         launch_started = time.monotonic()
         self.process = subprocess.Popen(argv, executable='/proc/self/fd/' + str(owner.supply.fd),
             pass_fds=(owner.supply.fd,), env=owner.environment, cwd=owner.root,
@@ -1225,6 +1229,11 @@ class Child:
                         raise Blocked('backend_executable_mismatch')
                     confirm_exec_handoff(self.process, owner.supply.stat, owner.supply.fd, self.birth,
                         actual, self.exec_identity, identity_check, getattr(owner, 'cancelled', None), launch_started)
+            # Popen/identity reads can also outlive the guard. This applies to
+            # the ordinary matched image, not only an exec-handoff mismatch.
+            # The child is already adopted; rejection still drains both pipes.
+            if identity_check is not None:
+                identity_check()
         finally:
             # A rejected launch also needs both streams drained and joined.
             # Otherwise normal exit is misreported as uncertain cleanup.

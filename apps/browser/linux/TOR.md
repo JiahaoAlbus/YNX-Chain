@@ -23,6 +23,8 @@ The guest's tmpfiles rule and Tor service drop-in permit a separate, locked `/ru
 
 The controller rechecks all four source file generations, including an absent journal, before publishing. A merge between reading the main file and reading `.new` can otherwise leave only part of the public set. For exactly the same consensus the controller keeps the previous selection if the new read omits any previously matched microdescriptor. When the certificates and selected digests also match, it checks the publication and live inputs and skips rewriting the file. A changed consensus is selected independently. A missed live checkpoint uses the existing ten-second local retry cadence while the controller stays healthy. The usual interval after success is five minutes. These intervals never authorize another connection.
 
+If the saved consensus would expire by the next regular checkpoint, a healthy session checks for changed local files at most once every ten seconds. This lets a later same-boot reconnect use a replacement observed before an unexpected link loss. Unchanged files need only metadata checks. The original UTC expiry, boot and configuration binding, and fresh Tor verification still apply.
+
 The [Debian 0.4.9.15 source](https://deb.debian.org/debian/pool/main/t/tor/tor_0.4.9.15.orig.tar.gz) under `src/feature/nodelist` documents the distinction between verified and pending consensuses in `networkstatus.c`, certificate reload in `authcert.c`, and descriptor cleanup and listing dates in `microdesc.c`. Recheck these formats on upgrades. A cache miss is safe.
 
 ## Optional administrator selection

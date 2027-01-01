@@ -3873,7 +3873,10 @@ class Browser:
                     self.private and tab.navigation_ticket is tab.started_ticket):
                 return
         if event == W.LoadEvent.STARTED:
-            if tab.failed and tab.first_retry:
+            if (tab.failed or tab.home) and tab.first_retry:
+                # A cancelled history prompt has no STARTED. Keep the local
+                # page visible until WebKit actually accepts the navigation.
+                tab.home = False
                 tab.committed = False  # The failed document is not a preview source.
             tab.started_ticket = tab.navigation_ticket
             tab.stopped = False
@@ -4221,7 +4224,29 @@ class Browser:
             tab.lost_route = False
             self._release_prior(tab)
             self._release_first(tab)
-            tab.first_retry = False
+            if tab.failed:
+                # Returning home retires the error and its one request. A
+                # detached load must not remain retryable on the new tab.
+                self._clear_discard(tab)
+                self._error_actions(tab, False)
+                tab.pending_url = tab.pending_method = tab.message = tab.route_message = ''
+                tab.failed = tab.stopped = False
+                if getattr(self, 'notice_tab', None) is tab:
+                    self.notice_until = 0
+                if tab.first_retry:
+                    # A failure after COMMITTED may still have a native view.
+                    # Back can use an earlier item, never this failed frame.
+                    tab.committed = tab.safe_restore = False
+                    tab.url = ''
+                    if not self._failed_history_available(tab):
+                        view, tab.view = tab.view, None
+                        tab.first_retry = False
+                        if view is not None:
+                            self._forget_page_transfers(tab)
+                            self._web_container(tab, view).destroy()
+                    self._persist()
+            elif not tab.home:
+                tab.first_retry = False
             if tab.opening or tab.private_wait is not None:
                 self.reload_stop()
             tab.home = True
@@ -4244,7 +4269,7 @@ class Browser:
         if tab.opening or tab.private_wait is not None:
             self.reload_stop()
             return
-        if tab.failed and tab.first_retry:
+        if (tab.failed or tab.home) and tab.first_retry:
             if self._failed_history_available(tab):
                 # Keep the error visible until navigation actually starts. A
                 # cancelled POST-history prompt must not expose the failed page.

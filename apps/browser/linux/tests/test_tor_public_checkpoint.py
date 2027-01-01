@@ -200,8 +200,17 @@ class PublicCheckpointTests(unittest.TestCase):
     def test_latest_directory_survives_loss_near_old_expiry_only_after_a_healthy_poll(self):
         # Directory #1 is valid for 24 more seconds. Tor has replaced it at
         # +4. After an ungraceful exit, the next attempt cannot use #1 at +26.
+        self.check_rotated_directory(expires=24, observed=14, lost=26, reopen=26)
+
+    def test_reopen_after_link_loss_before_last_ten_seconds_uses_verified_rotation(self):
+        # A full, but aging, first directory will expire before the next
+        # ordinary checkpoint. An unexpected loss at +15 leaves no chance
+        # to inspect a replacement during the old final ten-second window.
+        self.check_rotated_directory(expires=120, observed=11, lost=15, reopen=121)
+
+    def check_rotated_directory(self, *, expires, observed, lost, reopen):
         wall = int(time.time())
-        with patch.object(tor.time, 'time', return_value=wall - 2400 + 24):
+        with patch.object(tor.time, 'time', return_value=wall - 2400 + expires):
             old, _ = cases.public_sample_files()
         with patch.object(tor.time, 'time', return_value=wall):
             new, _ = cases.public_sample_files()
@@ -212,7 +221,7 @@ class PublicCheckpointTests(unittest.TestCase):
                 child.returncode = None
                 listener.side_effect = [None, 321, 321, 321]
                 clock = [0.]
-                timeline = iter((1, 4, 14, 26))
+                timeline = iter((1, 4, observed, lost))
                 def start(directory, *, seeded):
                     self.assertFalse(seeded)
                     (directory / 'cache').mkdir(mode=0o700)
@@ -224,9 +233,9 @@ class PublicCheckpointTests(unittest.TestCase):
                     if clock[0] == 4:
                         for name, data in zip(tor.PUBLIC_FILES, new):
                             cases.write_fixture(session.directory / 'cache' / name, data)
-                    if clock[0] == 14:
+                    if clock[0] == observed:
                         return cases.observation(circuit=circuit)
-                    if clock[0] == 26:
+                    if clock[0] == lost:
                         raise tor.Blocked('control_closed')
                     return cases.observation()
                 launch.side_effect = start
@@ -241,9 +250,20 @@ class PublicCheckpointTests(unittest.TestCase):
                     try:
                         if circuit == '0':
                             self.assertEqual(tor.PublicDirectory(session.root, fd).load(), old)
-                        clock[0] = 26
+                        clock[0] = reopen
                         selected = tor.PublicDirectory(session.root, fd).load()
                         self.assertEqual(selected, None if circuit == '0' else new)
+                        fresh = session.root / 'fresh'
+                        fresh.mkdir(mode=0o700)
+                        cursor = tor.PublicDirectory(session.root, fd)
+                        cursor.install(fresh)
+                        self.assertEqual(cursor.seeded, circuit == '1')
+                        if cursor.seeded:
+                            self.assertEqual({f.name for f in fresh.iterdir()}, {'cache'})
+                            self.assertEqual(tuple((fresh / 'cache' / f).read_bytes()
+                                                   for f in tor.PUBLIC_FILES), cases.installed_docs(new))
+                        else:
+                            self.assertFalse((fresh / 'cache').exists())
                     finally:
                         os.close(fd)
 
@@ -343,6 +363,26 @@ class PublicCheckpointFileTests(unittest.TestCase):
             with patch.object(tor, 'read_public', wraps=tor.read_public) as read:
                 self.assertTrue(seed.checkpoint(self.session, time.monotonic() + 1))
             read.assert_not_called()
+            self.assertTrue(os.path.samestat(before, self.file.stat()))
+
+    def test_rotation_check_uses_remaining_interval_and_never_rescans_quiet_files(self):
+        cursor = self.fresh()
+        cursor.load()
+        self.assertTrue(cursor.checkpoint(self.session, time.monotonic() + 1))
+        before = self.file.stat()
+        _, expires = tor._consensus_window(self.docs[0], tor._unlimited)
+        # The next 300-second checkpoint is now 290 seconds away. Only
+        # move to the cheap retry cadence if the last seed could expire.
+        with patch.object(tor.time, 'time', return_value=expires - 291):
+            self.assertFalse(cursor.checkpoint_due(10, saved=True))
+        with patch.object(tor.time, 'time', return_value=expires - 290), \
+             patch.object(tor, 'read_public', wraps=tor.read_public) as read, \
+             patch.object(tor, 'public_documents', wraps=tor.public_documents) as select:
+            self.assertFalse(cursor.checkpoint_due(9.99, saved=True))
+            self.assertTrue(cursor.checkpoint_due(10, saved=True))
+            self.assertTrue(cursor.checkpoint(self.session, time.monotonic() + 1))
+            read.assert_not_called()
+            select.assert_not_called()
             self.assertTrue(os.path.samestat(before, self.file.stat()))
 
     def test_stale_consensus_retry_does_not_reread_certificate_or_descriptor_stores(self):

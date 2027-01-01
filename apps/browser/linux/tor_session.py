@@ -693,9 +693,21 @@ def _consensus_window(consensus, check):
     return start, end
 
 
+def _matching_descriptors(stores, expected, check):
+    # Hash exactly the body from onion-key up to the next annotation or
+    # descriptor. Both live selection and stored-frame validation use this.
+    for blob in stores:
+        for body in _bodies(blob, check):
+            digest = base64.b64encode(_public_hash(body, check)).rstrip(b"=")
+            if (digest in expected and body.endswith(b"\n") and b"\0" not in body
+                    and b"PRIVATE KEY" not in body):
+                yield digest, body
+    check()
+
+
 def public_documents(consensus: bytes, certs: bytes, *stores: bytes,
                      check=_unlimited, coverage: set[bytes] | None = None,
-                     observe_coverage=None) -> tuple[bytes, bytes, bytes]:
+                     observe_coverage=None, stored: bool = False) -> tuple[bytes, bytes, bytes]:
     """Select only public material. Tor remains the signature verifier."""
     check()
     if (not consensus.startswith(b"network-status-version 3 microdesc\nvote-status consensus\n")
@@ -723,27 +735,47 @@ def public_documents(consensus: bytes, certs: bytes, *stores: bytes,
                 and b"PRIVATE KEY" not in cert and b"\n@" not in cert and b"\0" not in cert):
             approved.add(cert + tail)
 
-    # Tor hashes the exact body starting at onion-key up to the next
-    # annotation or descriptor. Drop all annotations, stale entries, partial
-    # journal writes, duplicates and acquisition order.
-    expected = {match[1] for match in _matches(_EXPECTED, consensus, check)}
-    found = {}
-    for blob in stores:
-        for body in _bodies(blob, check):
-            digest = base64.b64encode(_public_hash(body, check)).rstrip(b"=")
-            if (digest in expected and body.endswith(b"\n") and b"\0" not in body
-                    and b"PRIVATE KEY" not in body):
-                found[digest] = body
-    check()
-    if not found or not approved:
+    if not approved:
         raise ValueError
+    expected = {match[1] for match in _matches(_EXPECTED, consensus, check)}
+    matches = _matching_descriptors(stores, expected, check)
+    if stored:
+        # A saved frame must already equal the canonical sorted selection.
+        # The parser yields disjoint slices in source order. Strict digest
+        # order rejects duplicates and full coverage rejects every skipped
+        # byte (including annotations) without rebuilding the entire store.
+        if len(stores) != 1:
+            raise ValueError
+        selected = stores[0]
+        previous = b""
+        size = count = 0
+        names = []
+        for digest, body in matches:
+            if digest <= previous:
+                raise ValueError
+            previous = digest
+            count += 1
+            size += len(body)
+            if coverage is not None:
+                names.append(digest)
+        if not count or size != len(selected):
+            raise ValueError
+    else:
+        # A live cache may be unordered and contain annotations, stale
+        # bodies, journal duplicates or an incomplete append.
+        found = dict(matches)
+        count = len(found)
+        if not count:
+            raise ValueError
+        names = sorted(found)
+        selected = b"".join(found[key] for key in names)
     if observe_coverage is not None:
-        observe_coverage(len(found), len(expected))
+        observe_coverage(count, len(expected))
     if coverage is not None:
         # Only matched digest names. Do not retain the journal, body copies
         # or annotations for comparison with another fully validated read.
-        coverage.update(found)
-    return consensus, b"".join(sorted(approved)), b"".join(found[key] for key in sorted(found))
+        coverage.update(names)
+    return consensus, b"".join(sorted(approved)), selected
 
 
 def _file_generation(meta):
@@ -812,11 +844,14 @@ class PublicDirectory:
         # complete. checkpoint() checks generations before reading any bytes.
         if self._pending_descriptors:
             return True
-        # A five-minute wait can outlive a still-valid consensus. Give the
-        # new local directory one retry interval of headroom before expiry.
-        # Validity uses UTC; only the rate limit uses elapsed monotonic time.
+        # A link loss before the final retry window can strand an expired
+        # seed despite Tor having already rotated its directory. Check local
+        # generations when the seed won't last through the next regular
+        # checkpoint. Unchanged files need only metadata checks. Keep the
+        # monotonic retry floor and the existing final UTC expiry window.
         window, _, _ = self._checkpoint_inputs
-        return time.time() >= window[1] - PUBLIC_CHECKPOINT_RETRY
+        horizon = max(PUBLIC_CHECKPOINT_RETRY, PUBLIC_CHECKPOINT_INTERVAL - elapsed)
+        return time.time() >= window[1] - horizon
 
     def _already_saved(self, directory, check):
         """A same-session no-write hint only. Never used to load or publish data."""
@@ -881,7 +916,7 @@ class PublicDirectory:
                 docs.append(raw[pos:pos + n])
                 pos += n
             del payload, raw
-            if tuple(docs) != public_documents(*docs, check=check, coverage=coverage,
+            if tuple(docs) != public_documents(*docs, check=check, coverage=coverage, stored=True,
                                                observe_coverage=self._observe_coverage):
                 raise ValueError
             return tuple(docs)

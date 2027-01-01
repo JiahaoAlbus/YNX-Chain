@@ -50,6 +50,33 @@ class SnapshotWatchdog(unittest.TestCase):
         with patch.object(tor, "read_public", return_value=(Seed(raw), self.file.stat())):
             self.assertEqual(self.fresh().load(), self.docs)
 
+    def test_reconnect_verifies_stored_descriptors_without_rebuilding_the_store(self):
+        self.save()
+        verify = tor.public_documents
+        def check(*documents, **kwargs):
+            selected = verify(*documents, **kwargs)
+            self.assertIs(selected[2], documents[2])
+            return selected
+        covered = set()
+        with patch.object(tor, "public_documents", side_effect=check) as verify_call:
+            self.assertEqual(self.fresh().load(coverage=covered), self.docs)
+        verify_call.assert_called_once()
+        self.assertEqual(covered, {line[2:] for line in self.docs[0].splitlines() if line.startswith(b"m ")})
+
+    def test_reconnect_rejects_noncanonical_stores_even_with_matching_frame_hash(self):
+        consensus, certs, store = self.docs
+        split = store.index(b"onion-key\n", 1)
+        first, second = store[:split], store[split:]
+        for payload in (second + first, first + first, b"other\n" + store, b"@extra\n" + store,
+                        first + b"@extra\n" + second, store + b"@extra\n",
+                        store + b"onion-key\nunlisted\n", store[:-1], first + b"onion-key\npartial"):
+            with self.subTest(data=payload):
+                docs = (consensus, certs, payload)
+                body = tor.PUBLIC_SIZES.pack(*map(len, docs)) + b"".join(docs)
+                cases.write_fixture(self.file, tor.PUBLIC_MAGIC + hashlib.sha256(body).digest() + body)
+                self.assertIsNone(self.fresh().load())
+                self.assertFalse(self.file.exists())
+
     def test_first_directory_checkpoint_does_not_join_inputs_for_hashing(self):
         # Model a public consensus spread over many I/O blocks. A full frame
         # is unnecessary for either the digest or the private staging file.
